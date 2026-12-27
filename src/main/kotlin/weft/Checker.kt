@@ -1,0 +1,842 @@
+package weft
+
+/**
+ * Infers types and effect rows, and records in the syntax tree what each `value.name` means.
+ *
+ * Types are inferred by unification. Effects are inferred by inclusion: every expression is checked against the
+ * row that is allowed where it stands (its [Allowed]), and performing an effect either finds it there, adds it to a
+ * row still being inferred, or is an error at that very place.
+ *
+ * A row a program writes has one instance of each effect. Internally the body of a handler for `Fail[E]` is allowed
+ * `Fail[E]` followed by everything allowed outside, which may hold another `Fail`; looking up an effect takes the
+ * first one, which is the innermost handler, as at run time.
+ */
+class Checker {
+    private class Scheme(val vars: List<Rigid>, val type: TFun, val params: List<Param>?)
+    private class OpSig(val effectVars: List<Rigid>, val vars: List<Rigid>, val type: TFun)
+
+    private val funs = HashMap<Decl, Scheme>()
+    private val vals = HashMap<Decl, Ty>()
+    private val ctors = HashMap<CtorDecl, Scheme>()
+    private val ops = HashMap<OpDecl, OpSig>()
+    private val errors = ArrayList<WeftError>()
+    private lateinit var module: Module
+    private lateinit var prelude: Module
+
+    fun check(m: Module): List<WeftError> {
+        module = m
+        prelude = m.parent ?: m
+        errors.clear()
+        for (d in m.decls) when (d) {
+            is TypeDecl -> d.ctors.forEach { declareCtor(it, d) }
+            is EffectDecl -> d.ops.forEach { declareOp(it, d) }
+            else -> Unit
+        }
+        val (known, inferred) = m.decls.filter { it is FunDecl || it is ValDecl }.partition(::declareSignature)
+        for (group in components(inferred)) inferGroup(group)
+        for (d in known) checkKnown(d)
+        for (d in m.decls) if (d is TypeDecl) checkDefaults(d)
+        for (t in m.tests) {
+            infer(t.body, Env(null), Allowed(defaults(), "a test"))
+            finish()
+        }
+        m.values["main"]?.let(::checkMain)
+        checkLimits()
+        return errors.distinctBy { it.pos to it.msg }.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
+    }
+
+    private fun error(pos: Pos, msg: String, fix: String? = null) {
+        errors += WeftError(pos, msg, fix)
+    }
+
+    // ---- Built-in types ----
+
+    private fun con(name: String, vararg args: Ty) = TCon(prelude.types.getValue(name), args.toList())
+    private fun isCon(t: Ty, name: String) = prune(t).let { it is TCon && it.decl === prelude.types[name] }
+    private val int get() = con("Int")
+    private val bool get() = con("Boolean")
+    private val unit get() = con("Unit")
+
+    private fun literal(v: Any): Ty = con(
+        when (v) {
+            is Long -> "Int"
+            is Double -> "Double"
+            is String -> "String"
+            is Boolean -> "Boolean"
+            else -> "Unit"
+        },
+    )
+
+    /** The effects that `main` and tests have default handlers for. */
+    private fun defaults(): Ty = prelude.effects.values.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
+
+    // ---- Types as written ----
+
+    private fun isRowName(n: String) = n[0].isLowerCase()
+
+    private fun convert(t: TypeExpr, vars: Map<String, Ty>, pos: Pos, holes: Boolean): Ty = when (t) {
+        is TupleType -> if (t.items.isEmpty()) unit else TTuple(t.items.map { convert(it, vars, pos, holes) })
+        is FunType -> TFun(t.params.map { convert(it, vars, pos, holes) }, convert(t.result, vars, pos, holes), row(t.row, vars, pos, holes))
+        is RowArg -> row(t.row, vars, pos, holes)
+        is NamedType -> named(t, vars, pos, holes)
+    }
+
+    private fun named(t: NamedType, vars: Map<String, Ty>, pos: Pos, holes: Boolean): Ty {
+        if (t.name == "_") {
+            if (!holes) error(pos, "'_' cannot be used in a signature; write the type")
+            return Var(false)
+        }
+        vars[t.name]?.let { return it }
+        val d = module.type(t.name)
+        if (d == null) {
+            error(pos, "unknown type '${t.name}'")
+            return Var(false)
+        }
+        return TCon(d, args(d.name, d.typeParams, t.args, vars, pos, holes))
+    }
+
+    private fun args(name: String, params: List<String>, args: List<TypeExpr>, vars: Map<String, Ty>, pos: Pos, holes: Boolean): List<Ty> {
+        if (args.size != params.size) {
+            error(pos, "$name takes ${params.size} type argument(s) but got ${args.size}")
+            return params.map { Var(isRowName(it)) }
+        }
+        return params.zip(args) { p, a ->
+            if (isRowName(p) != (a is RowArg)) {
+                error(pos, if (isRowName(p)) "'$p' of $name is an effect row, so it needs a row" else "'$p' of $name is a type, not a row")
+                Var(isRowName(p))
+            } else convert(a, vars, pos, holes)
+        }
+    }
+
+    private fun row(r: Row?, vars: Map<String, Ty>, pos: Pos, holes: Boolean): Ty {
+        if (r == null) return REmpty
+        val tail = r.tail?.let { vars[it] ?: Var(true).also { _ -> error(pos, "unknown effect variable '${r.tail}'; add it to the type parameters") } } ?: REmpty
+        for ((n, es) in r.effects.groupBy { it.name }) if (es.size > 1)
+            error(pos, "a row can have only one $n", "combine the errors in one type and wrap them with mapFail".takeIf { n == "Fail" })
+        return r.effects.foldRight(tail) { e, rest ->
+            val d = module.effect(e.name)
+            if (d == null) {
+                error(pos, "unknown effect '${e.name}'")
+                rest
+            } else RExt(d, args(d.name, d.typeParams, e.args, vars, pos, holes), rest)
+        }
+    }
+
+    private fun rigids(names: List<String>) = names.map { Rigid(it, isRowName(it)) }
+    private fun scopeOf(rs: List<Rigid>) = rs.associate { it.name to it.asType() }
+
+    // ---- Declarations ----
+
+    private fun paramTypes(ps: List<Param>, vars: Map<String, Ty>) = ps.map { p ->
+        p.type?.let { convert(it, vars, p.pos, false) } ?: Var(false).also { error(p.pos, "'${p.name}' needs a type") }
+    }
+
+    private fun declareCtor(c: CtorDecl, d: TypeDecl) {
+        val rs = rigids(d.typeParams)
+        ctors[c] = Scheme(rs, TFun(paramTypes(c.params, scopeOf(rs)), TCon(d, rs.map { it.asType() }), REmpty), c.params)
+    }
+
+    private fun declareOp(op: OpDecl, d: EffectDecl) {
+        val es = rigids(d.typeParams)
+        val rs = rigids(op.typeParams)
+        val vars = scopeOf(es + rs)
+        val row = RExt(d, es.map { it.asType() }, row(op.row, vars, op.pos, false))
+        ops[op] = OpSig(es, rs, TFun(paramTypes(op.params, vars), convert(op.result, vars, op.pos, false), row))
+    }
+
+    /** Declares [d] if it writes its whole type. If not, it has to be inferred. */
+    private fun declareSignature(d: Decl): Boolean {
+        if (d is ValDecl) {
+            if (d.type == null) {
+                if (d.isPub) error(d.pos, "pub val '${d.name}' needs a type")
+                return false
+            }
+            vals[d] = convert(d.type, emptyMap(), d.pos, false)
+            return true
+        }
+        d as FunDecl
+        if (d.result == null || d.params.any { it.type == null }) {
+            if (d.isPub) error(d.pos, "pub fun '${d.name}' must write its parameter types, result type and effects")
+            return false
+        }
+        val rs = rigids(d.typeParams)
+        val vars = scopeOf(rs)
+        funs[d] = Scheme(rs, TFun(paramTypes(d.params, vars), convert(d.result, vars, d.pos, false), row(d.row, vars, d.pos, false)), d.params)
+        return true
+    }
+
+    private fun checkKnown(d: Decl) {
+        if (d is ValDecl) {
+            if (d.value != null) check(d.value, vals.getValue(d), Env(null), Allowed(REmpty, "top-level val '${d.name}'"))
+        } else if (d is FunDecl) {
+            val s = funs.getValue(d)
+            checkParamDefaults(d.params, s.type.params, scopeOf(s.vars))
+            if (d.body != null) body(d, d.body, s.type, scopeOf(s.vars))
+        }
+        finish()
+    }
+
+    private fun body(d: FunDecl, body: Expr, type: TFun, vars: Map<String, Ty>) {
+        val env = Env(null, types = vars)
+        d.params.zip(type.params) { p, t -> env.bind(p.name, t, false) }
+        check(body, type.result, env, Allowed(type.row, "'${d.name}'"))
+    }
+
+    private fun checkDefaults(d: TypeDecl) = d.ctors.forEach { c ->
+        val s = ctors.getValue(c)
+        checkParamDefaults(c.params, s.type.params, scopeOf(s.vars))
+        finish()
+    }
+
+    private fun checkParamDefaults(ps: List<Param>, types: List<Ty>, vars: Map<String, Ty>) {
+        val env = Env(null, types = vars)
+        ps.zip(types) { p, t ->
+            if (p.default != null) check(p.default, t, env, Allowed(REmpty, "a default argument"))
+            env.bind(p.name, t, false)
+        }
+    }
+
+    /** Infers a set of declarations that refer to each other; each sees the others with one fixed type. */
+    private fun inferGroup(group: List<Decl>) {
+        val own = HashMap<Decl, List<Rigid>>()
+        val scopes = HashMap<Decl, Map<String, Ty>>()
+        for (d in group) if (d is FunDecl) {
+            own[d] = rigids(d.typeParams)
+            val rs = scopeOf(own.getValue(d))
+            scopes[d] = rs
+            val row = if (d.result != null || d.row != null) row(d.row, rs, d.pos, false) else Var(true)
+            val type = TFun(d.params.map { p -> p.type?.let { convert(it, rs, p.pos, false) } ?: Var(false) }, d.result?.let { convert(it, rs, d.pos, false) } ?: Var(false), row)
+            funs[d] = Scheme(emptyList(), type, d.params)
+        } else vals[d] = Var(false)
+
+        for (d in group) if (d is FunDecl) {
+            val s = funs.getValue(d)
+            checkParamDefaults(d.params, s.type.params, scopes.getValue(d))
+            body(d, d.body!!, s.type, scopes.getValue(d))
+        } else check((d as ValDecl).value!!, vals.getValue(d), Env(null), Allowed(REmpty, "top-level val '${d.name}'"))
+        finish()
+
+        for (d in group) if (d is FunDecl) funs[d] = generalize(d, funs.getValue(d), own.getValue(d)) else {
+            if (any(vals.getValue(d)) { it is Var && !it.isRow }) error(d.pos, "the type of '${d.name}' is not known; write it, as in 'val ${d.name}: Type = ...'")
+        }
+    }
+
+    private fun generalize(d: FunDecl, s: Scheme, scope: List<Rigid>): Scheme {
+        val vars = ArrayList(scope)
+        fun close(t: Ty) {
+            any(t) { v ->
+                if (v is Var) {
+                    val n = vars.count { it.isRow == v.isRow }
+                    v.link = if (v.isRow && v.open) REmpty
+                    else Rigid(if (v.isRow) "e${n + 1}" else ('A' + n % 26).toString(), v.isRow).also { vars += it }.asType()
+                }
+                false
+            }
+        }
+        s.type.params.forEach(::close)
+        close(s.type.result)
+        // A tail that no parameter mentions stands for effects that nothing performs.
+        labels(s.type.row).let { (ls, tail) ->
+            if (tail is Var) tail.link = REmpty
+            ls.forEach { l -> l.args.forEach(::close) }
+        }
+        return Scheme(vars, s.type, d.params)
+    }
+
+    /** Groups declarations that depend on each other, dependencies first (Tarjan). */
+    private fun components(ds: List<Decl>): List<List<Decl>> {
+        val todo = ds.toSet()
+        val index = HashMap<Decl, Int>()
+        val low = HashMap<Decl, Int>()
+        val stack = ArrayList<Decl>()
+        val onStack = HashSet<Decl>()
+        val out = ArrayList<List<Decl>>()
+        fun visit(d: Decl) {
+            index[d] = index.size
+            low[d] = index.getValue(d)
+            stack += d
+            onStack += d
+            for (u in module.uses.getValue(d)) if (u in todo) {
+                if (u !in index) {
+                    visit(u)
+                    low[d] = minOf(low.getValue(d), low.getValue(u))
+                } else if (u in onStack) low[d] = minOf(low.getValue(d), index.getValue(u))
+            }
+            if (low[d] == index[d]) {
+                val group = ArrayList<Decl>()
+                do {
+                    val u = stack.removeAt(stack.size - 1)
+                    onStack -= u
+                    group += u
+                } while (u !== d)
+                out += group.reversed()
+            }
+        }
+        ds.forEach { if (it !in index) visit(it) }
+        return out
+    }
+
+    private fun checkMain(d: Decl) {
+        val s = funs[d]
+        if (d !is FunDecl || s == null || d.params.isNotEmpty()) return error(d.pos, "'main' must be a function with no parameters")
+        val (type, _) = instantiate(s.vars, s.type)
+        val (ls, _) = labels(type.row)
+        for (l in ls) if (prelude.effects[l.name] !== l.key)
+            error(d.pos, "'main' performs ${l.name}, which has no default handler", "handle ${l.name} inside main")
+    }
+
+    // ---- Effects behind a row variable ----
+
+    /**
+     * If the row variable has an [effect] in it, its arguments must be [args]. A function that performs its `e`
+     * inside a handler for `Fail[Int]` needs this: the handler would also catch a `Fail[String]` from `e`.
+     */
+    private class Limit(val effect: EffectDecl, val args: List<Ty>)
+    private class Use(val name: String, val vars: Map<Rigid, Ty>, val pos: Pos)
+
+    private val limits = HashMap<Rigid, ArrayList<Limit>>()
+    private val uses = ArrayList<Use>()
+
+    private fun limit(v: Rigid, l: Limit): Boolean {
+        fun print(x: Limit) = x.args.map { TypePrinter().show(it) }
+        val known = limits.getOrPut(v) { ArrayList() }
+        if (known.any { it.effect === l.effect && print(it) == print(l) }) return false
+        return known.add(l)
+    }
+
+    /** Checks each use of a generic function against its limits, passing them on where one generic function uses another. */
+    private fun checkLimits() {
+        do {
+            var changed = false
+            for (u in uses) for ((v, row) in u.vars) for (l in limits[v]?.toList().orEmpty()) {
+                val wanted = l.args.map { subst(it, u.vars) }
+                val found = labels(row).first
+                for (f in found) {
+                    if (f.key is Rigid && found.none { it.key === l.effect }) changed = limit(f.key, Limit(l.effect, wanted)) || changed
+                    if (f.key === l.effect && !f.args.zip(wanted).all { (a, b) -> unify(a, b) }) {
+                        val p = TypePrinter()
+                        fun show(ts: List<Ty>) = l.effect.name + ts.joinToString(", ", "[", "]") { p.show(it) }
+                        error(
+                            u.pos, "the function passed to ${u.name} performs ${show(f.args)}, but ${u.name} runs it where ${l.effect.name} is ${show(wanted)}",
+                            "handle the error before passing the function".takeIf { l.effect.name == "Fail" },
+                        )
+                    }
+                }
+            }
+        } while (changed)
+        uses.clear()
+    }
+
+    // ---- Checks that wait until the types around them are known ----
+
+    private val later = ArrayList<() -> Unit>()
+
+    private fun finish() {
+        val run = later.toList()
+        later.clear()
+        run.forEach { it() }
+    }
+
+    private fun checkSendable(t: Ty, pos: Pos) {
+        val seen = HashSet<TypeDecl>()
+        fun problem(t: Ty): String? = when (val p = prune(t)) {
+            is TFun -> "a function, which could capture mutable state"
+            is TTuple -> p.items.firstNotNullOfOrNull(::problem)
+            is TCon -> when {
+                isCon(p, "Task") -> "a Task, which belongs to its scope"
+                else -> p.args.firstNotNullOfOrNull(::problem) ?: if (!seen.add(p.decl)) null else p.decl.ctors.firstNotNullOfOrNull { c ->
+                    ctors.getValue(c).type.params.zip(c.params).firstNotNullOfOrNull { (ft, f) -> problem(ft)?.let { "$it (in ${c.name}.${f.name})" } }
+                }
+            }
+            else -> null
+        }
+        problem(t)?.let { error(pos, "${TypePrinter().show(t)} cannot be a message type: it contains $it") }
+    }
+
+    // ---- Environments ----
+
+    private class Local(val type: Ty, val mutable: Boolean, val fiber: Int)
+
+    /** [fiber] counts the `fork`s and `spawn`s between here and the top of the function. */
+    private class Env(val parent: Env?, val types: Map<String, Ty> = parent?.types ?: emptyMap(), val fiber: Int = parent?.fiber ?: 0) {
+        private val names = HashMap<String, Local>()
+        fun bind(name: String, t: Ty, mutable: Boolean) {
+            names[name] = Local(t, mutable, fiber)
+        }
+        fun find(name: String): Local? = names[name] ?: parent?.find(name)
+    }
+
+    /** The row allowed at some place, and [owner], whose row it is. */
+    private class Allowed(val row: Ty, val owner: String)
+
+    // ---- Unification and inclusion ----
+
+    private fun bind(v: Var, t: Ty): Boolean {
+        if (v === t) return true
+        if (any(t) { it === v }) return false
+        if (t is Var && v.isRow) t.open = t.open && v.open
+        v.link = t
+        return true
+    }
+
+    private fun unify(a: Ty, b: Ty): Boolean {
+        val x = prune(a)
+        val y = prune(b)
+        return when {
+            x === y -> true
+            x is Var && x.isRow && y !is Var || y is Var && y.isRow && x !is Var || x is RExt || y is RExt -> unifyRows(x, y)
+            x is Var -> bind(x, y)
+            y is Var -> bind(y, x)
+            x is TCon && y is TCon -> x.decl === y.decl && x.args.zip(y.args).all { (p, q) -> unify(p, q) }
+            x is TTuple && y is TTuple -> x.items.size == y.items.size && x.items.zip(y.items).all { (p, q) -> unify(p, q) }
+            x is TFun && y is TFun -> x.params.size == y.params.size && x.params.zip(y.params).all { (p, q) -> unify(p, q) } &&
+                unify(x.result, y.result) && unify(x.row, y.row)
+            else -> false
+        }
+    }
+
+    private fun unifyRows(a: Ty, b: Ty): Boolean {
+        val (la, ta) = labels(a)
+        val (lb, tb) = labels(b)
+        val onlyA = ArrayList<RExt>()
+        val restB = lb.toMutableList()
+        for (l in la) {
+            val m = restB.firstOrNull { it.key === l.key }
+            if (m == null) onlyA += l else {
+                restB -= m
+                if (!l.args.zip(m.args).all { (p, q) -> unify(p, q) }) return false
+            }
+        }
+        if (onlyA.isEmpty() && restB.isEmpty()) return unifyTails(ta, tb)
+        if (ta === tb) return false
+        val shared = when {
+            onlyA.isEmpty() -> ta
+            restB.isEmpty() -> tb
+            else -> Var(true, open = (ta as? Var)?.open == true && (tb as? Var)?.open == true)
+        }
+        return (restB.isEmpty() && onlyA.isEmpty() || (restB.isEmpty() || ta is Var && bind(ta, extend(restB, if (onlyA.isEmpty()) tb else shared)))) &&
+            (onlyA.isEmpty() || tb is Var && bind(tb, extend(onlyA, if (restB.isEmpty()) ta else shared)))
+    }
+
+    private fun unifyTails(a: Ty, b: Ty) = when {
+        a === b -> true
+        a is Var -> bind(a, b)
+        b is Var -> bind(b, a)
+        else -> false
+    }
+
+    private fun extend(ls: List<RExt>, tail: Ty) = ls.foldRight(tail) { l, t -> RExt(l.key, l.args, t) }
+
+    /** What stops [row] from being performed where [into] is allowed, or null if nothing does. */
+    private sealed interface Problem
+    private class NotAllowed(val effect: String) : Problem
+    private class Clash(val effect: String, val found: Ty, val allowed: Ty) : Problem
+
+    private fun include(row: Ty, into: Ty): Problem? {
+        val (ls, tail) = labels(row)
+        for (l in ls) {
+            val (have, end) = labels(into)
+            val m = have.firstOrNull { it.key === l.key }
+            when {
+                m != null -> l.args.zip(m.args).forEach { (p, q) -> if (!unify(p, q)) return Clash(l.name, p, q) }
+                end is Var -> {
+                    if (l.args.any { a -> any(a) { it === end } }) return NotAllowed(l.name)
+                    end.link = RExt(l.key, l.args, Var(true, end.open))
+                }
+                else -> return NotAllowed(l.name + if (l.args.isEmpty()) "" else l.args.joinToString(", ", "[", "]") { TypePrinter().show(it) })
+            }
+        }
+        for (v in ls) if (v.key is Rigid) for (l in labels(into).first)
+            if (l.key is EffectDecl && l.args.isNotEmpty() && ls.none { it.key === l.key }) limit(v.key, Limit(l.key, l.args))
+        val end = labels(into).second
+        when {
+            tail === REmpty || tail === end || tail is Var && tail.open -> Unit
+            tail is Var -> {
+                // The effects of a function we know nothing about yet: anything allowed here is fine.
+                if (end is Var) end.open = false
+                if (!any(into) { it === tail }) tail.link = into
+            }
+        }
+        return null
+    }
+
+    /** Whether a value of type [a] can be used as a [b]. Only effect rows and `Nothing` make this one-way. */
+    private fun fits(a: Ty, b: Ty): Boolean {
+        val x = prune(a)
+        val y = prune(b)
+        return when {
+            isCon(x, "Nothing") -> true
+            x is TFun && y is TFun -> x.params.size == y.params.size && y.params.zip(x.params).all { (p, q) -> fits(p, q) } &&
+                fits(x.result, y.result) && include(x.row, y.row) == null
+            x is TTuple && y is TTuple -> x.items.size == y.items.size && x.items.zip(y.items).all { (p, q) -> fits(p, q) }
+            else -> unify(x, y)
+        }
+    }
+
+    private fun expect(found: Ty, wanted: Ty, pos: Pos) {
+        val p = TypePrinter()
+        val (w, f) = p.show(wanted) to p.show(found)
+        if (!fits(found, wanted)) error(pos, "expected $w but found $f")
+    }
+
+    private fun perform(row: Ty, at: Allowed, pos: Pos, what: String) {
+        val declared = TypePrinter().row(at.row)
+        when (val problem = include(row, at.row)) {
+            null -> Unit
+            is NotAllowed -> error(
+                pos, "$what performs ${problem.effect}, but ${at.owner} ${if (declared == "{}") "must be pure" else "allows only $declared"}",
+                "add ${problem.effect} to the row of ${at.owner}, or handle it here",
+            )
+            is Clash -> {
+                val p = TypePrinter()
+                error(
+                    pos, "$what performs ${problem.effect}[${p.show(problem.found)}], but the ${problem.effect} here is ${problem.effect}[${p.show(problem.allowed)}]",
+                    "wrap the error with mapFail".takeIf { problem.effect == "Fail" },
+                )
+            }
+        }
+    }
+
+    private fun instantiate(vars: List<Rigid>, type: TFun): Pair<TFun, Map<Rigid, Ty>> {
+        val map = vars.associateWith { Var(it.isRow, open = it.isRow) as Ty }
+        return subst(type, map) as TFun to map
+    }
+
+    // ---- Expressions ----
+
+    /** Checks [e] against a type known from its surroundings, which gives lambdas their parameter types. */
+    private fun check(e: Expr, wanted: Ty, env: Env, at: Allowed) {
+        val w = prune(wanted)
+        when {
+            e is Lambda && w is TFun -> {
+                if (e.params.size != w.params.size) return error(e.pos, "expected a function of ${w.params.size} parameter(s) but this one has ${e.params.size}")
+                val inner = Env(env)
+                e.params.zip(w.params) { p, t ->
+                    p.type?.let { expect(t, convert(it, env.types, p.pos, true), p.pos) }
+                    inner.bind(p.name, t, false)
+                }
+                check(e.body, w.result, inner, Allowed(w.row, "the function passed here"))
+            }
+            e is Block -> block(e, w, env, at)
+            e is If -> ifExpr(e, w, env, at)
+            e is Match -> match(e, w, env, at)
+            e is ListExpr && isCon(w, "List") -> e.items.forEach { check(it, (w as TCon).args[0], env, at) }
+            e is TupleExpr && w is TTuple && w.items.size == e.items.size -> e.items.zip(w.items) { i, t -> check(i, t, env, at) }
+            else -> expect(infer(e, env, at), w, e.pos)
+        }
+    }
+
+    private fun infer(e: Expr, env: Env, at: Allowed): Ty = when (e) {
+        is Lit -> literal(e.value)
+        is Name -> callee(e, env).let { it.first ?: it.second!!.type }.let(::reopen)
+        is Select -> if (e.target == null) reopen(callee(e, env).second!!.type) else {
+            val self = infer(e.target!!, env, at)
+            field(e, self) ?: method(e, self, env, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos) } ?: Var(false)
+        }
+        is Call -> call(e, env, at)
+        is Lambda -> {
+            val inner = Env(env)
+            val params = e.params.map { p -> (p.type?.let { convert(it, env.types, p.pos, true) } ?: Var(false)).also { inner.bind(p.name, it, false) } }
+            val row = Var(true, open = true)
+            TFun(params, infer(e.body, inner, Allowed(row, "this function")), row)
+        }
+        is Block, is If, is Match -> Var(false).also { check(e, it, env, at) }
+        is ListExpr -> {
+            val item = Var(false)
+            e.items.forEach { check(it, item, env, at) }
+            con("List", item)
+        }
+        is TupleExpr -> TTuple(e.items.map { infer(it, env, at) })
+        is Binary -> binary(e, env, at)
+        is Unary -> {
+            val t = infer(e.operand, env, at)
+            if (e.op == "!") expect(t, bool, e.operand.pos) else operands(t, setOf("Int", "Double", "Duration"), "-", e.pos)
+            t
+        }
+        is TryFinally -> {
+            val t = infer(e.body, env, at)
+            infer(e.cleanup, env, at)
+            t
+        }
+        is Handle -> handle(e, env, at)
+    }
+
+    /** A known function that is used as a value can stand where more effects are allowed. */
+    private fun reopen(t: Ty): Ty {
+        if (t !is TFun) return t
+        val (ls, tail) = labels(t.row)
+        return if (tail === REmpty) TFun(t.params, t.result, extend(ls, Var(true, open = true))) else t
+    }
+
+    private fun ifExpr(e: If, wanted: Ty, env: Env, at: Allowed) {
+        check(e.cond, bool, env, at)
+        if (e.otherwise == null) {
+            check(e.then, unit, env, at)
+            expect(unit, wanted, e.pos)
+        } else {
+            check(e.then, wanted, env, at)
+            check(e.otherwise, wanted, env, at)
+        }
+    }
+
+    private fun match(e: Match, wanted: Ty, env: Env, at: Allowed) {
+        val subject = infer(e.subject, env, at)
+        val sound = errors.size
+        for (arm in e.arms) {
+            val inner = Env(env)
+            pattern(arm.pattern, subject, inner, false)
+            if (arm.guard != null) check(arm.guard, bool, inner, at)
+            check(arm.body, wanted, inner, at)
+        }
+        if (errors.size > sound) return
+        val seen = ArrayList<Pattern>()
+        for (arm in e.arms) {
+            if (!Exhaustive.useful(seen, arm.pattern)) error(arm.pattern.pos, "this case can never match")
+            if (arm.guard == null) seen += arm.pattern
+        }
+        Exhaustive.missing(seen)?.let { error(e.pos, "match does not cover $it", "add a case for $it") }
+    }
+
+    private fun pattern(p: Pattern, t: Ty, env: Env, mutable: Boolean) {
+        when (p) {
+            is WildPat -> Unit
+            is VarPat -> env.bind(p.name, t, mutable)
+            is LitPat -> if (!isCon(t, "Any")) expect(literal(p.value), t, p.pos)
+            is TuplePat -> {
+                val items = p.items.map { Var(false) }
+                expect(t, TTuple(items), p.pos)
+                p.items.zip(items) { i, it -> pattern(i, it, env, mutable) }
+            }
+            is CtorPat -> {
+                val s = ctors.getValue(p.ctor)
+                val (type, _) = instantiate(s.vars, s.type)
+                if (isCon(t, "Any")) {
+                    p.onAny = true
+                    if (s.vars.isNotEmpty()) error(p.pos, "${p.name} has type parameters, which cannot be tested on a value of type Any")
+                } else expect(type.result, t, p.pos)
+                p.args.zip(type.params) { a, pt -> pattern(a, pt, env, mutable) }
+            }
+        }
+    }
+
+    private fun block(b: Block, wanted: Ty, outer: Env, at: Allowed) {
+        val env = Env(outer)
+        b.stmts.forEachIndexed { i, s ->
+            val last = i == b.stmts.size - 1
+            when (s) {
+                is ExprStmt -> if (last) check(s.expr, wanted, env, at) else infer(s.expr, env, at)
+                is Let -> {
+                    val t: Ty = s.type?.let { convert(it, env.types, s.pos, true) } ?: Var(false)
+                    check(s.value, t, env, at)
+                    // A later assignment can add effects to a function in a var, so its row is not settled yet.
+                    if (s.mutable) any(t) { v -> if (v is Var) v.open = false; false }
+                    pattern(s.pattern, t, env, s.mutable)
+                    if (s.pattern !is VarPat) Exhaustive.missing(listOf(s.pattern))?.let { error(s.pattern.pos, "this pattern does not match $it; use match") }
+                }
+                is Assign -> env.find(s.name)!!.let { v ->
+                    captured(v, s.name, env, s.pos)
+                    check(s.value, v.type, env, at)
+                }
+            }
+            if (last && s !is ExprStmt) expect(unit, wanted, s.pos)
+        }
+        if (b.stmts.isEmpty()) expect(unit, wanted, b.pos)
+    }
+
+    private fun captured(v: Local, name: String, env: Env, pos: Pos) {
+        if (v.mutable && v.fiber < env.fiber) error(pos, "var '$name' cannot be shared with another fiber or actor", "copy it to a val first")
+    }
+
+    private fun operands(t: Ty, allowed: Set<String>, op: String, pos: Pos) {
+        fun test(): Boolean = when (val p = prune(t)) {
+            is Var -> false
+            is TCon -> true.also { if (allowed.none { isCon(p, it) } && !isCon(p, "Nothing")) error(pos, "'$op' does not work on ${TypePrinter().show(p)}") }
+            else -> true.also { error(pos, "'$op' does not work on ${TypePrinter().show(p)}") }
+        }
+        if (!test()) later += { if (!test()) unify(t, int) }
+    }
+
+    private fun binary(e: Binary, env: Env, at: Allowed): Ty {
+        if (e.op == "&&" || e.op == "||") {
+            check(e.left, bool, env, at)
+            check(e.right, bool, env, at)
+            return bool
+        }
+        val t = infer(e.left, env, at)
+        val r = infer(e.right, env, at)
+        val p = TypePrinter()
+        val message = "'${e.op}' needs both sides to have the same type, but found ${p.show(t)} and ${p.show(r)}"
+        if (!unify(t, r)) {
+            error(e.pos, message, "convert one side; .toString() makes a String".takeIf { isCon(t, "String") || isCon(r, "String") })
+            return if (e.op in setOf("+", "-", "*", "/", "%")) t else bool
+        }
+        return when (e.op) {
+            "==", "!=" -> {
+                later += { if (any(t) { it is TFun }) error(e.pos, "functions cannot be compared") }
+                bool
+            }
+            "<", ">", "<=", ">=" -> bool.also { operands(t, setOf("Int", "Double", "String", "Duration"), e.op, e.pos) }
+            "+" -> t.also { operands(t, setOf("Int", "Double", "String", "Duration"), "+", e.pos) }
+            "-" -> t.also { operands(t, setOf("Int", "Double", "Duration"), "-", e.pos) }
+            else -> t.also { operands(t, setOf("Int", "Double"), e.op, e.pos) }
+        }
+    }
+
+    // ---- Calls ----
+
+    /** Something callable. [params] is null when only its type is known, so names and defaults do not apply. */
+    private class Callee(val name: String, val type: TFun, val params: List<Param>?, val decl: Any?, val selfType: Ty? = null)
+
+    private fun callee(target: Target, name: String, typeArgs: List<TypeExpr>?, env: Env, pos: Pos): Pair<Ty?, Callee?> {
+        fun known(vars: List<Rigid>, type: TFun, params: List<Param>?, decl: Any): Callee {
+            val (t, map) = instantiate(vars, type)
+            if (vars.any { it.isRow }) uses += Use(name, map, pos)
+            if (typeArgs != null) {
+                val wanted = vars.filter { !it.isRow }
+                if (typeArgs.size != wanted.size) error(pos, "$name takes ${wanted.size} type argument(s) but got ${typeArgs.size}")
+                else wanted.zip(typeArgs) { v, a -> unify(map.getValue(v), convert(a, env.types, pos, true)) }
+            }
+            return Callee(name, t, params, decl)
+        }
+        return when (target) {
+            LocalTarget -> env.find(name)!!.let { captured(it, name, env, pos); it.type } to null
+            is OpTarget -> ops.getValue(target.op).let { null to known(it.effectVars + it.vars, it.type, target.op.params, target.op) }
+            is DeclTarget -> when (val d = target.decl) {
+                is CtorDecl -> ctors.getValue(d).let { s ->
+                    val c = known(s.vars, s.type, d.params, d)
+                    if (d.params.isEmpty()) c.type.result to null else null to c
+                }
+                is FunDecl -> funs.getValue(d).let { null to known(it.vars, it.type, it.params, d) }
+                else -> vals.getValue(d) to null
+            }
+        }
+    }
+
+    private fun callee(e: Name, env: Env) = callee(e.target!!, e.name, e.typeArgs, env, e.pos)
+    private fun callee(e: Select, env: Env) = callee(e.resolved!!, e.name, e.typeArgs, env, e.pos)
+
+    /** The type of `value.name` if it is a record's field. */
+    private fun field(e: Select, self: Ty): Ty? {
+        val t = prune(self) as? TCon ?: return null
+        val rec = t.decl.ctors.singleOrNull()?.takeIf { it.isRecord } ?: return null
+        val i = rec.params.indexOfFirst { it.name == e.name }
+        if (i < 0) return null
+        e.member = FieldMember(i)
+        val s = ctors.getValue(rec)
+        return subst(s.type.params[i], s.vars.zip(t.args).toMap())
+    }
+
+    /** What `value.name` calls: a built-in method, or a function that takes the value first. */
+    private fun method(e: Select, self: Ty, env: Env, isCall: Boolean): Callee? {
+        val t = prune(self)
+        val method = (t as? TCon)?.takeIf { prelude.types[it.decl.name] === it.decl }?.let { module.method(it.decl.name, e.name) }
+        val target = method?.let { DeclTarget(it) } ?: e.resolved?.takeIf { isCall } ?: module.method("Any", e.name)?.let { DeclTarget(it) }
+        if (target == null) {
+            val type = TypePrinter().show(t)
+            if (t is Var) error(e.pos, "the type of this value is not known here, so '${e.name}' cannot be looked up", "write the type of the parameter or val")
+            else error(e.pos, "$type has no field or method '${e.name}'")
+            return null
+        }
+        e.member = FunMember(target)
+        val (type, c) = callee(target, e.name, e.typeArgs, env, e.pos)
+        if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)
+        return (prune(type!!) as? TFun)?.let { Callee(e.name, it, null, null, self) }
+            ?: null.also { error(e.pos, "'${e.name}' is not a function") }
+    }
+
+    /** Views a value of type [t] as a function, giving it a function type if nothing is known about it. */
+    private fun calleeOf(t: Ty, name: String, args: List<Arg>, pos: Pos, decl: Any?): Callee? = when (val p = prune(t)) {
+        is TFun -> Callee(name, p, null, decl)
+        is Var -> TFun(args.map { Var(false) }, Var(false), Var(true)).let { bind(p, it); Callee(name, it, null, decl) }
+        else -> null.also { error(pos, "${TypePrinter().show(p)} is not a function") }
+    }
+
+    private fun call(e: Call, env: Env, at: Allowed): Ty {
+        val f = e.fn
+        val c = when {
+            f is Select && f.target != null -> infer(f.target!!, env, at).let { self ->
+                val field = field(f, self)
+                if (field != null) calleeOf(field, f.name, e.args, f.pos, null) else method(f, self, env, isCall = true)
+            }
+            f is Name || f is Select -> {
+                val (type, known) = if (f is Name) callee(f, env) else callee(f as Select, env)
+                known ?: calleeOf(type!!, (f as? Name)?.name ?: "this function", e.args, e.pos, null)
+            }
+            else -> calleeOf(infer(f, env, at), "this function", e.args, e.pos, null)
+        }
+        if (c == null) {
+            e.args.forEach { infer(it.value, env, at) }
+            return Var(false)
+        }
+        return finishCall(c, e.args, env, at, e.pos)
+    }
+
+    private fun finishCall(c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos): Ty {
+        val slots = arrange(c, args, pos) ?: return Var(false).also { args.forEach { infer(it.value, env, at) } }
+        if (c.selfType != null) expect(c.selfType, c.type.params[0], pos)
+        val op = c.decl as? OpDecl
+        val startsFiber = op != null && (op === prelude.effects["Fiber"]?.op("fork") || op === prelude.effects["Actors"]?.op("spawn"))
+        val inner = if (startsFiber) Env(env, fiber = env.fiber + 1) else env
+        // Lambdas go last, when the other arguments have settled the types of their parameters.
+        for ((arg, i) in slots.sortedBy { it.first is Lambda }) check(arg, c.type.params[i], if (arg is Lambda) inner else env, at)
+
+        val what = op?.let { "${it.effect.name}.${it.name}" } ?: c.name
+        perform(c.type.row, at, pos, what)
+        if (op != null && op.name == "fork" && startsFiber) {
+            val body = prune(c.type.params[0]) as TFun
+            if (labels(body.row).first.any { it.key === prelude.effects["Actor"] })
+                error(pos, "a forked fiber cannot use the actor's mailbox", "receive in the actor's own body and pass the message on")
+        }
+        val result = prune(c.type.result)
+        if (op != null && op.name == "spawn" && startsFiber || c.decl === prelude.values["replySlot"] || c.decl === prelude.values["childKey"])
+            later += { checkSendable((result as TCon).args[0], pos) }
+        if (c.decl === prelude.values["scope"])
+            later += { if (any(result) { isCon(it, "Task") }) error(pos, "a Task cannot leave the scope that created it", "join it inside the scope, or end the scope with () if the result is not needed") }
+        return if (isCon(result, "Nothing")) Var(false) else result
+    }
+
+    /** Pairs each argument with the parameter it is for, or reports why it cannot. */
+    private fun arrange(c: Callee, args: List<Arg>, pos: Pos): List<Pair<Expr, Int>>? {
+        val n = c.type.params.size
+        val offset = if (c.selfType != null) 1 else 0
+        val given = BooleanArray(n)
+        if (offset == 1 && n > 0) given[0] = true
+        val out = ArrayList<Pair<Expr, Int>>()
+        args.forEachIndexed { i, a ->
+            val at = if (a.name == null) i + offset else c.params?.indexOfFirst { it.name == a.name } ?: -1
+            if (at < 0) return null.also { error(a.value.pos, "${c.name} has no parameter '${a.name}'") }
+            if (at >= n) return null.also { error(pos, "${c.name} takes ${n - offset} argument(s) but got ${args.size}") }
+            if (given[at]) return null.also { error(a.value.pos, "'${a.name ?: c.params?.get(at)?.name}' is given twice") }
+            given[at] = true
+            out += a.value to at
+        }
+        val missing = (0 until n).filter { !given[it] && c.params?.get(it)?.default == null }
+        if (missing.isEmpty()) return out
+        val names = missing.map { i -> c.params?.get(i)?.let { "'${it.name}'" } }
+        error(pos, if (names.any { it == null }) "${c.name} takes ${n - offset} argument(s) but got ${args.size}" else "${c.name} is missing ${names.joinToString()}")
+        return null
+    }
+
+    // ---- Handlers ----
+
+    private fun handle(e: Handle, env: Env, at: Allowed): Ty {
+        val d = e.decl
+        val effectArgs = if (e.effectArgs.isEmpty()) d.typeParams.map { Var(isRowName(it)) } else args(d.name, d.typeParams, e.effectArgs, env.types, e.pos, true)
+        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner))
+        val result: Ty = if (e.returnClause == null) bodyType else Var(false)
+        for (c in e.clauses) {
+            val sig = ops.getValue(d.op(c.op)!!)
+            val type = subst(sig.type, sig.effectVars.zip(effectArgs).toMap()) as TFun
+            val inner = Env(env)
+            c.params.zip(type.params) { p, t -> inner.bind(p, t, false) }
+            inner.bind("resume", TFun(listOf(type.result), result, at.row), false)
+            check(c.body, result, inner, at)
+        }
+        e.returnClause?.let { r ->
+            val inner = Env(env)
+            inner.bind(r.params[0], bodyType, false)
+            check(r.body, result, inner, at)
+        }
+        return result
+    }
+}

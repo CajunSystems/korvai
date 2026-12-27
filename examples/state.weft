@@ -1,4 +1,4 @@
-// Handlers from the spec: state and recovery are library code, not language features.
+// Handlers from the spec: state is library code, not a language feature. So is `recover`, in the prelude.
 
 effect State[S] {
   get(): S
@@ -13,11 +13,6 @@ fun runState[S, A, e](init: S, body: () -> A / {State[S] | e}): (A, S) / e = {
     return a -> (a, s)
   }
 }
-
-fun recover[E, A, e](body: () -> A / {Fail[E] | e}, onErr: (E) -> A / e): A / e =
-  handle body() with Fail[E] {
-    fail(err) -> onErr(err)     // no resume: abort the body
-  }
 
 fun countTo(n: Int): Unit / {State[Int]} =
   if State.get() < n {

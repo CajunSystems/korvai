@@ -25,16 +25,12 @@ abstract class WeftTest {
         return out.toString().trimEnd()
     }
 
-    protected fun main(body: String, decls: String = "") = run("$decls\nfun main(): Unit = {\n$body\n}")
+    protected fun main(body: String, decls: String = "") = run("$decls\nfun main() = {\n$body\n}")
 
     protected fun panic(body: String, decls: String = "") = assertFailsWith<Panic> { main(body, decls) }.msg
 
     protected fun errors(source: String) =
         assertFailsWith<CompileErrors> { Weft.load("test.weft", source) }.errors.map { "${it.pos.line}:${it.pos.col} ${it.msg}" }
-
-    protected val recover = """
-        fun recover(body, onErr) = handle body() with Fail { fail(err) -> onErr(err) }
-    """
 }
 
 class SyntaxTest : WeftTest() {
@@ -80,16 +76,10 @@ class SyntaxTest : WeftTest() {
     fun `functions can be called as methods`() = assertEquals("7", main("println(3.plus(4).toString)", "fun plus(a, b) = a + b"))
 
     @Test
-    fun `there are no implicit conversions`() = assertEquals("cannot apply '+' to String and Int", panic("println(\"n = \" + 1)"))
-
-    @Test
-    fun `match failure is a panic`() = assertEquals("no pattern matches 3", panic("match 3 { 1 -> () }"))
-
-    @Test
     fun `all name errors are reported at once`() = assertEquals(
         listOf(
             "2:3 unknown name 'foo'", "3:3 cannot assign to 'x': it is not a local var",
-            "4:10 effect Console has no operation 'print'",
+            "4:11 effect Console has no operation 'print'",
         ),
         errors("fun main() = {\n  foo()\n  x = 1\n  Console.print(1)\n}"),
     )
@@ -152,7 +142,7 @@ class HandlerTest : WeftTest() {
             }
             println(r.toString)
             """,
-            "effect Gen { yieldTo(x: Int): Unit }\nfun concat(a, b) = b.fold(a) { acc, x -> acc.append(x) }",
+            "effect Gen { yieldTo(x: Int): Unit }\nfun concat[A](a: List[A], b: List[A]): List[A] = b.fold(a) { acc, x -> acc.append(x) }",
         ),
     )
 
@@ -165,7 +155,6 @@ class HandlerTest : WeftTest() {
               try { try { fail("x") } finally { println("inner") } } finally { println("outer") }
             }) { e -> { println("clause"); "recovered " + e } })
             """,
-            recover,
         ),
     )
 
@@ -205,15 +194,11 @@ class HandlerTest : WeftTest() {
     @Test
     fun `resume cannot be used after its clause`() = assertEquals(
         "resume was called after its handler clause returned",
-        panic("val k = handle { ask1() } with Ask { ask1() -> { x -> resume(x) } }\nk(1)", "effect Ask { ask1(): Int }"),
+        panic("val k = handle { ask1() } with Ask { ask1() -> { x -> resume(x)(x) }; return v -> { _ -> v } }\nk(1)", "effect Ask { ask1(): Int }"),
     )
 
     @Test
-    fun `panics are not failures`() = assertEquals("division by zero", panic("recover({ 1 / 0 }) { _ -> 0 }", recover))
-
-    @Test
-    fun `an unhandled user effect is a panic`() =
-        assertEquals("no handler for effect Ask (performing 'ask1')", panic("ask1()", "effect Ask { ask1(): Int }"))
+    fun `panics are not failures`() = assertEquals("division by zero", panic("recover({ 1 / 0 }) { _ -> 0 }"))
 
     @Test
     fun `failure in a clause of a direct handler ends its handle expression`() = assertEquals(
@@ -221,12 +206,12 @@ class HandlerTest : WeftTest() {
         main(
             """
             println(recover({
-              handle { try { lookup("k") } finally { println("cleanup") } } with Db {
+              handle { try { lookup("k").toString } finally { println("cleanup") } } with Db {
                 lookup(k) -> if k == "ok" { resume(1) } else { fail("no") }
               }
             }) { e -> "caught " + e })
             """,
-            "effect Db { lookup(k: String): Int }\n$recover",
+            "effect Db { lookup(k: String): Int }",
         ),
     )
 
@@ -244,7 +229,7 @@ class FiberTest : WeftTest() {
 
     @Test
     fun `a scope waits for tasks nobody joined`() =
-        assertEquals("task\ndone", main("scope { fork { Clock.sleep(30.millis); println(\"task\") } }\nprintln(\"done\")"))
+        assertEquals("task\ndone", main("scope { fork { Clock.sleep(30.millis); println(\"task\") }; () }\nprintln(\"done\")"))
 
     @Test
     fun `a failing task cancels its siblings and the scope body, and the scope re-raises`() = assertEquals(
@@ -254,37 +239,36 @@ class FiberTest : WeftTest() {
             println(recover({ scope {
               fork { try { Clock.sleep(1.minute) } finally { println("sibling cleanup") } }
               fork { Clock.sleep(20.millis); fail("bad") }
-              try { receive() } finally { println("body cleanup") }
+              try { Clock.sleep(1.minute) } finally { println("body cleanup") }
+              "finished"
             } }) { e -> "caught " + e })
             """,
-            recover,
         ).lines().also { assertEquals("caught bad", it.last()) }.toSet(),
     )
 
     @Test
-    fun `cancellation cannot be recovered, and joining a cancelled task fails`() = assertEquals(
-        "Cancelled",
+    fun `cancellation cannot be recovered`() = assertEquals(
+        "None",
         main(
             """
-            println(recover({ scope {
-              val t = fork { recover({ Clock.sleep(1.minute); "slept" }) { _ -> "swallowed" } }
+            println(scope {
+              val t = fork { recover({ Clock.sleep(1.minute); fail("x") }) { _ -> "swallowed" } }
               cancel(t)
-              join(t)
-            } }) { e -> e.toString })
+              joinOption(t)
+            }.toString)
             """,
-            recover,
         ),
     )
+
+    @Test
+    fun `joining a cancelled task is a panic`() =
+        assertContains(panic("scope { val t = fork { Clock.sleep(1.minute) }; cancel(t); join(t) }"), "joined a task that was cancelled")
 
     @Test
     fun `finally blocks can block while cancelled`() = assertEquals(
         "flushed\nend",
         main("scope {\n val t = fork { try { Clock.sleep(1.minute) } finally { Clock.sleep(10.millis); println(\"flushed\") } }\n Clock.sleep(20.millis)\n cancel(t)\n}\nprintln(\"end\")"),
     )
-
-    @Test
-    fun `tasks cannot escape their scope`() =
-        assertEquals("this Task has escaped the scope that created it", panic("val t = scope { fork { 1 } }\njoin(t)"))
 
     @Test
     fun `fork needs a scope`() = assertEquals("fork can only be used inside a scope", panic("fork { 1 }"))
@@ -295,7 +279,7 @@ class FiberTest : WeftTest() {
         main(
             """
             var n = 0
-            handle { par([1, 2, 3, 4]) { _ -> many(500) } } with Tick { tick() -> { n = n + 1; resume(()) } }
+            handle par([1, 2, 3, 4]) { _ -> many(500) } with Tick { tick() -> { n = n + 1; resume(()) } }
             println(n.toString)
             """,
             "effect Tick { tick(): Unit }\nfun many(k) = if k > 0 { tick(); many(k - 1) }",
@@ -321,15 +305,18 @@ class FiberTest : WeftTest() {
 
 class ActorTest : WeftTest() {
     private val counter = """
-        type Msg = Inc(by: Int) | Get(replyTo: Ref[Int]) | Stop
+        type Msg = Inc(by: Int) | Get(replyTo: Ref[Int]) | Quit
         fun counter(n) = match receive() {
           Inc(k) if k < 0 -> fail("negative")
           Inc(k) -> counter(n + k)
           Get(r) -> { send(r, n); counter(n) }
-          Stop -> ()
+          Quit -> ()
         }
         fun get(c) = ask(c, { r -> Get(r) }, 5.seconds)
-        fun child(sup, name) = ask(sup, { r -> LookupChild(name, r) }, 5.seconds)
+        val a: ChildKey[Msg] = childKey("a")
+        val b: ChildKey[Msg] = childKey("b")
+        val c: ChildKey[Msg] = childKey("c")
+        fun find(sup, key) = findChild(sup, key, 5.seconds)
     """
 
     @Test
@@ -339,7 +326,7 @@ class ActorTest : WeftTest() {
 
     @Test
     fun `ask times out`() = assertEquals(
-        "Timeout", main("val c = spawn(\"c\") { receive() ; receive() }\nprintln(recover({ ask(c, { r -> Get(r) }, 20.millis) }) { e -> e.toString })", counter + recover),
+        "Timeout", main("val c = spawn(\"c\") { receive() ; receive() }\nprintln(recover({ ask(c, { r -> Get(r) }, 20.millis).toString }) { e -> e.toString })", counter),
     )
 
     @Test
@@ -347,17 +334,19 @@ class ActorTest : WeftTest() {
 
     @Test
     fun `watch reports how an actor ended, even if it already had`() = assertEquals(
-        "Down(Ref(a), Normal)\nDown(Ref(a), Normal)\nDown(Ref(b), Failed(\"negative\"))",
+        "(\"x\", Down(Normal))\n(\"again\", Down(Normal))\n(\"y\", Down(Failed(\"negative\")))\n(\"z\", Down(Crashed(\"division by zero (at test.weft:18:27)\")))",
         main(
             """
-            val a = spawn("a") { counter(0) }
-            watch(a); send(a, Stop); println(receive().toString)
-            watch(a); println(receive().toString)
-            val b = spawn("b") { counter(0) }
-            watch(b); send(b, Inc(-1)); println(receive().toString)
+            val x = spawn("x") { counter(0) }
+            watch(x) { e -> ("x", e) }; send(x, Quit); println(receive().toString)
+            watch(x) { e -> ("again", e) }; println(receive().toString)
+            val y = spawn("y") { counter(0) }
+            watch(y) { e -> ("y", e) }; send(y, Inc(-1)); println(receive().toString)
+            val z = spawn("z") { crash() }
+            watch(z) { e -> ("z", e) }; println(receive().toString)
             """,
-            counter,
-        ),
+            "$counter\nfun crash() = println((1 / 0).toString)",
+        ).replace(Regex("at test.weft:\\d+:\\d+"), "at test.weft:18:27"),
     )
 
     @Test
@@ -374,18 +363,15 @@ class ActorTest : WeftTest() {
     )
 
     @Test
-    fun `a forked fiber cannot receive`() = assertContains(panic("scope { fork { receive() } }"), "a forked fiber cannot receive")
-
-    @Test
     fun `one for one restarts only the failed child and keeps its queue`() = assertEquals(
         "2 5",
         main(
             """
-            val sup = spawn("sup") { supervise(OneForOne(3, 10.seconds), [ChildSpec("a", { counter(0) }), ChildSpec("b", { counter(0) })]) }
-            val a = child(sup, "a")
-            val b = child(sup, "b")
-            send(b, Inc(5)); send(a, Inc(1)); send(a, Inc(-1)); send(a, Inc(2))
-            println(get(a).toString + " " + get(b).toString)
+            val sup = spawn("sup") { supervise(OneForOne(3, 10.seconds), [child(a, { counter(0) }), child(b, { counter(0) })]) }
+            val x = find(sup, a)
+            val y = find(sup, b)
+            send(y, Inc(5)); send(x, Inc(1)); send(x, Inc(-1)); send(x, Inc(2))
+            println(get(x).toString + " " + get(y).toString)
             """,
             counter,
         ),
@@ -395,16 +381,15 @@ class ActorTest : WeftTest() {
     fun `one for all and rest for one restart the right siblings`() {
         fun program(strategy: String) = main(
             """
-            val sup = spawn("sup") { supervise($strategy(3, 10.seconds), ["a", "b", "c"].map { n -> ChildSpec(n, { counter(0) }) }) }
-            val refs = ["a", "b", "c"].map { n -> child(sup, n) }
+            val sup = spawn("sup") { supervise($strategy(3, 10.seconds), [a, b, c].map { k -> child(k, { counter(0) }) }) }
+            val refs = [a, b, c].map { k -> find(sup, k) }
             refs.forEach { r -> { send(r, Inc(1)); get(r) } }
-            val b = child(sup, "b")
-            watch(refs.reverse.find { _ -> true }.unwrap())
-            send(b, Inc(-1))
+            watch(find(sup, c)) { e -> e }
+            send(find(sup, b), Inc(-1))
             receive()
             println(refs.map { r -> get(r) }.toString)
             """,
-            "$counter\nfun unwrap(o) = match o { Some(x) -> x; None -> fail(\"none\") }",
+            counter,
         )
         assertEquals("[0, 0, 0]", program("OneForAll"))
         assertEquals("[1, 0, 0]", program("RestForOne"))
@@ -412,13 +397,13 @@ class ActorTest : WeftTest() {
 
     @Test
     fun `too many restarts make the supervisor give up`() = assertEquals(
-        "Down(Ref(sup), Failed(SupervisorGaveUp(\"a\", Failed(\"negative\"))))",
+        "Down(Failed(SupervisorGaveUp(\"a\", Failed(\"negative\"))))",
         main(
             """
-            val sup = spawn("sup") { supervise(OneForOne(2, 10.seconds), [ChildSpec("a", { counter(0) })]) }
-            watch(sup)
-            val a = child(sup, "a")
-            send(a, Inc(-1)); send(a, Inc(-1)); send(a, Inc(-1))
+            val sup = spawn("sup") { supervise(OneForOne(2, 10.seconds), [child(a, { counter(0) })]) }
+            watch(sup) { e -> e }
+            val x = find(sup, a)
+            send(x, Inc(-1)); send(x, Inc(-1)); send(x, Inc(-1))
             println(receive().toString)
             """,
             counter,
@@ -426,18 +411,217 @@ class ActorTest : WeftTest() {
     )
 
     @Test
-    fun `decide can stop a child`() = assertEquals(
-        "Down(Ref(a), Failed(\"negative\"))",
+    fun `decide sees the child's own error type and can stop it`() = assertEquals(
+        "Down(Failed(\"negative\"))",
         main(
             """
-            val sup = spawn("sup") { supervise(OneForOne(2, 10.seconds), [ChildSpec("a", { counter(0) }, decide = { _ -> Stop })]) }
-            val a = child(sup, "a")
-            watch(a); send(a, Inc(-1))
+            val sup = spawn("sup") {
+              supervise(OneForOne(2, 10.seconds), [child(a, { counter(0) }, decide = { e -> if e == "negative" { Stop } else { Restart } })])
+            }
+            val x = find(sup, a)
+            watch(x) { e -> e }; send(x, Inc(-1))
             println(receive().toString)
             """,
-            counter.replace("| Stop", "| Quit").replace("Stop -> ()", "Quit -> ()"),
+            counter,
         ),
     )
+
+    @Test
+    fun `another key with the same name does not find the child`() = assertEquals(
+        "not found",
+        main(
+            """
+            val sup = spawn("sup") { supervise(OneForOne(2, 10.seconds), [child(a, { counter(0) })]) }
+            println(recover({ findChild(sup, fake, 50.millis); "found" }) { _ -> "not found" })
+            """,
+            "$counter\nval fake: ChildKey[String] = childKey(\"a\")",
+        ),
+    )
+}
+
+class CheckerTest : WeftTest() {
+    private fun ok(source: String) {
+        Weft.load("test.weft", source)
+    }
+
+    private fun rejects(message: String, source: String) = assertContains(errors(source).joinToString("\n"), message)
+
+    // ---- Types ----
+
+    @Test
+    fun `there are no implicit conversions`() =
+        rejects("1:26 '+' needs both sides to have the same type, but found String and Int", "fun f() = println(\"n = \" + 1)")
+
+    @Test
+    fun `wrong argument, missing argument and unknown parameter`() {
+        val f = "fun f(n: Int, s: String): Unit = ()\n"
+        rejects("expected Int but found String", f + "fun g() = f(\"a\", \"b\")")
+        rejects("f is missing 's'", f + "fun g() = f(1)")
+        rejects("f has no parameter 'x'", f + "fun g() = f(1, x = 2)")
+    }
+
+    @Test
+    fun `inferred functions are generic`() = ok(
+        "fun id(x) = x\nfun f(): Int = id(1)\nfun g(): String = id(\"a\")\n" +
+            "fun even(n) = n == 0 || odd(n - 1)\nfun odd(n) = n != 0 && even(n - 1)\nfun h(): Boolean = even(3)",
+    )
+
+    @Test
+    fun `type parameters are opaque inside`() = rejects("expected A but found Int", "fun f[A](x: A): A = 1")
+
+    @Test
+    fun `infinite types are rejected`() = rejects("", "fun f(x) = x(x)").also { assertFailsWith<CompileErrors> { ok("fun f(x) = x(x)") } }
+
+    @Test
+    fun `if without else gives Unit`() = rejects("expected Unit but found Int", "fun f(b: Boolean): Int = if b { 1 }")
+
+    @Test
+    fun `methods need a known type`() = rejects("the type of this value is not known here", "fun f(x) = x.size()")
+
+    @Test
+    fun `pub functions write their types`() = rejects("pub fun 'f' must write", "pub fun f(x) = x")
+
+    @Test
+    fun `only the prelude has extern and its private names stay private`() {
+        rejects("only the prelude can declare extern", "extern fun f(): Int")
+        rejects("unknown name 'superviseLoop'", "fun f() = superviseLoop")
+    }
+
+    // ---- Matching ----
+
+    @Test
+    fun `match must be exhaustive`() {
+        val t = "type T = A | B(x: Option[Boolean])\n"
+        rejects("match does not cover B(Some(false))", t + "fun f(t: T): Int = match t { A -> 1; B(None) -> 2; B(Some(true)) -> 3 }")
+        rejects("match does not cover _", "fun f(n: Int): Int = match n { 1 -> 1 }")
+        rejects("match does not cover A", t + "fun f(t: T): Int = match t { A if 1 == 1 -> 1; B(_) -> 2 }")
+        rejects("this case can never match", t + "fun f(t: T): Int = match t { A -> 1; B(_) -> 2; _ -> 3 }")
+        ok(t + "fun f(t: T, b: Boolean): Int = match (t, b) { (A, true) -> 1; (_, false) -> 2; (B(_), true) -> 3 }")
+    }
+
+    @Test
+    fun `val patterns must always match`() = rejects("this pattern does not match None", "fun f(o: Option[Int]): Int = { val Some(x) = o; x }")
+
+    @Test
+    fun `a value of type Any can be tested but never covered`() {
+        ok("fun f(a: Any): Int = match a { Timeout -> 1; _ -> 2 }")
+        rejects("match does not cover _", "fun f(a: Any): Int = match a { Timeout -> 1 }")
+    }
+
+    // ---- Effects ----
+
+    @Test
+    fun `no row means pure`() {
+        rejects("2:3 Console.println performs Console, but 'f' must be pure", "fun f(): Unit =\n  println(\"x\")")
+        ok("fun f(): Unit / {Console, Clock} = println(\"x\")")
+    }
+
+    @Test
+    fun `an undeclared effect is found through inferred functions and lambdas`() {
+        rejects("g performs Console, but 'f' must be pure", "fun g() = println(\"x\")\nfun f(): Unit = g()")
+        rejects("performs Console", "fun f(): Unit = [1].forEach { _ -> println(\"x\") }")
+        rejects("performs Console", "fun f(): Unit = { val g = { println(\"x\") }; g() }")
+        rejects("performs Console", "fun f(): Unit = { val g = { println(\"x\") }; val h = [g]; h.forEach { k -> k() } }")
+    }
+
+    @Test
+    fun `effects cannot be hidden in a fiber, an actor or a var`() {
+        rejects("performs Console", "fun f(): Unit / {Fiber} = scope { fork { println(\"x\") }; () }")
+        rejects("performs Console", "fun f(): Unit / {Actors} = { spawn(\"a\") { println(receive()) }; () }")
+        rejects("Console", "fun f(n: Int): Unit = { var g = { () }; g(); g = { println(\"x\") }; g() }")
+        rejects("Console", "fun f(): Unit = { var g = { () }; loop { g(); g = { println(\"x\") } } }")
+    }
+
+    @Test
+    fun `effects pass through higher-order functions`() {
+        val twice = "fun twice(f) = { f(); f() }\n"
+        ok(twice + "fun f(): Unit / {Console} = twice { println(\"x\") }\nfun g(): Int = twice { 1 }")
+        rejects("twice performs Console", twice + "fun f(): Unit = twice { println(\"x\") }")
+        ok("fun both[A, e](a: () -> A / e, b: () -> A / e): A / e = { a(); b() }\nfun f(): Unit / {Console, Clock} = both({ println(\"x\") }, { Clock.sleep(1.second) })")
+    }
+
+    @Test
+    fun `a named effect variable does not close a row`() = ok(
+        "effect S { s(): Int }\nfun withS[A, e](b: () -> A / {S | e}): A / e = handle b() with S { s() -> resume(1) }\n" +
+            "fun f[e](b: () -> Int / e): Int / {Console | e} = withS { b(); println(\"x\"); s() }",
+    )
+
+    @Test
+    fun `an effect variable must be declared and must be allowed`() {
+        rejects("unknown effect variable 'e'", "fun f(b: () -> Int / e): Int = 1")
+        rejects("performs e, but 'f' must be pure", "fun f[e](b: () -> Int / e): Int = b()")
+    }
+
+    @Test
+    fun `handling an effect removes it`() {
+        val s = "effect S { s(): Int }\n"
+        ok(s + "fun f(): Int = handle s() with S { s() -> resume(1) }")
+        rejects("performs S", s + "fun f(): Int = handle s() with S { s() -> resume(s()) }")
+        rejects("'main' performs S, which has no default handler", s + "fun main() = s()")
+    }
+
+    @Test
+    fun `clauses and resume are typed`() {
+        val s = "effect S { s(n: Int): String }\n"
+        rejects("expected String but found Int", s + "fun f(): String = handle s(1) with S { s(n) -> resume(n) }")
+        rejects("expected Int but found String", s + "fun f(): Int = handle { s(1); 1 } with S { s(n) -> \"x\" }")
+    }
+
+    // ---- One instance of each effect ----
+
+    @Test
+    fun `a row holds one Fail`() {
+        rejects("a row can have only one Fail", "fun f(): Int / {Fail[Int], Fail[String]} = 1")
+        val two = "fun a(): Int / {Fail[Int]} = fail(1)\nfun b(): Int / {Fail[String]} = fail(\"\")\n"
+        rejects("b performs Fail[String], but the Fail here is Fail[Int]", two + "fun f() = a() + b()")
+        ok(
+            two + "type E = N(n: Int) | S(s: String)\nfun f(): Int / {Fail[E]} = mapFail({ a() }) { n -> N(n) } + mapFail({ b() }) { s -> S(s) }",
+        )
+    }
+
+    @Test
+    fun `a handler cannot catch an error of another type through an effect variable`() {
+        rejects("performs e, but", "fun a[e](g: () -> Int / e): Int / e = recover({ g() + fail(1) }) { n -> n + 1 }".replace("Int / e = ", "Int = "))
+        val a = "fun a[e](g: () -> Int / e): Int / e = recover({ g() + fail(1) }) { n -> n + 1 }\n"
+        val clash = "performs Fail[String], but a runs it where Fail is Fail[Int]"
+        rejects(clash, a + "fun f(): Int / {Fail[String]} = a { fail(\"x\") }")
+        ok(a + "fun f(): Int / {Fail[Int], Console} = a { println(\"x\"); fail(2) }")
+        // The callee may come later in the file, and the limit passes through other generic functions.
+        rejects("performs Fail[String], but b runs it where Fail is Fail[Int]", "fun f(): Int / {Fail[String]} = b { fail(\"x\") }\nfun b[e](g: () -> Int / e): Int / e = a(g)\n" + a)
+        rejects("expected Int but found String", "fun f(): Int = recover({ fail(\"x\") }) { n: Int -> n }")
+    }
+
+    // ---- Fibers and actors ----
+
+    @Test
+    fun `tasks cannot leave their scope`() = rejects("a Task cannot leave the scope", "fun f() = scope { fork { 1 } }")
+
+    @Test
+    fun `a forked fiber cannot receive`() = rejects("a forked fiber cannot use the actor's mailbox", "fun f() = scope { fork { receive() }; () }")
+
+    @Test
+    fun `fibers cannot share a var`() {
+        rejects("var 'n' cannot be shared", "fun f() = { var n = 0; scope { fork { n = 1 }; () } }")
+        rejects("var 'n' cannot be shared", "fun f() = { var n = 0; spawn(\"a\") { send(receive(), n) } }")
+        ok("fun f() = scope { fork { var n = 0; n = 1 }; () }")
+    }
+
+    @Test
+    fun `messages must be sendable`() {
+        rejects("cannot be a message type: it contains a function", "type M = Run(f: () -> Unit)\nfun f() = spawn(\"a\") { match receive() { Run(g) -> g() } }")
+        rejects("cannot be a message type: it contains a Task", "record M(t: Task[Int])\nfun g(): Unit / {Actor[M]} = { receive(); () }\nfun f() = spawn(\"a\") { g() }")
+    }
+
+    @Test
+    fun `sends and watches are typed`() {
+        val a = "fun a(): Unit / {Actor[Int]} = { receive(); () }\n"
+        rejects("expected Int but found String", a + "fun f() = send(spawn(\"a\") { a() }, \"x\")")
+        rejects("performs Actor[WatchEvent], but the Actor here is Actor[Int]", a + "fun f(): Unit / {Actor[Int], Actors} = watch(spawn(\"a\") { a() }) { e -> e }")
+        rejects("must be pure", a + "fun f() = watch(spawn(\"a\") { a() }) { e -> { println(\"x\"); 1 } }")
+    }
+
+    @Test
+    fun `an actor's failure does not reach whoever spawned it`() = ok("fun f(): Unit / {Actors} = { spawn(\"a\") { send(receive(), 1); fail(\"x\") }; () }")
 }
 
 class ExamplesTest : WeftTest() {

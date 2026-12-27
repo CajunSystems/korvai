@@ -6,14 +6,18 @@ import kotlin.system.exitProcess
 class CompileErrors(val errors: List<WeftError>) : Exception(errors.joinToString("\n") { it.message!! })
 
 object Weft {
+    private val checker = Checker()
+
     private fun load(file: String, source: String, parent: Module?): Module {
         val module = try {
             Module(Parser(Lexer(file, source).lex()).program(), parent)
         } catch (e: WeftError) {
             throw CompileErrors(listOf(e))
         }
-        val errors = Resolver(module, Natives.NAMES).resolve()
+        val errors = Resolver(module).resolve()
         if (errors.isNotEmpty()) throw CompileErrors(errors)
+        val typeErrors = checker.check(module)
+        if (typeErrors.isNotEmpty()) throw CompileErrors(typeErrors)
         return module
     }
 
@@ -22,7 +26,7 @@ object Weft {
         load("prelude.weft", source, null)
     }
 
-    /** Parses [source] and resolves its names, or throws [CompileErrors]. */
+    /** Parses and checks [source], or throws [CompileErrors]. */
     fun load(file: String, source: String): Module = load(file, source, prelude)
 
     fun interpreter(module: Module, host: Host = Host()) = Interpreter(prelude, host).also { it.initVals(module) }
@@ -32,7 +36,7 @@ private const val USAGE = """usage: weft <command> <file>
 
   run <file>     run the file's main function
   test <file>    run the file's test blocks
-  check <file>   parse the file and resolve its names (no type checking yet)"""
+  check <file>   check names, types and effects; with --json, print the errors as JSON"""
 
 private fun printErrors(errors: List<WeftError>, source: String) {
     val lines = source.lines()
@@ -42,8 +46,26 @@ private fun printErrors(errors: List<WeftError>, source: String) {
         val n = e.pos.line.toString()
         val indent = line.take(e.pos.col - 1).map { if (it == '\t') '\t' else ' ' }.joinToString("")
         System.err.println(" $n | $line\n ${" ".repeat(n.length)} | $indent^")
+        e.fix?.let { System.err.println(" ${" ".repeat(n.length)} = fix: $it") }
     }
 }
+
+private fun json(s: String) = buildString {
+    append('"')
+    for (c in s) when {
+        c == '"' || c == '\\' -> append('\\').append(c)
+        c < ' ' -> append("\\u%04x".format(c.code))
+        else -> append(c)
+    }
+    append('"')
+}
+
+private fun printJson(errors: List<WeftError>) = println(
+    errors.joinToString(",\n  ", "[", "]") { e ->
+        "{\"file\": ${json(e.pos.file)}, \"line\": ${e.pos.line}, \"column\": ${e.pos.col}, " +
+            "\"message\": ${json(e.msg)}, \"fix\": ${e.fix?.let(::json)}}"
+    },
+)
 
 private fun runTests(module: Module): Boolean {
     val interp = Weft.interpreter(module)
@@ -59,7 +81,9 @@ private fun runTests(module: Module): Boolean {
     return failed == 0
 }
 
-fun main(args: Array<String>) {
+fun main(argv: Array<String>) {
+    val asJson = argv.firstOrNull() == "check" && "--json" in argv
+    val args = if (asJson) argv.filter { it != "--json" }.toTypedArray() else argv
     if (args.size != 2 || args[0] !in setOf("run", "test", "check")) {
         System.err.println(USAGE)
         exitProcess(2)
@@ -75,10 +99,10 @@ fun main(args: Array<String>) {
         when (args[0]) {
             "run" -> true.also { Weft.interpreter(module).runMain(module) }
             "test" -> runTests(module)
-            else -> true
+            else -> true.also { if (asJson) printJson(emptyList()) }
         }
     } catch (e: CompileErrors) {
-        printErrors(e.errors, source)
+        if (asJson) printJson(e.errors) else printErrors(e.errors, source)
         false
     } catch (e: Exit) {
         System.err.println("weft: ${Natives.describe(e)}")

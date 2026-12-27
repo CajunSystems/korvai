@@ -1,11 +1,14 @@
 package weft
 
-// ---- Types. Parsed and kept for the phase 2 checker; the interpreter ignores them. ----
+// ---- Types as written ----
 
 sealed interface TypeExpr
 data class NamedType(val name: String, val args: List<TypeExpr>) : TypeExpr
 data class TupleType(val items: List<TypeExpr>) : TypeExpr
 data class FunType(val params: List<TypeExpr>, val result: TypeExpr, val row: Row?) : TypeExpr
+
+/** A row given as a type argument, as in `ChildSpec[e]`. */
+data class RowArg(val row: Row) : TypeExpr
 
 /** `{Console, Fail[E] | e}`. A bare `/ e` has no effects and only a tail. */
 data class Row(val effects: List<NamedType>, val tail: String?)
@@ -17,17 +20,39 @@ class Param(val name: String, val type: TypeExpr?, val default: Expr?, val pos: 
 sealed interface Decl {
     val name: String
     val pos: Pos
+    val isPub: Boolean
 }
 
+/** [body] is null for an `extern` function, which Kotlin implements. [receiver] is set for built-in methods. */
 class FunDecl(
-    override val name: String, val typeParams: List<String>, val params: List<Param>,
-    val result: TypeExpr?, val row: Row?, val body: Expr, override val pos: Pos,
-) : Decl
+    override val name: String, val receiver: String?, val typeParams: List<String>, val params: List<Param>,
+    val result: TypeExpr?, val row: Row?, val body: Expr?, override val pos: Pos, override val isPub: Boolean,
+) : Decl {
+    val fullName get() = if (receiver == null) name else "$receiver.$name"
+}
 
-class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos) : Decl
-class TypeDecl(override val name: String, val typeParams: List<String>, val ctors: List<CtorDecl>, override val pos: Pos) : Decl
-class ValDecl(override val name: String, val type: TypeExpr?, val value: Expr, override val pos: Pos) : Decl
-class TestDecl(override val name: String, val body: Expr, override val pos: Pos) : Decl
+class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos) : Decl {
+    lateinit var type: TypeDecl
+    override val isPub get() = type.isPub
+}
+
+/** An `extern` type has no constructors. */
+class TypeDecl(
+    override val name: String, val typeParams: List<String>, val ctors: List<CtorDecl>,
+    override val pos: Pos, override val isPub: Boolean,
+) : Decl {
+    init {
+        ctors.forEach { it.type = this }
+    }
+}
+
+/** [value] is null for an `extern` value. */
+class ValDecl(
+    override val name: String, val type: TypeExpr?, val value: Expr?, override val pos: Pos, override val isPub: Boolean,
+) : Decl
+class TestDecl(override val name: String, val body: Expr, override val pos: Pos) : Decl {
+    override val isPub get() = false
+}
 
 class OpDecl(
     val name: String, val typeParams: List<String>, val params: List<Param>,
@@ -36,7 +61,10 @@ class OpDecl(
     lateinit var effect: EffectDecl
 }
 
-class EffectDecl(override val name: String, val typeParams: List<String>, val ops: List<OpDecl>, override val pos: Pos) : Decl {
+class EffectDecl(
+    override val name: String, val typeParams: List<String>, val ops: List<OpDecl>,
+    override val pos: Pos, override val isPub: Boolean,
+) : Decl {
     init {
         ops.forEach { it.effect = this }
     }
@@ -56,9 +84,9 @@ sealed interface Target
 data object LocalTarget : Target
 class DeclTarget(val decl: Decl) : Target
 class OpTarget(val op: OpDecl) : Target
-class BuiltinTarget(val name: String) : Target
 
 class Name(val name: String, override val pos: Pos) : Expr() {
+    var typeArgs: List<TypeExpr>? = null
     var target: Target? = null
 }
 
@@ -67,12 +95,18 @@ class Call(val fn: Expr, val args: List<Arg>, override val pos: Pos) : Expr()
 
 /**
  * `target.name`. [target] is null once the resolver finds that it is an effect name (`Console.println`),
- * in which case [resolved] is the operation. Otherwise [resolved] is what `target.name(args)` falls back
- * to when the value has no such field or method: `name(target, args)`.
+ * in which case [resolved] is the operation. Otherwise [resolved] is what `name` means as a function, for
+ * `target.name(args)` as `name(target, args)`, and the checker decides from the type which [member] it is.
  */
 class Select(var target: Expr?, val name: String, override val pos: Pos) : Expr() {
+    var typeArgs: List<TypeExpr>? = null
     var resolved: Target? = null
+    var member: Member? = null
 }
+
+sealed interface Member
+class FieldMember(val index: Int) : Member
+class FunMember(val target: Target) : Member
 
 class Lambda(val params: List<Param>, val body: Expr, override val pos: Pos) : Expr()
 class Block(val stmts: List<Stmt>, override val pos: Pos) : Expr()
@@ -119,4 +153,9 @@ class WildPat(override val pos: Pos) : Pattern
 class VarPat(val name: String, override val pos: Pos) : Pattern
 class LitPat(val value: Any, override val pos: Pos) : Pattern
 class TuplePat(val items: List<Pattern>, override val pos: Pos) : Pattern
-class CtorPat(val name: String, val args: List<Pattern>, override val pos: Pos) : Pattern
+class CtorPat(val name: String, val args: List<Pattern>, override val pos: Pos) : Pattern {
+    lateinit var ctor: CtorDecl
+
+    /** The value matched has type `Any`, so no set of constructors is exhaustive. */
+    var onAny = false
+}

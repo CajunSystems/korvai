@@ -8,19 +8,25 @@ import kotlinx.collections.immutable.PersistentMap
 data class TupleV(val items: List<Any?>)
 data class DurationV(val nanos: Long)
 
-/** A value of an algebraic data type or record. Constructors compare by name until there is a type checker. */
+/** A value of an algebraic data type or record. */
 class DataV(val ctor: CtorDecl, val fields: List<Any?>) {
-    override fun equals(other: Any?) = other is DataV && ctor.name == other.ctor.name && fields == other.fields
+    override fun equals(other: Any?) = other is DataV && ctor === other.ctor && fields == other.fields
     override fun hashCode() = 31 * ctor.name.hashCode() + fields.hashCode()
 }
 
 class Closure(val params: List<Param>, val body: Expr, val env: Env?, val name: String)
 class OpV(val op: OpDecl)
 
-/** A function implemented in Kotlin. [arity] is null when it checks its own arguments. */
-class NativeFn(val name: String, val arity: Int?, val run: (Ctx, List<Any?>, Pos) -> Any?)
+typealias Native = (Ctx, List<Any?>, Pos) -> Any?
 
-data object RuntimeV
+/** An `extern` function; the declaration gives it parameter names and defaults. */
+class ExternV(val decl: FunDecl, val run: Native)
+
+data object RuntimesV
+
+/** A child's key; every one is different, whatever its name. */
+class ChildKeyV(val name: String)
+class BootV(val start: Any?, val decide: Any?)
 class RuntimeStackV(val name: String)
 
 /** One local binding; environments are linked lists of them, so closures share `var`s. */
@@ -49,7 +55,7 @@ fun show(v: Any?, nested: Boolean = false): String = when (v) {
     }
     is ActorCell -> "Ref(${v.name})"
     is TaskV -> "Task"
-    is Closure, is NativeFn, is OpV, is CtorDecl, is Resumption -> "<function>"
+    is Closure, is ExternV, is OpV, is CtorDecl, is Resumption -> "<function>"
     else -> v.toString()
 }
 
@@ -66,6 +72,6 @@ fun typeName(v: Any?): String = when (v) {
     is PersistentMap<*, *> -> "Map"
     is ActorCell -> "Ref"
     is TaskV -> "Task"
-    is Closure, is NativeFn, is OpV, is CtorDecl, is Resumption -> "a function"
+    is Closure, is ExternV, is OpV, is CtorDecl, is Resumption -> "a function"
     else -> v?.javaClass?.simpleName ?: "null"
 }

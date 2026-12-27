@@ -5,8 +5,8 @@ data class Pos(val file: String, val line: Int, val col: Int) {
     override fun toString() = "$file:$line:$col"
 }
 
-/** A problem found before the program runs. */
-class WeftError(val pos: Pos, val msg: String) : Exception("$pos: error: $msg")
+/** A problem found before the program runs, and how it could be [fix]ed, if that is known. */
+class WeftError(val pos: Pos, val msg: String, val fix: String? = null) : Exception("$pos: error: $msg")
 
 enum class T { INT, DOUBLE, STRING, LOWER, UPPER, KEYWORD, SYMBOL, EOF }
 
@@ -20,7 +20,7 @@ class Token(val type: T, val text: String, val pos: Pos, val newlineBefore: Bool
 
 val KEYWORDS = setOf(
     "fun", "val", "var", "type", "record", "effect", "handle", "with", "match", "return",
-    "if", "else", "true", "false", "test", "try", "finally",
+    "if", "else", "true", "false", "test", "try", "finally", "pub", "extern", "import",
 )
 
 private val SYMBOLS = listOf(

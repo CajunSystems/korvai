@@ -12,16 +12,16 @@ type NetError = Closed(user: String)
 type RoomMsg =
   | Join(name: String, session: Ref[SessionMsg])
   | Say(from: String, text: String)
-  | Down(ref: Ref[Any], reason: Reason)
+  | Left(session: Ref[SessionMsg])
 
 type SessionMsg =
   | Deliver(from: String, text: String)
 
 fun room(members: Map[Ref[SessionMsg], String])
-    : Unit / {Actor[RoomMsg]} =
+    : Unit / {Actor[RoomMsg], Actors} =
   match receive() {
     Join(name, s) -> {
-      watch(s)
+      watch(s) { _ -> Left(s) }
       broadcast(members, "*", name + " joined")
       room(members.put(s, name))
     }
@@ -29,22 +29,22 @@ fun room(members: Map[Ref[SessionMsg], String])
       broadcast(members, from, text)
       room(members)
     }
-    Down(ref, _) -> {
-      val left = members.remove(ref)
-      match members.get(ref) {
-        Some(name) -> broadcast(left, "*", name + " left")
+    Left(s) -> {
+      val rest = members.remove(s)
+      match members.get(s) {
+        Some(name) -> broadcast(rest, "*", name + " left")
         None -> ()
       }
-      room(left)
+      room(rest)
     }
   }
 
 fun broadcast(ms: Map[Ref[SessionMsg], String], from: String, text: String)
-    : Unit / {Actor[_]} =
+    : Unit / {Actors} =
   ms.keys.forEach { s -> send(s, Deliver(from, text)) }
 
 fun session(sock: Socket, room: Ref[RoomMsg], name: String)
-    : Unit / {Actor[SessionMsg], Fiber, Net, Fail[NetError]} =
+    : Unit / {Actor[SessionMsg], Actors, Fiber, Net, Fail[NetError]} =
   scope {
     fork { loop { send(room, Say(name, sock.readLine())) } }   // reader fiber
     loop {
@@ -84,7 +84,7 @@ fun scripted[A, e](lines: List[String], body: () -> A / {Net | e}): A / {Clock, 
     }
   }
 
-fun connect(name: String, script: List[String], room: Ref[RoomMsg]): Ref[SessionMsg] / {Actor[_], Clock, Console} = {
+fun connect(name: String, script: List[String], room: Ref[RoomMsg]): Ref[SessionMsg] / {Actors, Fiber, Clock, Console} = {
   val s = spawn(name) { scripted(script) { session(Socket(name), room, name) } }
   send(room, Join(name, s))
   s
@@ -94,9 +94,10 @@ fun connect(name: String, script: List[String], room: Ref[RoomMsg]): Ref[Session
 fun main(): Unit / {Console} =
   Runtime.live.run {
     val r = spawn("room") { room(emptyMap()) }
-    watch(connect("ada", ["hello", "anyone here?", "never mind", "bye"], r))
+    watch(connect("ada", ["hello", "anyone here?", "never mind", "bye"], r)) { _ -> "ada" }
     Clock.sleep(60.millis)
-    watch(connect("bob", ["hi ada"], r))
+    watch(connect("bob", ["hi ada"], r)) { _ -> "bob" }
     receive()
     receive()
+    ()
   }

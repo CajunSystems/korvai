@@ -1,0 +1,109 @@
+package weft
+
+/** Types and effect rows. A row is a chain of [RExt] ending in [REmpty] or a [Var] row. */
+sealed class Ty
+class TCon(val decl: TypeDecl, val args: List<Ty>) : Ty()
+class TTuple(val items: List<Ty>) : Ty()
+class TFun(val params: List<Ty>, val result: Ty, val row: Ty) : Ty()
+
+/** A type or row parameter, seen from inside the declaration that has it. */
+class Rigid(val name: String, val isRow: Boolean) : Ty() {
+    fun asType(): Ty = if (isRow) RExt(this, emptyList(), REmpty) else this
+}
+
+/** A type or row that inference has yet to find. */
+class Var(val isRow: Boolean, var open: Boolean = false) : Ty() {
+    /**
+     * [open] marks the tail of a row that belongs to a known function: it stands for effects the function
+     * does not have, so performing the row can ignore it, but it lets the function be used where more
+     * effects are allowed. Without the mark, a tail stands for real effects that are not known yet.
+     */
+    var link: Ty? = null
+}
+object REmpty : Ty()
+
+/** One member of a row: an [EffectDecl], or a [Rigid] row variable that stands for a set of effects. */
+class RExt(val key: Any, val args: List<Ty>, val tail: Ty) : Ty() {
+    val name get() = if (key is EffectDecl) key.name else (key as Rigid).name
+}
+
+fun prune(t: Ty): Ty {
+    var r = t
+    while (r is Var) r = r.link ?: return r
+    return r
+}
+
+fun labels(row: Ty): Pair<List<RExt>, Ty> {
+    val out = ArrayList<RExt>()
+    var r = prune(row)
+    while (r is RExt) {
+        out += r
+        r = prune(r.tail)
+    }
+    return out to r
+}
+
+fun any(t: Ty, test: (Ty) -> Boolean): Boolean {
+    val p = prune(t)
+    return test(p) || when (p) {
+        is TCon -> p.args.any { any(it, test) }
+        is TTuple -> p.items.any { any(it, test) }
+        is TFun -> p.params.any { any(it, test) } || any(p.result, test) || any(p.row, test)
+        is RExt -> p.args.any { any(it, test) } || any(p.tail, test)
+        else -> false
+    }
+}
+
+fun subst(t: Ty, map: Map<Rigid, Ty>): Ty = when (val p = prune(t)) {
+    is Rigid -> map[p] ?: p
+    is TCon -> if (p.args.isEmpty()) p else TCon(p.decl, p.args.map { subst(it, map) })
+    is TTuple -> TTuple(p.items.map { subst(it, map) })
+    is TFun -> TFun(p.params.map { subst(it, map) }, subst(p.result, map), subst(p.row, map))
+    is RExt -> {
+        val tail = subst(p.tail, map)
+        val row = map[p.key]
+        if (row == null) RExt(p.key, p.args.map { subst(it, map) }, tail) else append(tail, row)
+    }
+    else -> p
+}
+
+/** The effects of both rows. Two unknown tails become one. */
+private fun append(a: Ty, b: Ty): Ty {
+    val (ls, end) = labels(a)
+    val (_, endB) = labels(b)
+    if (end is Var && endB is Var && end !== endB) {
+        endB.open = endB.open && end.open
+        end.link = endB
+    }
+    return ls.foldRight(b) { l, t -> RExt(l.key, l.args, t) }
+}
+
+/** Prints types the way they are written, naming unknowns `?1`, `?2` in order of appearance. */
+class TypePrinter {
+    private val names = HashMap<Var, String>()
+
+    fun show(t: Ty): String = when (val p = prune(t)) {
+        is TCon -> name(p.decl.name, p.args)
+        is TTuple -> p.items.joinToString(", ", "(", ")") { show(it) }
+        is TFun -> {
+            val row = row(p.row)
+            p.params.joinToString(", ", "(", ")") { show(it) } + " -> " + show(p.result) + if (row == "{}") "" else " / $row"
+        }
+        is Rigid -> p.name
+        is Var -> names.getOrPut(p) { "?${names.size + 1}" }
+        is RExt, REmpty -> row(p)
+    }
+
+    private fun name(n: String, args: List<Ty>) = n + if (args.isEmpty()) "" else args.joinToString(", ", "[", "]") { show(it) }
+
+    fun row(t: Ty): String {
+        val (ls, tail) = labels(t)
+        val effects = ls.filter { it.key is EffectDecl }.map { name(it.name, it.args) }.distinct().joinToString(", ")
+        val tails = ls.filter { it.key is Rigid }.map { it.name }.distinct() + if (tail is Var && !tail.open) listOf(show(tail)) else emptyList()
+        return when {
+            tails.isEmpty() -> "{$effects}"
+            effects.isEmpty() -> tails.joinToString(" | ")
+            else -> "{$effects | ${tails.joinToString(" | ")}}"
+        }
+    }
+}

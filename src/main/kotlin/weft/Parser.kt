@@ -61,8 +61,10 @@ class Parser(private val toks: List<Token>) {
     }
 
     private fun decl(): Decl {
+        val pub = accept("pub")
         val pos = tok.pos
         return when {
+            accept("extern") -> extern(pub)
             accept("fun") -> {
                 val name = lower("a function name")
                 val tps = typeParams()
@@ -71,7 +73,7 @@ class Parser(private val toks: List<Token>) {
                 val result = if (accept(":")) type(allowRow = false) else null
                 val row = if (accept("/")) row() else null
                 expect("=")
-                FunDecl(name, tps, params, result, row, bodyExpr(), pos)
+                FunDecl(name, null, tps, params, result, row, bodyExpr(), pos, pub)
             }
             accept("type") -> {
                 val name = upper("a type name")
@@ -80,21 +82,21 @@ class Parser(private val toks: List<Token>) {
                 accept("|")
                 val ctors = ArrayList<CtorDecl>()
                 do ctors += ctor(isRecord = false) while (accept("|"))
-                TypeDecl(name, tps, ctors, pos)
+                TypeDecl(name, tps, ctors, pos, pub)
             }
             accept("record") -> {
                 val cpos = tok.pos
                 val name = upper("a record name")
                 val tps = typeParams()
                 expect("(")
-                TypeDecl(name, tps, listOf(CtorDecl(name, commaList(")") { param() }, true, cpos)), pos)
+                TypeDecl(name, tps, listOf(CtorDecl(name, commaList(")") { param() }, true, cpos)), pos, pub)
             }
-            accept("effect") -> effect(pos)
+            accept("effect") -> effect(pos, pub)
             accept("val") -> {
                 val name = lower("a name")
                 val t = if (accept(":")) type() else null
                 expect("=")
-                ValDecl(name, t, bodyExpr(), pos)
+                ValDecl(name, t, bodyExpr(), pos, pub)
             }
             accept("test") -> {
                 if (tok.type != T.STRING) fail("expected a test name in quotes")
@@ -104,6 +106,26 @@ class Parser(private val toks: List<Token>) {
             }
             else -> fail("expected a declaration (fun, type, record, effect, val or test) but found ${tok.describe()}")
         }
+    }
+
+    /** Declares something that Kotlin implements; only the prelude can. */
+    private fun extern(pub: Boolean): Decl {
+        val pos = tok.pos
+        if (accept("type")) return TypeDecl(upper("a type name"), typeParams(), emptyList(), pos, pub)
+        if (accept("val")) {
+            val name = if (tok.type == T.UPPER) next().text else lower("a name")
+            expect(":")
+            return ValDecl(name, type(), null, pos, pub)
+        }
+        expect("fun")
+        val receiver = if (tok.type == T.UPPER) next().text.also { expect(".") } else null
+        val name = lower("a function name")
+        val tps = typeParams()
+        expect("(")
+        val params = commaList(")") { param() }
+        expect(":")
+        val result = type(allowRow = false)
+        return FunDecl(name, receiver, tps, params, result, if (accept("/")) row() else null, null, pos, pub)
     }
 
     private fun ctor(isRecord: Boolean): CtorDecl {
@@ -116,7 +138,7 @@ class Parser(private val toks: List<Token>) {
         return CtorDecl(name, params, isRecord, pos)
     }
 
-    private fun effect(pos: Pos): EffectDecl {
+    private fun effect(pos: Pos, pub: Boolean): EffectDecl {
         val name = upper("an effect name")
         val tps = typeParams()
         expect("{")
@@ -133,7 +155,7 @@ class Parser(private val toks: List<Token>) {
             ops += OpDecl(op, otps, params, result, row, opos)
             endOfItem(allowComma = false)
         }
-        return EffectDecl(name, tps, ops, pos)
+        return EffectDecl(name, tps, ops, pos, pub)
     }
 
     private fun typeParams(): List<String> =
@@ -175,7 +197,9 @@ class Parser(private val toks: List<Token>) {
 
     private fun typeArgs(): List<TypeExpr> {
         expect("[")
-        return commaList("]") { type() }
+        return commaList("]") {
+            if (at("{") || (tok.type == T.LOWER && tok.text != "_")) RowArg(row()) else type()
+        }
     }
 
     private fun row(): Row {
@@ -284,16 +308,21 @@ class Parser(private val toks: List<Token>) {
     private fun postfix(start: Expr): Expr {
         var e = start
         while (true) {
-            val pos = tok.pos
+            val pos = if (e is Name || e is Select) e.pos else tok.pos
             e = when {
                 at(".") -> {
                     next()
-                    Select(e, lower("a field or method name"), pos)
+                    val at = tok.pos
+                    Select(e, lower("a field or method name"), at)
                 }
                 tok.newlineBefore -> return e
                 at("[") -> {
-                    typeArgs() // explicit type arguments; used by the phase 2 checker
-                    if (!at("(") && !(at(".") || e is Select)) fail("expected '(' after type arguments")
+                    val args = typeArgs()
+                    when (val f = e) {
+                        is Name -> f.typeArgs = args
+                        is Select -> f.typeArgs = args
+                        else -> throw WeftError(pos, "type arguments can only follow a name")
+                    }
                     e
                 }
                 at("(") -> {

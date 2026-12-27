@@ -33,12 +33,12 @@ class Natives(private val interp: Interpreter) : SystemMessages {
 
     private fun data(ctor: String, vararg fields: Any?) = DataV(prelude.ctors.getValue(ctor), fields.toList())
 
-    override fun down(ref: ActorCell, reason: Any?) = data("Down", ref, reason)
-    override fun restarted(ref: ActorCell) = data("Restarted", ref)
+    override fun down(reason: Any?) = data("Down", reason)
+    override val restarted get() = data("Restarted")
     override fun childDown(ref: ActorCell, incarnation: Long, reason: Any?) = data("ChildDown", ref, incarnation, reason)
     override val normal get() = data("Normal")
     override val stopped get() = data("Stopped")
-    override fun failed(exit: Exit) = data("Failed", if (exit is Failure) exit.error else data("Panic", (exit as Panic).text()))
+    override fun failed(exit: Exit) = if (exit is Failure) data("Failed", exit.error) else data("Crashed", (exit as Panic).text())
     override fun report(name: String, exit: Exit) = interp.host.err.println("actor '$name' crashed: ${describe(exit)}")
 
     // ---- Runtimes and scopes ----
@@ -110,13 +110,13 @@ class Natives(private val interp: Interpreter) : SystemMessages {
 
     // ---- Default handlers ----
 
-    private val defaults = HashMap<String, NativeFn>()
+    private val defaults = HashMap<String, Native>()
 
-    private fun op(name: String, run: (Ctx, List<Any?>, Pos) -> Any?) {
-        defaults[name] = NativeFn(name, null, run)
+    private fun op(name: String, run: Native) {
+        defaults[name] = run
     }
 
-    fun default(op: OpDecl, pos: Pos): NativeFn {
+    fun default(op: OpDecl, pos: Pos): Native {
         val name = op.effect.name
         val known = if (prelude.effects[name] === op.effect) defaults["$name.${op.name}"] else null
         return known ?: throw Panic("no handler for effect $name (performing '${op.name}')", pos)
@@ -127,6 +127,18 @@ class Natives(private val interp: Interpreter) : SystemMessages {
 
     private fun mailbox(ctx: Ctx, pos: Pos) = if (ctx.ownsMailbox) ctx.actor
     else throw Panic("a forked fiber cannot receive; only the actor's own body reads its mailbox", pos)
+
+    private fun join(ctx: Ctx, task: Any?, pos: Pos, onCancelled: () -> Any?): Any? {
+        val t = task(task, pos)
+        return when (t.group.join(t, ctx.token, pos)) {
+            null -> t.value
+            is Unwind -> onCancelled()
+            else -> throw Unwind() // the scope is being cancelled and re-raises the failure itself
+        }
+    }
+
+    private fun message(m: Any?, ctx: Ctx, pos: Pos) =
+        if (m is ActorCell.Event) interp.call(m.toMessage, listOf(m.event), ctx, pos) else m
 
     init {
         op("Console.println") { _, a, pos ->
@@ -157,143 +169,108 @@ class Natives(private val interp: Interpreter) : SystemMessages {
             }
         }
         op("Fiber.join") { ctx, a, pos ->
-            val t = task(a[0], pos)
-            when (val exit = t.group.join(t, ctx.token, pos)) {
-                null -> t.value
-                is Unwind -> interp.perform(failOp, listOf(data("Cancelled")), ctx, pos)
-                else -> throw Unwind() // the scope is being cancelled and re-raises the failure itself
-            }
+            join(ctx, a[0], pos) { throw Panic("joined a task that was cancelled; use joinOption", pos) }
+        }
+        op("Fiber.joinOption") { ctx, a, pos ->
+            var cancelled = false
+            val v = join(ctx, a[0], pos) { cancelled = true }
+            if (cancelled) none else some(v)
         }
         op("Fiber.cancel") { _, a, pos -> task(a[0], pos).token.cancel() }
         op("Fiber.yield") { _, _, _ -> Thread.yield() }
 
-        op("Actor.receive") { ctx, _, pos -> mailbox(ctx, pos).receive(ctx.token, null, { null }) { it } }
+        op("Actor.receive") { ctx, _, pos -> mailbox(ctx, pos).receive(ctx.token, null, { null }) { message(it, ctx, pos) } }
         op("Actor.receiveWithin") { ctx, a, pos ->
-            mailbox(ctx, pos).receive(ctx.token, duration(a[0], pos).nanos, { none }) { some(it) }
+            mailbox(ctx, pos).receive(ctx.token, duration(a[0], pos).nanos, { none }) { some(message(it, ctx, pos)) }
         }
         op("Actor.self") { ctx, _, _ -> ctx.actor }
-        op("Actor.send") { _, a, pos -> ref(a[0], pos).send(a[1]) }
-        op("Actor.spawn") { ctx, a, pos -> spawn(ctx, string(a[0], pos), a[1], null, pos) }
+        op("Actors.send") { _, a, pos -> ref(a[0], pos).send(a[1]) }
+        op("Actors.spawn") { ctx, a, pos -> spawn(ctx, string(a[0], pos), a[1], null, pos) }
         op("Actor.watch") { ctx, a, pos ->
-            ref(a[0], pos).watchedBy(ctx.actor)
+            ref(a[0], pos).watchedBy(ctx.actor, a[1])
             Unit
         }
 
-        op("Supervision.startChild") { ctx, a, pos -> spawn(ctx, string(a[0], pos), a[1], ctx.actor, pos) }
+        op("Supervision.startChild") { ctx, a, pos -> spawn(ctx, string(a[0], pos), (a[1] as BootV).start, ctx.actor, pos) }
         op("Supervision.haltChild") { _, a, pos -> ref(a[0], pos).halt() }
-        op("Supervision.restartChild") { ctx, a, pos -> startActor(ref(a[0], pos), a[1], ctx, pos) }
+        op("Supervision.restartChild") { ctx, a, pos -> startActor(ref(a[0], pos), (a[1] as BootV).start, ctx, pos) }
         op("Supervision.releaseChild") { _, a, pos -> ref(a[0], pos).close(a[1]) }
         op("Supervision.incarnation") { _, a, pos -> ref(a[0], pos).incarnation }
     }
 
-    // ---- Built-in functions ----
+    // ---- Extern functions of the prelude ----
 
-    val builtins: Map<String, Any?> = listOf(
-        NativeFn("scope", 1) { ctx, a, pos -> scope(ctx, a[0], pos) },
-        NativeFn("spawnTemp", 0) { _, _, _ -> ReplySlot(ActorCell("reply", null, null, this)) },
-        NativeFn("emptyMap", 0) { _, _, _ -> persistentMapOf<Any?, Any?>() },
-        NativeFn("assert", null) { _, a, pos ->
-            if (a.size !in 1..2) throw Panic("assert takes a condition and an optional message", pos)
-            if (a[0] !is Boolean) throw Panic("expected Boolean but found ${typeName(a[0])}", pos)
-            if (a[0] == false) throw Panic("assertion failed" + if (a.size == 2) ": ${show(a[1])}" else "", pos)
-        },
-    ).associateBy { it.name } + ("Runtime" to RuntimeV)
+    fun externVal(d: ValDecl): Any? = if (d.name == "Runtime") RuntimesV else error("extern val ${d.name} is not implemented")
 
-    /** The one-message actor behind `ask`. */
+    fun extern(d: FunDecl): Native = externs[d.fullName] ?: error("extern fun ${d.fullName} is not implemented")
+
+    /** The mailbox behind `ask`, which holds one message. */
     private class ReplySlot(val ref: ActorCell)
 
-    // ---- Fields and methods ----
+    @Suppress("UNCHECKED_CAST")
+    private fun list(v: Any?) = v as PersistentList<Any?>
 
-    fun field(v: Any?, name: String): Any? = when {
-        v is DataV && v.ctor.isRecord -> v.ctor.params.indexOfFirst { it.name == name }.let { if (it < 0) null else v.fields[it] }
-        v is ReplySlot && name == "ref" -> v.ref
-        v === RuntimeV && name == "live" -> RuntimeStackV("live")
-        else -> null
-    }
+    @Suppress("UNCHECKED_CAST")
+    private fun map(v: Any?) = v as PersistentMap<Any?, Any?>
 
-    /** `value.name` with no argument list: a field, or a method of no arguments such as `1.second`. */
-    fun member(v: Any?, name: String, ctx: Ctx, pos: Pos): Any? {
-        field(v, name)?.let { return it }
-        val m = method(v, name) ?: throw Panic("${typeName(v)} has no field or method '$name'", pos)
-        if (m.arity != 1) throw Panic("'$name' needs arguments", pos)
-        return m.run(ctx, listOf(v), pos)
-    }
-
-    fun method(v: Any?, name: String): NativeFn? = when (v) {
-        is Long -> ints[name]
-        is Double -> doubles[name]
-        is String -> strings[name]
-        is PersistentList<*> -> lists[name]
-        is PersistentMap<*, *> -> maps[name]
-        is ActorCell -> refs[name]
-        is ReplySlot -> replies[name]
-        is RuntimeStackV -> stacks[name]
-        RuntimeV -> runtimes[name]
-        else -> null
-    } ?: if (name == "toString") toStringMethod else null
-
-    private val toStringMethod = NativeFn("toString", 1) { _, a, _ -> show(a[0]) }
-
-    private fun table(vararg fns: NativeFn) = fns.associateBy { it.name }
-
-    /** [args] does not count the receiver, which is `a[0]`. */
-    private fun m(name: String, args: Int, run: (Ctx, List<Any?>, Pos) -> Any?) = NativeFn(name, args + 1, run)
-
-    private fun unit(name: String, nanos: Long) = m(name, 0) { _, a, pos ->
+    private fun duration(nanos: Long): Native = { _, a, pos ->
         try {
-            DurationV(Math.multiplyExact(a[0] as Long, nanos))
+            DurationV(Math.multiplyExact(int(a[0], pos), nanos))
         } catch (_: ArithmeticException) {
             throw Panic("duration out of range", pos)
         }
     }
 
-    private val ints = table(
-        unit("millis", 1_000_000), unit("second", 1_000_000_000), unit("seconds", 1_000_000_000),
-        unit("minute", 60_000_000_000), unit("minutes", 60_000_000_000),
-        m("toDouble", 0) { _, a, _ -> (a[0] as Long).toDouble() },
-    )
-    private val doubles = table(m("toInt", 0) { _, a, _ -> (a[0] as Double).toLong() })
-    private val strings = table(
-        m("size", 0) { _, a, _ -> (a[0] as String).length.toLong() },
-        m("isEmpty", 0) { _, a, _ -> (a[0] as String).isEmpty() },
-    )
+    private val externs: Map<String, Native> = mapOf(
+        "Any.toString" to { _, a, _ -> show(a[0]) },
 
-    @Suppress("UNCHECKED_CAST")
-    private fun Any?.items() = this as PersistentList<Any?>
+        "Int.toDouble" to { _, a, pos -> int(a[0], pos).toDouble() },
+        "Int.millis" to duration(1_000_000),
+        "Int.second" to duration(1_000_000_000),
+        "Int.seconds" to duration(1_000_000_000),
+        "Int.minute" to duration(60_000_000_000),
+        "Int.minutes" to duration(60_000_000_000),
+        "Double.toInt" to { _, a, _ -> (a[0] as Double).toLong() },
+        "String.size" to { _, a, pos -> string(a[0], pos).length.toLong() },
+        "String.isEmpty" to { _, a, pos -> string(a[0], pos).isEmpty() },
 
-    @Suppress("UNCHECKED_CAST")
-    private fun Any?.entries() = this as PersistentMap<Any?, Any?>
-
-    private val lists = table(
-        m("size", 0) { _, a, _ -> a[0].items().size.toLong() },
-        m("isEmpty", 0) { _, a, _ -> a[0].items().isEmpty() },
-        m("reverse", 0) { _, a, _ -> a[0].items().reversed().toPersistentList() },
-        m("first", 0) { _, a, _ -> a[0].items().let { if (it.isEmpty()) none else some(it[0]) } },
-        m("drop", 1) { _, a, pos -> a[0].items().drop(int(a[1], pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).toPersistentList() },
-        m("append", 1) { _, a, _ -> a[0].items().add(a[1]) },
-        m("map", 1) { ctx, a, pos -> a[0].items().map { interp.call(a[1], listOf(it), ctx, pos) }.toPersistentList() },
-        m("filter", 1) { ctx, a, pos -> a[0].items().filter { bool(interp.call(a[1], listOf(it), ctx, pos), pos) }.toPersistentList() },
-        m("forEach", 1) { ctx, a, pos -> a[0].items().forEach { interp.call(a[1], listOf(it), ctx, pos) } },
-        m("fold", 2) { ctx, a, pos -> a[0].items().fold(a[1]) { acc, x -> interp.call(a[2], listOf(acc, x), ctx, pos) } },
-        m("find", 1) { ctx, a, pos ->
-            val i = a[0].items().indexOfFirst { bool(interp.call(a[1], listOf(it), ctx, pos), pos) }
-            if (i < 0) none else some(a[0].items()[i])
+        "List.size" to { _, a, _ -> list(a[0]).size.toLong() },
+        "List.isEmpty" to { _, a, _ -> list(a[0]).isEmpty() },
+        "List.first" to { _, a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it[0]) } },
+        "List.drop" to { _, a, pos -> list(a[0]).drop(int(a[1], pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).toPersistentList() },
+        "List.append" to { _, a, _ -> list(a[0]).add(a[1]) },
+        "List.reverse" to { _, a, _ -> list(a[0]).reversed().toPersistentList() },
+        "List.map" to { ctx, a, pos -> list(a[0]).map { interp.call(a[1], listOf(it), ctx, pos) }.toPersistentList() },
+        "List.filter" to { ctx, a, pos -> list(a[0]).filter { bool(interp.call(a[1], listOf(it), ctx, pos), pos) }.toPersistentList() },
+        "List.find" to { ctx, a, pos ->
+            val i = list(a[0]).indexOfFirst { bool(interp.call(a[1], listOf(it), ctx, pos), pos) }
+            if (i < 0) none else some(list(a[0])[i])
         },
-    )
-    private val maps = table(
-        m("size", 0) { _, a, _ -> a[0].entries().size.toLong() },
-        m("put", 2) { _, a, _ -> a[0].entries().put(a[1], a[2]) },
-        m("remove", 1) { _, a, _ -> a[0].entries().remove(a[1]) },
-        m("get", 1) { _, a, _ -> a[0].entries().let { if (it.containsKey(a[1])) some(it[a[1]]) else none } },
-        m("contains", 1) { _, a, _ -> a[0].entries().containsKey(a[1]) },
-        m("keys", 0) { _, a, _ -> a[0].entries().keys.toPersistentList() },
-        m("values", 0) { _, a, _ -> a[0].entries().values.toPersistentList() },
-    )
-    private val refs = table(m("narrow", 0) { _, a, _ -> a[0] }) // only the type changes
-    private val replies = table(
-        m("await", 1) { ctx, a, pos ->
+        "List.forEach" to { ctx, a, pos -> list(a[0]).forEach { interp.call(a[1], listOf(it), ctx, pos) } },
+        "List.fold" to { ctx, a, pos -> list(a[0]).fold(a[1]) { acc, x -> interp.call(a[2], listOf(acc, x), ctx, pos) } },
+
+        "emptyMap" to { _, _, _ -> persistentMapOf<Any?, Any?>() },
+        "Map.size" to { _, a, _ -> map(a[0]).size.toLong() },
+        "Map.put" to { _, a, _ -> map(a[0]).put(a[1], a[2]) },
+        "Map.remove" to { _, a, _ -> map(a[0]).remove(a[1]) },
+        "Map.get" to { _, a, _ -> map(a[0]).let { if (it.containsKey(a[1])) some(it[a[1]]) else none } },
+        "Map.contains" to { _, a, _ -> map(a[0]).containsKey(a[1]) },
+        "Map.keys" to { _, a, _ -> map(a[0]).keys.toPersistentList() },
+        "Map.values" to { _, a, _ -> map(a[0]).values.toPersistentList() },
+
+        "assert" to { _, a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
+
+        "Runtimes.live" to { _, _, _ -> RuntimeStackV("live") },
+        "Runtimes.deterministic" to { _, _, pos -> throw Panic("Runtime.deterministic is not implemented yet (phase 3)", pos) },
+        "RuntimeStack.run" to { ctx, a, pos ->
+            runtime(ctx.handlers, ctx.token, ctx.masked) { interp.call(a[1], emptyList(), it, pos) }
+        },
+        "scope" to { ctx, a, pos -> scope(ctx, a[0], pos) },
+
+        "replySlot" to { _, _, _ -> ReplySlot(ActorCell("reply", null, null, this)) },
+        "ReplySlot.ref" to { _, a, _ -> (a[0] as ReplySlot).ref },
+        "ReplySlot.await" to { ctx, a, pos ->
             val cell = (a[0] as ReplySlot).ref
-            ctx.token.check()
             cell.receive(ctx.token, duration(a[1], pos).nanos, {
                 cell.close(stopped)
                 interp.perform(failOp, listOf(data("Timeout")), ctx, pos)
@@ -302,16 +279,17 @@ class Natives(private val interp: Interpreter) : SystemMessages {
                 it
             }
         },
-    )
-    private val stacks = table(
-        m("run", 1) { ctx, a, pos -> runtime(ctx.handlers, ctx.token, ctx.masked) { interp.call(a[1], emptyList(), it, pos) } },
-    )
-    private val runtimes = table(
-        NativeFn("deterministic", null) { _, _, pos -> throw Panic("Runtime.deterministic is not implemented yet (phase 3)", pos) },
-        NativeFn("cluster", null) { _, _, pos -> throw Panic("Runtime.cluster is not implemented yet", pos) },
+
+        "childKey" to { _, a, pos -> ChildKeyV(string(a[0], pos)) },
+        "ChildKey.name" to { _, a, _ -> (a[0] as ChildKeyV).name },
+        // These two only change the static type.
+        "ChildKey.any" to { _, a, _ -> a[0] },
+        "ChildKey.claim" to { _, a, _ -> a[1] },
+        "boot" to { _, a, _ -> BootV(a[0], a[1]) },
+        "Boot.decide" to { ctx, a, pos -> interp.call((a[0] as BootV).decide, listOf(a[1]), ctx, pos) },
     )
 
-    // ---- Checked casts ----
+    // ---- Checked casts, which only fail if the type checker has let something wrong through ----
 
     private fun expected(what: String, v: Any?, pos: Pos): Nothing = throw Panic("expected $what but found ${typeName(v)}", pos)
     private fun string(v: Any?, pos: Pos) = v as? String ?: expected("String", v, pos)
@@ -322,8 +300,6 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     private fun task(v: Any?, pos: Pos) = v as? TaskV ?: expected("Task", v, pos)
 
     companion object {
-        val NAMES = setOf("scope", "spawnTemp", "emptyMap", "assert", "Runtime")
-
         fun describe(exit: Exit) = when (exit) {
             is Failure -> "uncaught failure: ${show(exit.error, true)}"
             is Panic -> exit.text()

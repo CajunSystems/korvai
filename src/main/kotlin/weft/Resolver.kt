@@ -8,12 +8,22 @@ class Module(val decls: List<Decl>, val parent: Module?) {
     val effects = HashMap<String, EffectDecl>()
     val tests = decls.filterIsInstance<TestDecl>()
 
-    fun ctor(name: String): CtorDecl? = ctors[name] ?: parent?.ctor(name)
-    fun effect(name: String): EffectDecl? = effects[name] ?: parent?.effect(name)
+    /** Built-in methods by receiver type and name. */
+    val methods = HashMap<String, FunDecl>()
+
+    /** The unannotated functions and vals that each declaration of this module refers to. */
+    val uses = HashMap<Decl, LinkedHashSet<Decl>>()
+
+    fun ctor(name: String): CtorDecl? = ctors[name] ?: parent?.ctors?.get(name)?.takeIf { it.isPub }
+    fun effect(name: String): EffectDecl? = effects[name] ?: parent?.effects?.get(name)?.takeIf { it.isPub }
+    fun type(name: String): TypeDecl? = types[name] ?: parent?.types?.get(name)?.takeIf { it.isPub }
+    fun method(type: String, name: String): FunDecl? = (parent ?: this).methods["$type.$name"]
 }
 
 /** Binds every name to what it refers to and reports all the names that refer to nothing. */
-class Resolver(private val module: Module, private val builtins: Set<String>) {
+class Resolver(private val module: Module) {
+    private lateinit var current: Decl
+
     private val errors = ArrayList<WeftError>()
 
     private class Scope(val parent: Scope?) {
@@ -36,7 +46,8 @@ class Resolver(private val module: Module, private val builtins: Set<String>) {
 
     fun resolve(): List<WeftError> {
         for (d in module.decls) when (d) {
-            is FunDecl, is ValDecl -> declare(module.values, d, "'val' or 'fun'")
+            is FunDecl -> if (d.receiver == null) declare(module.values, d, "'val' or 'fun'") else module.methods[d.fullName] = d
+            is ValDecl -> declare(module.values, d, "'val' or 'fun'")
             is TypeDecl -> {
                 declare(module.types, d, "type")
                 d.ctors.forEach { declare(module.ctors, it, "constructor") }
@@ -48,13 +59,19 @@ class Resolver(private val module: Module, private val builtins: Set<String>) {
             }
             is TestDecl, is CtorDecl -> Unit
         }
-        for (d in module.decls) when (d) {
-            is FunDecl -> expr(d.body, params(d.params, null))
-            is ValDecl -> expr(d.value, Scope(null))
+        for (d in module.decls) {
+            current = d
+            val extern = d is FunDecl && d.body == null || d is ValDecl && d.value == null || d is TypeDecl && d.ctors.isEmpty()
+            if (extern && module.parent != null) error(d.pos, "only the prelude can declare extern names")
+            module.uses[d] = LinkedHashSet()
+            when (d) {
+            is FunDecl -> params(d.params, null).let { s -> d.body?.let { expr(it, s) } }
+            is ValDecl -> d.value?.let { expr(it, Scope(null)) }
             is TestDecl -> expr(d.body, Scope(null))
             is TypeDecl -> d.ctors.forEach { params(it.params, null) }
             is EffectDecl -> d.ops.forEach { params(it.params, null) }
             is CtorDecl -> Unit
+            }
         }
         return errors.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
     }
@@ -76,8 +93,12 @@ class Resolver(private val module: Module, private val builtins: Set<String>) {
     private fun global(name: String, pos: Pos): Target? {
         var m: Module? = module
         while (m != null) {
-            m.values[name]?.let { return DeclTarget(it) }
-            val ops = m.effects.values.mapNotNull { it.op(name) }
+            val own = m === module
+            m.values[name]?.takeIf { own || it.isPub }?.let {
+                if (own) module.uses.getValue(current) += it
+                return DeclTarget(it)
+            }
+            val ops = m.effects.values.filter { own || it.isPub }.mapNotNull { it.op(name) }
             if (ops.size > 1) {
                 val options = ops.map { "${it.effect.name}.$name" }.sorted().joinToString(" or ")
                 error(pos, "'$name' is ambiguous: write $options")
@@ -85,7 +106,7 @@ class Resolver(private val module: Module, private val builtins: Set<String>) {
             if (ops.isNotEmpty()) return OpTarget(ops[0])
             m = m.parent
         }
-        return if (name in builtins) BuiltinTarget(name) else null
+        return null
     }
 
     private fun expr(e: Expr, s: Scope) {
@@ -132,9 +153,9 @@ class Resolver(private val module: Module, private val builtins: Set<String>) {
     private fun name(e: Name, s: Scope) {
         e.target = when {
             s.find(e.name) != null -> LocalTarget
-            e.name[0].isUpperCase() -> module.ctor(e.name)?.let { DeclTarget(it) }
+            e.name[0].isUpperCase() -> module.ctor(e.name)?.let { DeclTarget(it) } ?: global(e.name, e.pos)
             else -> global(e.name, e.pos)
-        } ?: (if (e.name in builtins) BuiltinTarget(e.name) else null)
+        }
         if (e.name == "resume") generateSequence(s) { it.parent }.firstOrNull { "resume" in it.names }?.let { it.resumeUses++ }
         if (e.target != null) return
         when {
@@ -232,6 +253,7 @@ class Resolver(private val module: Module, private val builtins: Set<String>) {
             is TuplePat -> p.items.forEach { pattern(it, s, mutable) }
             is CtorPat -> {
                 val c = module.ctor(p.name)
+                if (c != null) p.ctor = c
                 if (c == null) error(p.pos, "unknown constructor '${p.name}'")
                 else if (c.params.size != p.args.size)
                     error(p.pos, "${p.name} has ${c.params.size} field(s), but the pattern has ${p.args.size}")

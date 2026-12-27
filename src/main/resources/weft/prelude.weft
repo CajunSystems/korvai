@@ -1,117 +1,218 @@
-// The Weft prelude: visible in every file, and any of its names can be redefined there.
+// The Weft prelude. Its `pub` names are visible in every file, and a file can redefine any of them.
+// `extern` marks what the runtime implements in Kotlin.
 
-type Option[A] = None | Some(value: A)
+// ---- Built-in types ----
 
-// ---- Built-in effects; their default handlers live in the runtime ----
+pub extern type Int
+pub extern type Double
+pub extern type String
+pub extern type Boolean
+pub extern type Unit
+pub extern type Nothing                 // no values: the result of something that never returns
+pub extern type Any                     // some value of unknown type: match on it or print it
+pub extern type Duration
+pub extern type List[A]
+pub extern type Map[K, V]
+pub extern type Ref[M]
+pub extern type Task[A]
 
-effect Console {
+pub type Option[A] = None | Some(value: A)
+
+// ---- Methods of built-in types: `value.name(args)` ----
+
+extern fun Any.toString[A](x: A): String
+
+extern fun Int.toDouble(n: Int): Double
+extern fun Int.millis(n: Int): Duration
+extern fun Int.second(n: Int): Duration
+extern fun Int.seconds(n: Int): Duration
+extern fun Int.minute(n: Int): Duration
+extern fun Int.minutes(n: Int): Duration
+extern fun Double.toInt(x: Double): Int
+
+extern fun String.size(s: String): Int
+extern fun String.isEmpty(s: String): Boolean
+
+extern fun List.size[A](xs: List[A]): Int
+extern fun List.isEmpty[A](xs: List[A]): Boolean
+extern fun List.first[A](xs: List[A]): Option[A]
+extern fun List.drop[A](xs: List[A], count: Int): List[A]
+extern fun List.append[A](xs: List[A], x: A): List[A]
+extern fun List.reverse[A](xs: List[A]): List[A]
+extern fun List.map[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / e
+extern fun List.filter[A, e](xs: List[A], f: (A) -> Boolean / e): List[A] / e
+extern fun List.find[A, e](xs: List[A], f: (A) -> Boolean / e): Option[A] / e
+extern fun List.forEach[A, B, e](xs: List[A], f: (A) -> B / e): Unit / e
+extern fun List.fold[A, B, e](xs: List[A], init: B, f: (B, A) -> B / e): B / e
+
+pub extern fun emptyMap[K, V](): Map[K, V]
+extern fun Map.size[K, V](m: Map[K, V]): Int
+extern fun Map.put[K, V](m: Map[K, V], key: K, value: V): Map[K, V]
+extern fun Map.remove[K, V](m: Map[K, V], key: K): Map[K, V]
+extern fun Map.get[K, V](m: Map[K, V], key: K): Option[V]
+extern fun Map.contains[K, V](m: Map[K, V], key: K): Boolean
+extern fun Map.keys[K, V](m: Map[K, V]): List[K]
+extern fun Map.values[K, V](m: Map[K, V]): List[V]
+
+pub extern fun assert(condition: Boolean, message: String = "assertion failed"): Unit
+
+// ---- Built-in effects; `main` and tests have default handlers for them ----
+
+pub effect Console {
   println(s: String): Unit
   readLine(): String
 }
 
-effect Fail[E] {
+pub effect Fail[E] {
   fail(err: E): Nothing
 }
 
-effect Clock {
+pub effect Clock {
   now(): Duration              // time since the epoch
   sleep(d: Duration): Unit
 }
 
-effect Random {
+pub effect Random {
   nextInt(bound: Int): Int     // from 0 up to, not including, bound
 }
 
-effect Fiber {
-  fork[A](body: () -> A / {Fiber | e}): Task[A]
-  join[A](t: Task[A]): A       // fails with Cancelled if t was cancelled
-  cancel(t: Task[Any]): Unit
+pub effect Fiber {
+  fork[A, e](body: () -> A / {Fiber | e}): Task[A] / e
+  join[A](t: Task[A]): A                      // a panic if t was cancelled
+  joinOption[A](t: Task[A]): Option[A]        // None if t was cancelled
+  cancel[A](t: Task[A]): Unit
   yield(): Unit
 }
 
-effect Actor[M] {
+// What only the actor itself can do: M is the type of its own messages.
+pub effect Actor[M] {
   receive(): M
   receiveWithin(d: Duration): Option[M]
   self(): Ref[M]
-  send[T](to: Ref[T], msg: T): Unit
-  spawn[T](name: String, body: () -> Unit / {Actor[T] | e}): Ref[T]
-  watch(r: Ref[Any]): Unit
+  watch[T](r: Ref[T], message: (WatchEvent) -> M): Unit
 }
 
-type Cancelled = Cancelled
-type Timeout = Timeout
+// What anybody can do with actors. A body's failure ends the actor and does not reach the spawner.
+pub effect Actors {
+  send[T](to: Ref[T], msg: T): Unit
+  spawn[M, A, E, e](name: String, body: () -> A / {Actor[M], Fail[E] | e}): Ref[M] / e
+}
 
-// ---- Watching ----
+pub type Timeout = Timeout
 
-type Reason =
+pub type Reason =
   | Normal                     // the body returned
   | Stopped                    // its owner or supervisor stopped it
-  | Failed(error: Any)         // it failed; the error is a Panic for bugs
-type Panic = Panic(message: String)
-type WatchMsg =
-  | Down(ref: Ref[Any], reason: Reason)
-  | Restarted(ref: Ref[Any])
+  | Failed(error: Any)         // it performed fail(error)
+  | Crashed(message: String)   // a bug, such as division by zero
+pub type WatchEvent = Down(reason: Reason) | Restarted
 
-// ---- Small combinators ----
+// ---- Runtimes ----
 
-fun loop[e](body: () -> Unit / e): Nothing / e = {
+pub extern type Runtimes
+pub extern type RuntimeStack
+pub extern val Runtime: Runtimes
+extern fun Runtimes.live(r: Runtimes): RuntimeStack
+extern fun Runtimes.deterministic(r: Runtimes, seed: Int): RuntimeStack
+extern fun RuntimeStack.run[A, M, e](
+  r: RuntimeStack,
+  body: () -> A / {Fiber, Actor[M], Actors, Supervision, Clock, Random | e}
+): A / e
+
+// ---- Errors ----
+
+pub fun recover[E, A, e](body: () -> A / {Fail[E] | e}, onErr: (E) -> A / e): A / e =
+  handle body() with Fail[E] { fail(err) -> onErr(err) }
+
+pub fun mapFail[E, F, A, e](body: () -> A / {Fail[E] | e}, f: (E) -> F): A / {Fail[F] | e} =
+  handle body() with Fail[E] { fail(err) -> fail(f(err)) }
+
+// ---- Concurrency ----
+
+pub extern fun scope[A, e](body: () -> A / {Fiber | e}): A / {Fiber | e}
+
+pub fun loop[A, e](body: () -> A / e): Nothing / e = {
   body()
   loop(body)
 }
 
-fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
+pub fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
   scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } }
 
-fun ask[Req, Res](to: Ref[Req], mk: (Ref[Res]) -> Req, within: Duration)
-    : Res / {Actor[_], Fiber, Fail[Timeout]} =
-  scope {
-    val reply = spawnTemp[Res]()
-    send(to, mk(reply.ref))
-    reply.await(within)
-  }
+// The one-message mailbox behind `ask`.
+extern type ReplySlot[M]
+extern fun replySlot[M](): ReplySlot[M]
+extern fun ReplySlot.ref[M](s: ReplySlot[M]): Ref[M]
+extern fun ReplySlot.await[M](s: ReplySlot[M], within: Duration): M / {Fail[Timeout]}
+
+pub fun ask[Req, Res](to: Ref[Req], mk: (Ref[Res]) -> Req, within: Duration): Res / {Actors, Fail[Timeout]} = {
+  val reply = replySlot[Res]()
+  send(to, mk(reply.ref))
+  reply.await(within)
+}
 
 // ---- Supervision ----
 
-type Directive = Restart | Stop | Escalate
+pub type Directive = Restart | Stop | Escalate
 
-type Strategy =
+pub type Strategy =
   | OneForOne(maxRestarts: Int, within: Duration)
   | OneForAll(maxRestarts: Int, within: Duration)
   | RestForOne(maxRestarts: Int, within: Duration)
 
-record ChildSpec[M](
-  name: String,
-  start: () -> Unit / {Actor[M] | e},
-  decide: (Any) -> Directive = { _ -> Restart }
-)
+// A key ties a child's name to its message type. Each call makes a new key, so keep it in a top-level val.
+pub extern type ChildKey[M]
+pub extern fun childKey[M](name: String): ChildKey[M]
 
-type SupervisorMsg =
-  | LookupChild(name: String, replyTo: Ref[Ref[Any]])
-  | ChildDown(ref: Ref[Any], incarnation: Int, reason: Reason)
+// The same things with the message and error types forgotten, so that one list can hold every child.
+extern type AnyKey
+extern type AnyRef
+extern type Boot[e]
+extern fun ChildKey.name[M](key: ChildKey[M]): String
+extern fun ChildKey.any[M](key: ChildKey[M]): AnyKey
+extern fun ChildKey.claim[M](key: ChildKey[M], found: AnyRef): Ref[M]
+extern fun boot[M, A, E, e](start: () -> A / {Actor[M], Fail[E] | e}, decide: (E) -> Directive): Boot[e]
+extern fun Boot.decide[e](b: Boot[e], error: Any): Directive
 
-type SupervisorGaveUp = SupervisorGaveUp(child: String, error: Any)
+pub record ChildSpec[e](key: AnyKey, name: String, boot: Boot[e])
+
+// `decide` is asked about failures. A crash always restarts the child, and one that returns is not restarted.
+pub fun child[M, A, E, e](
+  key: ChildKey[M],
+  start: () -> A / {Actor[M], Fail[E] | e},
+  decide: (E) -> Directive = { _ -> Restart }
+): ChildSpec[e] = ChildSpec(key.any, key.name, boot(start, decide))
+
+pub type SupervisorMsg =
+  | LookupChild(key: AnyKey, replyTo: Ref[AnyRef])
+  | ChildDown(ref: AnyRef, incarnation: Int, reason: Reason)
+
+pub type SupervisorGaveUp = SupervisorGaveUp(child: String, reason: Reason)
 
 // What a supervisor needs beyond Actor: running a new body on an existing Ref.
-effect Supervision {
-  startChild[M](name: String, body: () -> Unit / {Actor[M] | e}): Ref[M]
-  haltChild(r: Ref[Any]): Unit                          // stop the body, keep the mailbox
-  restartChild[M](r: Ref[M], body: () -> Unit / {Actor[M] | e}): Unit
-  releaseChild(r: Ref[Any], reason: Reason): Unit       // close the mailbox, tell the watchers
-  incarnation(r: Ref[Any]): Int
+pub effect Supervision {
+  startChild[e](name: String, boot: Boot[e]): AnyRef / {Actor[SupervisorMsg] | e}
+  haltChild(r: AnyRef): Unit                          // stop the body, keep the mailbox
+  restartChild[e](r: AnyRef, boot: Boot[e]): Unit / e
+  releaseChild(r: AnyRef, reason: Reason): Unit       // close the mailbox, tell the watchers
+  incarnation(r: AnyRef): Int
 }
 
-record Child(spec: ChildSpec[_], ref: Ref[Any])
+record Child[e](spec: ChildSpec[e], ref: AnyRef)
 
-fun supervise(strategy: Strategy, children: List[ChildSpec[_]])
-    : Unit / {Actor[SupervisorMsg], Supervision, Clock, Fail[SupervisorGaveUp]} =
-  superviseLoop(strategy, children.map { c -> Child(c, startChild(c.name, c.start)) }, [])
+// Fails with Timeout if the supervisor has no such child.
+pub fun findChild[M](sup: Ref[SupervisorMsg], key: ChildKey[M], within: Duration): Ref[M] / {Actors, Fail[Timeout]} =
+  key.claim(ask(sup, { r -> LookupChild(key.any, r) }, within))
 
-fun superviseLoop(strategy: Strategy, children: List[Child], restarts: List[Duration])
-    : Unit / {Actor[SupervisorMsg], Supervision, Clock, Fail[SupervisorGaveUp]} =
+pub fun supervise[e](strategy: Strategy, children: List[ChildSpec[e]])
+    : Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
+  superviseLoop(strategy, children.map { c -> Child(c, startChild(c.name, c.boot)) }, [])
+
+fun superviseLoop[e](strategy: Strategy, children: List[Child[e]], restarts: List[Duration])
+    : Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
   match receive() {
-    // An unknown name gets no reply, so the asker times out.
-    LookupChild(name, replyTo) -> {
-      match (children.find { c -> c.spec.name == name }) {
+    LookupChild(key, replyTo) -> {
+      match (children.find { c -> c.spec.key == key }) {
         Some(c) -> send(replyTo, c.ref)
         None -> ()
       }
@@ -124,11 +225,13 @@ fun superviseLoop(strategy: Strategy, children: List[Child], restarts: List[Dura
     }
   }
 
-fun childDown(strategy: Strategy, children: List[Child], restarts: List[Duration], child: Child, reason: Reason)
-    : Unit / {Actor[SupervisorMsg], Supervision, Clock, Fail[SupervisorGaveUp]} = {
+fun childDown[e](strategy: Strategy, children: List[Child[e]], restarts: List[Duration], child: Child[e], reason: Reason)
+    : Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} = {
   val directive = match reason {
-    Failed(error) -> child.spec.decide(error)
-    _ -> Stop
+    Failed(error) -> child.spec.boot.decide(error)
+    Crashed(_) -> Restart
+    Normal -> Stop
+    Stopped -> Stop
   }
   match directive {
     Stop -> {
@@ -153,11 +256,11 @@ fun childDown(strategy: Strategy, children: List[Child], restarts: List[Duration
         RestForOne(_, _) -> startedSince(children, child)
       }
       affected.reverse.forEach { c -> haltChild(c.ref) }
-      affected.forEach { c -> restartChild(c.ref, c.spec.start) }
+      affected.forEach { c -> restartChild(c.ref, c.spec.boot) }
       superviseLoop(strategy, children, recent.append(now))
     }
   }
 }
 
-fun startedSince(children: List[Child], child: Child): List[Child] =
+fun startedSince[e](children: List[Child[e]], child: Child[e]): List[Child[e]] =
   children.fold([]) { acc, c -> if c.ref == child.ref || !acc.isEmpty { acc.append(c) } else { acc } }

@@ -279,8 +279,8 @@ class Group(val token: CancelToken, val isScope: Boolean) {
 
 /** Builds the messages that the runtime itself sends; the constructors come from the prelude. */
 interface SystemMessages {
-    fun down(ref: ActorCell, reason: Any?): Any?
-    fun restarted(ref: ActorCell): Any?
+    fun down(reason: Any?): Any?
+    val restarted: Any?
     fun childDown(ref: ActorCell, incarnation: Long, reason: Any?): Any?
     val normal: Any?
     val stopped: Any?
@@ -296,7 +296,7 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
     private val mailbox = ArrayDeque<Any?>()
     private val arrived = WaitQueue()
     private val ended = WaitQueue()
-    private val watchers = LinkedHashSet<ActorCell>()
+    private val watchers = ArrayList<Watch>()
     private var token: CancelToken? = null
     private var running = false
     private var halting = false
@@ -308,6 +308,14 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
         private set
 
     private class Box(val msg: Any?)
+
+    /** [toMessage] turns an event about this actor into a message for [by]. */
+    private class Watch(val by: ActorCell, val toMessage: Any?) {
+        fun tell(event: Any?) = by.send(Event(event, toMessage))
+    }
+
+    /** A mailbox entry that becomes a message when it is received, so Weft code runs in the receiver. */
+    class Event(val event: Any?, val toMessage: Any?)
 
     fun send(msg: Any?) = runtimeLock.withLock {
         if (!closed) {
@@ -322,8 +330,9 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
         return if (box == null) onTimeout() else onMessage(box.msg)
     }
 
-    fun watchedBy(w: ActorCell) = runtimeLock.withLock {
-        if (closed) w.send(sys.down(this, reason)) else watchers += w
+    fun watchedBy(w: ActorCell, toMessage: Any?) = runtimeLock.withLock {
+        val watch = Watch(w, toMessage)
+        if (closed) watch.tell(sys.down(reason)) else watchers += watch
     }
 
     fun start(body: (CancelToken) -> Unit) {
@@ -333,7 +342,7 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
             token = t
             running = true
             halting = false
-            if (++incarnation > 1) watchers.forEach { it.send(sys.restarted(this)) }
+            if (++incarnation > 1) watchers.forEach { it.tell(sys.restarted) }
         }
         Thread.startVirtualThread {
             val exit = try {
@@ -387,7 +396,7 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
             closed = true
             reason = why
             mailbox.clear()
-            watchers.forEach { it.send(sys.down(this, why)) }
+            watchers.forEach { it.tell(sys.down(why)) }
             watchers.clear()
         }
         owner?.remove(this)

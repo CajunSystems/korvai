@@ -18,7 +18,8 @@ class Interpreter(val prelude: Module, val host: Host) {
 
     /** Evaluates the top-level `val`s of [module] in order. */
     fun initVals(module: Module) {
-        for (d in module.decls) if (d is ValDecl) globals[d] = natives.root { ctx -> force(eval(d.value, null, ctx, false), ctx) }
+        for (d in module.decls) if (d is ValDecl) globals[d] =
+            if (d.value == null) natives.externVal(d) else natives.root { ctx -> force(eval(d.value, null, ctx, false), ctx) }
     }
 
     fun runMain(module: Module) {
@@ -32,7 +33,8 @@ class Interpreter(val prelude: Module, val host: Host) {
 
     // ---- Calls ----
 
-    private fun function(d: FunDecl) = Closure(d.params, d.body, null, d.name)
+    private fun function(d: FunDecl): Any =
+        if (d.body == null) ExternV(d, natives.extern(d)) else Closure(d.params, d.body, null, d.name)
 
     fun call(fn: Any?, args: List<Any?>, ctx: Ctx, pos: Pos): Any? = force(step(fn, args, null, ctx, pos), ctx)
 
@@ -55,10 +57,10 @@ class Interpreter(val prelude: Module, val host: Host) {
             bind(fn.op.name, fn.op.params, args, names, ctx, pos, { null }) { _, v -> out += v }
             perform(fn.op, out, ctx, pos)
         }
-        is NativeFn -> {
-            if (names != null) throw Panic("${fn.name} does not take named arguments", pos)
-            if (fn.arity != null && fn.arity != args.size) throw Panic("${fn.name} takes ${fn.arity} argument(s) but got ${args.size}", pos)
-            fn.run(ctx, args, pos)
+        is ExternV -> {
+            val out = ArrayList<Any?>()
+            bind(fn.decl.name, fn.decl.params, args, names, ctx, pos, { null }) { _, v -> out += v }
+            fn.run(ctx, out, pos)
         }
         is Resumption -> {
             if (args.size != 1) throw Panic("resume takes 1 argument but got ${args.size}", pos)
@@ -121,7 +123,7 @@ class Interpreter(val prelude: Module, val host: Host) {
             if (n is FiberBoundary && op === natives.failOp) throw Failure(args[0])
             n = n.next
         }
-        return natives.default(op, pos).run(ctx, args, pos)
+        return natives.default(op, pos)(ctx, args, pos)
     }
 
     /** Runs a tail-resumptive clause as a plain call in the performing fiber. */
@@ -244,7 +246,13 @@ class Interpreter(val prelude: Module, val host: Host) {
         is Name -> value(e.target!!, e.name, env)
         is Call -> callExpr(e, env, ctx, tail)
         is Select -> if (e.target == null) value(e.resolved!!, e.name, env)
-        else natives.member(eval(e.target!!, env, ctx, false), e.name, ctx, e.pos)
+        else {
+            val self = eval(e.target!!, env, ctx, false)
+            when (val m = e.member!!) {
+                is FieldMember -> (self as DataV).fields[m.index]
+                is FunMember -> call(value(m.target, e.name, env), listOf(self), ctx, e.pos)
+            }
+        }
         is Lambda -> Closure(e.params, e.body, env, "this function")
         is Block -> block(e, env, ctx, tail)
         is If -> when {
@@ -277,7 +285,6 @@ class Interpreter(val prelude: Module, val host: Host) {
     private fun value(t: Target, name: String, env: Env?): Any? = when (t) {
         LocalTarget -> env.cell(name).value
         is OpTarget -> OpV(t.op)
-        is BuiltinTarget -> natives.builtins.getValue(t.name)
         is DeclTarget -> when (val d = t.decl) {
             is FunDecl -> function(d)
             is CtorDecl -> if (d.params.isEmpty()) DataV(d, emptyList()) else d
@@ -291,10 +298,12 @@ class Interpreter(val prelude: Module, val host: Host) {
         var hasSelf = false
         val fn: Any? = if (f is Select && f.target != null) {
             self = eval(f.target!!, env, ctx, false)
-            natives.field(self, f.name) ?: run {
-                hasSelf = true
-                natives.method(self, f.name) ?: f.resolved?.let { value(it, f.name, env) }
-                    ?: throw Panic("${typeName(self)} has no method '${f.name}'", f.pos)
+            when (val m = f.member!!) {
+                is FieldMember -> (self as DataV).fields[m.index]
+                is FunMember -> {
+                    hasSelf = true
+                    value(m.target, f.name, env)
+                }
             }
         } else eval(f, env, ctx, false)
 
@@ -354,7 +363,7 @@ class Interpreter(val prelude: Module, val host: Host) {
         is VarPat -> Env(p.name, v, env)
         is LitPat -> if (p.value == v) env else NO_MATCH
         is TuplePat -> if (v is TupleV && v.items.size == p.items.size) matchAll(p.items, v.items, env) else NO_MATCH
-        is CtorPat -> if (v is DataV && v.ctor.name == p.name && v.fields.size == p.args.size) matchAll(p.args, v.fields, env) else NO_MATCH
+        is CtorPat -> if (v is DataV && v.ctor === p.ctor) matchAll(p.args, v.fields, env) else NO_MATCH
     }
 
     private fun matchAll(ps: List<Pattern>, vs: List<Any?>, env: Env?): Any? {
