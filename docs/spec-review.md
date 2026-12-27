@@ -38,7 +38,7 @@ They had to be settled before phase 2, because the checker turns each one into a
 ### Found while building the deterministic runtime
 
 - **Switching happens only at effect operations** (and when something blocks). Fibers share no other state, since a
-  `var` cannot be captured by `fork`, so nothing is missed.
+  `var` cannot reach another fiber, so nothing is missed.
 - **Seeds sample, they do not prove.** 10,000 passing seeds are strong evidence, not all interleavings.
 - **The schedule is simplified, the seed is not.** `--seed` replays the original run and simplifies it again.
 - **A deadlock is a panic** that names the waiting fibers. So is a run of more than a million steps.
@@ -106,9 +106,9 @@ fibers race on `runState`'s `var s`. Without it, clauses run one at a time, and 
 other fiber. The chat example lost messages this way during development.
 
 - **Now, and proposed:** a tail-resumptive clause runs in the performing fiber, unless a clause of that handler
-  assigns a captured `var`; then all of them run one at a time.
-- **Still open:** `fork` can capture a `var` directly and race on it. The sendable check for messages should
-  apply to `fork` and `spawn` bodies too.
+  assigns a captured `var`, or calls a function that may; then all of them run one at a time.
+- **Settled:** no function that uses a `var` from outside itself can reach the body of a `fork` or `spawn`. The checker
+  follows functions through the whole program for this; see [`compiler.md`](compiler.md).
 - **Still open:** a fiber or actor can outlive a handler installed inside its scope. Now a panic; the checker
   should reject it.
 

@@ -34,7 +34,7 @@ WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
 | Option | Meaning |
 | --- | --- |
 | `--node <name>` | What this node is called. A second node of that name is refused. |
-| `--join <host[:port]>` | A member to find the cluster by; the rest are learned from it. Can be given several times. It is called again and again, so the order in which nodes start does not matter. |
+| `--join <host[:port]>` | A member to find the cluster by; the rest are learned from it. Can be given several times. It is called again and again, so the order in which nodes start does not matter, and its name need not resolve yet. |
 | `--discover dns:<name[:port]>` | Find members at all the addresses that a DNS name stands for, on port 7410 if none is given. The node then listens on that port too, on all its addresses, unless `--listen` says otherwise. |
 | `--listen <host[:port]>` | Where to take connections, on port 7410 if none is given. Without this option it is a free port, on this machine only unless a `--join` names another machine. |
 | `--cluster <name>` | Which cluster to be in. By default it is the name of the program's file, so different programs do not mix. |

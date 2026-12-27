@@ -488,6 +488,33 @@ class SharedHandlerTest : WeftTest() {
     """
 
     @Test
+    fun `clauses that change a var through a function take turns`() = assertEquals(
+        "20000\n20000\n20000",
+        main(
+            """
+            var a = 0
+            val next = ({ a = a + 1; a })
+            handle { ticks() } with Tick { tick() -> resume(next()) }
+            println(a.toString)
+            var b = 0
+            drive({ b = b + 1; b })
+            println(b.toString)
+            var c = 0
+            val box = Box({ c = c + 1; c })
+            handle { ticks() } with Tick { tick() -> match box { Box(f) -> resume(f()) } }
+            println(c.toString)
+            """,
+            """
+            effect Tick { tick(): Int }
+            record Box(f: () -> Int)
+            fun count[e](n: Int, f: () -> Int / e): Unit / e = if n > 0 { f(); count(n - 1, f) }
+            fun ticks(): Unit / {Tick, Fiber} = { par([1, 2, 3, 4]) { _ -> count(5000, { tick() }) }; () }
+            fun drive(next: () -> Int): Unit / {Fiber} = handle { ticks() } with Tick { tick() -> resume(next()) }
+            """,
+        ),
+    )
+
+    @Test
     fun `a busy body still lets others in`() = assertEquals(
         "7",
         main("st(0) { scope { fork { put(7) }; spin() }; println(get().toString) }", state + "fun spin(): Unit / {St} = if get() == 0 { spin() }"),
@@ -901,6 +928,109 @@ class ActorTest : WeftTest() {
 }
 
 class CheckerTest : WeftTest() {
+    private val applies = "fun apply[e](f: () -> Int / e): Int / e = f()\n"
+
+    @Test
+    fun `effects that a function gets later count where it was called`() {
+        rejects("h performs Console, but 'f' must be pure", applies + "fun f(): Int = { val h = { g -> apply(g) }; h({ println(\"x\"); 1 }) }")
+        rejects("k performs Console, but 'f' must be pure", applies + "fun f(): Int = { val h = { g -> apply(g) }; val k = { g -> h(g) }; k({ println(\"x\"); 1 }) }")
+        rejects(
+            "is Fail[Int]",
+            applies + "fun hof[e](b: (() -> Int / {Fail[Int] | e}) -> Int / {Fail[Int] | e}, g: () -> Int / {Fail[Int] | e}): Int / {Fail[Int] | e} = b(g)\n" +
+                "fun main() = println(recover({ hof({ g -> apply(g) }, { fail(\"s\") }) }) { s: String -> 0 }.toString)",
+        )
+        ok(applies + "fun one(): Int = 1\nfun f(): Int = { val h = { g -> apply(g) }; h(one) + h({ 2 }) }")
+        ok(applies + "fun f(): Int / {Console} = { val h = { g -> apply(g) }; h({ println(\"x\"); 1 }) }")
+    }
+
+    @Test
+    fun `values of an operation's own type stay in its clause`() {
+        val wrap = "effect Wrap { wrap[A](x: A): A }\n"
+        rejects(
+            "a value of type A cannot leave the clause for 'wrap'",
+            wrap + "fun f() = { var saved = None; handle { wrap(1); wrap(2.5) } with Wrap {\n" +
+                "  wrap(x) -> match saved { None -> { saved = Some(x); resume(x) }; Some(y) -> resume(y) } } }",
+        )
+        ok(wrap + "fun f() = handle { (wrap(1), wrap(2.5)) } with Wrap { wrap(x) -> { val y = Some(x); resume(match y { Some(z) -> z; None -> x }) } }")
+    }
+
+    @Test
+    fun `a generic function that sends messages is checked where it is used`() {
+        val mk = "fun mk[M](body: () -> Unit / {Actor[M]}): Ref[M] / {Actors} = spawn(\"x\") { body() }\n"
+        rejects("mk sends messages of this type, but () -> Unit cannot be a message type", mk + "fun f(r: Ref[Int]): Ref[() -> Unit] / {Actors} = mk({ (receive())() })")
+        rejects(
+            "cannot be a message type",
+            mk + "fun mk2[M](body: () -> Unit / {Actor[M]}): Ref[M] / {Actors} = mk(body)\nfun f(): Ref[() -> Unit] / {Actors} = mk2({ (receive())() })",
+        )
+        ok(mk + "fun f(): Ref[Int] / {Actors} = mk({ receive(); () })")
+    }
+
+    @Test
+    fun `types that grow with each call are an error`() = rejects(
+        "f is used with ever larger types",
+        "fun f[A, e](x: A, n: Int, g: () -> Int / e): Int / e =\n" +
+            "  if n == 0 { g() } else { recover({ if n == 5 { fail([x]) }; g() + f([x], n - 1, g) }) { z -> 0 } }",
+    )
+
+    @Test
+    fun `functions that call each other are generic together`() = ok(
+        "fun a[A](x: A, n) = if n == 0 { x } else { b(x, n - 1) }\nfun b(x, n) = a(x, n)\n" +
+            "fun f(): Int = b(4, 2)\nfun g(): String = b(\"s\", 2) + a(\"t\", 1)",
+    )
+
+    private val sharing = """
+        fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork { f() }; () }
+        fun counter(): () -> Int = { var n = 0; ({ n = n + 1; n }) }
+        fun forker(): ((() -> Unit) -> Unit / {Fiber}) = { f -> { fork { f() }; () } }
+        fun applyTo[e](g: (() -> Unit) -> Unit / e, f: () -> Unit): Unit / e = g(f)
+        fun pick[A](a: A, b: A): A = a
+        record Box(f: () -> Unit)
+        effect Reg { reg(f: () -> Unit): Unit }
+        effect Src { src(): () -> Unit }
+        effect Tick { tick(): Unit }
+    """
+
+    private fun shares(body: String) = rejects("cannot be shared with another fiber or actor", sharing + "\nfun main() = { var x = 0; $body }")
+    private fun fine(body: String) = ok(sharing + "\nfun main() = { var x = 0; $body }")
+
+    @Test
+    fun `a var does not get to another fiber in a function`() {
+        shares("val f = ({ x = x + 1 }); scope { fork(f); () }")
+        shares("scope { bg { x = x + 1 } }")
+        shares("par([1, 2]) { n -> x = x + n }; ()")
+        shares("par([({ x = x + 1 }), ({ x = x + 2 })]) { f -> f() }; ()")
+        shares("val g = Box({ x = x + 1 }).f; scope { fork { g() }; () }")
+        shares("scope { fork { match Box({ x = x + 1 }) { Box(f) -> f() } }; () }")
+        shares("val fs = [({ x = x + 1 })]; scope { fs.forEach { f -> fork { f() }; () } }")
+        shares("val c = counter(); scope { fork { c() }; c(); () }")
+        shares("scope { val g = forker(); g({ x = x + 1 }) }")
+        shares("scope { applyTo(forker(), { x = x + 1 }) }")
+        shares("scope { applyTo(bg, { x = x + 1 }) }")
+        shares("scope { handle { reg({ x = x + 1 }) } with Reg { reg(f) -> { fork { f() }; resume(()) } } }")
+        shares("scope { handle { val f = src(); fork { f() }; () } with Src { src() -> resume({ x = x + 1 }) } }")
+        shares("scope { handle { tick(); x = x + 1 } with Tick { tick() -> { fork { resume(()) }; () } } }")
+        shares("var g = ({ () }); g = ({ x = x + 1 }); val h = g; scope { fork { h() }; () }")
+        shares("scope { val f = pick({ x = x + 1 }, { () }); fork(f); () }")
+        shares("scope { val (_, f) = (1, ({ x = x + 1 })); fork(f); () }")
+        shares("val f = ({ x = x + 1 }); spawn(\"a\") { val m: Int = receive(); f() }; ()")
+        shares("val f = ({ x = x + 1; x }); val k = childKey[Int](\"k\"); val c = child(k, { val m = receive(); f() }); ()")
+        rejects("var 'n' cannot be shared", sharing + "\nval c = counter()\nfun hit(): Unit = { c(); () }\nfun main() = { par([1, 2]) { _ -> hit() }; () }")
+    }
+
+    @Test
+    fun `a var can be used by functions that stay in its fiber`() {
+        fine("[1, 2].forEach { n -> x = x + n }; val s = [1, 2].fold(0) { a, b -> x = x + 1; a + b }; scope { fork { s }; () }")
+        fine("scope { x = x + 1; val t = fork { 3 }; x = x + join(t) }")
+        fine("val c = counter(); c(); par([1, 2]) { n -> val d = counter(); d() }; ()")
+        fine("par([1, 2]) { n -> var y = n; [1, 2].forEach { k -> y = y + k }; y }; ()")
+        fine("applyTo({ f -> f() }, { x = x + 1 }); scope { applyTo(forker(), { () }) }")
+        fine("val fs = [({ println(\"a\") })]; scope { fs.forEach { f -> fork { f() }; () } }")
+        fine("val m = [1, 2].map { n -> x = x + 1; n }; par(m) { n -> n + 1 }; val y = x; scope { fork { y }; () }")
+        fine("handle { scope { fork { tick() }; tick() } } with Tick { tick() -> { x = x + 1; resume(()) } }")
+        fine("recover({ x = x + 1; fail(\"q\") }) { _ -> x = 5 }; scope { fork { recover({ fail(\"q\") }) { _ -> () } }; () }")
+        fine("spawn(\"a\") { var n = 0; val add = { k: Int -> n = n + k }; val m: Int = receive(); add(m) }; ()")
+    }
+
     @Test
     fun `true and false are not all there is in an Any`() {
         rejects("match does not cover _", "fun f(e: Any): Int = match e { true -> 1; false -> 0 }")

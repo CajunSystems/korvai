@@ -50,7 +50,10 @@ object Weft {
                 loaded[i.path] = it
             }
         }
-        return load("", file, source, prelude, ::import)
+        return load("", file, source, prelude, ::import).also {
+            val errors = Sharing(inOrder(it, prelude), checker::fields).check()
+            if (errors.isNotEmpty()) throw CompileErrors(errors)
+        }
     }
 
     /** Gets [module] ready to run, with its top-level `val`s evaluated. */

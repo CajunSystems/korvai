@@ -59,7 +59,7 @@ class ClauseDef(
 /** A `handle ... with` as written. [clauses] are in the order of the effect's operations. */
 class HandlerDef(
     val effect: EffectTag,
-    /** A clause assigns a `var` from outside itself, so clauses must not overlap when the body forks. */
+    /** A clause assigns a `var` from outside itself, or a function that it calls may, so clauses must not overlap when the body forks. */
     val serial: Boolean,
     /** `resume` is only ever called by the clause itself, not by functions or handled computations in it. */
     val local: Boolean,

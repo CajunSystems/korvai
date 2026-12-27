@@ -20,7 +20,7 @@ code that the JIT handles well.
 | The clause | How it runs |
 | --- | --- |
 | Always ends in `resume(...)` | A direct call from where the operation was performed |
-| The same, but assigns a captured `var` | One at a time: a direct call if it cannot block and its own thread performed it, otherwise on the handler's thread |
+| The same, but assigns a captured `var`, or calls a function that may use one | One at a time: a direct call if it cannot block and its own thread performed it, otherwise on the handler's thread |
 | Anything else | The body is a JDK `Continuation` that the operation suspends |
 | ... and goes on after `resume` returns | The clause is a continuation too, so resuming takes no stack |
 | ... and `resume` escapes the clause | The body gets a virtual thread, because a continuation cannot change threads |
@@ -28,6 +28,16 @@ code that the JIT handles well.
 `Continuation` is internal to the JDK and needs `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`. The `weft` script
 and the jars pass it. Without it everything still works, with a virtual thread per handled computation: much slower, and
 a clause that goes on after `resume` then uses stack for every operation.
+
+## Who can use a `var`
+
+Fibers and actors never share a `var`, so using one needs no lock. The checker follows functions through the whole
+program, as only they can carry a `var` elsewhere (`Sharing.kt`): through parameters, results, data, `val`s and handlers.
+One that uses a `var` cannot reach the body of `fork` or `spawn`, by whatever way. The same knowledge decides which
+clauses take turns, in the table above.
+
+It does not tell the calls of a function apart, or the parts of a value. So it rejects a few programs that would be
+fine, such as forking the functions in the result of a `map` whose own lambda changes a `var`.
 
 ## Two engines
 
