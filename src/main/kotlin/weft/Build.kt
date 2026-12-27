@@ -9,7 +9,7 @@ import java.util.jar.Manifest
 import java.util.zip.ZipEntry
 
 /** Writes [main] to [out] as a jar that `java -jar` runs, with the runtime in it. The same program makes the same jar. */
-fun buildJar(main: Module, prelude: Module, out: File) {
+fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     val entries = TreeMap<String, ByteArray>()
     for (path in System.getProperty("java.class.path").split(File.pathSeparator).map(::File)) when {
         path.isDirectory -> path.walk().filter { it.isFile }.forEach { entries.putIfAbsent(it.relativeTo(path).invariantSeparatorsPath, it.readBytes()) }
@@ -23,6 +23,7 @@ fun buildJar(main: Module, prelude: Module, out: File) {
     val modules = inOrder(main, prelude).map { it.compiled }
     for (m in modules) entries[m.className.replace('.', '/') + ".class"] = m.bytes
     entries[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
+    entries[Standalone.NAME] = name.toByteArray()
 
     val manifest = Manifest()
     manifest.mainAttributes.apply {

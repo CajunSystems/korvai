@@ -70,7 +70,7 @@ class Checker {
         },
     )
 
-    /** The effects that `main` and tests have default handlers for. */
+    /** The effects that tests have default handlers for. For `main` there is also Cluster, since a program can be a node. */
     private fun defaults(): Ty = prelude.effects.values.filter { it.name !in NO_DEFAULT }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
 
     // ---- Types as written ----
@@ -284,7 +284,7 @@ class Checker {
         if (d !is FunDecl || s == null || d.params.isNotEmpty()) return error(d.pos, "'main' must be a function with no parameters")
         val (type, _) = instantiate(s.vars, s.type)
         val (ls, _) = labels(type.row)
-        for (l in ls) if (prelude.effects[l.name] !== l.key || l.name in NO_DEFAULT)
+        for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network")
             error(d.pos, "'main' performs ${l.name}, which has no default handler", "handle ${l.name} inside main")
     }
 

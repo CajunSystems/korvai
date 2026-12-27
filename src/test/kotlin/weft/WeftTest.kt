@@ -389,13 +389,13 @@ class CompilerTest : WeftTest() {
             if (it == listOf("util", "lib")) "util/lib.weft" to lib else null
         }
         val jar = File(dir, "app.jar")
-        buildJar(good, Weft.prelude, jar)
+        buildJar(good, Weft.prelude, jar, "app")
         assertEquals(0 to "82\nno", java(jar).let { it.first to it.second })
         val again = File(dir, "again.jar")
-        buildJar(good, Weft.prelude, again)
+        buildJar(good, Weft.prelude, again, "app")
         assertTrue(jar.readBytes().contentEquals(again.readBytes()))
 
-        buildJar(Weft.load("bad.weft", "fun main() = {\n  val zero = 0\n  println((1 / zero).toString)\n}"), Weft.prelude, jar)
+        buildJar(Weft.load("bad.weft", "fun main() = {\n  val zero = 0\n  println((1 / zero).toString)\n}"), Weft.prelude, jar, "app")
         val (code, _, err) = java(jar)
         assertEquals(1, code)
         assertTrue("division by zero (at bad.weft:3:" in err, err)

@@ -64,16 +64,26 @@ fun inOrder(main: Module, prelude: Module): List<Module> {
 object Standalone {
     /** Lists the classes of the modules in the order in which they have to be initialised. */
     const val MODULES = "weft/app/modules"
+
+    /** Holds the name of the file that the program was built from. */
+    const val NAME = "weft/app/name"
     internal lateinit var natives: Natives
 
     @JvmStatic
     fun main(args: Array<String>) {
-        val names = Standalone::class.java.getResource("/$MODULES")!!.readText().lines()
-        exitProcess(if (reportingExit { run(names.map { Class.forName(it) }) }) 0 else 1)
+        fun resource(name: String) = Standalone::class.java.getResource("/$name")!!.readText()
+        exitProcess(
+            if (reportingExit {
+                    val cluster = ClusterOptions()
+                    for (i in args.indices step 2) if (!cluster.take(args[i], args.getOrNull(i + 1))) throw Panic("unknown option ${args[i]}", null)
+                    run(resource(MODULES).lines().map { Class.forName(it) }, Host(cluster = cluster.config(resource(NAME))))
+                }
+            ) 0 else 1,
+        )
     }
 
-    private fun run(classes: List<Class<*>>) {
-        natives = nativesFor(classes, Host())
+    private fun run(classes: List<Class<*>>, host: Host) {
+        natives = nativesFor(classes, host)
         classes.forEach { invoke(it, "\$init", natives) }
         invoke(classes.last(), "\$main", natives)
     }

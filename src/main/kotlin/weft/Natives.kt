@@ -15,6 +15,8 @@ class Host(
     val out: PrintStream = System.out, val err: PrintStream = System.err,
     /** The only seed for `forAllSeeds` to try, to replay a failure. */
     val seed: Long? = null,
+    /** Makes the program's main function run as a node of a cluster. */
+    val cluster: ClusterConfig? = null,
     private val readLine: () -> String? = ::readlnOrNull,
 ) {
     private val requests = LinkedBlockingQueue<(String?) -> Unit>()
@@ -57,13 +59,13 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     // ---- Runtimes and scopes ----
 
     /** Runs [body] in a fresh runtime on a virtual thread and waits for it. Throws what it throws. */
-    fun root(body: (Ctx) -> Any?): Any? {
+    fun root(node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
         var result: Any? = null
         var exit: Exit? = null
         Thread.startVirtualThread {
             try {
                 val token = CancelToken(null)
-                result = runtime(FiberBoundary(null), token, false, body = body)
+                result = runtime(FiberBoundary(null), token, false, node, body)
             } catch (t: Throwable) {
                 exit = toExit(t)
             }
@@ -76,7 +78,26 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     /** Runs the program's main function. */
     fun main(body: Fn, pos: Pos) {
-        root(body, pos)
+        val cluster = host.cluster?.let { LiveCluster(it, this) }
+        if (cluster == null) {
+            root(body, pos)
+            return
+        }
+        // Without this the node would leave its file behind when it is interrupted.
+        val hook = Thread(cluster::stop)
+        Runtime.getRuntime().addShutdownHook(hook)
+        cluster.start()
+        report("node ${cluster.node.name} of cluster ${host.cluster.cluster} listens on ${cluster.address}")
+        try {
+            root(cluster.node) { ctx -> call(body, ctx, pos) }
+        } finally {
+            cluster.stop()
+            try {
+                Runtime.getRuntime().removeShutdownHook(hook)
+            } catch (_: IllegalStateException) {
+                // It is running already.
+            }
+        }
     }
 
     private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
@@ -168,7 +189,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         is ActorCell -> if (ctx.node == null || r.node == null || r.node === ctx.node) null else r.node.address(r)
         else -> expected("Ref", r, pos)
     }
-    private fun node(ctx: Ctx, pos: Pos) = ctx.node ?: throw Panic("this is not running in a cluster", pos)
+    private fun node(ctx: Ctx, pos: Pos) = ctx.node ?: throw Panic("this is not running in a cluster; start it with --node <name>", pos)
 
     private fun message(m: Any?, ctx: Ctx, pos: Pos) =
         if (m is ActorCell.Event) call(m.toMessage, m.event, ctx, pos) else m

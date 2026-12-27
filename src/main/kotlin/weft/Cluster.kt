@@ -175,10 +175,14 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     }
 
     /** An actor can fail with a value that cannot be sent, but its watchers have to be told all the same. */
-    private fun event(e: Any?): ByteArray = try {
-        Encoder(this).also { it.value(e) }.toByteArray()
-    } catch (_: Panic) {
-        Encoder(this).also { it.value(sys.down(sys.crashed("it failed with a value that cannot be sent to another node: ${show(e)}"))) }.toByteArray()
+    private fun event(e: Any?): ByteArray {
+        val sent = try {
+            Encoder(this).also { it.value(e) }.toByteArray()
+        } catch (_: Panic) {
+            null
+        }
+        if (sent != null && sent.size <= MAX_EVENT) return sent
+        return Encoder(this).also { it.value(sys.down(sys.crashed("it failed with a value that cannot be sent to another node: ${show(e).take(1_000)}"))) }.toByteArray()
     }
 
     private fun event(from: NodeId, bytes: ByteArray): Any? = try {
@@ -249,6 +253,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     private companion object {
         const val REMEMBER = 1_000
+        const val MAX_EVENT = 1 shl 20
     }
 }
 

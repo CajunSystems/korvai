@@ -59,15 +59,23 @@ object Weft {
 private const val USAGE = """usage: weft <command> <file>
 
   run <file>              run the file's main function
+  run --node <n> <file>   the same, as node <n> of a cluster with the other nodes that run this file
   test <file>             run the file's test and property blocks
   test --seed <n> <file>  the same, but every forAllSeeds tries only seed n
   run --interpret <file>  the same for run and test, without compiling to bytecode
   build <file>            compile the file to a jar in the current folder, for java -jar
   build -o <jar> <file>   the same, naming the jar
   check <file>            check names, types and effects
-  check --json <file>     the same, printing the errors as JSON"""
+  check --json <file>     the same, printing the errors as JSON
 
-private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean, val out: String?)
+for clusters, with run and with jars:
+  --node <name>           what to call this node
+  --join <host[:port]>    a node on another machine to find the cluster by; can be given several times
+  --listen <host[:port]>  where other machines can join; port 7410 if not given
+  --cluster <name>        which cluster to be in, if not that of the file's name
+Nodes on several machines need the same WEFT_SECRET in the environment, or the same ~/.weft/secret."""
+
+private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean, val out: String?, val cluster: ClusterOptions)
 
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check") } ?: return null
@@ -75,6 +83,7 @@ private fun options(args: Array<String>): Options? {
     var interpret = false
     var out: String? = null
     var seed: Long? = null
+    val cluster = ClusterOptions()
     val files = ArrayList<String>()
     var i = 1
     while (i < args.size) {
@@ -83,12 +92,13 @@ private fun options(args: Array<String>): Options? {
             args[i] == "--interpret" && command in setOf("run", "test") -> interpret = true
             args[i] == "-o" && command == "build" -> out = args.getOrNull(++i) ?: return null
             args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
+            command == "run" && cluster.take(args[i], args.getOrNull(i + 1)) -> i++
             args[i].startsWith("-") -> return null
             else -> files += args[i]
         }
         i++
     }
-    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret, out) }
+    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret, out, cluster) }
 }
 
 private fun printErrors(errors: List<WeftError>) {
@@ -140,7 +150,7 @@ private fun build(module: Module, options: Options): Boolean {
     }
     val out = File(options.out ?: (File(options.file).nameWithoutExtension + ".jar"))
     return try {
-        buildJar(module, Weft.prelude, out)
+        buildJar(module, Weft.prelude, out, File(options.file).nameWithoutExtension)
         println("built $out")
         true
     } catch (e: IOException) {
@@ -150,7 +160,12 @@ private fun build(module: Module, options: Options): Boolean {
 }
 
 fun main(args: Array<String>) {
-    val options = options(args) ?: run {
+    val options = try {
+        options(args)
+    } catch (e: Panic) {
+        System.err.println("weft: ${e.msg}")
+        exitProcess(2)
+    } ?: run {
         System.err.println(USAGE)
         exitProcess(2)
     }
@@ -167,7 +182,10 @@ fun main(args: Array<String>) {
             if (f.isFile) f.path to f.readText() else null
         }
         when (options.command) {
-            "run" -> reportingExit { Weft.program(module, interpret = options.interpret).runMain() }
+            "run" -> reportingExit {
+                val host = Host(cluster = options.cluster.config(file.nameWithoutExtension))
+                Weft.program(module, host, options.interpret).runMain()
+            }
             "build" -> build(module, options)
             "test" -> {
                 var passed = false
