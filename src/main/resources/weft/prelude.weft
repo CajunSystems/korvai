@@ -1,0 +1,163 @@
+// The Weft prelude: visible in every file, and any of its names can be redefined there.
+
+type Option[A] = None | Some(value: A)
+
+// ---- Built-in effects; their default handlers live in the runtime ----
+
+effect Console {
+  println(s: String): Unit
+  readLine(): String
+}
+
+effect Fail[E] {
+  fail(err: E): Nothing
+}
+
+effect Clock {
+  now(): Duration              // time since the epoch
+  sleep(d: Duration): Unit
+}
+
+effect Random {
+  nextInt(bound: Int): Int     // from 0 up to, not including, bound
+}
+
+effect Fiber {
+  fork[A](body: () -> A / {Fiber | e}): Task[A]
+  join[A](t: Task[A]): A       // fails with Cancelled if t was cancelled
+  cancel(t: Task[Any]): Unit
+  yield(): Unit
+}
+
+effect Actor[M] {
+  receive(): M
+  receiveWithin(d: Duration): Option[M]
+  self(): Ref[M]
+  send[T](to: Ref[T], msg: T): Unit
+  spawn[T](name: String, body: () -> Unit / {Actor[T] | e}): Ref[T]
+  watch(r: Ref[Any]): Unit
+}
+
+type Cancelled = Cancelled
+type Timeout = Timeout
+
+// ---- Watching ----
+
+type Reason =
+  | Normal                     // the body returned
+  | Stopped                    // its owner or supervisor stopped it
+  | Failed(error: Any)         // it failed; the error is a Panic for bugs
+type Panic = Panic(message: String)
+type WatchMsg =
+  | Down(ref: Ref[Any], reason: Reason)
+  | Restarted(ref: Ref[Any])
+
+// ---- Small combinators ----
+
+fun loop[e](body: () -> Unit / e): Nothing / e = {
+  body()
+  loop(body)
+}
+
+fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
+  scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } }
+
+fun ask[Req, Res](to: Ref[Req], mk: (Ref[Res]) -> Req, within: Duration)
+    : Res / {Actor[_], Fiber, Fail[Timeout]} =
+  scope {
+    val reply = spawnTemp[Res]()
+    send(to, mk(reply.ref))
+    reply.await(within)
+  }
+
+// ---- Supervision ----
+
+type Directive = Restart | Stop | Escalate
+
+type Strategy =
+  | OneForOne(maxRestarts: Int, within: Duration)
+  | OneForAll(maxRestarts: Int, within: Duration)
+  | RestForOne(maxRestarts: Int, within: Duration)
+
+record ChildSpec[M](
+  name: String,
+  start: () -> Unit / {Actor[M] | e},
+  decide: (Any) -> Directive = { _ -> Restart }
+)
+
+type SupervisorMsg =
+  | LookupChild(name: String, replyTo: Ref[Ref[Any]])
+  | ChildDown(ref: Ref[Any], incarnation: Int, reason: Reason)
+
+type SupervisorGaveUp = SupervisorGaveUp(child: String, error: Any)
+
+// What a supervisor needs beyond Actor: running a new body on an existing Ref.
+effect Supervision {
+  startChild[M](name: String, body: () -> Unit / {Actor[M] | e}): Ref[M]
+  haltChild(r: Ref[Any]): Unit                          // stop the body, keep the mailbox
+  restartChild[M](r: Ref[M], body: () -> Unit / {Actor[M] | e}): Unit
+  releaseChild(r: Ref[Any], reason: Reason): Unit       // close the mailbox, tell the watchers
+  incarnation(r: Ref[Any]): Int
+}
+
+record Child(spec: ChildSpec[_], ref: Ref[Any])
+
+fun supervise(strategy: Strategy, children: List[ChildSpec[_]])
+    : Unit / {Actor[SupervisorMsg], Supervision, Clock, Fail[SupervisorGaveUp]} =
+  superviseLoop(strategy, children.map { c -> Child(c, startChild(c.name, c.start)) }, [])
+
+fun superviseLoop(strategy: Strategy, children: List[Child], restarts: List[Duration])
+    : Unit / {Actor[SupervisorMsg], Supervision, Clock, Fail[SupervisorGaveUp]} =
+  match receive() {
+    // An unknown name gets no reply, so the asker times out.
+    LookupChild(name, replyTo) -> {
+      match (children.find { c -> c.spec.name == name }) {
+        Some(c) -> send(replyTo, c.ref)
+        None -> ()
+      }
+      superviseLoop(strategy, children, restarts)
+    }
+    ChildDown(ref, inc, reason) -> match (children.find { c -> c.ref == ref }) {
+      // A sibling's failure may already have restarted this child, which makes the message stale.
+      Some(c) if incarnation(ref) == inc -> childDown(strategy, children, restarts, c, reason)
+      _ -> superviseLoop(strategy, children, restarts)
+    }
+  }
+
+fun childDown(strategy: Strategy, children: List[Child], restarts: List[Duration], child: Child, reason: Reason)
+    : Unit / {Actor[SupervisorMsg], Supervision, Clock, Fail[SupervisorGaveUp]} = {
+  val directive = match reason {
+    Failed(error) -> child.spec.decide(error)
+    _ -> Stop
+  }
+  match directive {
+    Stop -> {
+      releaseChild(child.ref, reason)
+      superviseLoop(strategy, children.filter { c -> c.ref != child.ref }, restarts)
+    }
+    Escalate -> fail(SupervisorGaveUp(child.spec.name, reason))
+    Restart -> {
+      val (limit, within) = match strategy {
+        OneForOne(n, d) -> (n, d)
+        OneForAll(n, d) -> (n, d)
+        RestForOne(n, d) -> (n, d)
+      }
+      val now = Clock.now()
+      val recent = restarts.filter { t -> now - t < within }
+      if recent.size >= limit {
+        fail(SupervisorGaveUp(child.spec.name, reason))
+      }
+      val affected = match strategy {
+        OneForOne(_, _) -> [child]
+        OneForAll(_, _) -> children
+        RestForOne(_, _) -> startedSince(children, child)
+      }
+      affected.reverse.forEach { c -> haltChild(c.ref) }
+      affected.forEach { c -> restartChild(c.ref, c.spec.start) }
+      superviseLoop(strategy, children, recent.append(now))
+    }
+  }
+}
+
+fun startedSince(children: List[Child], child: Child): List[Child] =
+  children.fold([]) { acc, c -> if c.ref == child.ref || !acc.isEmpty { acc.append(c) } else { acc } }
