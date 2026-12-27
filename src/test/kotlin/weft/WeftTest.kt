@@ -20,7 +20,7 @@ abstract class WeftTest {
         val lines = input.iterator()
         val module = Weft.load("test.weft", source)
         val host = Host(PrintStream(out), PrintStream(err)) { if (lines.hasNext()) lines.next() else null }
-        assertTimeoutPreemptively(Duration.ofSeconds(20)) { Weft.interpreter(module, host).runMain(module) }
+        assertTimeoutPreemptively(Duration.ofSeconds(20)) { Weft.interpreter(module, host).runMain() }
         check(out.toString(), err.toString())
         return out.toString().trimEnd()
     }
@@ -219,6 +219,104 @@ class HandlerTest : WeftTest() {
     fun `standard input`() {
         assertEquals("a|b|", run("fun main() = println(readLine() + \"|\" + readLine() + \"|\" + readLine())", listOf("a", "b")))
     }
+}
+
+/** Handlers whose body started other fibers, which then need a handler that belongs to somebody else's thread. */
+class SharedHandlerTest : WeftTest() {
+    private val state = """
+        effect St { get(): Int; put(n: Int): Unit; log(s: String): Unit }
+        fun st[A, e](n: Int, body: () -> A / {St | e}): A / {Console | e} = {
+          var s = n
+          handle body() with St {
+            get() -> resume(s)
+            put(n) -> { s = n; resume(()) }
+            log(m) -> { println(m); s = s + 1; resume(()) }
+          }
+        }
+        effect Ask { ask1(): Int }
+    """
+
+    @Test
+    fun `a busy body still lets others in`() = assertEquals(
+        "7",
+        main("st(0) { scope { fork { put(7) }; spin() }; println(get().toString) }", state + "fun spin(): Unit / {St} = if get() == 0 { spin() }"),
+    )
+
+    @Test
+    fun `a blocked body still lets others in`() = assertEquals(
+        "from a fiber\n101",
+        main("st(0) { par([1]) { _ -> { log(\"from a fiber\"); put(get() + 100) } }; println(get().toString) }", state),
+    )
+
+    @Test
+    fun `others reach outer handlers through inner ones`() = assertEquals(
+        "15",
+        main(
+            """
+            st(0) {
+              handle {
+                handle { par([3]) { i -> put(get() + ask1() * i) }; () } with Ask { ask1() -> { val r = resume(2); r } }
+              } with Fail[Int] { fail(e) -> println(e.toString) }
+              put(get() + 9)
+              println(get().toString)
+            }
+            """,
+            state,
+        ),
+    )
+
+    @Test
+    fun `an operation of another fiber can end the handler`() = assertEquals(
+        "cleanup\nstopped",
+        main(
+            """
+            println(handle {
+              try { par([1]) { _ -> stop() }; Clock.sleep(1.minute); "not reached" } finally { println("cleanup") }
+            } with Stop { stop() -> "stopped" })
+            """,
+            "effect Stop { stop(): Unit }",
+        ),
+    )
+
+    @Test
+    fun `resume can be called by another fiber`() = assertEquals(
+        "(2, 3)",
+        main("println((handle (ask1() + ask1(), 3) with Ask { ask1() -> scope { join(fork { resume(ask2) }) } }).toString)", "effect Ask { ask1(): Int }\nval ask2 = 1"),
+    )
+
+    @Test
+    fun `resume can be called inside another handler or function`() = assertEquals(
+        "caught 3\ncaught 4",
+        main(
+            """
+            fun1(3)
+            fun2(4)
+            """,
+            """
+            effect Ask { ask1(): Int }
+            fun body(): String / {Ask, Fail[Int]} = fail(ask1())
+            fun fun1(n: Int) = println(handle body2() with Ask { ask1() -> handle resume(n) with Fail[Int] { fail(e) -> "caught " + e.toString } })
+            fun fun2(n: Int) = println(handle body2() with Ask { ask1() -> recover({ resume(n) }) { e -> "caught " + e.toString } })
+            fun body2(): String / {Ask, Fail[Int]} = body()
+            """,
+        ),
+    )
+
+    @Test
+    fun `many fibers share a handler that blocks`() = assertEquals(
+        "4950",
+        main(
+            """
+            var total = 0
+            handle { par(upTo(100, [])) { i -> add(i) }; () } with Sum { add(n) -> { Clock.sleep(1.millis); total = total + n; resume(()) } }
+            println(total.toString)
+            """,
+            """
+            effect Sum { add(n: Int): Unit }
+            fun upTo(n: Int, acc: List[Int]): List[Int] = if n == 0 { acc } else { upTo(n - 1, acc.append(n - 1)) }
+            """,
+        ),
+    )
 }
 
 class FiberTest : WeftTest() {
@@ -931,7 +1029,7 @@ class ModuleTest : WeftTest() {
             """,
             "geo/shapes" to shapes,
         )
-        Weft.interpreter(m, Host(PrintStream(out))).runMain(m)
+        Weft.interpreter(m, Host(PrintStream(out))).runMain()
         assertEquals("10", out.toString().trim())
     }
 

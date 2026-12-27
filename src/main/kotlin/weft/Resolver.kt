@@ -63,6 +63,10 @@ class Resolver(private val module: Module) {
         /** Set on the scope that holds a clause's parameters. */
         var clauseOf: Handle? = null
         var resumeUses = 0
+
+        /** Set on the scope around a function's parameters and on that around a handled computation. */
+        var inLambda = false
+        var bodyOf: Handle? = null
     }
 
     private fun error(pos: Pos, msg: String) {
@@ -147,14 +151,14 @@ class Resolver(private val module: Module) {
     private fun expr(e: Expr, s: Scope) {
         when (e) {
             is Lit -> Unit
-            is Name -> name(e, s)
+            is Name -> name(e, s, isCall = false)
             is Call -> {
                 val fn = e.fn
-                if (fn is Select) select(fn, s, isCall = true) else expr(fn, s)
+                if (fn is Select) select(fn, s, isCall = true) else if (fn is Name) name(fn, s, isCall = true) else expr(fn, s)
                 e.args.forEach { expr(it.value, s) }
             }
             is Select -> select(e, s, isCall = false)
-            is Lambda -> expr(e.body, params(e.params, s))
+            is Lambda -> expr(e.body, params(e.params, Scope(s).also { it.inLambda = true }))
             is Block -> block(e, Scope(s))
             is If -> {
                 expr(e.cond, s)
@@ -185,19 +189,29 @@ class Resolver(private val module: Module) {
         }
     }
 
-    private fun name(e: Name, s: Scope) {
+    private fun name(e: Name, s: Scope, isCall: Boolean) {
         e.target = when {
             s.find(e.name) != null -> LocalTarget
             e.name[0].isUpperCase() -> module.ctor(e.name)?.let { DeclTarget(it) } ?: global(e.name, e.pos)
             else -> global(e.name, e.pos)
         }
-        if (e.name == "resume") generateSequence(s) { it.parent }.firstOrNull { "resume" in it.names }?.let { it.resumeUses++ }
+        if (e.name == "resume") resume(s, isCall)
         if (e.target != null) return
         when {
             e.name == "resume" -> error(e.pos, "'resume' can only be used in a handler clause")
             module.effect(e.name) != null -> error(e.pos, "effect ${e.name} is not a value; call one of its operations")
             else -> error(e.pos, "unknown name '${e.name}'")
         }
+    }
+
+    private fun resume(s: Scope, isCall: Boolean) {
+        val scopes = generateSequence(s) { it.parent }
+        val clause = scopes.firstOrNull { "resume" in it.names } ?: return
+        clause.resumeUses++
+        val h = clause.clauseOf ?: return
+        val between = scopes.takeWhile { it !== clause }
+        if (!isCall || between.any { it.inLambda }) h.resumeEscapes = true
+        h.resumedIn += between.mapNotNull { it.bodyOf }
     }
 
     private fun select(e: Select, s: Scope, isCall: Boolean) {
@@ -214,6 +228,7 @@ class Resolver(private val module: Module) {
         }
         expr(target, s)
         if (isCall) e.resolved = if (s.find(e.name) != null) LocalTarget else global(e.name, e.pos)
+        if (isCall && e.name == "resume" && e.resolved == LocalTarget) resume(s, isCall = false)
     }
 
     private fun block(b: Block, s: Scope) {
@@ -235,7 +250,7 @@ class Resolver(private val module: Module) {
     }
 
     private fun handle(e: Handle, s: Scope) {
-        expr(e.body, s)
+        expr(e.body, Scope(s).also { it.bodyOf = e })
         val eff = module.effect(e.effect)
         if (eff == null) error(e.pos, "unknown effect '${e.effect}'")
         else {

@@ -1,0 +1,42 @@
+@file:JvmName("Operators")
+
+package weft
+
+fun noMatch(v: Any?, pos: Pos) = Panic("no pattern matches ${show(v, true)}", pos)
+
+fun negate(v: Any?): Any = when (v) {
+    is Boolean -> !v
+    is Long -> -v
+    is Double -> -v
+    else -> DurationV(-(v as DurationV).nanos)
+}
+
+fun divide(l: Long, r: Long, pos: Pos): Long = if (r == 0L) throw Panic("division by zero", pos) else l / r
+fun remainder(l: Long, r: Long, pos: Pos): Long = if (r == 0L) throw Panic("division by zero", pos) else l % r
+
+/** Applies any operator but `&&` and `||`. The checker has made sure that both sides have the same, suitable type. */
+fun binary(op: String, l: Any?, r: Any?, pos: Pos): Any = when (op) {
+    "==" -> l == r
+    "!=" -> l != r
+    "<", ">", "<=", ">=" -> if (l is Double && r is Double) when (op) { "<" -> l < r; ">" -> l > r; "<=" -> l <= r; else -> l >= r }
+    else compare(l, r).let { c -> when (op) { "<" -> c < 0; ">" -> c > 0; "<=" -> c <= 0; else -> c >= 0 } }
+    else -> when {
+        l is Long && r is Long -> when (op) {
+            "+" -> l + r
+            "-" -> l - r
+            "*" -> l * r
+            "/" -> divide(l, r, pos)
+            else -> remainder(l, r, pos)
+        }
+        l is Double && r is Double -> when (op) { "+" -> l + r; "-" -> l - r; "*" -> l * r; "/" -> l / r; else -> l % r }
+        l is DurationV && r is DurationV -> DurationV(if (op == "+") l.nanos + r.nanos else l.nanos - r.nanos)
+        else -> l as String + r as String
+    }
+}
+
+/** Orders two values of the same type, which is Int, String or Duration. */
+fun compare(l: Any?, r: Any?): Int = when (l) {
+    is Long -> l.compareTo(r as Long)
+    is String -> l.compareTo(r as String)
+    else -> (l as DurationV).nanos.compareTo((r as DurationV).nanos)
+}

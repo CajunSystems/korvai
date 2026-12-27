@@ -799,13 +799,20 @@ class Checker {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
         }
-        val result = finishCall(c, e.args, env, at, e.pos)
+        val result = finishCall(c, e.args, env, at, e.pos) { slots ->
+            val offset = if (c.selfType != null) 1 else 0
+            val total = c.type.params.size - offset
+            if (slots.size != total || slots.withIndex().any { (i, s) -> i != s.second - offset }) e.slots = IntArray(slots.size) { slots[it].second - offset }
+        }
         if (f is Name && c.decl === prelude.values["actorName"]) later += { f.typeTag = structure((prune(result) as TCon).args[0], f.pos) }
         return result
     }
 
-    private fun finishCall(c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos): Ty {
+    private fun finishCall(
+        c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos, arranged: (List<Pair<Expr, Int>>) -> Unit = {},
+    ): Ty {
         val slots = arrange(c, args, pos) ?: return Var(false).also { args.forEach { infer(it.value, env, at) } }
+        arranged(slots)
         if (c.selfType != null) expect(c.selfType, c.type.params[0], pos)
         val op = c.decl as? OpDecl
         val startsFiber = op != null && (op === prelude.effects["Fiber"]?.op("fork") || op === prelude.effects["Actors"]?.op("spawn"))

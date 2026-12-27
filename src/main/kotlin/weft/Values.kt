@@ -5,22 +5,32 @@ import kotlinx.collections.immutable.PersistentMap
 
 // Int is Long, Double, String, Boolean and Unit are themselves; List and Map are persistent collections.
 
-data class TupleV(val items: List<Any?>)
+// ---- What is left of declarations at run time ----
+
+class Ctor(val name: String, val arity: Int)
+
+/** [builtin] effects are those of the prelude, which may have default handlers. */
+class EffectTag(val name: String, val builtin: Boolean)
+
+/** An operation; [index] is its place in the effect's declaration. */
+class Op(val effect: EffectTag, val name: String, val index: Int) {
+    val isFail = effect.builtin && name == "fail"
+}
+
+// ---- Data ----
+
+class TupleV(@JvmField val items: Array<Any?>) {
+    override fun equals(other: Any?) = other is TupleV && items.contentEquals(other.items)
+    override fun hashCode() = items.contentHashCode()
+}
+
 data class DurationV(val nanos: Long)
 
 /** A value of an algebraic data type or record. */
-class DataV(val ctor: CtorDecl, val fields: List<Any?>) {
-    override fun equals(other: Any?) = other is DataV && ctor === other.ctor && fields == other.fields
-    override fun hashCode() = 31 * ctor.name.hashCode() + fields.hashCode()
+class DataV(@JvmField val ctor: Ctor, @JvmField val fields: Array<Any?>) {
+    override fun equals(other: Any?) = other is DataV && ctor === other.ctor && fields.contentEquals(other.fields)
+    override fun hashCode() = 31 * ctor.name.hashCode() + fields.contentHashCode()
 }
-
-class Closure(val params: List<Param>, val body: Expr, val env: Env?, val name: String)
-class OpV(val op: OpDecl)
-
-typealias Native = (Ctx, List<Any?>, Pos) -> Any?
-
-/** An `extern` function; the declaration gives it parameter names and defaults. */
-class ExternV(val decl: FunDecl, val run: Native)
 
 data object RuntimesV
 
@@ -29,17 +39,84 @@ class ChildKeyV(val name: String)
 class BootV(val start: Any?, val decide: Any?)
 class RuntimeStackV(val name: String)
 
-/** One local binding; environments are linked lists of them, so closures share `var`s. */
-class Env(val name: String, @Volatile var value: Any?, val next: Env?)
+/** A `var` that a function captures, which other fibers may see. */
+class Cell(@Volatile @JvmField var value: Any?)
 
-fun Env?.cell(name: String): Env {
-    var e = this
-    while (e != null) {
-        if (e.name == name) return e
-        e = e.next
-    }
-    error("unresolved local '$name'")
+// ---- Functions ----
+
+/**
+ * A function value. `enter` performs a call up to the function's own tail call, which it returns as a [TailCall]
+ * instead of making; [force] then makes it. So tail calls never grow the stack, whoever they call.
+ */
+interface Fn {
+    fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos): Any?
+    fun enter0(ctx: Ctx, pos: Pos): Any? = enter(ctx, emptyArray(), pos)
+    fun enter1(ctx: Ctx, a: Any?, pos: Pos): Any? = enter(ctx, arrayOf(a), pos)
+    fun enter2(ctx: Ctx, a: Any?, b: Any?, pos: Pos): Any? = enter(ctx, arrayOf(a, b), pos)
+    fun enter3(ctx: Ctx, a: Any?, b: Any?, c: Any?, pos: Pos): Any? = enter(ctx, arrayOf(a, b, c), pos)
 }
+
+// Compiled functions by number of parameters; the compiled code itself is `run`.
+
+fun interface Fn0 : Fn {
+    fun run(ctx: Ctx): Any?
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx)
+    override fun enter0(ctx: Ctx, pos: Pos) = run(ctx)
+}
+
+fun interface Fn1 : Fn {
+    fun run(ctx: Ctx, a: Any?): Any?
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args[0])
+    override fun enter1(ctx: Ctx, a: Any?, pos: Pos) = run(ctx, a)
+}
+
+fun interface Fn2 : Fn {
+    fun run(ctx: Ctx, a: Any?, b: Any?): Any?
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args[0], args[1])
+    override fun enter2(ctx: Ctx, a: Any?, b: Any?, pos: Pos) = run(ctx, a, b)
+}
+
+fun interface Fn3 : Fn {
+    fun run(ctx: Ctx, a: Any?, b: Any?, c: Any?): Any?
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args[0], args[1], args[2])
+    override fun enter3(ctx: Ctx, a: Any?, b: Any?, c: Any?, pos: Pos) = run(ctx, a, b, c)
+}
+
+fun interface FnN : Fn {
+    fun run(ctx: Ctx, args: Array<Any?>): Any?
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args)
+}
+
+class TailCall(@JvmField val fn: Fn, @JvmField val args: Array<Any?>, @JvmField val pos: Pos)
+
+fun force(v: Any?, ctx: Ctx): Any? {
+    var r = v
+    while (r is TailCall) r = r.fn.enter(ctx, r.args, r.pos)
+    return r
+}
+
+fun call(fn: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter0(ctx, pos), ctx)
+fun call(fn: Any?, a: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter1(ctx, a, pos), ctx)
+fun call(fn: Any?, a: Any?, b: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter2(ctx, a, b, pos), ctx)
+
+/** A function implemented in Kotlin. */
+fun interface Native {
+    operator fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any?
+}
+
+class NativeFn(private val run: Native) : Fn {
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args, pos)
+}
+
+class CtorFn(private val ctor: Ctor) : Fn {
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = DataV(ctor, args)
+}
+
+class OpFn(private val op: Op) : Fn {
+    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = perform(op, args, ctx, pos)
+}
+
+// ---- Printing ----
 
 fun show(v: Any?, nested: Boolean = false): String = when (v) {
     is String -> if (nested) "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"" else v
@@ -55,7 +132,7 @@ fun show(v: Any?, nested: Boolean = false): String = when (v) {
     }
     is ActorCell -> "Ref(${v.node?.let { it.name + "/" } ?: ""}${v.name})"
     is TaskV -> "Task"
-    is Closure, is ExternV, is OpV, is CtorDecl, is Resumption -> "<function>"
+    is Fn -> "<function>"
     else -> v.toString()
 }
 
@@ -72,6 +149,6 @@ fun typeName(v: Any?): String = when (v) {
     is PersistentMap<*, *> -> "Map"
     is ActorCell -> "Ref"
     is TaskV -> "Task"
-    is Closure, is ExternV, is OpV, is CtorDecl, is Resumption -> "a function"
+    is Fn -> "a function"
     else -> v?.javaClass?.simpleName ?: "null"
 }

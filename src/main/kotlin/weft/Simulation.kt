@@ -1,8 +1,6 @@
 package weft
 
 import java.util.PriorityQueue
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ExecutionException
 import java.util.concurrent.Semaphore
 import java.util.random.RandomGenerator
 import java.util.random.RandomGeneratorFactory
@@ -65,21 +63,20 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 
     /** Runs [body] as the first strand and returns when it does; whatever is still running then is dropped. */
     fun <A> run(body: () -> A): A {
-        val result = CompletableFuture<A>()
+        var result: Result<A>? = null
+        val ended = WaitQueue()
         root = add("main", null) {
-            try {
-                result.complete(body())
-            } catch (t: Throwable) {
-                result.completeExceptionally(toExit(t))
+            val r = runCatching(body)
+            runtimeLock.withLock {
+                result = r
+                ended.signalAll()
             }
         }
         running = root
         root.turn.release()
-        try {
-            return result.get()
-        } catch (e: ExecutionException) {
-            throw e.cause!!
-        }
+        // Handlers from outside this run belong to the caller, which serves them while it waits.
+        CancelToken(null).await(ended, outside = true) { result }
+        return result!!.getOrElse { throw toExit(it) }
     }
 
     fun launch(name: String?, node: ClusterNode? = running!!.node, body: () -> Unit) {
@@ -152,7 +149,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     fun choose(options: Int) = decisions.choose(options, schedule)
 
     /** See [CancelToken.await]. */
-    fun <A : Any> await(token: CancelToken, on: WaitQueue, timeoutNanos: Long?, handOff: Boolean, poll: () -> A?): A? {
+    fun await(token: CancelToken, on: WaitQueue, timeoutNanos: Long?, handOff: Boolean, poll: () -> Any?): Any? {
         val me = self()
         val deadline = timeoutNanos?.let { if (it > Long.MAX_VALUE - now) Long.MAX_VALUE else now + it }
         on.waiting += token

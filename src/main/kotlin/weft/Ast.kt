@@ -37,6 +37,7 @@ class FunDecl(
 class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos) : Decl {
     lateinit var type: TypeDecl
     override val isPub get() = type.isPub
+    val tag = Ctor(name, params.size)
 }
 
 /** An `extern` type has no constructors. */
@@ -63,6 +64,7 @@ class OpDecl(
     val result: TypeExpr, val row: Row?, val pos: Pos,
 ) {
     lateinit var effect: EffectDecl
+    val tag by lazy { Op(effect.tag, name, effect.ops.indexOf(this)) }
 }
 
 class EffectDecl(
@@ -72,6 +74,7 @@ class EffectDecl(
     init {
         ops.forEach { it.effect = this }
     }
+    val tag = EffectTag(name, pos.file == Natives.PRELUDE)
     fun op(name: String) = ops.firstOrNull { it.name == name }
 }
 
@@ -98,7 +101,10 @@ class Name(val name: String, override val pos: Pos) : Expr() {
 }
 
 class Arg(val name: String?, val value: Expr)
-class Call(val fn: Expr, val args: List<Arg>, override val pos: Pos) : Expr()
+class Call(val fn: Expr, val args: List<Arg>, override val pos: Pos) : Expr() {
+    /** Which parameter each argument is for, `value` in `value.name(...)` not counted. Set if it is not the obvious one. */
+    var slots: IntArray? = null
+}
 
 /**
  * `target.name`. [target] is null once the resolver finds that it is an effect name (`Console.println`),
@@ -127,7 +133,7 @@ class Unary(val op: String, val operand: Expr, override val pos: Pos) : Expr()
 class TryFinally(val body: Expr, val cleanup: Expr, override val pos: Pos) : Expr()
 
 class Clause(val op: String, val params: List<String>, val body: Expr, val pos: Pos) {
-    /** Every path ends in `resume(x)` or a failure, and `resume` is used in no other way. */
+    /** See [ClauseDef.tailResumptive]. */
     var tailResumptive = false
 }
 class Handle(
@@ -136,9 +142,53 @@ class Handle(
 ) : Expr() {
     lateinit var decl: EffectDecl
 
-    /** A clause assigns a `var` from outside itself, so clauses must not overlap when the body forks. */
+    /** See [HandlerDef.serial]. */
     var serial = false
+
+    /** A clause uses `resume` as a value or in a function, so there is no telling which thread will call it. */
+    var resumeEscapes = false
+
+    /** Handled computations in clauses that call this handler's `resume`. */
+    val resumedIn = ArrayList<Handle>()
+    private val local: Boolean by lazy { !resumeEscapes && resumedIn.all { it.local } }
+
+    val def by lazy {
+        HandlerDef(decl.tag, serial, local, decl.ops.map { op ->
+            val c = clauses.first { it.op == op.name }
+            ClauseDef(op.tag, c.tailResumptive, c.tailResumptive && isSimple(c.body), c.pos)
+        }.toTypedArray())
+    }
 }
+
+/** Whether [e] certainly neither blocks nor performs an effect. Only known once [e] is checked. */
+private fun isSimple(e: Expr): Boolean = when (e) {
+    is Lit, is Name, is Lambda -> true
+    is Select -> e.target?.let(::isSimple) == true && isSimple(e.member)
+    is Call -> e.args.all { isSimple(it.value) } && when (val f = e.fn) {
+        is Name -> f.target == LocalTarget && f.name == "resume" || (f.target as? DeclTarget)?.decl is CtorDecl
+        is Select -> isSimple(f) && f.member is FunMember
+        else -> false
+    }
+    is Block -> e.stmts.all { s ->
+        isSimple(when (s) { is ExprStmt -> s.expr; is Let -> s.value; is Assign -> s.value })
+    }
+    is If -> isSimple(e.cond) && isSimple(e.then) && e.otherwise?.let(::isSimple) != false
+    is Match -> isSimple(e.subject) && e.arms.all { a -> isSimple(a.body) && a.guard?.let(::isSimple) != false }
+    is ListExpr -> e.items.all(::isSimple)
+    is TupleExpr -> e.items.all(::isSimple)
+    is Binary -> isSimple(e.left) && isSimple(e.right)
+    is Unary -> isSimple(e.operand)
+    is TryFinally, is Handle -> false
+}
+
+private fun isSimple(m: Member?): Boolean = when (m) {
+    null -> false
+    is FieldMember -> true
+    // A built-in method that is not given a function.
+    is FunMember -> ((m.target as? DeclTarget)?.decl as? FunDecl)?.let { d -> d.body == null && d.receiver != null && d.params.none { it.type is FunType } && d.receiver in PURE_TYPES } == true
+}
+
+private val PURE_TYPES = setOf("Any", "Int", "Double", "String", "List", "Map")
 
 // ---- Statements ----
 

@@ -50,17 +50,7 @@ object Weft {
         return load(file, source, prelude, ::import)
     }
 
-    fun interpreter(module: Module, host: Host = Host()): Interpreter {
-        val interp = Interpreter(prelude, host)
-        val done = HashSet<Module>()
-        fun init(m: Module) {
-            if (!done.add(m)) return
-            m.imports.forEach { init(it.second) }
-            interp.initVals(m)
-        }
-        init(module)
-        return interp
-    }
+    fun interpreter(module: Module, host: Host = Host()): Program = Interpreter(module, prelude, host)
 }
 
 private const val USAGE = """usage: weft <command> <file>
@@ -151,7 +141,7 @@ fun main(args: Array<String>) {
             if (f.isFile) f.path to f.readText() else null
         }
         when (options.command) {
-            "run" -> true.also { Weft.interpreter(module).runMain(module) }
+            "run" -> true.also { Weft.interpreter(module).runMain() }
             "test" -> runTests(module, options.seed)
             else -> true.also { if (options.json) printJson(emptyList()) }
         }

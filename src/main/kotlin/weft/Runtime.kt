@@ -76,11 +76,26 @@ class CancelToken(private val parent: CancelToken?) {
     fun <A : Any> await(
         on: WaitQueue, timeoutNanos: Long? = null, handOff: Boolean = false, outside: Boolean = false, poll: () -> A?,
     ): A? {
-        val sim = Simulation.current
-        return if (sim == null || outside) awaitLive(on, timeoutNanos, poll) else sim.await(this, on, timeoutNanos, handOff, poll)
+        val me = Worker.current
+        val sim = if (outside) null else me.sim
+        fun now() = sim?.now ?: System.nanoTime()
+        val deadline = timeoutNanos?.let { now() + it }
+        while (true) {
+            val left = deadline?.let { it - now() }
+            // While this thread waits, others may need the handlers it is inside of.
+            val found = me.waitAs(this) {
+                if (sim == null) awaitLive(on, left) { poll() ?: me.pending() } else sim.await(this, on, left, handOff) { poll() ?: me.pending() }
+            }
+            if (found is Handler) {
+                found.suspend()
+                continue
+            }
+            @Suppress("UNCHECKED_CAST")
+            return found as A?
+        }
     }
 
-    private fun <A : Any> awaitLive(on: WaitQueue, timeoutNanos: Long?, poll: () -> A?): A? = runtimeLock.withLock {
+    private fun awaitLive(on: WaitQueue, timeoutNanos: Long?, poll: () -> Any?): Any? = runtimeLock.withLock {
         val deadline = timeoutNanos?.let { System.nanoTime() + it }
         on.waiting += this
         try {
@@ -128,113 +143,13 @@ data class Ctx(
     /** False in forked fibers, which share the actor's address but may not read its mailbox. */
     val ownsMailbox: Boolean,
     /** True in `finally` blocks, which cancellation does not interrupt. */
-    val masked: Boolean = false,
-    val node: ClusterNode? = null,
+    val masked: Boolean,
+    val node: ClusterNode?,
+    /** The thread that this runs on. */
+    val worker: Worker,
+    val natives: Natives,
 ) {
     fun masked() = if (masked) this else copy(token = CancelToken(null), masked = true)
-}
-
-/** The enclosing handlers, innermost first. Past the end are the default handlers of `main`. */
-sealed class HandlerNode {
-    @Volatile
-    var next: HandlerNode? = null
-}
-
-/** The edge of a fiber or actor: a `fail` that gets here ends it instead of reaching the parent's handlers. */
-class FiberBoundary(outer: HandlerNode?) : HandlerNode() {
-    init {
-        next = outer
-    }
-}
-
-// ---- Handlers ----
-
-/**
- * An installed `handle ... with`; [ctx] is where it was installed. The handled body runs on its own virtual
- * thread and sends operations to the thread that called `handle`, which runs the clauses one at a time.
- *
- * A tail-resumptive clause runs in the performing fiber instead, so one that blocks holds up nobody else.
- * The exception is a handler that assigns a captured `var`: two fibers could then race on it.
- */
-class Handler(val source: Handle, val env: Env?, val bodyToken: CancelToken, val ctx: Ctx) : HandlerNode() {
-    sealed interface Event
-
-    /** An event whose sender waits for an answer. */
-    sealed class Request : Event {
-        private val answered = WaitQueue()
-        private var done = false
-        private var value: Any? = null
-        private var exit: Exit? = null
-
-        protected fun answer(v: Any?, e: Exit?) = runtimeLock.withLock {
-            if (!done) {
-                done = true
-                value = v
-                exit = e
-                answered.signalAll()
-            }
-        }
-
-        fun abort(e: Exit = Unwind()) = answer(null, e)
-
-        /** [handler] always answers in the end, so cancellation does not interrupt this. */
-        fun await(handler: Handler): Any? {
-            CancelToken(null).await(answered, handOff = true, outside = handler.home !== Simulation.current) { if (done) Unit else null }
-            exit?.let { throw it }
-            return value
-        }
-    }
-    class Op(val op: OpDecl, val args: List<Any?>, val masked: Boolean) : Request() {
-        fun resume(v: Any?) = answer(v, null)
-    }
-
-    /** A clause that ran in the performing fiber failed, which ends the whole `handle`. */
-    class Raise(val exit: Exit) : Request()
-    class Done(val value: Any?) : Event
-    class Threw(val exit: Exit) : Event
-
-    internal val home = Simulation.current
-    private val events = ArrayDeque<Event>()
-    private val arrived = WaitQueue()
-
-    @Volatile
-    var finished = false
-        private set
-
-    init {
-        next = ctx.handlers
-    }
-
-    fun send(e: Event) = runtimeLock.withLock {
-        if (finished && e is Request) e.abort(exited()) else {
-            events.addLast(e)
-            arrived.signalAll()
-        }
-    }
-
-    fun take(): Event {
-        val e = CancelToken(null).await(arrived, handOff = true) { events.removeFirstOrNull() }!!
-        if (e !is Request) runtimeLock.withLock {
-            finished = true
-            events.forEach { (it as? Request)?.abort(exited()) }
-        }
-        return e
-    }
-
-    fun exited() = Panic("the handler for ${source.effect} has already returned", null)
-}
-
-class Resumption(val handler: Handler, val op: Handler.Op) {
-    private val called = java.util.concurrent.atomic.AtomicBoolean()
-
-    @Volatile
-    var clauseDone = false
-    val used get() = called.get()
-
-    fun use(pos: Pos) {
-        if (clauseDone && !used) throw Panic("resume was called after its handler clause returned", pos)
-        if (!called.compareAndSet(false, true)) throw Panic("resume was called twice", pos)
-    }
 }
 
 // ---- Fibers ----

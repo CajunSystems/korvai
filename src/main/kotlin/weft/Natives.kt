@@ -2,6 +2,7 @@ package weft
 
 import java.io.PrintStream
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
@@ -29,15 +30,16 @@ class Host(
     }
 }
 
-/** Default handlers, built-in functions and methods. The rest of the library is prelude.weft. */
-class Natives(private val interp: Interpreter) : SystemMessages {
-    private val prelude = interp.prelude
+/**
+ * Default handlers, built-in functions and methods. The rest of the library is prelude.weft, whose constructors
+ * [ctors] and `fail` operation the program was built with.
+ */
+class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, private val host: Host) : SystemMessages {
     private val random = SecureRandom()
-    val failOp: OpDecl = prelude.effects.getValue("Fail").op("fail")!!
 
     // ---- System messages ----
 
-    private fun data(ctor: String, vararg fields: Any?) = DataV(prelude.ctors.getValue(ctor), fields.toList())
+    private fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
 
     override fun down(reason: Any?) = data("Down", reason)
     override val restarted get() = data("Restarted")
@@ -46,7 +48,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     override val normal get() = data("Normal")
     override val stopped get() = data("Stopped")
     override fun failed(exit: Exit) = if (exit is Failure) data("Failed", exit.error) else data("Crashed", (exit as Panic).text())
-    override fun report(name: String, exit: Exit) = interp.host.err.println("actor '$name' crashed: ${describe(exit)}")
+    override fun report(name: String, exit: Exit) = host.err.println("actor '$name' crashed: ${describe(exit)}")
 
     // ---- Runtimes and scopes ----
 
@@ -70,7 +72,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         val group = Group(CancelToken(parent), isScope = false)
         val cell = ActorCell("main", null, null, this, node)
         try {
-            return body(Ctx(handlers, group.token, group, cell, true, masked, node))
+            return body(Ctx(handlers, group.token, group, cell, true, masked, node, Worker.current, this))
         } finally {
             group.close()
             cell.close(normal)
@@ -82,7 +84,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         var result: Any? = null
         var exit: Exit? = null
         try {
-            result = interp.call(body, emptyList(), ctx.copy(token = group.token, group = group), pos)
+            result = call(body, ctx.copy(token = group.token, group = group), pos)
             group.joinAll()
         } catch (t: Throwable) {
             exit = toExit(t, pos)
@@ -92,7 +94,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         ctx.token.check()
         val first = group.failure ?: exit ?: return result
         // A task's failure becomes the scope's own, so handlers around the scope get to see it.
-        if (first is Failure) return interp.perform(failOp, listOf(first.error), ctx, pos)
+        if (first is Failure) return perform(failOp, arrayOf(first.error), ctx, pos)
         throw first
     }
 
@@ -101,7 +103,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         cell.start { token ->
             val group = Group(token, isScope = false)
             try {
-                interp.call(body, emptyList(), Ctx(boundary, token, group, cell, true, node = ctx.node), pos)
+                call(body, Ctx(boundary, token, group, cell, true, false, ctx.node, Worker.current, this), pos)
             } finally {
                 group.close()
             }
@@ -118,15 +120,16 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     // ---- Default handlers ----
 
     private val defaults = HashMap<String, Native>()
+    private val defaultOf = ConcurrentHashMap<Op, Native>()
 
     private fun op(name: String, run: Native) {
         defaults[name] = run
     }
 
-    fun default(op: OpDecl, pos: Pos): Native {
+    fun default(op: Op, pos: Pos): Native = defaultOf[op] ?: run {
         val name = op.effect.name
-        val known = if (prelude.effects[name] === op.effect) defaults["$name.${op.name}"] else null
-        return known ?: throw Panic("no handler for effect $name (performing '${op.name}')", pos)
+        val known = if (op.effect.builtin) defaults["$name.${op.name}"] else null
+        known?.also { defaultOf[op] = it } ?: throw Panic("no handler for effect $name (performing '${op.name}')", pos)
     }
 
     private fun some(v: Any?) = data("Some", v)
@@ -148,16 +151,16 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     private fun node(ctx: Ctx, pos: Pos) = ctx.node ?: throw Panic("this is not running in a cluster", pos)
 
     private fun message(m: Any?, ctx: Ctx, pos: Pos) =
-        if (m is ActorCell.Event) interp.call(m.toMessage, listOf(m.event), ctx, pos) else m
+        if (m is ActorCell.Event) call(m.toMessage, m.event, ctx, pos) else m
 
     init {
         op("Console.println") { _, a, pos ->
-            interp.host.out.println(string(a[0], pos))
+            host.out.println(string(a[0], pos))
         }
         op("Console.readLine") { ctx, _, pos ->
             if (Simulation.current != null) throw Panic("a deterministic run cannot read the terminal; handle Console", pos)
             val inbox = ActorCell("stdin", null, null, this)
-            interp.host.requestLine { inbox.send(it) }
+            host.requestLine { inbox.send(it) }
             inbox.receive(ctx.token, null, { null }) { it ?: "" }
         }
         op("Fail.fail") { _, a, _ -> throw Failure(a[0]) }
@@ -176,7 +179,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
             if (!ctx.group.isScope) throw Panic("fork can only be used inside a scope", pos)
             val boundary = FiberBoundary(ctx.handlers)
             ctx.group.fork { token ->
-                interp.call(a[0], emptyList(), ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false), pos)
+                call(a[0], ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current), pos)
             }
         }
         op("Fiber.join") { ctx, a, pos ->
@@ -227,9 +230,10 @@ class Natives(private val interp: Interpreter) : SystemMessages {
 
     // ---- Extern functions of the prelude ----
 
-    fun externVal(d: ValDecl): Any? = if (d.name == "Runtime") RuntimesV else error("extern val ${d.name} is not implemented")
+    fun externVal(name: String): Any? = if (name == "Runtime") RuntimesV else error("extern val $name is not implemented")
 
-    fun extern(d: FunDecl): Native = externs[d.fullName] ?: error("extern fun ${d.fullName} is not implemented")
+    /** [name] is that of a function, or `Type.method`. */
+    fun extern(name: String): Native = externs[name] ?: error("extern fun $name is not implemented")
 
     /** The mailbox behind `ask`, which holds one message. */
     private class ReplySlot(val ref: ActorCell)
@@ -240,7 +244,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     @Suppress("UNCHECKED_CAST")
     private fun map(v: Any?) = v as PersistentMap<Any?, Any?>
 
-    private fun duration(nanos: Long): Native = { _, a, pos ->
+    private fun duration(nanos: Long) = Native { _, a, pos ->
         try {
             DurationV(Math.multiplyExact(int(a[0], pos), nanos))
         } catch (_: ArithmeticException) {
@@ -248,82 +252,82 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         }
     }
 
-    private val externs: Map<String, Native> = mapOf(
-        "Any.toString" to { _, a, _ -> show(a[0]) },
+    private val externs: Map<String, Native> = mapOf<String, Native>(
+        "Any.toString" to Native { _, a, _ -> show(a[0]) },
 
-        "Int.toDouble" to { _, a, pos -> int(a[0], pos).toDouble() },
+        "Int.toDouble" to Native { _, a, pos -> int(a[0], pos).toDouble() },
         "Int.millis" to duration(1_000_000),
         "Int.second" to duration(1_000_000_000),
         "Int.seconds" to duration(1_000_000_000),
         "Int.minute" to duration(60_000_000_000),
         "Int.minutes" to duration(60_000_000_000),
-        "Double.toInt" to { _, a, _ -> (a[0] as Double).toLong() },
-        "String.size" to { _, a, pos -> string(a[0], pos).length.toLong() },
-        "String.isEmpty" to { _, a, pos -> string(a[0], pos).isEmpty() },
+        "Double.toInt" to Native { _, a, _ -> (a[0] as Double).toLong() },
+        "String.size" to Native { _, a, pos -> string(a[0], pos).length.toLong() },
+        "String.isEmpty" to Native { _, a, pos -> string(a[0], pos).isEmpty() },
 
-        "List.size" to { _, a, _ -> list(a[0]).size.toLong() },
-        "List.isEmpty" to { _, a, _ -> list(a[0]).isEmpty() },
-        "List.first" to { _, a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it[0]) } },
-        "List.drop" to { _, a, pos -> list(a[0]).drop(int(a[1], pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).toPersistentList() },
-        "List.append" to { _, a, _ -> list(a[0]).add(a[1]) },
-        "List.reverse" to { _, a, _ -> list(a[0]).reversed().toPersistentList() },
-        "List.map" to { ctx, a, pos -> list(a[0]).map { interp.call(a[1], listOf(it), ctx, pos) }.toPersistentList() },
-        "List.filter" to { ctx, a, pos -> list(a[0]).filter { bool(interp.call(a[1], listOf(it), ctx, pos), pos) }.toPersistentList() },
-        "List.find" to { ctx, a, pos ->
-            val i = list(a[0]).indexOfFirst { bool(interp.call(a[1], listOf(it), ctx, pos), pos) }
+        "List.size" to Native { _, a, _ -> list(a[0]).size.toLong() },
+        "List.isEmpty" to Native { _, a, _ -> list(a[0]).isEmpty() },
+        "List.first" to Native { _, a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it[0]) } },
+        "List.drop" to Native { _, a, pos -> list(a[0]).drop(int(a[1], pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).toPersistentList() },
+        "List.append" to Native { _, a, _ -> list(a[0]).adding(a[1]) },
+        "List.reverse" to Native { _, a, _ -> list(a[0]).reversed().toPersistentList() },
+        "List.map" to Native { ctx, a, pos -> list(a[0]).map { call(a[1], it, ctx, pos) }.toPersistentList() },
+        "List.filter" to Native { ctx, a, pos -> list(a[0]).filter { bool(call(a[1], it, ctx, pos), pos) }.toPersistentList() },
+        "List.find" to Native { ctx, a, pos ->
+            val i = list(a[0]).indexOfFirst { bool(call(a[1], it, ctx, pos), pos) }
             if (i < 0) none else some(list(a[0])[i])
         },
-        "List.forEach" to { ctx, a, pos -> list(a[0]).forEach { interp.call(a[1], listOf(it), ctx, pos) } },
-        "List.fold" to { ctx, a, pos -> list(a[0]).fold(a[1]) { acc, x -> interp.call(a[2], listOf(acc, x), ctx, pos) } },
+        "List.forEach" to Native { ctx, a, pos -> list(a[0]).forEach { call(a[1], it, ctx, pos) } },
+        "List.fold" to Native { ctx, a, pos -> list(a[0]).fold(a[1]) { acc, x -> call(a[2], acc, x, ctx, pos) } },
 
-        "emptyMap" to { _, _, _ -> persistentMapOf<Any?, Any?>() },
-        "Map.size" to { _, a, _ -> map(a[0]).size.toLong() },
-        "Map.put" to { _, a, _ -> map(a[0]).put(a[1], a[2]) },
-        "Map.remove" to { _, a, _ -> map(a[0]).remove(a[1]) },
-        "Map.get" to { _, a, _ -> map(a[0]).let { if (it.containsKey(a[1])) some(it[a[1]]) else none } },
-        "Map.contains" to { _, a, _ -> map(a[0]).containsKey(a[1]) },
-        "Map.keys" to { _, a, _ -> map(a[0]).keys.toPersistentList() },
-        "Map.values" to { _, a, _ -> map(a[0]).values.toPersistentList() },
+        "emptyMap" to Native { _, _, _ -> persistentMapOf<Any?, Any?>() },
+        "Map.size" to Native { _, a, _ -> map(a[0]).size.toLong() },
+        "Map.put" to Native { _, a, _ -> map(a[0]).putting(a[1], a[2]) },
+        "Map.remove" to Native { _, a, _ -> map(a[0]).removing(a[1]) },
+        "Map.get" to Native { _, a, _ -> map(a[0]).let { if (it.containsKey(a[1])) some(it[a[1]]) else none } },
+        "Map.contains" to Native { _, a, _ -> map(a[0]).containsKey(a[1]) },
+        "Map.keys" to Native { _, a, _ -> map(a[0]).keys.toPersistentList() },
+        "Map.values" to Native { _, a, _ -> map(a[0]).values.toPersistentList() },
 
-        "assert" to { _, a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
+        "assert" to Native { _, a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
 
-        "Runtimes.live" to { _, _, _ -> RuntimeStackV("live") },
-        "Runtimes.deterministic" to { _, a, pos -> SeedV(int(a[1], pos)) },
-        "DeterministicRuntime.run" to { ctx, a, pos ->
+        "Runtimes.live" to Native { _, _, _ -> RuntimeStackV("live") },
+        "Runtimes.deterministic" to Native { _, a, pos -> SeedV(int(a[1], pos)) },
+        "DeterministicRuntime.run" to Native { ctx, a, pos ->
             simulate(a[0] as SeedV, pos) {
-                runtime(ctx.handlers, CancelToken(null), false) { interp.call(a[1], emptyList(), it, pos) }
+                runtime(ctx.handlers, CancelToken(null), false) { call(a[1], it, pos) }
             }
         },
-        "DeterministicRuntime.cluster" to { ctx, a, pos ->
+        "DeterministicRuntime.cluster" to Native { ctx, a, pos ->
             simulate(a[0] as SeedV, pos) { cluster(list(a[1]).map { string(it, pos) }, a[2], ctx, pos) }
         },
-        "forAllSeeds" to { ctx, a, pos -> forAllSeeds(int(a[0], pos), a[1], ctx, pos) },
-        "RuntimeStack.run" to { ctx, a, pos ->
-            runtime(ctx.handlers, ctx.token, ctx.masked) { interp.call(a[1], emptyList(), it, pos) }
+        "forAllSeeds" to Native { ctx, a, pos -> forAllSeeds(int(a[0], pos), a[1], ctx, pos) },
+        "RuntimeStack.run" to Native { ctx, a, pos ->
+            runtime(ctx.handlers, ctx.token, ctx.masked) { call(a[1], it, pos) }
         },
-        "scope" to { ctx, a, pos -> scope(ctx, a[0], pos) },
+        "scope" to Native { ctx, a, pos -> scope(ctx, a[0], pos) },
 
-        "replySlot" to { ctx, _, _ -> ReplySlot(ActorCell("reply", null, null, this, ctx.node)) },
-        "ReplySlot.ref" to { _, a, _ -> (a[0] as ReplySlot).ref },
-        "ReplySlot.await" to { ctx, a, pos ->
+        "replySlot" to Native { ctx, _, _ -> ReplySlot(ActorCell("reply", null, null, this, ctx.node)) },
+        "ReplySlot.ref" to Native { _, a, _ -> (a[0] as ReplySlot).ref },
+        "ReplySlot.await" to Native { ctx, a, pos ->
             val cell = (a[0] as ReplySlot).ref
             cell.receive(ctx.token, duration(a[1], pos).nanos, {
                 cell.close(stopped)
-                interp.perform(failOp, listOf(data("Timeout")), ctx, pos)
+                perform(failOp, arrayOf(data("Timeout")), ctx, pos)
             }) {
                 cell.close(normal)
                 it
             }
         },
 
-        "actorName" to { _, _, pos -> throw Panic("actorName must be called directly", pos) },
-        "childKey" to { _, a, pos -> ChildKeyV(string(a[0], pos)) },
-        "ChildKey.name" to { _, a, _ -> (a[0] as ChildKeyV).name },
+        "actorName" to Native { _, _, pos -> throw Panic("actorName must be called directly", pos) },
+        "childKey" to Native { _, a, pos -> ChildKeyV(string(a[0], pos)) },
+        "ChildKey.name" to Native { _, a, _ -> (a[0] as ChildKeyV).name },
         // These two only change the static type.
-        "ChildKey.any" to { _, a, _ -> a[0] },
-        "ChildKey.claim" to { _, a, _ -> a[1] },
-        "boot" to { _, a, _ -> BootV(a[0], a[1]) },
-        "Boot.decide" to { ctx, a, pos -> interp.call((a[0] as BootV).decide, listOf(a[1]), ctx, pos) },
+        "ChildKey.any" to Native { _, a, _ -> a[0] },
+        "ChildKey.claim" to Native { _, a, _ -> a[1] },
+        "boot" to Native { _, a, _ -> BootV(a[0], a[1]) },
+        "Boot.decide" to Native { ctx, a, pos -> call((a[0] as BootV).decide, a[1], ctx, pos) },
     )
 
     // ---- Deterministic runs ----
@@ -370,7 +374,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         for (n in nodes) sim.launch("main", n) {
             try {
                 runtime(ctx.handlers, CancelToken(null), false, n) {
-                    val v = interp.call(body, listOf(nodeData(n.name)), it, pos)
+                    val v = call(body, nodeData(n.name), it, pos)
                     update { run.results[n] = v }
                     it.token.await(run.changed) { if (run.failure != null || nodes.all(run::done)) Unit else null }
                 }
@@ -395,8 +399,6 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         run.network.crash(n)
     }
 
-    fun namer(d: FunDecl, type: String) = ExternV(d) { _, a, pos -> ActorNameV(string(a[0], pos), type) }
-
     private fun simulate(seed: SeedV, pos: Pos, body: () -> Any?): Any? {
         if (Simulation.current != null) throw Panic("a deterministic run cannot start another one", pos)
         val x = exploring
@@ -414,7 +416,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         fun attempt(seed: Long, x: Exploration): Exit? {
             exploring = x
             try {
-                interp.call(body, listOf(seed), inner, pos)
+                call(body, seed, inner, pos)
                 return null
             } catch (t: Throwable) {
                 return toExit(t, pos).also { if (it is Unwind || it is Killed) throw it }
@@ -423,7 +425,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
             }
         }
 
-        for (seed in if (interp.host.seed != null) listOf(interp.host.seed) else 0 until count) {
+        for (seed in if (host.seed != null) listOf(host.seed) else 0 until count) {
             val decisions = Decisions()
             val problem = describe(attempt(seed, Exploration(decisions, false)) ?: continue)
             val simplest = shrink(decisions.list) { attempt(seed, Exploration(Decisions(it), false))?.let(::describe) == problem }
