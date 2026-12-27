@@ -4,6 +4,7 @@ import java.io.PrintStream
 import java.security.SecureRandom
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentMapOf
@@ -41,6 +42,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     override fun down(reason: Any?) = data("Down", reason)
     override val restarted get() = data("Restarted")
     override fun childDown(ref: ActorCell, incarnation: Long, reason: Any?) = data("ChildDown", ref, incarnation, reason)
+    override val nodeLost get() = data("NodeLost")
     override val normal get() = data("Normal")
     override val stopped get() = data("Stopped")
     override fun failed(exit: Exit) = if (exit is Failure) data("Failed", exit.error) else data("Crashed", (exit as Panic).text())
@@ -55,7 +57,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         Thread.startVirtualThread {
             try {
                 val token = CancelToken(null)
-                result = runtime(FiberBoundary(null), token, false, body)
+                result = runtime(FiberBoundary(null), token, false, body = body)
             } catch (t: Throwable) {
                 exit = toExit(t)
             }
@@ -64,11 +66,11 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         return result
     }
 
-    private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, body: (Ctx) -> Any?): Any? {
+    private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
         val group = Group(CancelToken(parent), isScope = false)
-        val cell = ActorCell("main", null, null, this)
+        val cell = ActorCell("main", null, null, this, node)
         try {
-            return body(Ctx(handlers, group.token, group, cell, true, masked))
+            return body(Ctx(handlers, group.token, group, cell, true, masked, node))
         } finally {
             group.close()
             cell.close(normal)
@@ -99,7 +101,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         cell.start { token ->
             val group = Group(token, isScope = false)
             try {
-                interp.call(body, emptyList(), Ctx(boundary, token, group, cell, true), pos)
+                interp.call(body, emptyList(), Ctx(boundary, token, group, cell, true, node = ctx.node), pos)
             } finally {
                 group.close()
             }
@@ -107,7 +109,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     }
 
     private fun spawn(ctx: Ctx, name: String, body: Any?, supervisor: ActorCell?, pos: Pos): ActorCell {
-        val cell = ActorCell(name, ctx.group, supervisor, this)
+        val cell = ActorCell(name, ctx.group, supervisor, this, ctx.node)
         ctx.group.add(cell)
         startActor(cell, body, ctx, pos)
         return cell
@@ -141,6 +143,9 @@ class Natives(private val interp: Interpreter) : SystemMessages {
             else -> throw Unwind() // the scope is being cancelled and re-raises the failure itself
         }
     }
+
+    private fun isRemote(c: ActorCell, ctx: Ctx) = ctx.node != null && c.node != null && c.node !== ctx.node
+    private fun node(ctx: Ctx, pos: Pos) = ctx.node ?: throw Panic("this is not running in a cluster", pos)
 
     private fun message(m: Any?, ctx: Ctx, pos: Pos) =
         if (m is ActorCell.Event) interp.call(m.toMessage, listOf(m.event), ctx, pos) else m
@@ -190,12 +195,28 @@ class Natives(private val interp: Interpreter) : SystemMessages {
             mailbox(ctx, pos).receive(ctx.token, duration(a[0], pos).nanos, { none }) { some(message(it, ctx, pos)) }
         }
         op("Actor.self") { ctx, _, _ -> ctx.actor }
-        op("Actors.send") { _, a, pos -> ref(a[0], pos).send(a[1]) }
+        op("Actors.send") { ctx, a, pos ->
+            val to = ref(a[0], pos)
+            if (isRemote(to, ctx)) ctx.node!!.send(to.node!!, Deliver(to, a[1])) else to.send(a[1])
+        }
         op("Actors.spawn") { ctx, a, pos -> spawn(ctx, string(a[0], pos), a[1], null, pos) }
         op("Actor.watch") { ctx, a, pos ->
-            ref(a[0], pos).watchedBy(ctx.actor, a[1])
-            Unit
+            val target = ref(a[0], pos)
+            val me = ctx.actor
+            if (isRemote(target, ctx)) ctx.node!!.watch(target, me, a[1])
+            else target.watchedBy { event, _ -> me.send(ActorCell.Event(event, a[1])) }
         }
+
+        op("Cluster.node") { ctx, _, pos -> nodeData(node(ctx, pos).name) }
+        op("Cluster.nodes") { ctx, _, pos -> node(ctx, pos).reachable().map(::nodeData).toPersistentList() }
+        op("Cluster.lookup") { ctx, a, pos -> node(ctx, pos).lookup(a[0] as ActorNameV, pos)?.let(::some) ?: none }
+        op("Cluster.members") { ctx, a, pos -> node(ctx, pos).members(a[0] as ActorNameV).toPersistentList() }
+        op("Cluster.register") { ctx, a, pos -> node(ctx, pos).register(a[0] as ActorNameV, ctx.actor, a[1], pos) }
+        op("Cluster.joinGroup") { ctx, a, pos -> node(ctx, pos).join(a[0] as ActorNameV, ctx.actor) }
+
+        op("Network.partition") { _, a, pos -> network(pos).partition(peer(a[0], pos), peer(a[1], pos)) }
+        op("Network.heal") { _, a, pos -> network(pos).heal(peer(a[0], pos), peer(a[1], pos)) }
+        op("Network.crash") { _, a, pos -> crash(peer(a[0], pos), pos) }
 
         op("Supervision.startChild") { ctx, a, pos -> spawn(ctx, string(a[0], pos), (a[1] as BootV).start, ctx.actor, pos) }
         op("Supervision.haltChild") { _, a, pos -> ref(a[0], pos).halt() }
@@ -273,13 +294,16 @@ class Natives(private val interp: Interpreter) : SystemMessages {
                 runtime(ctx.handlers, CancelToken(null), false) { interp.call(a[1], emptyList(), it, pos) }
             }
         },
+        "DeterministicRuntime.cluster" to { ctx, a, pos ->
+            simulate(a[0] as SeedV, pos) { cluster(list(a[1]).map { string(it, pos) }, a[2], ctx, pos) }
+        },
         "forAllSeeds" to { ctx, a, pos -> forAllSeeds(int(a[0], pos), a[1], ctx, pos) },
         "RuntimeStack.run" to { ctx, a, pos ->
             runtime(ctx.handlers, ctx.token, ctx.masked) { interp.call(a[1], emptyList(), it, pos) }
         },
         "scope" to { ctx, a, pos -> scope(ctx, a[0], pos) },
 
-        "replySlot" to { _, _, _ -> ReplySlot(ActorCell("reply", null, null, this)) },
+        "replySlot" to { ctx, _, _ -> ReplySlot(ActorCell("reply", null, null, this, ctx.node)) },
         "ReplySlot.ref" to { _, a, _ -> (a[0] as ReplySlot).ref },
         "ReplySlot.await" to { ctx, a, pos ->
             val cell = (a[0] as ReplySlot).ref
@@ -292,6 +316,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
             }
         },
 
+        "actorName" to { _, _, pos -> throw Panic("actorName must be called directly", pos) },
         "childKey" to { _, a, pos -> ChildKeyV(string(a[0], pos)) },
         "ChildKey.name" to { _, a, _ -> (a[0] as ChildKeyV).name },
         // These two only change the static type.
@@ -311,6 +336,66 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     }
 
     private var exploring: Exploration? = null
+
+    // ---- Simulated clusters ----
+
+    private class ClusterRun(val network: SimulatedNetwork) {
+        val results = HashMap<ClusterNode, Any?>()
+        val closed = HashSet<ClusterNode>()
+        val changed = WaitQueue()
+        var failure: Exit? = null
+        fun done(n: ClusterNode) = n in results || network.isCrashed(n)
+    }
+
+    private var clusterRun: ClusterRun? = null
+
+    private fun nodeData(name: String) = data("Node", name)
+    private fun network(pos: Pos) = clusterRun?.network ?: throw Panic("this is not running in a simulated cluster", pos)
+    private fun peer(v: Any?, pos: Pos): ClusterNode {
+        val name = (v as DataV).fields[0]
+        return network(pos).nodes.firstOrNull { it.name == name } ?: throw Panic("there is no node '$name'", pos)
+    }
+
+    /** Runs [body] on every node. The nodes stay up until all bodies have returned, then stop. */
+    private fun cluster(names: List<String>, body: Any?, ctx: Ctx, pos: Pos): Any? {
+        if (names.isEmpty() || names.toSet().size != names.size) throw Panic("a cluster needs one or more nodes with different names", pos)
+        val sim = Simulation.current!!
+        val run = ClusterRun(SimulatedNetwork(sim, names, this))
+        val nodes = run.network.nodes
+        clusterRun = run
+        fun update(change: () -> Unit) = runtimeLock.withLock {
+            change()
+            run.changed.signalAll()
+        }
+        for (n in nodes) sim.launch("main", n) {
+            try {
+                runtime(ctx.handlers, CancelToken(null), false, n) {
+                    val v = interp.call(body, listOf(nodeData(n.name)), it, pos)
+                    update { run.results[n] = v }
+                    it.token.await(run.changed) { if (run.failure != null || nodes.all(run::done)) Unit else null }
+                }
+            } catch (t: Throwable) {
+                val exit = toExit(t, pos)
+                if (exit is Killed) throw exit
+                update { if (run.failure == null) run.failure = exit }
+            }
+            update { run.closed += n }
+        }
+        CancelToken(null).await(run.changed) {
+            if (run.failure != null || nodes.all { it in run.closed || run.network.isCrashed(it) }) Unit else null
+        }
+        run.failure?.let { throw it }
+        return nodes.map { if (it in run.results) some(run.results[it]) else none }.toPersistentList()
+    }
+
+    private fun crash(n: ClusterNode, pos: Pos) {
+        val run = clusterRun!!
+        network(pos) // checks that there is one
+        runtimeLock.withLock { run.changed.signalAll() }
+        run.network.crash(n)
+    }
+
+    fun namer(d: FunDecl, type: String) = ExternV(d) { _, a, pos -> ActorNameV(string(a[0], pos), type) }
 
     private fun simulate(seed: SeedV, pos: Pos, body: () -> Any?): Any? {
         if (Simulation.current != null) throw Panic("a deterministic run cannot start another one", pos)

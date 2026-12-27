@@ -92,6 +92,9 @@ class OpTarget(val op: OpDecl) : Target
 class Name(val name: String, override val pos: Pos) : Expr() {
     var typeArgs: List<TypeExpr>? = null
     var target: Target? = null
+
+    /** For a call of `actorName[M]`, identifies the structure of `M`. */
+    var typeTag: String? = null
 }
 
 class Arg(val name: String?, val value: Expr)

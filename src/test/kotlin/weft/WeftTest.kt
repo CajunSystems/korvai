@@ -745,6 +745,167 @@ class SimulationTest : WeftTest() {
     }
 }
 
+class ClusterTest : WeftTest() {
+    private val lib = """
+        type P = Ping(n: Int, r: Ref[Int]) | Die | Lost | Won
+        val name: ActorName[P] = actorName("p")
+        val a = Node("a")
+        val b = Node("b")
+        val c = Node("c")
+        fun server(): Unit / {Actor[P], Actors, Fail[String]} = match receive() {
+          Ping(n, r) -> { send(r, n + 1); server() }
+          Die -> fail("boom")
+          _ -> server()
+        }
+        fun serve(): Unit / {Actor[P], Actors, Cluster, Fail[String]} = { register(name, { _ -> Lost }); server() }
+        fun find(): Ref[P] / {Cluster, Clock} = match lookup(name) { Some(r) -> r; None -> { Clock.sleep(10.millis); find() } }
+    """
+
+    private fun cluster(nodes: String, body: String, decls: String = "", seed: Int = 1) =
+        main("println(Runtime.deterministic($seed).cluster($nodes) { me -> {\n$body\n} }.toString)", lib + decls)
+
+    @Test
+    fun `actors are found by name and answer across nodes`() = assertEquals(
+        "[Some(0), Some(42)]",
+        cluster(
+            """["a", "b"]""",
+            """if me == a { spawn("server") { serve() }; 0 } else { recover({ ask(find(), { r -> Ping(41, r) }, 1.second) }) { _ -> -1 } }""",
+        ),
+    )
+
+    @Test
+    fun `messages between two actors stay in order`() = main(
+        """
+        forAllSeeds(100) { seed -> {
+          val r = Runtime.deterministic(seed).cluster(["a", "b"]) { me ->
+            if me == a {
+              register(box, { _ -> -1 })
+              [receive(), receive(), receive(), receive()]
+            } else {
+              Clock.sleep(1.second)
+              match lookup(box) { Some(x) -> [1, 2, 3, 4].forEach { n -> send(x, n) }; None -> fail("not found") }
+              []
+            }
+          }
+          assert(r == [Some([1, 2, 3, 4]), Some([])], r.toString)
+        } }
+        """,
+        lib + "val box: ActorName[Int] = actorName(\"box\")",
+    ).let { assertEquals("", it) }
+
+    @Test
+    fun `watching sees how a remote actor ended`() = assertEquals(
+        """[Some(""), Some("Down(Failed(\"boom\"))")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a { spawn("server") { serve() }; "" } else {
+              val s = find()
+              watch(s) { e -> e.toString }
+              send(s, Die)
+              receive()
+            }
+            """,
+        ),
+    )
+
+    @Test
+    fun `a crash runs no cleanup and is noticed as a lost node`() = assertEquals(
+        """[None, Some("Down(NodeLost) [Node(\"b\")] None")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a {
+              spawn("server") { serve() }
+              Clock.sleep(1.second)
+              try { crash(a); "not reached" } finally { println("cleanup") }
+            } else {
+              watch(find()) { e -> e.toString }
+              receive() + " " + nodes().toString + " " + lookup(name).toString
+            }
+            """,
+        ),
+    )
+
+    @Test
+    fun `a partition is noticed on both sides and heals`() = assertEquals(
+        "[Some((2, 1, 2)), Some((2, 1, 2))]",
+        cluster(
+            """["a", "b"]""",
+            """
+            val before = nodes().size
+            if me == a { partition(a, b) }
+            Clock.sleep(10.seconds)
+            val during = nodes().size
+            if me == a { heal(a, b) }
+            Clock.sleep(1.second)
+            (before, during, nodes().size)
+            """,
+        ),
+    )
+
+    @Test
+    fun `groups list members of every node and forget those that stop`() = assertEquals(
+        "[Some((3, 2)), Some((3, 2)), Some((3, 2))]",
+        cluster(
+            """["a", "b", "c"]""",
+            """
+            spawn("member") { joinGroup(g); if me == b { Clock.sleep(5.seconds) } else { Clock.sleep(1.minute) } }
+            Clock.sleep(2.seconds)
+            val n = members(g).size
+            Clock.sleep(5.seconds)
+            (n, members(g).size)
+            """,
+            "val g: ActorName[P] = actorName(\"g\")",
+        ),
+    )
+
+    @Test
+    fun `a node remembers the claim that lost`() = main(
+        """
+  forAllSeeds(20) { seed -> {
+    val r = Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> {
+      if me == Node("a") { partition(Node("a"), Node("b")) }
+      Clock.sleep(10.seconds)
+      if me != Node("c") {
+        if me == Node("b") { Clock.sleep(1.second) }
+        spawn("h") { val ok = register(n, { _ -> Lost }); assert(ok || me == Node("b")); if me == Node("a") { Clock.sleep(5.seconds) } else { Clock.sleep(60.minutes) } }
+        ()
+      }
+      Clock.sleep(20.seconds)
+      lookup(n) != None
+    } }
+    assert(r == [Some(false), Some(true), Some(true)], r.toString)
+  } }
+
+        """,
+        """
+        type M = Lost
+        val n: ActorName[M] = actorName("n")
+        """,
+    ).let { assertEquals("", it) }
+
+    @Test
+    fun `one name cannot be used with two message types`() = assertContains(
+        panic(
+            """
+            Runtime.deterministic(1).cluster(["a", "b"]) { me ->
+              if me == a { spawn("server") { serve() }; None } else { Clock.sleep(1.second); lookup(wrong) }
+            }
+            """,
+            lib + "val wrong: ActorName[Int] = actorName(\"p\")",
+        ),
+        "different message type",
+    )
+
+    @Test
+    fun `cluster effects need a cluster`() {
+        assertContains(errors("fun main() = println(nodes().toString)")[0], "Cluster")
+        for (f in listOf("fun f(s: String) = { val x = actorName(s); () }", "fun f[M](s: String): ActorName[M] = actorName[M](s)"))
+            assertContains(errors("$f\nfun main() = ()")[0], "actorName needs to know the message type")
+    }
+}
+
 class ModuleTest : WeftTest() {
     private val shapes = """
         pub type Shape = Square(side: Int)
@@ -812,6 +973,12 @@ class ExamplesTest : WeftTest() {
             assertEquals(1, m.tests.size)
             m.tests.forEach(Weft.interpreter(m)::runTest)
         }
+    }
+
+    @Test
+    fun leader() {
+        val m = Weft.load("leader", example("leader"))
+        m.tests.forEach(Weft.interpreter(m)::runTest)
     }
 
     @Test

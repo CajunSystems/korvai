@@ -68,7 +68,7 @@ class Checker {
     )
 
     /** The effects that `main` and tests have default handlers for. */
-    private fun defaults(): Ty = prelude.effects.values.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
+    private fun defaults(): Ty = prelude.effects.values.filter { it.name !in NO_DEFAULT }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
 
     // ---- Types as written ----
 
@@ -281,7 +281,7 @@ class Checker {
         if (d !is FunDecl || s == null || d.params.isNotEmpty()) return error(d.pos, "'main' must be a function with no parameters")
         val (type, _) = instantiate(s.vars, s.type)
         val (ls, _) = labels(type.row)
-        for (l in ls) if (prelude.effects[l.name] !== l.key)
+        for (l in ls) if (prelude.effects[l.name] !== l.key || l.name in NO_DEFAULT)
             error(d.pos, "'main' performs ${l.name}, which has no default handler", "handle ${l.name} inside main")
     }
 
@@ -351,6 +351,37 @@ class Checker {
             else -> null
         }
         problem(t)?.let { error(pos, "${TypePrinter().show(t)} cannot be a message type: it contains $it") }
+    }
+
+    /**
+     * Identifies a message type by its structure, so that nodes running different builds can tell whether they agree
+     * on it: the names of types and constructors and the names and types of fields, all the way down.
+     */
+    private fun structure(t: Ty, pos: Pos): String {
+        val seen = LinkedHashMap<TypeDecl, Int>()
+        val out = StringBuilder()
+        var known = true
+        fun visit(t: Ty) {
+            when (val p = prune(t)) {
+                is TCon -> {
+                    val first = p.decl !in seen
+                    out.append(p.decl.name).append('#').append(seen.getOrPut(p.decl) { seen.size })
+                    p.args.forEach { out.append('['); visit(it); out.append(']') }
+                    if (first) for (c in p.decl.ctors) {
+                        val s = ctors.getValue(c)
+                        out.append('|').append(c.name)
+                        c.params.zip(s.type.params) { f, ft -> out.append(',').append(f.name).append(':'); visit(ft) }
+                    }
+                }
+                is TTuple -> p.items.forEach { out.append('('); visit(it); out.append(')') }
+                is Rigid -> if (seen.keys.none { d -> ctors.any { (c, s) -> c.type === d && p in s.vars } }) known = false else out.append(p.name)
+                else -> known = false
+            }
+        }
+        visit(t)
+        if (!known) error(pos, "actorName needs to know the message type", "write it, as in actorName[Message](...)")
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(out.toString().toByteArray())
+        return hash.take(8).joinToString("") { "%02x".format(it) }
     }
 
     // ---- Environments ----
@@ -768,7 +799,9 @@ class Checker {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
         }
-        return finishCall(c, e.args, env, at, e.pos)
+        val result = finishCall(c, e.args, env, at, e.pos)
+        if (f is Name && c.decl === prelude.values["actorName"]) later += { f.typeTag = structure((prune(result) as TCon).args[0], f.pos) }
+        return result
     }
 
     private fun finishCall(c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos): Ty {
@@ -838,5 +871,10 @@ class Checker {
             check(r.body, result, inner, at)
         }
         return result
+    }
+
+    private companion object {
+        /** Only a cluster has handlers for these. */
+        val NO_DEFAULT = setOf("Cluster", "Network")
     }
 }

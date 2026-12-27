@@ -105,6 +105,7 @@ pub type Reason =
   | Stopped                    // its owner or supervisor stopped it
   | Failed(error: Any)         // it performed fail(error)
   | Crashed(message: String)   // a bug, such as division by zero
+  | NodeLost                   // its node cannot be reached; it may still be running
 pub type WatchEvent = Down(reason: Reason) | Restarted
 
 // ---- Runtimes ----
@@ -130,6 +131,42 @@ extern fun DeterministicRuntime.run[A, M, e](
 
 // Runs the body for seeds 0, 1, 2 and so on. The first failure is reported with its seed and a simplified schedule.
 pub extern fun forAllSeeds[A, E, e](count: Int, body: (Int) -> A / {Fail[E] | e}): Unit / e
+
+// ---- Clusters ----
+
+pub record Node(name: String)
+
+// Names an actor or a group of actors on every node. Two names are the same if the text and the structure of M are.
+pub extern type ActorName[M]
+pub extern fun actorName[M](name: String): ActorName[M]
+
+// Refs work across nodes: a message arrives at most once, and in order between two actors. If messages may have been
+// lost, both sides see each other as lost for a moment, and watchers of actors over there get Down(NodeLost).
+pub effect Cluster {
+  node(): Node
+  nodes(): List[Node]                                   // those that can be reached now, this one included
+  lookup[M](name: ActorName[M]): Option[Ref[M]]
+  members[M](group: ActorName[M]): List[Ref[M]]
+  // Names this actor; false if the name is taken. After a partition two actors may hold one name. The older claim then
+  // wins and the other actor gets the message `lost(winner)`.
+  register[M](name: ActorName[M], lost: (Ref[M]) -> M): Boolean / {Actor[M]}
+  joinGroup[M](group: ActorName[M]): Unit / {Actor[M]}
+}
+
+// Breaks a simulated cluster.
+pub effect Network {
+  partition(a: Node, b: Node): Unit                     // noticed after 5 to 6 seconds
+  heal(a: Node, b: Node): Unit
+  crash(n: Node): Unit                                  // no `finally` block on it runs
+}
+
+// Runs the body on each of the named nodes, connected by a network with random delays. Gives the results in the same
+// order once all are done, with None for a node that crashed.
+extern fun DeterministicRuntime.cluster[A, M, e](
+  r: DeterministicRuntime,
+  nodes: List[String],
+  body: (Node) -> A / {Cluster, Network, Fiber, Actor[M], Actors, Supervision, Clock, Random | e}
+): List[Option[A]] / e
 
 // ---- Errors ----
 
@@ -244,6 +281,7 @@ fun childDown[e](strategy: Strategy, children: List[Child[e]], restarts: List[Du
     Crashed(_) -> Restart
     Normal -> Stop
     Stopped -> Stop
+    NodeLost -> Stop           // cannot happen: children are on the supervisor's own node
   }
   match directive {
     Stop -> {

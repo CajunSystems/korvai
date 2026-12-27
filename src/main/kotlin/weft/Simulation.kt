@@ -26,7 +26,7 @@ class Decisions(private val forced: IntArray? = null) {
 }
 
 /** A thread of a [Simulation]. [node] is the simulated machine it is on, if any. */
-class Strand(val sim: Simulation, val name: String, val node: Any?) {
+class Strand(val sim: Simulation, val name: String, val node: ClusterNode?) {
     internal val turn = Semaphore(0)
     internal var runnable = true
     internal var deadline: Long? = null
@@ -82,15 +82,16 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
         }
     }
 
-    fun launch(name: String?, body: () -> Unit) {
-        add(name ?: "fiber ${++forks}", running!!.node, body)
+    fun launch(name: String?, node: ClusterNode? = running!!.node, body: () -> Unit) {
+        add((if (node == null) "" else node.name + "/") + (name ?: "fiber ${++forks}"), node, body)
     }
 
-    fun launchOn(node: Any, name: String, body: () -> Unit) {
-        add(name, node, body)
+    /** Starts another strand of the running fiber. */
+    fun launchPart(body: () -> Unit) {
+        running!!.let { add(it.name, it.node, body) }
     }
 
-    private fun add(name: String, node: Any?, body: () -> Unit): Strand {
+    private fun add(name: String, node: ClusterNode?, body: () -> Unit): Strand {
         val s = Strand(this, name, node)
         strands += s
         Thread.startVirtualThread {
@@ -116,7 +117,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     }
 
     /** Stops every strand of [node] for good, without running its `finally` blocks. */
-    fun kill(node: Any) {
+    fun kill(node: ClusterNode) {
         val gone = strands.filter { it.node === node }
         strands -= gone.toSet()
         dead += gone // they stay parked until the end, so that they cannot interfere
@@ -216,7 +217,6 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 
         /** The simulation that the calling thread belongs to, or null in the live runtime. */
         val current: Simulation? get() = local.get()?.sim
-        val currentName: String? get() = local.get()?.name
 
         private fun generator(seed: Long) = RandomGeneratorFactory.of<RandomGenerator>("L64X128MixRandom").create(seed)
     }
@@ -225,5 +225,11 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 /** Starts a thread of the current runtime. In a simulation a null [name] makes one up. */
 fun launch(name: String?, body: () -> Unit) {
     val sim = Simulation.current
-    if (sim == null) Thread.startVirtualThread(body) else sim.launch(name, body)
+    if (sim == null) Thread.startVirtualThread(body) else sim.launch(name, body = body)
+}
+
+/** Starts a thread that works for the calling fiber, as the body of a handler does. */
+fun launchPart(body: () -> Unit) {
+    val sim = Simulation.current
+    if (sim == null) Thread.startVirtualThread(body) else sim.launchPart(body)
 }

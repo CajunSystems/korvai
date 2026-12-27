@@ -53,7 +53,7 @@ fun show(v: Any?, nested: Boolean = false): String = when (v) {
         v.nanos % 1_000_000 == 0L -> "${v.nanos / 1_000_000}ms"
         else -> "${v.nanos}ns"
     }
-    is ActorCell -> "Ref(${v.name})"
+    is ActorCell -> "Ref(${v.node?.let { it.name + "/" } ?: ""}${v.name})"
     is TaskV -> "Task"
     is Closure, is ExternV, is OpV, is CtorDecl, is Resumption -> "<function>"
     else -> v.toString()

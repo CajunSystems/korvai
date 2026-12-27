@@ -129,6 +129,7 @@ data class Ctx(
     val ownsMailbox: Boolean,
     /** True in `finally` blocks, which cancellation does not interrupt. */
     val masked: Boolean = false,
+    val node: ClusterNode? = null,
 ) {
     fun masked() = if (masked) this else copy(token = CancelToken(null), masked = true)
 }
@@ -320,6 +321,7 @@ interface SystemMessages {
     fun down(reason: Any?): Any?
     val restarted: Any?
     fun childDown(ref: ActorCell, incarnation: Long, reason: Any?): Any?
+    val nodeLost: Any?
     val normal: Any?
     val stopped: Any?
     fun failed(exit: Exit): Any?
@@ -330,11 +332,15 @@ interface SystemMessages {
  * An actor's address and mailbox; this is what a `Ref` is. It outlives any one run ("incarnation") of the
  * body, so a supervised actor keeps its reference and queued messages across restarts.
  */
-class ActorCell(val name: String, private val owner: Group?, private val supervisor: ActorCell?, private val sys: SystemMessages) {
+class ActorCell(
+    val name: String, private val owner: Group?, private val supervisor: ActorCell?, private val sys: SystemMessages,
+    val node: ClusterNode? = null,
+) {
     private val mailbox = ArrayDeque<Any?>()
     private val arrived = WaitQueue()
     private val ended = WaitQueue()
-    private val watchers = ArrayList<Watch>()
+    private val watchers = ArrayList<(Any?, Boolean) -> Unit>()
+    private val closing = ArrayList<() -> Unit>()
     private var token: CancelToken? = null
     private var running = false
     private var halting = false
@@ -346,11 +352,6 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
         private set
 
     private class Box(val msg: Any?)
-
-    /** [toMessage] turns an event about this actor into a message for [by]. */
-    private class Watch(val by: ActorCell, val toMessage: Any?) {
-        fun tell(event: Any?) = by.send(Event(event, toMessage))
-    }
 
     /** A mailbox entry that becomes a message when it is received, so Weft code runs in the receiver. */
     class Event(val event: Any?, val toMessage: Any?)
@@ -368,9 +369,13 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
         return if (box == null) onTimeout() else onMessage(box.msg)
     }
 
-    fun watchedBy(w: ActorCell, toMessage: Any?) = runtimeLock.withLock {
-        val watch = Watch(w, toMessage)
-        if (closed) watch.tell(sys.down(reason)) else watchers += watch
+    /** Calls [tell] with each event about this actor and whether it is the last. */
+    fun watchedBy(tell: (Any?, Boolean) -> Unit): Unit = runtimeLock.withLock {
+        if (closed) tell(sys.down(reason), true) else watchers += tell
+    }
+
+    fun onClose(run: () -> Unit): Unit = runtimeLock.withLock {
+        if (closed) run() else closing += run
     }
 
     fun start(body: (CancelToken) -> Unit) {
@@ -380,7 +385,7 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
             token = t
             running = true
             halting = false
-            if (++incarnation > 1) watchers.forEach { it.tell(sys.restarted) }
+            if (++incarnation > 1) watchers.forEach { it(sys.restarted, false) }
         }
         launch(name) {
             val exit = try {
@@ -435,8 +440,10 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
             closed = true
             reason = why
             mailbox.clear()
-            watchers.forEach { it.tell(sys.down(why)) }
+            watchers.forEach { it(sys.down(why), true) }
             watchers.clear()
+            closing.forEach { it() }
+            closing.clear()
         }
         owner?.remove(this)
     }

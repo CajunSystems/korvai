@@ -154,7 +154,7 @@ class Interpreter(val prelude: Module, val host: Host) {
     private fun handle(e: Handle, env: Env?, ctx: Ctx): Any? {
         val h = Handler(e, env, CancelToken(ctx.token), ctx)
         val inner = ctx.copy(handlers = h, token = h.bodyToken)
-        launch(Simulation.currentName) {
+        launchPart {
             h.send(
                 try {
                     Handler.Done(force(eval(e.body, env, inner, false), inner))
@@ -244,7 +244,7 @@ class Interpreter(val prelude: Module, val host: Host) {
     /** When [tail] is true the result may be a [TailCall]. */
     private fun eval(e: Expr, env: Env?, ctx: Ctx, tail: Boolean): Any? = when (e) {
         is Lit -> e.value
-        is Name -> value(e.target!!, e.name, env)
+        is Name -> e.typeTag.let { tag -> if (tag == null) value(e.target!!, e.name, env) else natives.namer((e.target as DeclTarget).decl as FunDecl, tag) }
         is Call -> callExpr(e, env, ctx, tail)
         is Select -> if (e.target == null) value(e.resolved!!, e.name, env)
         else {
