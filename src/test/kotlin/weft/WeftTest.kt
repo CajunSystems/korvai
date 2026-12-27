@@ -1528,6 +1528,12 @@ class ExamplesTest : WeftTest() {
     }
 
     @Test
+    fun `cluster work`() {
+        val m = Weft.load("cluster-work", example("cluster-work"))
+        m.tests.forEach(program(m)::runTest)
+    }
+
+    @Test
     fun race() {
         val m = Weft.load("race", example("race"))
         val message = assertFailsWith<Panic> { program(m).runTest(m.tests[0]) }.msg

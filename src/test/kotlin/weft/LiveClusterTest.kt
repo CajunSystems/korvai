@@ -275,6 +275,7 @@ class LiveClusterTest : WeftTest() {
         fun main() = {
           await(2)
           if node() == Node("a") { await(1) } else {
+            Clock.sleep(200.millis) // long enough to be noticed
             val r = recover({ Some(spawnOn(Node("a"), remote, Item(7, emptyMap(), None))) }) { e -> { println(e.toString); None } }
             match r { Some(s) -> println(recover({ ask(s, { to -> Total(to) }, 5.seconds) }, { _ -> 0 - 1 }).toString); None -> () }
           }

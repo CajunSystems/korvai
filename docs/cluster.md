@@ -1,8 +1,8 @@
 # Clustering as easy as on the BEAM
 
 **Built:** real nodes (`weft run --node a`, see `examples/cluster-chat.weft`) and simulated ones
-(`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.weft`), with names, groups, and `send`, `ask` and
-`watch` between nodes. **Not built:** `spawnOn`, DNS discovery and `weft cluster status`.
+(`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.weft`), with names, groups, `send`, `ask` and
+`watch` between nodes, and `spawnOn` to start actors on others. **Not built:** DNS discovery and `weft cluster status`.
 
 The draft spec puts cluster membership out of scope for v1. This brings
 membership, naming and remote spawn in, and leaves sharding and persistence out.
@@ -49,7 +49,7 @@ WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
 | `Process.monitor`, `:nodedown` | `watch`, with reason `NodeLost` |
 | `:global.register_name` | `register(name, lost)` / `lookup(name)` |
 | `:pg` process groups | `joinGroup(name)` / `members(name)` |
-| `Node.spawn(node, fun)` | `spawnOn(node, ...)`, top-level functions only (not built) |
+| `Node.spawn(node, fun)` | `spawnOn(node, entry, arg)`, for what the program declares as an entry |
 | `:observer`, remote shell | `weft cluster status` to start with (not built) |
 
 ## The API is an effect
@@ -62,15 +62,37 @@ effect Cluster {
   members[M](group: ActorName[M]): List[Ref[M]]
   register[M](name: ActorName[M], lost: (Ref[M]) -> M): Boolean / {Actor[M]}
   joinGroup[M](group: ActorName[M]): Unit / {Actor[M]}
+  spawnOn[A, M](node: Node, entry: Entry[A, M], arg: A): Ref[M] / {Fail[SpawnError]}
 }
 
 val counter: ActorName[CounterMsg] = actorName("counter")
 ```
 
 An actor registers itself, not another one, because `lost` has to be a message of its own type: it is what the actor
-receives if another claim to the name wins. `spawnOn(node, entry, args)` is still to be designed.
+receives if another claim to the name wins.
 
 A function that can reach other machines says so in its row, and `--deny Cluster` will work once `--deny` exists.
+
+## Starting actors on other nodes
+
+```
+val worker: Entry[Job, WorkerMsg] = entry { job -> work(job) }
+
+val w = spawnOn(Node("b"), worker, Job(1, 100))   // a Ref[WorkerMsg]
+send(w, Pause)
+```
+
+- **An entry is the value of a top-level val.** Every node with the same program has it, so only its name and the argument
+  travel. It can use the effects that `main` has handlers for, but not handlers of the spawner, which are on another node.
+  Several arguments go into a record or a tuple.
+- **`spawnOn` waits for the other node's answer**, so what it gives is an actor that has started.
+  It fails with `Unreachable` if the node is not there or is lost while waiting, in which case the actor may have started, and
+  with `NoEntry` if the node runs a version of the program without the entry or with other types for it.
+- **The actor belongs to its node.** It outlives its spawner, and is stopped when `main` returns over there. To know how it
+  ends, `watch` it; a failure that nobody watches is printed by the node it was on.
+- In a simulated cluster entries use the handlers around the call of `cluster`, so a test can handle `Console`, for example.
+
+`examples/cluster-work.weft` shares work between nodes, and repeats what a lost node had been given.
 
 ## Where Weft can do better than the BEAM
 
@@ -81,7 +103,7 @@ A function that can reach other machines says so in its row, and `--deny Cluster
   the seeded scheduler, with random delays, and can partition links and crash nodes. A split brain becomes a seed to replay. This is the
   strongest reason to build clustering here at all.
 - **Safer by default.** A BEAM cookie gives full remote code execution. Here nodes only exchange messages, names and
-  watches, and later requests to start functions that the program declares as entries. All links use TLS 1.3.
+  watches, and requests to start what the program declares as an entry. All links use TLS 1.3.
 
 ## Rules that must be explicit
 
@@ -90,7 +112,7 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 - **`NodeLost` is a suspicion.** The node may be alive behind a partition, and its actors may still be running.
 - **Names are eventually consistent.** After a partition two nodes may hold the same name; on healing one registration
   wins and the other actor gets a message. A guaranteed singleton needs consensus, which is out of scope.
-- **Closures do not travel.** `spawnOn` takes a named entry and sendable arguments, because nodes may run different
+- **Closures do not travel.** `spawnOn` takes an entry and a sendable argument, because nodes may run different
   builds.
 - **Supervision stays on one node.** A supervisor watches remote actors but does not restart them.
 
@@ -127,4 +149,5 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 
 1. ~~Protocol fingerprints and the simulated cluster.~~ Done.
 2. ~~Codecs, TCP with TLS, `--node`/`--join`, and nodes that find each other on one machine.~~ Done.
-3. **Next:** `spawnOn`, DNS discovery (`--discover dns:weft.default.svc`, for Kubernetes) and `weft cluster status`.
+3. ~~`spawnOn`.~~ Done.
+4. **Next:** DNS discovery (`--discover dns:weft.default.svc`, for Kubernetes) and `weft cluster status`.

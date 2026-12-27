@@ -38,7 +38,8 @@ build/install/weft/bin/weft run --node ann examples/cluster-chat.weft
 build/install/weft/bin/weft run --node bob examples/cluster-chat.weft
 ```
 
-`send`, `ask` and `watch` work between nodes as they do within one. See [`docs/cluster.md`](docs/cluster.md) for several
+`send`, `ask` and `watch` work between nodes as they do within one, and `spawnOn` starts an actor on another node:
+`examples/cluster-work.weft` shares work that way. See [`docs/cluster.md`](docs/cluster.md) for several
 machines, and for what is guaranteed.
 
 ## Finding concurrency bugs
@@ -63,7 +64,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 
 | Path | What it is |
 | --- | --- |
-| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, and a chat between nodes |
+| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, a chat between nodes, and work shared between nodes |
 | `src/main/resources/weft/prelude.weft` | The standard library, including supervision, written in Weft |
 | `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
