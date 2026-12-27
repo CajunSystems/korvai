@@ -110,6 +110,7 @@ class Interpreter(val prelude: Module, val host: Host) {
     // ---- Effects ----
 
     fun perform(op: OpDecl, args: List<Any?>, ctx: Ctx, pos: Pos): Any? {
+        if (op !== natives.failOp) Simulation.current?.point(op.name, pos)
         ctx.token.check()
         var n = ctx.handlers
         while (n != null) {
@@ -118,7 +119,7 @@ class Interpreter(val prelude: Module, val host: Host) {
                 if (c.tailResumptive && !n.source.serial) return direct(n, c, args, ctx)
                 val e = Handler.Op(op, args, ctx.masked)
                 n.send(e)
-                return e.await()
+                return e.await(n)
             }
             if (n is FiberBoundary && op === natives.failOp) throw Failure(args[0])
             n = n.next
@@ -144,16 +145,16 @@ class Interpreter(val prelude: Module, val host: Host) {
             throw Panic("a tail-resumptive clause returned without resuming", c.pos)
         } catch (t: Throwable) {
             val exit = toExit(t, c.pos)
-            if (exit is Unwind) throw exit
+            if (exit is Unwind || exit is Killed) throw exit
             // The clause belongs to the `handle` expression, so that is where its failure surfaces.
-            return Handler.Raise(exit).also(h::send).await()
+            return Handler.Raise(exit).also(h::send).await(h)
         }
     }
 
     private fun handle(e: Handle, env: Env?, ctx: Ctx): Any? {
         val h = Handler(e, env, CancelToken(ctx.token), ctx)
         val inner = ctx.copy(handlers = h, token = h.bodyToken)
-        Thread.startVirtualThread {
+        launch(Simulation.currentName) {
             h.send(
                 try {
                     Handler.Done(force(eval(e.body, env, inner, false), inner))
@@ -346,6 +347,7 @@ class Interpreter(val prelude: Module, val host: Host) {
             force(eval(e.body, env, ctx, false), ctx)
         } catch (t: Throwable) {
             val exit = toExit(t, e.pos)
+            if (exit is Killed) throw exit
             try {
                 cleanup()
             } catch (_: Exit) {

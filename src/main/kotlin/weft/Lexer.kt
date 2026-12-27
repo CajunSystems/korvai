@@ -20,7 +20,7 @@ class Token(val type: T, val text: String, val pos: Pos, val newlineBefore: Bool
 
 val KEYWORDS = setOf(
     "fun", "val", "var", "type", "record", "effect", "handle", "with", "match", "return",
-    "if", "else", "true", "false", "test", "try", "finally", "pub", "extern", "import",
+    "if", "else", "true", "false", "test", "property", "try", "finally", "pub", "extern", "import",
 )
 
 private val SYMBOLS = listOf(

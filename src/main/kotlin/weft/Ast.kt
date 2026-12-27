@@ -53,6 +53,7 @@ class TypeDecl(
 class ValDecl(
     override val name: String, val type: TypeExpr?, val value: Expr?, override val pos: Pos, override val isPub: Boolean,
 ) : Decl
+/** A `test` or `property` block. */
 class TestDecl(override val name: String, val body: Expr, override val pos: Pos) : Decl {
     override val isPub get() = false
 }

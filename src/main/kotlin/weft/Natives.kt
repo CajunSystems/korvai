@@ -10,7 +10,12 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentList
 
 /** The outside world, replaceable in tests. */
-class Host(val out: PrintStream = System.out, val err: PrintStream = System.err, private val readLine: () -> String? = ::readlnOrNull) {
+class Host(
+    val out: PrintStream = System.out, val err: PrintStream = System.err,
+    /** The only seed for `forAllSeeds` to try, to replay a failure. */
+    val seed: Long? = null,
+    private val readLine: () -> String? = ::readlnOrNull,
+) {
     private val requests = LinkedBlockingQueue<(String?) -> Unit>()
     private val reader by lazy {
         // A blocking read cannot be interrupted, so it gets a thread of its own that cancellation can abandon.
@@ -144,13 +149,14 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         op("Console.println") { _, a, pos ->
             interp.host.out.println(string(a[0], pos))
         }
-        op("Console.readLine") { ctx, _, _ ->
+        op("Console.readLine") { ctx, _, pos ->
+            if (Simulation.current != null) throw Panic("a deterministic run cannot read the terminal; handle Console", pos)
             val inbox = ActorCell("stdin", null, null, this)
             interp.host.requestLine { inbox.send(it) }
             inbox.receive(ctx.token, null, { null }) { it ?: "" }
         }
         op("Fail.fail") { _, a, _ -> throw Failure(a[0]) }
-        op("Clock.now") { _, _, _ -> DurationV(System.currentTimeMillis() * 1_000_000) }
+        op("Clock.now") { _, _, _ -> DurationV(Simulation.current?.now ?: (System.currentTimeMillis() * 1_000_000)) }
         op("Clock.sleep") { ctx, a, pos ->
             ctx.token.await(WaitQueue(), duration(a[0], pos).nanos) { null }
             Unit
@@ -158,7 +164,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         op("Random.nextInt") { _, a, pos ->
             val bound = int(a[0], pos)
             if (bound <= 0) throw Panic("the bound of nextInt must be positive", pos)
-            random.nextLong(bound)
+            (Simulation.current?.random ?: random).nextLong(bound)
         }
 
         op("Fiber.fork") { ctx, a, pos ->
@@ -177,7 +183,7 @@ class Natives(private val interp: Interpreter) : SystemMessages {
             if (cancelled) none else some(v)
         }
         op("Fiber.cancel") { _, a, pos -> task(a[0], pos).token.cancel() }
-        op("Fiber.yield") { _, _, _ -> Thread.yield() }
+        op("Fiber.yield") { _, _, _ -> if (Simulation.current == null) Thread.yield() }
 
         op("Actor.receive") { ctx, _, pos -> mailbox(ctx, pos).receive(ctx.token, null, { null }) { message(it, ctx, pos) } }
         op("Actor.receiveWithin") { ctx, a, pos ->
@@ -261,7 +267,13 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         "assert" to { _, a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
 
         "Runtimes.live" to { _, _, _ -> RuntimeStackV("live") },
-        "Runtimes.deterministic" to { _, _, pos -> throw Panic("Runtime.deterministic is not implemented yet (phase 3)", pos) },
+        "Runtimes.deterministic" to { _, a, pos -> SeedV(int(a[1], pos)) },
+        "DeterministicRuntime.run" to { ctx, a, pos ->
+            simulate(a[0] as SeedV, pos) {
+                runtime(ctx.handlers, CancelToken(null), false) { interp.call(a[1], emptyList(), it, pos) }
+            }
+        },
+        "forAllSeeds" to { ctx, a, pos -> forAllSeeds(int(a[0], pos), a[1], ctx, pos) },
         "RuntimeStack.run" to { ctx, a, pos ->
             runtime(ctx.handlers, ctx.token, ctx.masked) { interp.call(a[1], emptyList(), it, pos) }
         },
@@ -289,6 +301,90 @@ class Natives(private val interp: Interpreter) : SystemMessages {
         "Boot.decide" to { ctx, a, pos -> interp.call((a[0] as BootV).decide, listOf(a[1]), ctx, pos) },
     )
 
+    // ---- Deterministic runs ----
+
+    private class SeedV(val seed: Long)
+
+    /** Set while `forAllSeeds` runs its body, for the simulations in it to use. */
+    private class Exploration(val decisions: Decisions, val trace: Boolean) {
+        val events = ArrayList<Simulation.Event>()
+    }
+
+    private var exploring: Exploration? = null
+
+    private fun simulate(seed: SeedV, pos: Pos, body: () -> Any?): Any? {
+        if (Simulation.current != null) throw Panic("a deterministic run cannot start another one", pos)
+        val x = exploring
+        val sim = Simulation(seed.seed, x?.decisions ?: Decisions(), x?.trace == true)
+        try {
+            return sim.run(body)
+        } finally {
+            x?.events?.addAll(sim.events)
+        }
+    }
+
+    /** Runs [body] for each seed until one fails, then looks for a simpler schedule with the same failure. */
+    private fun forAllSeeds(count: Long, body: Any?, ctx: Ctx, pos: Pos) {
+        val inner = ctx.copy(handlers = FiberBoundary(ctx.handlers))
+        fun attempt(seed: Long, x: Exploration): Exit? {
+            exploring = x
+            try {
+                interp.call(body, listOf(seed), inner, pos)
+                return null
+            } catch (t: Throwable) {
+                return toExit(t, pos).also { if (it is Unwind || it is Killed) throw it }
+            } finally {
+                exploring = null
+            }
+        }
+
+        for (seed in if (interp.host.seed != null) listOf(interp.host.seed) else 0 until count) {
+            val decisions = Decisions()
+            val problem = describe(attempt(seed, Exploration(decisions, false)) ?: continue)
+            val simplest = shrink(decisions.list) { attempt(seed, Exploration(Decisions(it), false))?.let(::describe) == problem }
+            val x = Exploration(Decisions(simplest), true)
+            attempt(seed, x)
+            throw Panic("seed $seed failed: $problem\n${schedule(x.events, simplest.count { it != 0 })}", null)
+        }
+    }
+
+    /** Replaces as many decisions as it can by 0, in ever smaller chunks, while [fails] holds. */
+    private fun shrink(start: IntArray, fails: (IntArray) -> Boolean): IntArray {
+        var best = start
+        val end = System.nanoTime() + 5_000_000_000
+        var size = best.size
+        while (size > 0) {
+            var changed = false
+            for (from in 0 until best.size step size) {
+                if (System.nanoTime() > end) return best
+                val to = minOf(from + size, best.size)
+                if ((from until to).all { best[it] == 0 }) continue
+                val next = best.copyOf()
+                next.fill(0, from, to)
+                if (fails(next)) {
+                    best = next
+                    changed = true
+                }
+            }
+            if (size > 1) size /= 2 else if (!changed) break
+        }
+        return best
+    }
+
+    private fun schedule(events: List<Simulation.Event>, choices: Int): String {
+        val turns = ArrayList<Pair<String, ArrayList<String>>>()
+        for (e in events) {
+            if (turns.lastOrNull()?.first != e.strand) turns += e.strand to ArrayList()
+            turns.last().second += if (e.pos.file == PRELUDE) e.what else "${e.what} ${e.pos.line}:${e.pos.col}"
+        }
+        val width = turns.maxOfOrNull { it.first.length } ?: 0
+        val lines = turns.map { (name, ops) ->
+            "  ${name.padEnd(width)}  " + if (ops.size <= 8) ops.joinToString(", ") else ops.take(4).joinToString(", ") + ", ... " + ops.takeLast(3).joinToString(", ")
+        }
+        val shown = if (lines.size <= 40) lines else lines.take(10) + "  ... ${lines.size - 40} more ..." + lines.takeLast(30)
+        return "simplest schedule found, with $choices forced choice(s):\n" + shown.joinToString("\n")
+    }
+
     // ---- Checked casts, which only fail if the type checker has let something wrong through ----
 
     private fun expected(what: String, v: Any?, pos: Pos): Nothing = throw Panic("expected $what but found ${typeName(v)}", pos)
@@ -300,10 +396,12 @@ class Natives(private val interp: Interpreter) : SystemMessages {
     private fun task(v: Any?, pos: Pos) = v as? TaskV ?: expected("Task", v, pos)
 
     companion object {
+        const val PRELUDE = "prelude.weft"
+
         fun describe(exit: Exit) = when (exit) {
             is Failure -> "uncaught failure: ${show(exit.error, true)}"
             is Panic -> exit.text()
-            is Unwind -> "cancelled"
+            is Unwind, is Killed -> "cancelled"
         }
     }
 }

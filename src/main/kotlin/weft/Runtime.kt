@@ -1,7 +1,5 @@
 package weft
 
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -19,6 +17,9 @@ class Failure(val error: Any?) : Exit(null)
 class Panic(val msg: String, val pos: Pos?) : Exit(msg) {
     fun text() = if (pos == null) msg else "$msg (at $pos)"
 }
+
+/** The simulated machine this ran on is gone, so not even `finally` blocks run. */
+class Killed : Exit(null)
 
 fun toExit(t: Throwable, pos: Pos? = null): Exit = when (t) {
     is Exit -> t
@@ -39,6 +40,9 @@ class CancelToken(private val parent: CancelToken?) {
     private val wake = runtimeLock.newCondition()
     private val children = LinkedHashSet<CancelToken>()
 
+    /** The simulated thread blocked in [await], if any. */
+    internal var strand: Strand? = null
+
     @Volatile
     var cancelled = false
         private set
@@ -52,7 +56,7 @@ class CancelToken(private val parent: CancelToken?) {
 
     fun cancel(): Unit = runtimeLock.withLock {
         cancelled = true
-        wake.signalAll()
+        signal()
         children.forEach { it.cancel() }
     }
 
@@ -64,8 +68,19 @@ class CancelToken(private val parent: CancelToken?) {
         if (cancelled) throw Unwind()
     }
 
-    /** Blocks until [poll] (run under the lock) returns non-null; null means [timeoutNanos] passed. */
-    fun <A : Any> await(on: WaitQueue, timeoutNanos: Long? = null, poll: () -> A?): A? = runtimeLock.withLock {
+    /**
+     * Blocks until [poll] (run under the lock) returns non-null; null means [timeoutNanos] passed. Everything that
+     * blocks does so here. [handOff] says that whoever this thread woke last is the one it waits for, and [outside]
+     * that a thread outside the current simulation is.
+     */
+    fun <A : Any> await(
+        on: WaitQueue, timeoutNanos: Long? = null, handOff: Boolean = false, outside: Boolean = false, poll: () -> A?,
+    ): A? {
+        val sim = Simulation.current
+        return if (sim == null || outside) awaitLive(on, timeoutNanos, poll) else sim.await(this, on, timeoutNanos, handOff, poll)
+    }
+
+    private fun <A : Any> awaitLive(on: WaitQueue, timeoutNanos: Long?, poll: () -> A?): A? = runtimeLock.withLock {
         val deadline = timeoutNanos?.let { System.nanoTime() + it }
         on.waiting += this
         try {
@@ -86,7 +101,10 @@ class CancelToken(private val parent: CancelToken?) {
         }
     }
 
-    internal fun signal() = wake.signalAll()
+    internal fun signal() {
+        wake.signalAll()
+        strand?.let { it.sim.wake(it) }
+    }
 }
 
 class WaitQueue {
@@ -142,16 +160,31 @@ class Handler(val source: Handle, val env: Env?, val bodyToken: CancelToken, val
 
     /** An event whose sender waits for an answer. */
     sealed class Request : Event {
-        protected val reply = CompletableFuture<Any?>()
-        fun abort(e: Exit = Unwind()) = reply.completeExceptionally(e)
-        fun await(): Any? = try {
-            reply.get()
-        } catch (e: java.util.concurrent.ExecutionException) {
-            throw e.cause!!
+        private val answered = WaitQueue()
+        private var done = false
+        private var value: Any? = null
+        private var exit: Exit? = null
+
+        protected fun answer(v: Any?, e: Exit?) = runtimeLock.withLock {
+            if (!done) {
+                done = true
+                value = v
+                exit = e
+                answered.signalAll()
+            }
+        }
+
+        fun abort(e: Exit = Unwind()) = answer(null, e)
+
+        /** [handler] always answers in the end, so cancellation does not interrupt this. */
+        fun await(handler: Handler): Any? {
+            CancelToken(null).await(answered, handOff = true, outside = handler.home !== Simulation.current) { if (done) Unit else null }
+            exit?.let { throw it }
+            return value
         }
     }
     class Op(val op: OpDecl, val args: List<Any?>, val masked: Boolean) : Request() {
-        fun resume(v: Any?) = reply.complete(v)
+        fun resume(v: Any?) = answer(v, null)
     }
 
     /** A clause that ran in the performing fiber failed, which ends the whole `handle`. */
@@ -159,8 +192,9 @@ class Handler(val source: Handle, val env: Env?, val bodyToken: CancelToken, val
     class Done(val value: Any?) : Event
     class Threw(val exit: Exit) : Event
 
-    private val events = LinkedBlockingQueue<Event>()
-    private val lock = ReentrantLock()
+    internal val home = Simulation.current
+    private val events = ArrayDeque<Event>()
+    private val arrived = WaitQueue()
 
     @Volatile
     var finished = false
@@ -170,13 +204,16 @@ class Handler(val source: Handle, val env: Env?, val bodyToken: CancelToken, val
         next = ctx.handlers
     }
 
-    fun send(e: Event) = lock.withLock {
-        if (finished && e is Request) e.abort(exited()) else events.put(e)
+    fun send(e: Event) = runtimeLock.withLock {
+        if (finished && e is Request) e.abort(exited()) else {
+            events.addLast(e)
+            arrived.signalAll()
+        }
     }
 
     fun take(): Event {
-        val e = events.take()
-        if (e !is Request) lock.withLock {
+        val e = CancelToken(null).await(arrived, handOff = true) { events.removeFirstOrNull() }!!
+        if (e !is Request) runtimeLock.withLock {
             finished = true
             events.forEach { (it as? Request)?.abort(exited()) }
         }
@@ -220,7 +257,7 @@ class Group(val token: CancelToken, val isScope: Boolean) {
     fun fork(run: (CancelToken) -> Any?): TaskV {
         val task = TaskV(this, CancelToken(token))
         runtimeLock.withLock { live++ }
-        Thread.startVirtualThread {
+        launch(null) {
             var value: Any? = null
             var exit: Exit? = null
             try {
@@ -228,6 +265,7 @@ class Group(val token: CancelToken, val isScope: Boolean) {
             } catch (t: Throwable) {
                 exit = toExit(t)
             }
+            if (exit is Killed) return@launch
             task.token.close()
             runtimeLock.withLock {
                 task.done = true
@@ -344,7 +382,7 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
             halting = false
             if (++incarnation > 1) watchers.forEach { it.tell(sys.restarted) }
         }
-        Thread.startVirtualThread {
+        launch(name) {
             val exit = try {
                 body(t)
                 null
@@ -358,6 +396,7 @@ class ActorCell(val name: String, private val owner: Group?, private val supervi
     private fun ended(exit: Exit?) {
         val why = when (exit) {
             null -> sys.normal
+            is Killed -> return
             is Unwind -> sys.stopped
             else -> sys.failed(exit)
         }

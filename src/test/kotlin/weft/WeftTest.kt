@@ -624,6 +624,127 @@ class CheckerTest : WeftTest() {
     fun `an actor's failure does not reach whoever spawned it`() = ok("fun f(): Unit / {Actors} = { spawn(\"a\") { send(receive(), 1); fail(\"x\") }; () }")
 }
 
+class SimulationTest : WeftTest() {
+    private fun det(body: String, decls: String = "", seed: Int = 1) = main("Runtime.deterministic($seed).run {\n$body\n}", decls)
+
+    private val noisy = """
+        fun scenario() = scope {
+          val log = par([1, 2, 3, 4, 5]) { i -> { Clock.sleep(Random.nextInt(5).millis); yield(); (i, Clock.now(), Random.nextInt(100)) } }
+          log.toString
+        }
+    """
+
+    @Test
+    fun `a seed fixes the run and seeds differ`() {
+        val runs = (1..5).map { det("println(scenario())", noisy, seed = 7) }
+        assertEquals(1, runs.toSet().size)
+        assertEquals(5, (1..5).map { det("println(scenario())", noisy, seed = it) }.toSet().size)
+    }
+
+    @Test
+    fun `seeds explore different interleavings`() = assertEquals(
+        6,
+        main(
+            """
+            forAllSeeds(200) { seed -> {
+              println(Runtime.deterministic(seed).run { order() })
+            } }
+            """,
+            """
+            fun order() = {
+              val me = self()
+              scope { ["a", "b", "c"].forEach { x -> fork { send(me, x) } } }
+              receive() + receive() + receive()
+            }
+            """,
+        ).lines().toSet().size,
+    )
+
+    @Test
+    fun `time is virtual`() = assertEquals("7200s", det("Clock.sleep(2.minutes); Clock.sleep(118.minutes)\nprintln(Clock.now().toString)"))
+
+    @Test
+    fun `timers fire in order`() = assertEquals(
+        "[1, 2, 3]",
+        det("val me = self()\nscope { [3, 1, 2].forEach { n -> fork { Clock.sleep(n.seconds); send(me, n) } } }\nprintln([receive(), receive(), receive()].toString)"),
+    )
+
+    @Test
+    fun `a deadlock is reported`() {
+        assertEquals("deadlock: everything is waiting (main, a)", panic("Runtime.deterministic(1).run { spawn(\"a\") { receive() == 1 }; receive() == 1 }"))
+        assertContains(panic("Runtime.deterministic(1).run { try { receive() == 1 } finally { println(\"x\") } }"), "deadlock")
+    }
+
+    @Test
+    fun `a run that never ends is reported`() =
+        assertContains(panic("Runtime.deterministic(1).run { loop { Clock.sleep(1.second) } }"), "still running after")
+
+    @Test
+    fun `failures, handlers and cancellation work as in the live runtime`() = assertEquals(
+        "cleanup\ncaught bad\n(3, 3)\nouter 5",
+        main(
+            """
+            println(recover({ Runtime.deterministic(1).run { scope {
+              fork { try { Clock.sleep(1.minute) } finally { println("cleanup") } }
+              fork { Clock.sleep(1.second); fail("bad") }
+              "done"
+            } } }) { e -> "caught " + e })
+            println(Runtime.deterministic(2).run {
+              var n = 0
+              handle { par([1, 2, 3]) { _ -> tick() }; n } with Tick { tick() -> { n = n + 1; resume(()) }; return m -> (m, n) }
+            }.toString)
+            handle Runtime.deterministic(3).run { par([1, 2, 3, 4, 5]) { _ -> tick() }; () } with Tick {
+              tick() -> resume(())
+            }
+            var outer = 0
+            handle Runtime.deterministic(3).run { par([1, 2, 3, 4, 5]) { _ -> tick() }; () } with Tick {
+              tick() -> { outer = outer + 1; resume(()) }
+            }
+            println("outer " + outer.toString)
+            """,
+            "effect Tick { tick(): Unit }",
+        ),
+    )
+
+    @Test
+    fun `a failing seed is reported, replayed and simplified`() {
+        val source = """
+            property "p" {
+              forAllSeeds(1000) { seed -> Runtime.deterministic(seed).run {
+                val c = spawn("last") { last("") }
+                par(["a", "b", "c", "d"]) { x -> send(c, Set(x)) }
+                val x = recover({ ask(c, { r -> Get(r) }, 1.second) }) { _ -> "" }
+                if x == "b" { fail("b was last") }
+              } }
+            }
+            type M = Set(s: String) | Get(r: Ref[String])
+            fun last(s: String): Unit / {Actor[M], Actors} = match receive() { Set(x) -> last(x); Get(r) -> { send(r, s); last(s) } }
+        """
+        val m = Weft.load("test.weft", source)
+        fun problem(seed: Long?) = assertFailsWith<Panic> { Weft.interpreter(m, Host(seed = seed)).runTest(m.tests[0]) }.msg
+        val first = problem(null)
+        assertContains(first, "failed: uncaught failure: \"b was last\"")
+        // "b" can only be last if both "c" and "d" overtake it, or it is held back once.
+        val choices = Regex("with (\\d+) forced").find(first)!!.groupValues[1].toInt()
+        kotlin.test.assertTrue(choices in 1..3, first)
+        assertEquals(first, problem(Regex("seed (\\d+) failed").find(first)!!.groupValues[1].toLong()))
+    }
+
+    @Test
+    fun `the chat room works for every interleaving`() {
+        val source = File("examples/chat.weft").readText().replace("fun main()", "fun live()") + """
+            fun main() = forAllSeeds(300) { seed -> Runtime.deterministic(seed).run {
+              val r = spawn("room") { room(emptyMap()) }
+              watch(connect("ada", ["hello", "bye"], r)) { _ -> "ada" }
+              watch(connect("bob", ["hi"], r)) { _ -> "bob" }
+              val gone = [receive(), receive()]
+              assert(gone == ["ada", "bob"] || gone == ["bob", "ada"])
+            } }
+        """
+        run(source)
+    }
+}
+
 class ModuleTest : WeftTest() {
     private val shapes = """
         pub type Shape = Square(side: Int)
@@ -691,5 +812,13 @@ class ExamplesTest : WeftTest() {
             assertEquals(1, m.tests.size)
             m.tests.forEach(Weft.interpreter(m)::runTest)
         }
+    }
+
+    @Test
+    fun race() {
+        val m = Weft.load("race", example("race"))
+        val message = assertFailsWith<Panic> { Weft.interpreter(m).runTest(m.tests[0]) }.msg
+        assertContains(message, "an increment was lost")
+        Weft.interpreter(m).runTest(m.tests[1])
     }
 }

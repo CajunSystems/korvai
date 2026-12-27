@@ -1,0 +1,229 @@
+package weft
+
+import java.util.PriorityQueue
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Semaphore
+import java.util.random.RandomGenerator
+import java.util.random.RandomGeneratorFactory
+import kotlin.concurrent.withLock
+
+/**
+ * The decisions of a run that a program cannot control: which fiber goes next, how long a message takes. Decision 0 is
+ * always the dull one, so a run is simplified by replacing decisions with 0 and is replayed by listing them.
+ */
+class Decisions(private val forced: IntArray? = null) {
+    private val made = ArrayList<Int>()
+    val list get() = made.toIntArray()
+
+    fun choose(options: Int, random: RandomGenerator): Int {
+        if (options <= 1) return 0
+        val at = made.size
+        val choice = if (forced == null) random.nextInt(options) else forced.getOrElse(at) { 0 }.let { if (it < options) it else 0 }
+        made += choice
+        return choice
+    }
+}
+
+/** A thread of a [Simulation]. [node] is the simulated machine it is on, if any. */
+class Strand(val sim: Simulation, val name: String, val node: Any?) {
+    internal val turn = Semaphore(0)
+    internal var runnable = true
+    internal var deadline: Long? = null
+    internal var doom: Exit? = null
+}
+
+/**
+ * The deterministic runtime. Exactly one strand runs at a time and gives up its turn only in [point] and [await], so a
+ * run depends on nothing but the program, the seed and the [decisions]. Time is virtual: it moves only when every strand
+ * is waiting, and then straight to the next timer.
+ */
+class Simulation(seed: Long, private val decisions: Decisions, private val trace: Boolean) {
+    class Event(val strand: String, val what: String, val pos: Pos)
+    private class Timer(val at: Long, val order: Long, val run: () -> Unit)
+
+    private val schedule = generator(seed)
+
+    /** What the program's own `Random` draws from; separate, so that changing the schedule does not change it. */
+    val random = generator(seed.inv())
+    val events = ArrayList<Event>()
+    var now = 0L
+        private set
+
+    private val strands = ArrayList<Strand>()
+    private val timers = PriorityQueue<Timer>(compareBy({ it.at }, { it.order }))
+    private var timerCount = 0L
+    private var forks = 0
+    private var steps = 0
+    private lateinit var root: Strand
+    private var running: Strand? = null
+    private var lastWoken: Strand? = null
+    private val dead = ArrayList<Strand>()
+
+    @Volatile
+    private var over = false
+
+    /** Runs [body] as the first strand and returns when it does; whatever is still running then is dropped. */
+    fun <A> run(body: () -> A): A {
+        val result = CompletableFuture<A>()
+        root = add("main", null) {
+            try {
+                result.complete(body())
+            } catch (t: Throwable) {
+                result.completeExceptionally(toExit(t))
+            }
+        }
+        running = root
+        root.turn.release()
+        try {
+            return result.get()
+        } catch (e: ExecutionException) {
+            throw e.cause!!
+        }
+    }
+
+    fun launch(name: String?, body: () -> Unit) {
+        add(name ?: "fiber ${++forks}", running!!.node, body)
+    }
+
+    fun launchOn(node: Any, name: String, body: () -> Unit) {
+        add(name, node, body)
+    }
+
+    private fun add(name: String, node: Any?, body: () -> Unit): Strand {
+        val s = Strand(this, name, node)
+        strands += s
+        Thread.startVirtualThread {
+            local.set(s)
+            s.turn.acquireUninterruptibly()
+            if (over) return@startVirtualThread
+            try {
+                body()
+            } catch (_: Exit) {
+                // Whoever started the strand has already been told.
+            }
+            if (!over) finish(s)
+        }
+        return s
+    }
+
+    private fun finish(s: Strand) {
+        strands -= s
+        if (s === root) {
+            over = true
+            (strands + dead).forEach { it.turn.release() }
+        } else give(next(null))
+    }
+
+    /** Stops every strand of [node] for good, without running its `finally` blocks. */
+    fun kill(node: Any) {
+        val gone = strands.filter { it.node === node }
+        strands -= gone.toSet()
+        dead += gone // they stay parked until the end, so that they cannot interfere
+        val self = self()
+        if (self in gone) switch(self, next(null))
+    }
+
+    private fun self(): Strand {
+        if (over) throw Killed()
+        return running!!
+    }
+
+    /** The running strand is about to do something others can observe, so any of them may go first. */
+    fun point(what: String, pos: Pos) {
+        val me = self()
+        lastWoken = null
+        if (++steps > MAX_STEPS) throw Panic("still running after $MAX_STEPS steps", pos)
+        switch(me, next(me))
+        if (trace) events += Event(me.name, what, pos)
+    }
+
+    fun wake(s: Strand) {
+        if (over) return
+        s.runnable = true
+        lastWoken = s
+    }
+
+    fun after(nanos: Long, run: () -> Unit) {
+        timers += Timer(now + nanos, timerCount++, run)
+    }
+
+    fun choose(options: Int) = decisions.choose(options, schedule)
+
+    /** See [CancelToken.await]. */
+    fun <A : Any> await(token: CancelToken, on: WaitQueue, timeoutNanos: Long?, handOff: Boolean, poll: () -> A?): A? {
+        val me = self()
+        val deadline = timeoutNanos?.let { if (it > Long.MAX_VALUE - now) Long.MAX_VALUE else now + it }
+        on.waiting += token
+        token.strand = me
+        try {
+            while (true) {
+                token.check()
+                runtimeLock.withLock(poll)?.let { return it }
+                if (deadline != null && now >= deadline) return null
+                me.runnable = false
+                me.deadline = deadline
+                // A handler and its body take turns; letting others in between would only add noise.
+                val partner = lastWoken?.takeIf { handOff && it !== me && it.runnable && it in strands }
+                switch(me, partner ?: next(null))
+                me.deadline = null
+            }
+        } finally {
+            token.strand = null
+            on.waiting -= token
+        }
+    }
+
+    private fun next(current: Strand?): Strand {
+        while (true) {
+            val ready = ArrayList<Strand>()
+            if (current != null) ready += current
+            for (s in strands) if (s.runnable && s !== current) ready += s
+            if (ready.isNotEmpty()) return ready[choose(ready.size)]
+            val at = listOfNotNull(timers.peek()?.at, strands.mapNotNull { it.deadline }.minOrNull()).minOrNull()
+            if (at == null) {
+                val names = strands.map { it.name }.distinct().joinToString()
+                root.doom = Panic("deadlock: everything is waiting ($names)", null)
+                return root
+            }
+            now = maxOf(now, at)
+            while (timers.isNotEmpty() && timers.peek().at <= now) timers.poll().run()
+            for (s in strands) if (s.deadline.let { it != null && it <= now }) s.runnable = true
+        }
+    }
+
+    private fun give(to: Strand) {
+        running = to
+        to.turn.release()
+    }
+
+    private fun switch(me: Strand, to: Strand) {
+        if (to !== me) {
+            give(to)
+            me.turn.acquireUninterruptibly()
+        }
+        if (over) throw Killed()
+        me.runnable = true
+        me.doom?.let {
+            me.doom = null
+            throw it
+        }
+    }
+
+    companion object {
+        private const val MAX_STEPS = 1_000_000
+        private val local = ThreadLocal<Strand?>()
+
+        /** The simulation that the calling thread belongs to, or null in the live runtime. */
+        val current: Simulation? get() = local.get()?.sim
+        val currentName: String? get() = local.get()?.name
+
+        private fun generator(seed: Long) = RandomGeneratorFactory.of<RandomGenerator>("L64X128MixRandom").create(seed)
+    }
+}
+
+/** Starts a thread of the current runtime. In a simulation a null [name] makes one up. */
+fun launch(name: String?, body: () -> Unit) {
+    val sim = Simulation.current
+    if (sim == null) Thread.startVirtualThread(body) else sim.launch(name, body)
+}

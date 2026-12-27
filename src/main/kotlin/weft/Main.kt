@@ -29,7 +29,7 @@ object Weft {
 
     val prelude: Module by lazy {
         val source = Weft::class.java.getResource("/weft/prelude.weft")!!.readText()
-        load("prelude.weft", source, null) { throw WeftError(it.pos, "the prelude cannot import") }
+        load(Natives.PRELUDE, source, null) { throw WeftError(it.pos, "the prelude cannot import") }
     }
 
     /** Parses and checks [source] and what it imports, or throws [CompileErrors]. */
@@ -65,9 +65,31 @@ object Weft {
 
 private const val USAGE = """usage: weft <command> <file>
 
-  run <file>     run the file's main function
-  test <file>    run the file's test blocks
-  check <file>   check names, types and effects; with --json, print the errors as JSON"""
+  run <file>              run the file's main function
+  test <file>             run the file's test and property blocks
+  test --seed <n> <file>  the same, but every forAllSeeds tries only seed n
+  check <file>            check names, types and effects
+  check --json <file>     the same, printing the errors as JSON"""
+
+private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?)
+
+private fun options(args: Array<String>): Options? {
+    val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "check") } ?: return null
+    var json = false
+    var seed: Long? = null
+    val files = ArrayList<String>()
+    var i = 1
+    while (i < args.size) {
+        when {
+            args[i] == "--json" && command == "check" -> json = true
+            args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
+            args[i].startsWith("-") -> return null
+            else -> files += args[i]
+        }
+        i++
+    }
+    return files.singleOrNull()?.let { Options(command, it, json, seed) }
+}
 
 private fun printErrors(errors: List<WeftError>) {
     for (e in errors) {
@@ -97,46 +119,44 @@ private fun printJson(errors: List<WeftError>) = println(
     },
 )
 
-private fun runTests(module: Module): Boolean {
-    val interp = Weft.interpreter(module)
+private fun runTests(module: Module, seed: Long?): Boolean {
+    val interp = Weft.interpreter(module, Host(seed = seed))
     var failed = 0
     for (t in module.tests) try {
         interp.runTest(t)
         println("ok    ${t.name}")
     } catch (e: Exit) {
         failed++
-        println("FAIL  ${t.name}\n      ${Natives.describe(e)}")
+        println("FAIL  ${t.name}\n      ${Natives.describe(e).replace("\n", "\n      ")}")
     }
     println("${module.tests.size - failed} passed, $failed failed")
     return failed == 0
 }
 
-fun main(argv: Array<String>) {
-    val asJson = argv.firstOrNull() == "check" && "--json" in argv
-    val args = if (asJson) argv.filter { it != "--json" }.toTypedArray() else argv
-    if (args.size != 2 || args[0] !in setOf("run", "test", "check")) {
+fun main(args: Array<String>) {
+    val options = options(args) ?: run {
         System.err.println(USAGE)
         exitProcess(2)
     }
-    val file = File(args[1])
+    val file = File(options.file)
     if (!file.isFile) {
-        System.err.println("weft: no such file: ${args[1]}")
+        System.err.println("weft: no such file: ${options.file}")
         exitProcess(2)
     }
     val source = file.readText()
     val ok = try {
-        val module = Weft.load(args[1], source) { path ->
+        val module = Weft.load(options.file, source) { path ->
             // Module paths start from the folder of the file being run.
             val f = File(file.parentFile ?: File("."), path.joinToString("/") + ".weft")
             if (f.isFile) f.path to f.readText() else null
         }
-        when (args[0]) {
+        when (options.command) {
             "run" -> true.also { Weft.interpreter(module).runMain(module) }
-            "test" -> runTests(module)
-            else -> true.also { if (asJson) printJson(emptyList()) }
+            "test" -> runTests(module, options.seed)
+            else -> true.also { if (options.json) printJson(emptyList()) }
         }
     } catch (e: CompileErrors) {
-        if (asJson) printJson(e.errors) else printErrors(e.errors)
+        if (options.json) printJson(e.errors) else printErrors(e.errors)
         false
     } catch (e: Exit) {
         System.err.println("weft: ${Natives.describe(e)}")

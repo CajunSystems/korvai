@@ -122,13 +122,13 @@ class Parser(private val toks: List<Token>) {
                 ValDecl(name, t, bodyExpr(), pos, pub)
             }
             at("import") -> fail("imports go at the top of the file")
-            accept("test") -> {
+            accept("test") || accept("property") -> {
                 if (tok.type != T.STRING) fail("expected a test name in quotes")
                 val name = next().value as String
                 if (!at("{")) fail("expected '{'")
                 TestDecl(name, block(), pos)
             }
-            else -> fail("expected a declaration (fun, type, record, effect, val or test) but found ${tok.describe()}")
+            else -> fail("expected a declaration (fun, type, record, effect, val, test or property) but found ${tok.describe()}")
         }
     }
 
