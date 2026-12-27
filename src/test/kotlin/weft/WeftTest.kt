@@ -5,6 +5,8 @@ import java.io.File
 import java.io.PrintStream
 import java.time.Duration
 import kotlin.test.Test
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -1052,6 +1054,101 @@ class SimulationTest : WeftTest() {
     }
 }
 
+class CodecTest : WeftTest() {
+    private object Nowhere : Transport {
+        override fun send(from: ClusterNode, to: NodeId, message: ByteArray) = Unit
+        override fun now() = 0L
+    }
+
+    /** A node that runs the given program. */
+    private fun node(source: String, name: String = "a"): ClusterNode {
+        val ctors = listOf(Weft.prelude, Weft.load("test.weft", source)).map { m -> m.ctors.values.map { it.tag } }
+        val fail = Weft.prelude.effects.getValue("Fail").op("fail")!!.tag
+        return ClusterNode(NodeId(name, 1), Nowhere, Natives(ctors[0], ctors.flatten(), fail, Host()))
+    }
+
+    private fun encode(v: Any?, by: ClusterNode) = Encoder(by).also { it.value(v) }.toByteArray()
+
+    private val shapes = "type Shape = Dot | Box(w: Int, inner: Option[Shape])\nfun main() = ()"
+
+    private fun example(n: ClusterNode): Any? {
+        val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
+        fun box(w: Long, inner: Any?) = DataV(n.constructor("Shape", "Box")!!, arrayOf(w, DataV(n.constructor("prelude.Option", "Some")!!, arrayOf(inner))))
+        return TupleV(
+            arrayOf(
+                Unit, true, false, 0L, -1L, Long.MIN_VALUE, Long.MAX_VALUE, 300L, 1.5, Double.NaN, -0.0, "", "h\u00e9 \uD83D\uDE00\u0000", DurationV(-5),
+                persistentListOf<Any?>(1L, 2L), persistentMapOf<Any?, Any?>("k" to dot, "l" to persistentListOf<Any?>()),
+                box(1, box(2, dot)), RemoteRef(NodeId("b", -7), 9, "x"), ActorNameV("n", "00ff"),
+            ),
+        )
+    }
+
+    @Test
+    fun `values survive the trip`() {
+        val n = node(shapes)
+        val v = example(n)
+        val back = Decoder(encode(v, n), n)
+        assertEquals(show(v), show(back.value()))
+        assertTrue(back.atEnd())
+        assertEquals(v, Decoder(encode(v, n), node(shapes, "b")).value().let { Decoder(encode(it, n), n).value() })
+    }
+
+    @Test
+    fun `an actor is itself again on its own node`() {
+        val n = node(shapes)
+        val cell = ActorCell("x", null, null, natives(), n)
+        val there = Decoder(encode(cell, n), node(shapes, "b")).value()
+        assertEquals("Ref(a/x)", show(there))
+        assertTrue(Decoder(encode(there, node(shapes, "b")), n).value() === cell)
+        cell.close(Unit)
+        assertTrue(Decoder(encode(there, n), n).value() === cell)
+    }
+
+    private fun natives() = Natives(Weft.prelude.ctors.values.map { it.tag }, emptyList(), Weft.prelude.effects.getValue("Fail").op("fail")!!.tag, Host())
+
+    @Test
+    fun `another version of a type is noticed`() {
+        val v = encode(example(node(shapes)), node(shapes))
+        assertContains(assertFailsWith<Undecodable> { Decoder(v, node("fun main() = ()")).value() }.message!!, "of type Shape is unknown")
+        val changed = node("type Shape = Dot | Box(width: Int, inner: Option[Shape])\nfun main() = ()")
+        assertContains(assertFailsWith<Undecodable> { Decoder(v, changed).value() }.message!!, "of type Shape is declared differently")
+    }
+
+    @Test
+    fun `what cannot be sent is refused`() {
+        val n = node(shapes)
+        assertContains(assertFailsWith<Panic> { encode(persistentListOf<Any?>(CtorFn(n.constructor("Shape", "Dot")!!)), n) }.msg, "a function cannot be sent")
+        var deep: Any? = 0L
+        repeat(100_000) { deep = persistentListOf(deep) }
+        assertContains(assertFailsWith<Panic> { encode(deep, n) }.msg, "too deeply")
+        fun box(inner: Any?) = DataV(n.constructor("Shape", "Box")!!, arrayOf(1L, inner))
+        var list: Any? = 0L
+        repeat(100_000) { list = box(list) }
+        var back = Decoder(encode(list, n), n).value()
+        var size = 0
+        while (back is DataV) { back = back.fields[1]; size++ }
+        assertEquals(100_000, size)
+    }
+
+    @Test
+    fun `garbage is only ever undecodable`() {
+        val n = node(shapes)
+        val good = encode(example(n), n)
+        val random = java.util.Random(1)
+        var refused = 0
+        repeat(200_000) {
+            val bytes = if (it % 2 == 0) good.copyOf(random.nextInt(good.size + 1)) else ByteArray(random.nextInt(60)).also(random::nextBytes)
+            repeat(if (it % 2 == 0) random.nextInt(4) else 0) { if (bytes.isNotEmpty()) bytes[random.nextInt(bytes.size)] = random.nextInt().toByte() }
+            try {
+                Decoder(bytes, n).value()
+            } catch (_: Undecodable) {
+                refused++
+            }
+        }
+        assertTrue(refused > 100_000)
+    }
+}
+
 class ClusterTest : WeftTest() {
     private val lib = """
         type P = Ping(n: Int, r: Ref[Int]) | Die | Lost | Won
@@ -1164,6 +1261,39 @@ class ClusterTest : WeftTest() {
             (n, members(g).size)
             """,
             "val g: ActorName[P] = actorName(\"g\")",
+        ),
+    )
+
+    @Test
+    fun `a failure that cannot be sent is still a failure`() = assertEquals(
+        """[Some(""), Some("Down(Crashed(\"it failed with a value that cannot be sent to another node: Down(Failed(<function>))\"))")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a { spawn("server") { register(name, { _ -> Lost }); receive(); fail({ x -> x + 1 }) }; Clock.sleep(5.seconds); "" } else {
+              val s = find()
+              watch(s) { e -> e.toString }
+              send(s, Die)
+              receive()
+            }
+            """,
+        ),
+    )
+
+    @Test
+    fun `an actor that has ended still says how`() = assertEquals(
+        """[Some(""), Some("Down(Failed(\"boom\"))")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a { spawn("server") { serve() }; Clock.sleep(20.seconds); "" } else {
+              val s = find()
+              send(s, Die)
+              Clock.sleep(5.seconds)
+              watch(s) { e -> e.toString }
+              receive()
+            }
+            """,
         ),
     )
 

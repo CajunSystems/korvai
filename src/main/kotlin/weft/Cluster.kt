@@ -1,36 +1,36 @@
 package weft
 
-import java.util.TreeMap
+import java.util.TreeSet
 
 /** A name for actors that means the same on every node. [type] identifies the message type by its structure. */
 data class ActorNameV(val name: String, val type: String)
 
-/** What one node says to another. */
-sealed interface NodeMessage
-class Deliver(val to: ActorCell, val message: Any?) : NodeMessage
-class WatchRequest(val watch: RemoteWatch) : NodeMessage
-class WatchEvent(val watch: RemoteWatch, val event: Any?, val last: Boolean) : NodeMessage
-class Claimed(val claim: Claim) : NodeMessage
-class Released(val claim: Claim) : NodeMessage
-class Joined(val group: ActorNameV, val member: ActorCell) : NodeMessage
-class Left(val group: ActorNameV, val member: ActorCell) : NodeMessage
+/** [uid] tells a node from an earlier one that had the same name. */
+data class NodeId(val name: String, val uid: Long) : Comparable<NodeId> {
+    override fun compareTo(other: NodeId) = compareValuesBy(this, other, { it.name }, { it.uid })
+}
+
+/** An actor on another node, or one on this node that has ended. [name] is only for people. */
+class RemoteRef(val node: NodeId, val id: Long, val name: String) {
+    override fun equals(other: Any?) = other is RemoteRef && node == other.node && id == other.id
+    override fun hashCode() = 31 * node.hashCode() + id.hashCode()
+}
 
 /** An actor on this node watching [target] on another. */
-class RemoteWatch(val target: ActorCell, val by: ActorCell, val toMessage: Any?) {
-    var over = false
-}
+private class RemoteWatch(val target: RemoteRef, val by: ActorCell, val toMessage: Any?)
 
-/** [ref] holds [name] since [since]. If another claim beats it, [ref] is sent [lost] applied to the winner. */
-class Claim(val name: ActorNameV, val ref: ActorCell, val since: Long, val lost: Any?) {
-    val node get() = ref.node!!
-
+/** [ref] holds [name] since [since]. */
+private data class Claim(val name: ActorNameV, val ref: RemoteRef, val since: Long) {
     /** Every node has to pick the same winner: the older claim, then the first node by name. */
-    fun beats(o: Claim) = compareValuesBy(this, o, { it.since }, { it.node.name }) < 0
+    fun beats(o: Claim) = compareValuesBy(this, o, { it.since }, { it.ref.node }) < 0
 }
+
+/** The actor behind a claim of this node's own. If another claim beats it, it is sent [lost] applied to the winner. */
+private class Holder(val actor: ActorCell, val lost: Any?)
 
 /** How a node reaches the others. Messages between two nodes arrive in order or not at all. */
 interface Transport {
-    fun send(from: ClusterNode, to: ClusterNode, m: NodeMessage)
+    fun send(from: ClusterNode, to: NodeId, message: ByteArray)
     fun now(): Long
 }
 
@@ -39,108 +39,216 @@ interface Transport {
  * others about its own actors only, so when a node is lost everything it said is dropped, and when it is back it says
  * it all again.
  */
-class ClusterNode(val name: String, private val transport: Transport, private val sys: SystemMessages) {
-    private val peers = TreeMap<String, ClusterNode>()
+class ClusterNode(val id: NodeId, private val transport: Transport, private val sys: SystemMessages) {
+    val name get() = id.name
+    private val peers = TreeSet<NodeId>()
+
     /** Every claim heard of, not only the winning one, because the winner may go away. */
     private val claims = ArrayList<Claim>()
-    private val groups = LinkedHashMap<ActorNameV, LinkedHashSet<ActorCell>>()
-    private val watches = ArrayList<RemoteWatch>()
+    private val holders = HashMap<Claim, Holder>()
+    private val groups = LinkedHashMap<ActorNameV, LinkedHashSet<RemoteRef>>()
+    private val watches = HashMap<Long, RemoteWatch>()
+    private var watchCount = 0L
 
-    fun reachable(): List<String> = (peers.keys + name).sorted()
+    fun reachable(): List<String> = locked { (peers.map { it.name } + name).sorted() }
 
-    fun send(to: ClusterNode, m: NodeMessage) = transport.send(this, to, m)
-    private fun tellAll(m: NodeMessage) = peers.values.forEach { send(it, m) }
+    // ---- Addresses ----
+
+    /** The actors that other nodes may know of, by [ActorCell.id]. */
+    private val actors = HashMap<Long, ActorCell>()
+    private var actorCount = 0L
+
+    /** Some that have ended, to tell who asks late how they did. */
+    private val ended = object : LinkedHashMap<Long, ActorCell>() {
+        override fun removeEldestEntry(eldest: Map.Entry<Long, ActorCell>) = size > REMEMBER
+    }
+
+    /** What other nodes call [a]. */
+    fun address(a: ActorCell): RemoteRef = locked {
+        if (a.node !== this) return a.node?.address(a) ?: throw Panic("an actor started outside the cluster cannot be known on other nodes", null)
+        val n = a.id ?: ++actorCount
+        if (a.id == null) {
+            a.id = n
+            actors[n] = a
+            a.onClose {
+                actors -= n
+                ended[n] = a
+            }
+        }
+        RemoteRef(id, n, a.name)
+    }
+
+    /** What [r] is on this node: the actor itself, if it is one of this node's. */
+    fun actorAt(r: RemoteRef): Any = if (r.node != id) r else locked { actors[r.id] ?: ended[r.id] ?: r }
+
+    fun constructor(type: String, name: String) = sys.constructor(type, name)
 
     // ---- Names and groups ----
 
-    fun lookup(n: ActorNameV, pos: Pos): ActorCell? = claimOf(n, pos)?.ref
+    fun lookup(n: ActorNameV, pos: Pos): Any? = locked { claimOf(n, pos)?.let { actorAt(it.ref) } }
 
     private fun holder(name: String) = claims.filter { it.name.name == name }.reduceOrNull { a, b -> if (b.beats(a)) b else a }
 
     private fun claimOf(n: ActorNameV, pos: Pos): Claim? {
         val c = holder(n.name) ?: return null
-        if (c.name.type != n.type) throw Panic("the name '${n.name}' belongs to an actor on ${c.node.name} with a different message type", pos)
+        if (c.name.type != n.type) throw Panic("the name '${n.name}' belongs to an actor on ${c.ref.node.name} with a different message type", pos)
         return c
     }
 
-    fun register(n: ActorNameV, ref: ActorCell, lost: Any?, pos: Pos): Boolean {
+    fun register(n: ActorNameV, actor: ActorCell, lost: Any?, pos: Pos): Boolean = locked {
+        val ref = address(actor)
         val held = claimOf(n, pos)
-        if (held != null) return held.ref === ref
-        val claim = Claim(n, ref, transport.now(), lost)
+        if (held != null) return held.ref == ref
+        val claim = Claim(n, ref, transport.now())
         claims += claim
-        tellAll(Claimed(claim))
-        ref.onClose { giveUp(claim) }
-        return true
+        holders[claim] = Holder(actor, lost)
+        tellAll(claimed(claim))
+        actor.onClose { giveUp(claim) }
+        true
     }
 
-    private fun giveUp(c: Claim) {
-        if (claims.remove(c)) tellAll(Released(c))
+    private fun giveUp(c: Claim): Holder? {
+        val h = holders.remove(c) ?: return null
+        claims -= c
+        tellAll(message(Kind.RELEASED) { claim(c) })
+        return h
     }
 
-    private fun claimed(c: Claim) {
+    private fun heardClaim(c: Claim) {
         claims += c
-        for (mine in claims.filter { it.node === this && it.name.name == c.name.name && c.beats(it) }) {
-            giveUp(mine)
+        for (mine in holders.keys.filter { it.name.name == c.name.name && c.beats(it) }) {
+            val h = giveUp(mine)!!
             // An actor with another message type cannot be told who won, so it only loses the name.
-            if (mine.name == c.name) mine.ref.send(ActorCell.Event(c.ref, mine.lost))
+            if (mine.name == c.name) h.actor.send(ActorCell.Event(c.ref, h.lost))
         }
     }
 
-    fun join(group: ActorNameV, ref: ActorCell) {
+    fun join(group: ActorNameV, actor: ActorCell): Unit = locked {
+        val ref = address(actor)
         if (!groups.getOrPut(group) { LinkedHashSet() }.add(ref)) return
-        tellAll(Joined(group, ref))
-        ref.onClose {
-            groups[group]?.remove(ref)
-            tellAll(Left(group, ref))
+        tellAll(joined(group, ref))
+        actor.onClose {
+            left(group, ref)
+            tellAll(message(Kind.LEFT) { name(group); ref(ref) })
         }
     }
 
-    /** Members on this node first come first, then the others by node, so that the order is the same in every run. */
-    fun members(group: ActorNameV): List<ActorCell> = groups[group].orEmpty().sortedBy { it.node!!.name }
-
-    // ---- Watching ----
-
-    fun watch(target: ActorCell, by: ActorCell, toMessage: Any?) {
-        val w = RemoteWatch(target, by, toMessage)
-        watches += w
-        if (target.node!!.name in peers) send(target.node, WatchRequest(w)) else lost(w)
+    private fun left(group: ActorNameV, ref: RemoteRef) {
+        val members = groups[group] ?: return
+        members -= ref
+        if (members.isEmpty()) groups -= group
     }
 
-    private fun tell(w: RemoteWatch, event: Any?, last: Boolean) {
-        if (w.over) return
-        w.over = last
-        if (last) watches -= w
+    /** By node, so that the order is the same in every run. */
+    fun members(group: ActorNameV): List<Any> = locked { groups[group].orEmpty().sortedBy { it.node }.map(::actorAt) }
+
+    // ---- Messages and watching ----
+
+    /** Throws a [Panic] if [message] cannot be sent. Nobody is told if it does not arrive. */
+    fun deliver(to: RemoteRef, message: Any?) {
+        if (to.node == id) return // it has ended, or [actorAt] would have found it
+        val m = message(Kind.DELIVER) { long(to.id); value(message) }
+        locked { if (to.node in peers) transport.send(this, to.node, m) }
+    }
+
+    fun watch(target: RemoteRef, by: ActorCell, toMessage: Any?): Unit = locked {
+        val w = ++watchCount
+        watches[w] = RemoteWatch(target, by, toMessage)
+        when (target.node) {
+            id -> tell(w, sys.down(sys.stopped), last = true)
+            in peers -> transport.send(this, target.node, message(Kind.WATCH) { long(w); long(target.id) })
+            else -> tell(w, sys.down(sys.nodeLost), last = true)
+        }
+    }
+
+    private fun tell(watch: Long, event: Any?, last: Boolean) {
+        val w = (if (last) watches.remove(watch) else watches[watch]) ?: return
         w.by.send(ActorCell.Event(event, w.toMessage))
     }
 
-    private fun lost(w: RemoteWatch) = tell(w, sys.down(sys.nodeLost), last = true)
+    private fun watched(from: NodeId, watch: Long, target: Long) {
+        fun answer(event: Any?, last: Boolean) {
+            if (from in peers) transport.send(this, from, message(Kind.WATCH_EVENT) { long(watch); bool(last); blob(event(event)) })
+        }
+        val a = actors[target] ?: ended[target]
+        if (a == null) answer(sys.down(sys.stopped), true) else a.watchedBy(::answer)
+    }
 
-    // ---- Membership ----
+    /** An actor can fail with a value that cannot be sent, but its watchers have to be told all the same. */
+    private fun event(e: Any?): ByteArray = try {
+        Encoder(this).also { it.value(e) }.toByteArray()
+    } catch (_: Panic) {
+        Encoder(this).also { it.value(sys.down(sys.crashed("it failed with a value that cannot be sent to another node: ${show(e)}"))) }.toByteArray()
+    }
 
-    fun receive(from: ClusterNode, m: NodeMessage) {
-        when (m) {
-            is Deliver -> m.to.send(m.message)
-            is WatchRequest -> m.watch.target.watchedBy { event, last -> send(from, WatchEvent(m.watch, event, last)) }
-            is WatchEvent -> tell(m.watch, m.event, m.last)
-            is Claimed -> claimed(m.claim)
-            is Released -> claims -= m.claim
-            is Joined -> groups.getOrPut(m.group) { LinkedHashSet() } += m.member
-            is Left -> groups[m.group]?.remove(m.member)
+    private fun event(from: NodeId, bytes: ByteArray): Any? = try {
+        Decoder(bytes, this).value()
+    } catch (e: Undecodable) {
+        sys.down(sys.crashed("it ended on ${from.name}, which runs another version of the program: ${e.message}"))
+    }
+
+    // ---- What nodes say to each other ----
+
+    private enum class Kind { DELIVER, WATCH, WATCH_EVENT, CLAIMED, RELEASED, JOINED, LEFT }
+
+    private inline fun message(kind: Kind, write: Encoder.() -> Unit) = Encoder(this).also { it.byte(kind.ordinal); it.write() }.toByteArray()
+    private fun tellAll(m: ByteArray) = peers.forEach { transport.send(this, it, m) }
+
+    private fun Encoder.claim(c: Claim) {
+        name(c.name)
+        ref(c.ref)
+        long(c.since)
+    }
+    private fun Decoder.claim() = Claim(name(), ref(), long())
+    private fun claimed(c: Claim) = message(Kind.CLAIMED) { claim(c) }
+    private fun joined(group: ActorNameV, ref: RemoteRef) = message(Kind.JOINED) { name(group); ref(ref) }
+
+    /** Handles a message, or says why it cannot and drops it. */
+    fun receive(from: NodeId, message: ByteArray) {
+        val d = Decoder(message, this)
+        try {
+            when (Kind.entries.getOrNull(d.byte()) ?: throw Undecodable("a message of an unknown kind")) {
+                Kind.DELIVER -> {
+                    val to = d.long()
+                    val m = d.value()
+                    locked { actors[to]?.send(m) }
+                }
+                Kind.WATCH -> locked { watched(from, d.long(), d.long()) }
+                Kind.WATCH_EVENT -> {
+                    val w = d.long()
+                    val last = d.bool()
+                    val e = event(from, d.blob())
+                    locked { tell(w, e, last) }
+                }
+                Kind.CLAIMED -> locked { heardClaim(d.claim()) }
+                Kind.RELEASED -> locked { claims -= d.claim() }
+                Kind.JOINED -> locked { groups.getOrPut(d.name()) { LinkedHashSet() } += d.ref() }
+                Kind.LEFT -> locked { left(d.name(), d.ref()) }
+            }
+        } catch (e: Undecodable) {
+            sys.report("$name dropped a message from ${from.name}, which may run another version of the program: ${e.message}")
         }
     }
 
-    fun peerUp(p: ClusterNode) {
-        if (peers.put(p.name, p) != null) return
-        claims.filter { it.node === this }.forEach { send(p, Claimed(it)) }
-        for ((g, ms) in groups) ms.filter { it.node === this }.forEach { send(p, Joined(g, it)) }
+    // ---- Membership ----
+
+    fun peerUp(p: NodeId): Unit = locked {
+        if (!peers.add(p)) return
+        claims.filter { it in holders }.forEach { transport.send(this, p, claimed(it)) }
+        for ((g, ms) in groups) ms.filter { it.node == id }.forEach { transport.send(this, p, joined(g, it)) }
     }
 
     /** Messages to or from [p] may have been lost, so nothing it said counts any more. */
-    fun peerLost(p: ClusterNode) {
-        if (peers.remove(p.name) == null) return
-        claims.removeIf { it.node === p }
-        groups.values.forEach { ms -> ms.removeIf { it.node === p } }
-        watches.filter { it.target.node === p }.forEach(::lost)
+    fun peerLost(p: NodeId): Unit = locked {
+        if (!peers.remove(p)) return
+        claims.removeIf { it.ref.node == p }
+        groups.values.forEach { ms -> ms.removeIf { it.node == p } }
+        groups.values.removeIf { it.isEmpty() }
+        watches.filter { it.value.target.node == p }.keys.sorted().forEach { tell(it, sys.down(sys.nodeLost), last = true) }
+    }
+
+    private companion object {
+        const val REMEMBER = 1_000
     }
 }
 
@@ -152,26 +260,29 @@ class SimulatedNetwork(private val sim: Simulation, names: List<String>, sys: Sy
         val busyUntil = HashMap<ClusterNode, Long>()
     }
 
-    val nodes = names.map { ClusterNode(it, this, sys) }
+    val nodes = names.map { ClusterNode(NodeId(it, 0), this, sys) }
+    private val byId = nodes.associateBy { it.id }
     private val links = HashMap<Set<ClusterNode>, Link>()
     private val crashed = HashSet<ClusterNode>()
 
     init {
         for (a in nodes) for (b in nodes) if (a !== b) {
             links.getOrPut(setOf(a, b)) { Link() }
-            a.peerUp(b)
+            a.peerUp(b.id)
         }
     }
 
     override fun now() = sim.now
 
-    override fun send(from: ClusterNode, to: ClusterNode, m: NodeMessage) {
+    override fun send(from: ClusterNode, to: NodeId, message: ByteArray) = send(from, byId.getValue(to), message)
+
+    private fun send(from: ClusterNode, to: ClusterNode, message: ByteArray) {
         val link = links.getValue(setOf(from, to))
         if (!link.up) return
         val at = maxOf(link.busyUntil[to] ?: 0, sim.now + DELAYS[sim.choose(DELAYS.size)] * MILLI)
         link.busyUntil[to] = at
         val connection = link.connection
-        sim.after(at - sim.now) { if (link.connection == connection) to.receive(from, m) }
+        sim.after(at - sim.now) { if (link.connection == connection) to.receive(from.id, message) }
     }
 
     fun partition(a: ClusterNode, b: ClusterNode) {
@@ -180,7 +291,7 @@ class SimulatedNetwork(private val sim: Simulation, names: List<String>, sys: Sy
         link.up = false
         val connection = ++link.connection
         for ((x, y) in listOf(a to b, b to a))
-            sim.after((SUSPECT_AFTER + 500L * sim.choose(3)) * MILLI) { if (link.connection == connection) x.peerLost(y) }
+            sim.after((SUSPECT_AFTER + 500L * sim.choose(3)) * MILLI) { if (link.connection == connection) x.peerLost(y.id) }
     }
 
     fun heal(a: ClusterNode, b: ClusterNode) {
@@ -189,8 +300,8 @@ class SimulatedNetwork(private val sim: Simulation, names: List<String>, sys: Sy
         link.up = true
         link.connection++
         link.busyUntil.clear()
-        for ((x, y) in listOf(a to b, b to a)) x.peerLost(y)
-        for ((x, y) in listOf(a to b, b to a)) x.peerUp(y)
+        for ((x, y) in listOf(a to b, b to a)) x.peerLost(y.id)
+        for ((x, y) in listOf(a to b, b to a)) x.peerUp(y.id)
     }
 
     /** Stops [n] without warning. The caller must not count on returning, since it may be on that node. */

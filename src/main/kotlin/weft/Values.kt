@@ -8,7 +8,11 @@ import kotlinx.collections.immutable.persistentListOf
 
 // ---- What is left of declarations at run time ----
 
-class Ctor(val name: String, val arity: Int)
+/**
+ * [type] is the type with its module, and [shape] identifies the structure of that type, for nodes to tell whether they
+ * mean the same.
+ */
+class Ctor(val name: String, val arity: Int, val type: String, val shape: String)
 
 /** [builtin] effects are those of the prelude, which may have default handlers. */
 class EffectTag(val name: String, val builtin: Boolean)
@@ -137,6 +141,7 @@ fun show(v: Any?, nested: Boolean = false): String = when (v) {
         else -> "${v.nanos}ns"
     }
     is ActorCell -> "Ref(${v.node?.let { it.name + "/" } ?: ""}${v.name})"
+    is RemoteRef -> "Ref(${v.node.name}/${v.name})"
     is TaskV -> "Task"
     is Fn -> "<function>"
     else -> v.toString()
@@ -153,7 +158,7 @@ fun typeName(v: Any?): String = when (v) {
     is DataV -> v.ctor.name
     is PersistentList<*> -> "List"
     is PersistentMap<*, *> -> "Map"
-    is ActorCell -> "Ref"
+    is ActorCell, is RemoteRef -> "Ref"
     is TaskV -> "Task"
     is Fn -> "a function"
     else -> v?.javaClass?.simpleName ?: "null"

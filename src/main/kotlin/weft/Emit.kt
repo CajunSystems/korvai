@@ -128,10 +128,10 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 b.aload(b.parameterSlot(0))
                 Body(b, null).lambda(lower.value(lower.functions.first { it.name == d.name && !it.isLambda }))
                 Body(b, null).pos(d.pos)
-                b.invokevirtual(NATIVES, "root", method(OBJECT, FN, POS)).pop().return_()
+                b.invokevirtual(NATIVES, "main", method(VOID, FN, POS)).return_()
             }
         }
-        if (module.parent == null) cb.withMethodBody("\$constructors", method(CTOR.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->
+        cb.withMethodBody("\$constructors", method(CTOR.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->
             val ctors = module.ctors.values.toList()
             Body(b, null).array(CTOR, ctors.size) { b.getstatic(self, field(ctors[it]), CTOR) }
             b.areturn()
@@ -153,8 +153,8 @@ private class Emit(private val module: Module, private val lower: Lower) {
         val body = Body(b, null)
         for (d in module.decls) when (d) {
             is TypeDecl -> for (c in d.ctors) {
-                b.new_(CTOR).dup().string(c.name).loadConstant(c.params.size)
-                b.invokespecial(CTOR, "<init>", method(VOID, STRING, INT)).putstatic(self, field(c), CTOR)
+                b.new_(CTOR).dup().string(c.name).loadConstant(c.params.size).string(d.id).string(d.shape)
+                b.invokespecial(CTOR, "<init>", method(VOID, STRING, INT, STRING, STRING)).putstatic(self, field(c), CTOR)
             }
             is EffectDecl -> {
                 b.new_(EFFECT).dup().string(d.name).loadConstant(if (d.tag.builtin) 1 else 0)

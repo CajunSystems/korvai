@@ -272,7 +272,12 @@ interface SystemMessages {
     val normal: Any?
     val stopped: Any?
     fun failed(exit: Exit): Any?
+    fun crashed(text: String): Any?
     fun report(name: String, exit: Exit)
+    fun report(problem: String)
+
+    /** The program's constructor of that name and type, if it has one. */
+    fun constructor(type: String, name: String): Ctor?
 }
 
 /**
@@ -309,6 +314,9 @@ class ActorCell(
             arrived.signalAll()
         }
     }
+
+    /** Its number on its [node], once another node has heard of it. */
+    internal var id: Long? = null
 
     /** Null means the timeout passed. */
     fun receive(by: CancelToken, timeoutNanos: Long?, onTimeout: () -> Any?, onMessage: (Any?) -> Any?): Any? {

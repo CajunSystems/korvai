@@ -31,9 +31,11 @@ class Host(
 
 /**
  * Default handlers, built-in functions and methods. The rest of the library is prelude.weft, whose constructors
- * [ctors] and `fail` operation the program was built with.
+ * [prelude] and `fail` operation the program was built with; [all] are the constructors of the whole program.
  */
-class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, private val host: Host) : SystemMessages {
+class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, private val host: Host) : SystemMessages {
+    private val ctors = prelude.associateBy { it.name }
+    private val byType = all.associateBy { it.type to it.name }
     private val random = SecureRandom()
 
     // ---- System messages ----
@@ -46,8 +48,11 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
     override val nodeLost get() = data("NodeLost")
     override val normal get() = data("Normal")
     override val stopped get() = data("Stopped")
+    override fun crashed(text: String) = data("Crashed", text)
+    override fun constructor(type: String, name: String) = byType[type to name]
     override fun failed(exit: Exit) = if (exit is Failure) data("Failed", exit.error) else data("Crashed", (exit as Panic).text())
-    override fun report(name: String, exit: Exit) = host.err.println("actor '$name' crashed: ${describe(exit)}")
+    override fun report(name: String, exit: Exit) = report("actor '$name' crashed: ${describe(exit)}")
+    override fun report(problem: String) = host.err.println(problem)
 
     // ---- Runtimes and scopes ----
 
@@ -68,6 +73,11 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
     }
 
     fun root(body: Fn, pos: Pos): Any? = root { ctx -> call(body, ctx, pos) }
+
+    /** Runs the program's main function. */
+    fun main(body: Fn, pos: Pos) {
+        root(body, pos)
+    }
 
     private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
         ensureRoom(REGION_ROOM)
@@ -151,7 +161,13 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
         }
     }
 
-    private fun isRemote(c: ActorCell, ctx: Ctx) = ctx.node != null && c.node != null && c.node !== ctx.node
+    /** [r], which is a `Ref`, as seen from another node than its own, or null if it is an actor right here. */
+    private fun remote(r: Any?, ctx: Ctx, pos: Pos): RemoteRef? = when (r) {
+        is RemoteRef -> r
+        // In a simulation, code on one node can hold a value of another that never was in a message.
+        is ActorCell -> if (ctx.node == null || r.node == null || r.node === ctx.node) null else r.node.address(r)
+        else -> expected("Ref", r, pos)
+    }
     private fun node(ctx: Ctx, pos: Pos) = ctx.node ?: throw Panic("this is not running in a cluster", pos)
 
     private fun message(m: Any?, ctx: Ctx, pos: Pos) =
@@ -203,15 +219,20 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
         }
         op("Actor.self") { ctx, _, _ -> ctx.actor }
         op("Actors.send") { ctx, a, pos ->
-            val to = ref(a[0], pos)
-            if (isRemote(to, ctx)) ctx.node!!.send(to.node!!, Deliver(to, a[1])) else to.send(a[1])
+            val to = remote(a[0], ctx, pos)
+            if (to == null) (a[0] as ActorCell).send(a[1])
+            else try {
+                node(ctx, pos).deliver(to, a[1])
+            } catch (e: Panic) {
+                throw Panic(e.msg, pos)
+            }
         }
         op("Actors.spawn") { ctx, a, pos -> spawn(ctx, string(a[0], pos), a[1], null, pos) }
         op("Actor.watch") { ctx, a, pos ->
-            val target = ref(a[0], pos)
+            val target = remote(a[0], ctx, pos)
             val me = ctx.actor
-            if (isRemote(target, ctx)) ctx.node!!.watch(target, me, a[1])
-            else target.watchedBy { event, _ -> me.send(ActorCell.Event(event, a[1])) }
+            if (target != null) node(ctx, pos).watch(target, me, a[1])
+            else (a[0] as ActorCell).watchedBy { event, _ -> me.send(ActorCell.Event(event, a[1])) }
         }
 
         op("Cluster.node") { ctx, _, pos -> nodeData(node(ctx, pos).name) }
@@ -307,7 +328,7 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
         },
         "forAllSeeds" to Native { ctx, a, pos -> forAllSeeds(int(a[0], pos), a[1], ctx, pos) },
         "RuntimeStack.run" to Native { ctx, a, pos ->
-            runtime(ctx.handlers, ctx.token, ctx.masked) { call(a[1], it, pos) }
+            runtime(ctx.handlers, ctx.token, ctx.masked, ctx.node) { call(a[1], it, pos) }
         },
         "scope" to Native { ctx, a, pos -> scope(ctx, a[0], pos) },
 
@@ -315,13 +336,12 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
         "ReplySlot.ref" to Native { _, a, _ -> (a[0] as ReplySlot).ref },
         "ReplySlot.await" to Native { ctx, a, pos ->
             val cell = (a[0] as ReplySlot).ref
-            cell.receive(ctx.token, duration(a[1], pos).nanos, {
-                cell.close(stopped)
-                perform(failOp, arrayOf(data("Timeout")), ctx, pos)
-            }) {
+            val answer = try {
+                cell.receive(ctx.token, duration(a[1], pos).nanos, { null }) { some(it) }
+            } finally {
                 cell.close(normal)
-                it
             }
+            if (answer == null) perform(failOp, arrayOf(data("Timeout")), ctx, pos) else (answer as DataV).fields[0]
         },
 
         "actorName" to Native { _, _, pos -> throw Panic("actorName must be called directly", pos) },

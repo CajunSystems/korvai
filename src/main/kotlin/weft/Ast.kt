@@ -43,7 +43,7 @@ class FunDecl(
 class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos) : Decl {
     lateinit var type: TypeDecl
     override val isPub get() = type.isPub
-    val tag = Ctor(name, params.size)
+    val tag by lazy { Ctor(name, params.size, type.id, type.shape) }
 }
 
 /** An `extern` type has no constructors. */
@@ -54,6 +54,12 @@ class TypeDecl(
     init {
         ctors.forEach { it.type = this }
     }
+
+    /** The name with its module. This and [shape] are filled in by the [Checker]. */
+    lateinit var id: String
+
+    /** See [Ctor.shape]. */
+    lateinit var shape: String
 }
 
 /** [value] is null for an `extern` value. */

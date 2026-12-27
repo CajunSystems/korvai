@@ -19,7 +19,9 @@ private fun Env?.cell(name: String): Env {
  * everything that is not about evaluating expressions: handlers, fibers, actors and the functions written in Kotlin.
  */
 class Interpreter(private val main: Module, prelude: Module, host: Host) : Program {
-    private val natives = Natives(prelude.ctors.mapValues { it.value.tag }, prelude.effects.getValue("Fail").op("fail")!!.tag, host)
+    private val natives = Natives(
+        prelude.ctors.values.map { it.tag }, inOrder(main, prelude).flatMap { m -> m.ctors.values.map { it.tag } }, prelude.effects.getValue("Fail").op("fail")!!.tag, host,
+    )
     private val globals = HashMap<Decl, Any?>()
 
     init {
@@ -36,7 +38,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
 
     override fun runMain() {
         val d = main.values["main"] as? FunDecl ?: throw Panic("there is no 'main' function", null)
-        natives.root { ctx -> call(function(d), ctx, d.pos) }
+        natives.main(function(d), d.pos)
     }
 
     override fun runTest(t: TestDecl) {

@@ -30,7 +30,7 @@ class Compiled(private val main: Module, prelude: Module, host: Host) : Program 
         val modules = inOrder(main, prelude).map { it.compiled }
         val loader = ProgramLoader(modules.associate { it.className to it.bytes })
         val classes = modules.map { Class.forName(it.className, true, loader) }
-        natives = nativesFor(classes.first(), host)
+        natives = nativesFor(classes, host)
         loader.natives = natives
         classes.forEach { invoke(it, "\$init", natives) }
         entry = classes.last()
@@ -73,7 +73,7 @@ object Standalone {
     }
 
     private fun run(classes: List<Class<*>>) {
-        natives = nativesFor(classes.first(), Host())
+        natives = nativesFor(classes, Host())
         classes.forEach { invoke(it, "\$init", natives) }
         invoke(classes.last(), "\$main", natives)
     }
@@ -92,9 +92,10 @@ fun reportingExit(program: () -> Unit): Boolean {
     return ok
 }
 
-private fun nativesFor(prelude: Class<*>, host: Host): Natives {
-    val ctors = prelude.getMethod("\$constructors").invoke(null) as Array<*>
-    return Natives(ctors.associate { (it as Ctor).name to it }, prelude.getField("op\$Fail\$fail").get(null) as Op, host)
+/** [modules] starts with the prelude. */
+private fun nativesFor(modules: List<Class<*>>, host: Host): Natives {
+    val ctors = modules.map { m -> (m.getMethod("\$constructors").invoke(null) as Array<*>).map { it as Ctor } }
+    return Natives(ctors.first(), ctors.flatten(), modules.first().getField("op\$Fail\$fail").get(null) as Op, host)
 }
 
 /** Calls a method that every compiled module has: `$init` evaluates its `val`s, and `$main` runs its main function. */

@@ -27,6 +27,7 @@ class Checker {
         module = m
         prelude = m.parent ?: m
         errors.clear()
+        for (d in m.decls) if (d is TypeDecl) d.id = if (m.name.isEmpty()) d.name else m.name + "." + d.name
         for (d in m.decls) when (d) {
             is TypeDecl -> d.ctors.forEach { declareCtor(it, d) }
             is EffectDecl -> d.ops.forEach { declareOp(it, d) }
@@ -42,6 +43,7 @@ class Checker {
         }
         m.values["main"]?.let(::checkMain)
         checkLimits()
+        for (d in m.decls) if (d is TypeDecl) d.shape = structure(TCon(d, emptyList())).first
         for (d in m.decls) if (d is FunDecl) d.signature = funs.getValue(d).type
         return errors.distinctBy { it.pos to it.msg }.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
     }
@@ -355,10 +357,11 @@ class Checker {
     }
 
     /**
-     * Identifies a message type by its structure, so that nodes running different builds can tell whether they agree
-     * on it: the names of types and constructors and the names and types of fields, all the way down.
+     * Identifies a type by its structure, so that nodes running different builds can tell whether they agree on it: the
+     * names of types and constructors and the names and types of fields, all the way down. Also says whether all of it
+     * is known.
      */
-    private fun structure(t: Ty, pos: Pos): String {
+    private fun structure(t: Ty): Pair<String, Boolean> {
         val seen = LinkedHashMap<TypeDecl, Int>()
         val out = StringBuilder()
         var known = true
@@ -366,7 +369,7 @@ class Checker {
             when (val p = prune(t)) {
                 is TCon -> {
                     val first = p.decl !in seen
-                    out.append(p.decl.name).append('#').append(seen.getOrPut(p.decl) { seen.size })
+                    out.append(p.decl.id).append('#').append(seen.getOrPut(p.decl) { seen.size })
                     p.args.forEach { out.append('['); visit(it); out.append(']') }
                     if (first) for (c in p.decl.ctors) {
                         val s = ctors.getValue(c)
@@ -376,13 +379,21 @@ class Checker {
                 }
                 is TTuple -> p.items.forEach { out.append('('); visit(it); out.append(')') }
                 is Rigid -> if (seen.keys.none { d -> ctors.any { (c, s) -> c.type === d && p in s.vars } }) known = false else out.append(p.name)
-                else -> known = false
+                else -> {
+                    known = false
+                    out.append('?')
+                }
             }
         }
         visit(t)
-        if (!known) error(pos, "actorName needs to know the message type", "write it, as in actorName[Message](...)")
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(out.toString().toByteArray())
-        return hash.take(8).joinToString("") { "%02x".format(it) }
+        return hash.take(8).joinToString("") { "%02x".format(it) } to known
+    }
+
+    private fun messageStructure(t: Ty, pos: Pos): String {
+        val (hash, known) = structure(t)
+        if (!known) error(pos, "actorName needs to know the message type", "write it, as in actorName[Message](...)")
+        return hash
     }
 
     // ---- Environments ----
@@ -815,7 +826,7 @@ class Checker {
             val total = c.type.params.size - offset
             if (slots.size != total || slots.withIndex().any { (i, s) -> i != s.second - offset }) e.slots = IntArray(slots.size) { slots[it].second - offset }
         }
-        if (f is Name && c.decl === prelude.values["actorName"]) later += { f.typeTag = structure((prune(result) as TCon).args[0], f.pos) }
+        if (f is Name && c.decl === prelude.values["actorName"]) later += { f.typeTag = messageStructure((prune(result) as TCon).args[0], f.pos) }
         return result
     }
 
