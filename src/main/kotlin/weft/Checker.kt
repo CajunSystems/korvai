@@ -678,7 +678,7 @@ class Checker {
                 env.bind(p.name, t, mutable)
                 p.ty = t
             }
-            is LitPat -> if (!isCon(t, "Any")) expect(literal(p.value), t, p.pos)
+            is LitPat -> if (isCon(t, "Any")) p.onAny = true else expect(literal(p.value), t, p.pos)
             is TuplePat -> {
                 val items = p.items.map { Var(false) }
                 expect(t, TTuple(items), p.pos)
@@ -814,6 +814,7 @@ class Checker {
             else error(e.pos, "$type has no field or method '${e.name}'")
             return null
         }
+        if (target === e.resolved) e.ambiguity?.let { error(e.pos, it) }
         e.member = FunMember(target)
         val (type, c) = callee(target, e.name, e.typeArgs, env, e.pos)
         if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)

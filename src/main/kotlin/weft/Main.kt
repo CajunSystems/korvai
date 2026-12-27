@@ -40,6 +40,8 @@ object Weft {
         fun import(i: Import): Module {
             loaded[i.path]?.let { return it }
             val name = i.path.joinToString(".")
+            // Its names are visible everywhere, so nobody imports it, and a second one would replace it.
+            if (name == "prelude") throw WeftError(i.pos, "a module cannot be called prelude, which is Weft's own", "rename the file")
             if (i.path in loading) throw WeftError(i.pos, "$name imports itself, directly or through other modules")
             val (path, text) = sources(i.path) ?: throw WeftError(i.pos, "there is no module $name (looked for ${i.path.joinToString("/")}.weft)")
             loading += i.path
@@ -194,12 +196,17 @@ fun main(args: Array<String>) {
                 val host = Host(cluster = options.cluster.config(file.nameWithoutExtension))
                 Weft.program(module, host, options.interpret).runMain()
             }
+            // What is left to find is code that is too large for the JVM.
+            "check" -> {
+                inOrder(module, Weft.prelude).forEach { it.compiled }
+                if (options.json) printJson(emptyList())
+                true
+            }
             "build" -> build(module, options)
-            "test" -> {
+            else -> {
                 var passed = false
                 reportingExit { passed = runTests(module, options) } && passed
             }
-            else -> true.also { if (options.json) printJson(emptyList()) }
         }
     } catch (e: CompileErrors) {
         if (options.json) printJson(e.errors) else printErrors(e.errors)

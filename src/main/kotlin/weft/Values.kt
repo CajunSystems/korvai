@@ -104,6 +104,8 @@ fun force(v: Any?, ctx: Ctx): Any? {
 /** For compiled code. */
 fun tailCall(fn: Fn, args: Array<Any?>, pos: Pos) = TailCall(fn, args, pos)
 fun listOf(items: Array<Any?>): Any = persistentListOf(*items)
+fun concat(parts: Array<Fn>, ctx: Ctx, pos: Pos): Any =
+    persistentListOf<Any?>().builder().also { all -> parts.forEach { all.addAll(call(it, ctx, pos) as PersistentList<*>) } }.build()
 fun isA(v: Any?, ctor: Ctor): Boolean = v is DataV && v.ctor === ctor
 
 fun call(fn: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter0(ctx, pos), ctx)

@@ -25,7 +25,12 @@ class CompiledModule(private val module: Module) {
 
     init {
         lower.lower()
-        bytes = Emit(module, lower).emit()
+        val emit = Emit(module, lower)
+        bytes = try {
+            emit.emit()
+        } catch (e: IllegalArgumentException) {
+            throw CompileErrors(listOf(WeftError(emit.at ?: throw e, "this is too large to compile: ${e.message}", "split it into smaller functions, or the file into modules")))
+        }
     }
 
     companion object {
@@ -102,6 +107,10 @@ private class Emit(private val module: Module, private val lower: Lower) {
     private fun owner(module: String) = type(CompiledModule.className(module))
     private fun handlerField(h: IHandle) = "handler\$${lower.handlers.indexOf(h)}"
 
+    /** What is being emitted. */
+    var at = module.decls.firstOrNull()?.pos
+        private set
+
     fun emit(): ByteArray = ClassFile.of().build(self) { cb ->
         cb.withFlags(ACC_PUBLIC or ACC_FINAL)
         module.decls.firstOrNull()?.let { cb.with(SourceFileAttribute.of(it.pos.file.substringAfterLast('/'))) }
@@ -139,6 +148,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
         // Emitting a function can add bridges, so this goes on until there are no new ones.
         var i = 0
         while (i < lower.functions.size) lower.functions[i++].let { f ->
+            at = f.pos
             cb.withMethodBody(f.name, f.desc, ACC_PUBLIC or ACC_STATIC) { Body(it, f).function() }
         }
     }
@@ -393,6 +403,13 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     b.invokestatic(VALUES, "listOf", method(OBJECT, OBJECTS))
                     convert(Kind.REF, want)
                 }
+                is IConcat -> {
+                    array(FN, e.parts.size) { lambda(e.parts[it]) }
+                    b.aload(ctx)
+                    pos(e.pos)
+                    b.invokestatic(VALUES, "concat", method(OBJECT, FN.arrayType(), CTX, POS))
+                    convert(Kind.REF, want)
+                }
                 is ITupleOf -> {
                     b.new_(TUPLE).dup()
                     objects(e.items)
@@ -476,6 +493,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     Kind.DOUBLE -> {
                         emit(e.operand, Kind.DOUBLE)
                         b.dneg()
+                        oneZero()
                         convert(Kind.DOUBLE, want)
                     }
                     Kind.REF -> {
@@ -493,7 +511,13 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 is Long -> Kind.INT.also { b.loadConstant(v) }
                 is Double -> Kind.DOUBLE.also { b.loadConstant(v) }
                 is Boolean -> Kind.BOOL.also { b.loadConstant(if (v) 1 else 0) }
-                is String -> Kind.REF.also { b.string(v) }
+                is String -> Kind.REF.also {
+                    // A constant can have up to 65,535 bytes, and a character takes up to three.
+                    v.chunked(MAX_STRING).ifEmpty { listOf("") }.forEachIndexed { i, part ->
+                        b.string(part)
+                        if (i > 0) b.invokevirtual(STRING, "concat", method(STRING, STRING))
+                    }
+                }
                 else -> Kind.REF.also { unit() }
             }
             convert(kind, want)
@@ -656,6 +680,9 @@ private class Emit(private val module: Module, private val lower: Lower) {
             }
         }
 
+        /** See [weft.oneZero]. */
+        private fun oneZero() = b.loadConstant(0.0).dadd()
+
         private fun arithmetic(e: IBinary): Kind {
             if (e.kind == Kind.REF) b.string(e.op)
             emit(e.left, e.kind)
@@ -673,9 +700,9 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 Kind.DOUBLE -> when (e.op) {
                     "+" -> b.dadd()
                     "-" -> b.dsub()
-                    "*" -> b.dmul()
-                    "/" -> b.ddiv()
-                    else -> b.drem()
+                    "*" -> b.dmul().also { oneZero() }
+                    "/" -> b.ddiv().also { oneZero() }
+                    else -> b.drem().also { oneZero() }
                 }
                 else -> {
                     pos(e.pos)
@@ -687,6 +714,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
     }
 
     private companion object {
+        const val MAX_STRING = 20_000
         val ARITHMETIC = setOf("+", "-", "*", "/", "%")
     }
 }

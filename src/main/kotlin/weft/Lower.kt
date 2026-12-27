@@ -202,12 +202,18 @@ class Lower(private val module: Module) {
         is Block -> block(e)
         is If -> IIf(expr(e.cond), expr(e.then), e.otherwise?.let(::expr) ?: IConst(Unit))
         is Match -> match(e)
-        is ListExpr -> IListOf(e.items.map(::expr))
+        is ListExpr -> list(e)
         is TupleExpr -> ITupleOf(e.items.map(::expr))
         is Binary -> IBinary(e.op, kind(e.left.ty), expr(e.left), expr(e.right), e.pos)
         is Unary -> IUnary(kind(e.operand.ty), expr(e.operand))
         is TryFinally -> ITryFinally(lambda(emptyList(), emptyList(), e.body), lambda(emptyList(), emptyList(), e.cleanup), e.pos)
         is Handle -> handle(e)
+    }
+
+    private fun list(e: ListExpr): Ir {
+        if (e.items.size <= MAX_ITEMS) return IListOf(e.items.map(::expr))
+        val size = generateSequence(MAX_ITEMS) { it * MAX_ITEMS }.first { it.toLong() * MAX_ITEMS >= e.items.size }
+        return IConcat(e.items.chunked(size).map { lambda(emptyList(), emptyList(), ListExpr(it, it[0].pos)) }, e.pos)
     }
 
     private fun value(t: Target, name: String, pos: Pos): Ir = when (t) {
@@ -353,6 +359,9 @@ class Lower(private val module: Module) {
     }
 
     private companion object {
+        /** How many items of a list one method makes. */
+        const val MAX_ITEMS = 256
+
         /** `resume` in a tail-resumptive clause, whose result is what it resumes with. */
         val RETURN = Local("resume", Kind.REF)
     }

@@ -4,10 +4,16 @@ package weft
 
 fun noMatch(v: Any?, pos: Pos) = Panic("no pattern matches ${brief(v, true)}", pos)
 
+/**
+ * Weft has one zero, so that a Double equals another wherever they are held: `==`, `<=`, patterns and the keys of maps
+ * agree. This turns the JVM's -0.0 into it, and leaves all else as it is.
+ */
+fun oneZero(x: Double) = x + 0.0
+
 fun negate(v: Any?): Any = when (v) {
     is Boolean -> !v
     is Long -> -v
-    is Double -> -v
+    is Double -> oneZero(-v)
     else -> DurationV(-(v as DurationV).nanos)
 }
 
@@ -28,7 +34,7 @@ fun binary(op: String, l: Any?, r: Any?, pos: Pos): Any = when (op) {
             "/" -> divide(l, r, pos)
             else -> remainder(l, r, pos)
         }
-        l is Double && r is Double -> when (op) { "+" -> l + r; "-" -> l - r; "*" -> l * r; "/" -> l / r; else -> l % r }
+        l is Double && r is Double -> when (op) { "+" -> l + r; "-" -> l - r; "*" -> oneZero(l * r); "/" -> oneZero(l / r); else -> oneZero(l % r) }
         l is DurationV && r is DurationV -> DurationV(if (op == "+") l.nanos + r.nanos else l.nanos - r.nanos)
         else -> l as String + r as String
     }

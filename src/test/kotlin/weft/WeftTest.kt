@@ -232,6 +232,46 @@ class HandlerTest : WeftTest() {
 /** What compiling could get wrong: how values are held, order of evaluation, tail calls and the stack. */
 class CompilerTest : WeftTest() {
     @Test
+    fun `there is one zero`() = assertEquals(
+        "(0.0, true, true, false, 0, Some(1), true, 0.0, 0.0)",
+        main(
+            """
+            val z = 0.0 * id(-1.0)
+            val m = emptyMap[Double, Int]().put(0.0, 1)
+            println((z, z == 0.0, z <= 0.0 && z >= 0.0, z != 0.0, match z { 0.0 -> 0; _ -> 1 }, m.get(-id(0.0)), (z, 1) == (0.0, 1), id(-1.0) % 1.0, z / id(-1.0)).toString)
+            """,
+            "fun id[A](x: A): A = x",
+        ),
+    )
+
+    @Test
+    fun `long lists and strings are split up`() {
+        val text = "\u20ac".repeat(70_000)
+        assertEquals(
+            "(9000, 9000, 70000, true)",
+            main(
+                """
+                var n = 0
+                val next = ({ n = n + 1; n })
+                val xs = [${"next(), ".repeat(9_000)}]
+                val s = "$text"
+                println((xs.size, n, s.size, xs == [${(1..9_000).joinToString()}]).toString)
+                """,
+            ),
+        )
+    }
+
+    @Test
+    fun `code that is too large is an error with a position`() {
+        val lines = List(8_000) { "  n = n + f(${it + 100_000})\n" }.joinToString("")
+        val m = Weft.load("test.weft", "fun f(n: Int): Int = n\nfun main() = {\n  var n = 0\n$lines  println(n.toString)\n}")
+        assertContains(assertFailsWith<CompileErrors> { m.compiled }.message!!, "test.weft:2:1: error: this is too large to compile")
+        assertContains(errors("fun f(${List(101) { "a$it: Int" }.joinToString()}) = 1").single(), "there can be at most 100 parameters")
+        val most = List(100) { "a$it: Int" }.joinToString()
+        assertEquals("99", run("fun f($most = 99): Int = a99\nfun main() = println(f(${(0..98).joinToString()}).toString)"))
+    }
+
+    @Test
     fun `numbers and booleans keep their values in every position`() = assertEquals(
         "(7, 2.5, true) [1, 2] Some(3) P(4, 0.5, false) 12 3.5 true\n-9223372036854775808 true false",
         main(
@@ -861,6 +901,22 @@ class ActorTest : WeftTest() {
 }
 
 class CheckerTest : WeftTest() {
+    @Test
+    fun `true and false are not all there is in an Any`() {
+        rejects("match does not cover _", "fun f(e: Any): Int = match e { true -> 1; false -> 0 }")
+        ok("fun f(e: Any): Int = match e { true -> 1; false -> 0; _ -> 2 }")
+        ok("fun f(e: Any): Int = match e { () -> 1; _ -> 2 }")
+        ok("fun f(e: Boolean): Int = match e { true -> 1; false -> 0 }")
+    }
+
+    @Test
+    fun `operations do not hide methods`() {
+        val effects = "effect Db { get(k: Int): Int }\neffect Cache { get(k: Int): Int }\n"
+        ok(effects + "fun f(m: Map[Int, Int]) = m.get(1)")
+        rejects("'get' is ambiguous: write Cache.get or Db.get", effects + "fun f() = get(1)")
+        rejects("'get' is ambiguous: write Cache.get or Db.get", effects + "fun f(n: Int) = n.get()")
+    }
+
     private fun ok(source: String) {
         Weft.load("test.weft", source)
     }
@@ -1619,6 +1675,20 @@ class ModuleTest : WeftTest() {
         rejects("a imports itself", "import a.{x}\nfun main() = ()", "a" to "import b.{y}\npub val x: Int = y", "b" to "import a.{x}\npub val y: Int = x")
         rejects("imports go at the top", "fun main() = ()\nimport shapes.{area}", "shapes" to shapes)
     }
+
+    @Test
+    fun `constructors of the same name are ambiguous`() {
+        val files = arrayOf("a" to "pub type T = X(n: Int) | Y", "b.c" to "", "b/c" to "pub type U = X(s: String) | Z")
+        val imports = "import a.{T}\nimport b.c.{U}\n"
+        rejects("main.weft:3:14: error: 'X' is ambiguous: both T (a) and U (b.c) have a constructor of that name", imports + "fun main() = X(1)", *files)
+        rejects("'X' is ambiguous", imports + "fun f(t: T) = match t { X(_) -> 1; _ -> 2 }", *files)
+        load(imports + "fun f(t: T) = match t { Y -> 1; _ -> 2 }", *files)
+        load(imports + "type V = X\nfun f(): V = X", *files)
+        load("import a.{T}\nimport a.{T}\nfun f() = X(1)", *files)
+    }
+
+    @Test
+    fun `there is only one prelude`() = rejects("a module cannot be called prelude", "import prelude.{hi}\nfun main() = hi()", "prelude" to "pub fun hi(): Int = 1")
 
     @Test
     fun `errors in an imported module name its file`() =

@@ -21,6 +21,9 @@ class Module(
     /** The unannotated functions and vals that each declaration of this module refers to. */
     val uses = HashMap<Decl, LinkedHashSet<Decl>>()
 
+    /** Constructors that two imported types share, with both types. */
+    private val clashes = HashMap<String, Pair<CtorDecl, CtorDecl>>()
+
     /** What each imported name comes from. Importing a type imports its constructors. */
     private val imported = Module.Names()
 
@@ -32,6 +35,9 @@ class Module(
     }
 
     fun ctor(name: String): CtorDecl? = ctors[name] ?: imported.ctors[name] ?: parent?.ctors?.get(name)?.takeIf { it.isPub }
+
+    /** The constructors that [name] could mean, if there is no telling which it does. */
+    fun clash(name: String) = if (name in ctors) null else clashes[name]
     fun effect(name: String): EffectDecl? = effects[name] ?: imported.effects[name] ?: parent?.effects?.get(name)?.takeIf { it.isPub }
     fun type(name: String): TypeDecl? = types[name] ?: imported.types[name] ?: parent?.types?.get(name)?.takeIf { it.isPub }
     fun importedValue(name: String): Decl? = imported.values[name]
@@ -46,7 +52,10 @@ class Module(
             else if (found.none { it.isPub }) error(pos, "'$name' is private to $path")
             for (d in found) if (d.isPub) {
                 val old = when (d) {
-                    is TypeDecl -> imported.types.put(name, d).also { d.ctors.forEach { c -> imported.ctors[c.name] = c } }
+                    is TypeDecl -> imported.types.put(name, d).also { d.ctors.forEach { c ->
+                        val other = imported.ctors.put(c.name, c)
+                        if (other != null && other !== c) clashes[c.name] = other to c
+                    } }
                     is EffectDecl -> imported.effects.put(name, d)
                     else -> imported.values.put(name, d)
                 }
@@ -119,6 +128,8 @@ class Resolver(private val module: Module) {
 
     /** Defaults may refer to earlier parameters. */
     private fun params(ps: List<Param>, parent: Scope?): Scope {
+        // The JVM has a limit of 255, and an Int counts twice.
+        if (ps.size > MAX_PARAMS) error(ps[MAX_PARAMS].pos, "there can be at most $MAX_PARAMS parameters; put some of them in a record")
         val s = Scope(parent)
         for (p in ps) {
             p.default?.let { expr(it, s) }
@@ -131,7 +142,7 @@ class Resolver(private val module: Module) {
      * A bare name means, in order: a local, then a declaration of this file, an import, or one of the prelude. Within
      * each, functions come before effect operations, and an operation name that two effects share is ambiguous.
      */
-    private fun global(name: String, pos: Pos): Target? {
+    private fun global(name: String, ambiguous: (String) -> Unit): Target? {
         var m: Module? = module
         while (m != null) {
             val own = m === module
@@ -146,12 +157,20 @@ class Resolver(private val module: Module) {
             }
             if (ops.size > 1) {
                 val options = ops.map { "${it.effect.name}.$name" }.sorted().joinToString(" or ")
-                error(pos, "'$name' is ambiguous: write $options")
+                ambiguous("'$name' is ambiguous: write $options")
             }
             if (ops.isNotEmpty()) return OpTarget(ops[0])
             m = m.parent
         }
         return null
+    }
+
+    private fun ctor(name: String, pos: Pos): CtorDecl? {
+        module.clash(name)?.let { (a, b) ->
+            val types = listOf(a, b).map { c -> "${c.type.name} (${module.imports.first { c.type in it.second.decls }.first.path.joinToString(".")})" }
+            error(pos, "'$name' is ambiguous: both ${types[0]} and ${types[1]} have a constructor of that name")
+        }
+        return module.ctor(name)
     }
 
     private fun expr(e: Expr, s: Scope) {
@@ -196,10 +215,11 @@ class Resolver(private val module: Module) {
     }
 
     private fun name(e: Name, s: Scope, isCall: Boolean) {
+        fun global() = global(e.name) { error(e.pos, it) }
         e.target = when {
             s.find(e.name) != null -> LocalTarget
-            e.name[0].isUpperCase() -> module.ctor(e.name)?.let { DeclTarget(it) } ?: global(e.name, e.pos)
-            else -> global(e.name, e.pos)
+            e.name[0].isUpperCase() -> ctor(e.name, e.pos)?.let { DeclTarget(it) } ?: global()
+            else -> global()
         }
         if (e.name == "resume") resume(s, isCall)
         if (e.target != null) return
@@ -231,7 +251,7 @@ class Resolver(private val module: Module) {
             }
         }
         expr(target, s)
-        if (isCall) e.resolved = if (s.find(e.name) != null) LocalTarget else global(e.name, e.pos)
+        if (isCall) e.resolved = if (s.find(e.name) != null) LocalTarget else global(e.name) { e.ambiguity = it }
         if (isCall && e.name == "resume" && e.resolved == LocalTarget) resume(s, isCall = false)
     }
 
@@ -316,7 +336,7 @@ class Resolver(private val module: Module) {
             is VarPat -> s.names[p.name] = mutable
             is TuplePat -> p.items.forEach { pattern(it, s, mutable) }
             is CtorPat -> {
-                val c = module.ctor(p.name)
+                val c = ctor(p.name, p.pos)
                 if (c != null) p.ctor = c
                 if (c == null) error(p.pos, "unknown constructor '${p.name}'")
                 else if (c.params.size != p.args.size)
@@ -324,5 +344,9 @@ class Resolver(private val module: Module) {
                 p.args.forEach { pattern(it, s, mutable) }
             }
         }
+    }
+
+    private companion object {
+        const val MAX_PARAMS = 100
     }
 }

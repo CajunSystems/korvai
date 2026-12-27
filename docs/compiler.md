@@ -6,6 +6,7 @@ code that the JIT handles well.
 
 | Weft | JVM |
 | --- | --- |
+| Zero | There is one: a `Double` that the JVM makes `-0.0` becomes `0.0`, so `==`, `<=`, patterns and maps agree |
 | Top-level function | A static method, called directly |
 | `Int`, `Double`, `Boolean` | `long`, `double`, `boolean` in parameters, results and locals; boxed in data, collections and lambdas |
 | Lambda | A static method that takes its captures, made into an object by `LambdaMetafactory` |
@@ -46,6 +47,8 @@ Milliseconds for a warm run on the development container, one sample each, so on
 
 ## Limits
 
+- **Size.** The JVM takes 64 KB of code for a function and some 65,000 constants for a module. List literals and strings
+  are split up as needed; for anything else that is too large there is an error, from `weft check` as well.
 - **A full stack** is a panic that ends the actor or program, never the JVM. How deep a program can go depends on what
   the JIT has compiled. The `weft` script asks for 16 MB; a jar gets the JVM's default unless it is run with `-Xss16m`.
 - **Blocking deep in a recursion** can overflow with about half of the stack free, because suspending a virtual thread

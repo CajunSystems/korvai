@@ -32,6 +32,9 @@ class IBlock(val stmts: List<IrStmt>, val result: Ir) : Ir()
 class IIf(val cond: Ir, val then: Ir, val otherwise: Ir) : Ir()
 class IMatch(val subject: Local, val arms: List<IrArm>, val pos: Pos) : Ir()
 class IListOf(val items: List<Ir>) : Ir()
+
+/** A list too long for one method: [parts] make pieces of it, in order. */
+class IConcat(val parts: List<ILambda>, val pos: Pos) : Ir()
 class ITupleOf(val items: List<Ir>) : Ir()
 
 class ICall(val fn: IrFun, val args: List<Ir>, val pos: Pos) : Ir()

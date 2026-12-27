@@ -482,7 +482,7 @@ class Parser(private val toks: List<Token>) {
             accept("false") -> LitPat(false, t.pos)
             accept("-") -> when (val v = next().value) {
                 is Long -> LitPat(-v, t.pos)
-                is Double -> LitPat(-v, t.pos)
+                is Double -> LitPat(oneZero(-v), t.pos)
                 else -> fail("expected a number after '-'", t)
             }
             t.type == T.LOWER -> if (next().text == "_") WildPat(t.pos) else VarPat(t.text, t.pos)

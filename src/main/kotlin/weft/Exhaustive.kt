@@ -44,7 +44,7 @@ object Exhaustive {
         return when (p) {
             is CtorPat -> if (rows.any { (it[0] as? CtorPat)?.onAny == true }) null else p.ctor.type.ctors
             is TuplePat -> listOf(p.items.size)
-            is LitPat -> when (p.value) {
+            is LitPat -> if (p.onAny) null else when (p.value) {
                 is Boolean -> listOf(listOf(true), listOf(false))
                 Unit -> listOf(listOf(Unit))
                 else -> null

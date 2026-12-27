@@ -132,6 +132,9 @@ class Call(val fn: Expr, val args: List<Arg>, override val pos: Pos) : Expr() {
 class Select(var target: Expr?, val name: String, override val pos: Pos) : Expr() {
     var typeArgs: List<TypeExpr>? = null
     var resolved: Target? = null
+
+    /** What to say if [resolved] is used, as the name could mean something else as well. */
+    var ambiguity: String? = null
     var member: Member? = null
 }
 
@@ -227,7 +230,10 @@ class WildPat(override val pos: Pos) : Pattern
 class VarPat(val name: String, override val pos: Pos) : Pattern {
     var ty: Ty? = null
 }
-class LitPat(val value: Any, override val pos: Pos) : Pattern
+class LitPat(val value: Any, override val pos: Pos) : Pattern {
+    /** See [CtorPat.onAny]. */
+    var onAny = false
+}
 class TuplePat(val items: List<Pattern>, override val pos: Pos) : Pattern
 class CtorPat(val name: String, val args: List<Pattern>, override val pos: Pos) : Pattern {
     lateinit var ctor: CtorDecl
