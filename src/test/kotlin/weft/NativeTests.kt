@@ -1,0 +1,118 @@
+package weft
+
+import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.nio.file.Files
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.system.exitProcess
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/** What `./gradlew nativeWeft` made. */
+const val NATIVE_WEFT = "build/native/weft"
+
+/** Tests that load bytecode, which no executable can. [NativeBuild] compares the engines in its own way. */
+private val NEED_A_JVM = setOf("both engines run the same schedules")
+
+/** How many seconds a test can take. Building an executable takes longest. */
+private const val LIMIT = 300L
+
+/** Builds an executable of a program, with an executable compiler. Needs GraalVM, so only [main] runs it. */
+class NativeBuild {
+    private fun execute(vararg command: String, input: String = ""): String {
+        val p = ProcessBuilder(*command).redirectErrorStream(true).start()
+        p.outputStream.use { it.write(input.toByteArray()) }
+        return p.inputStream.readBytes().decodeToString().trimEnd() + " " + p.waitFor()
+    }
+
+    @Test
+    fun `a program is an executable of its own`(dir: File) {
+        val source = File(dir, "app.weft")
+        source.writeText(
+            """
+            import util.lib.{Gen, twice}
+            fun gen(n: Int): Unit / {Gen} = if n > 0 { yield(n); gen(n - 1) }
+            fun deep(n: Int): Int = if n < 0 { deep(n) + 1 } else { 1 + deep(n + 1) }
+            type M = Go(r: Ref[Int]) | Boom
+            fun w(n: Int): Unit / {Actor[M], Actors, Clock, Random, Fail[String]} = match receive() {
+              Go(r) -> { Clock.sleep(Random.nextInt(50).millis); send(r, n); w(n + 1) }
+              Boom -> fail("boom")
+            }
+            fun scenario() = {
+              val c = spawn("w") { w(0) }
+              val xs = par([1, 2, 3, 4]) { i -> {
+                if i == 3 { send(c, Boom) }
+                (i, recover({ ask(c, { r -> Go(r) }, 90.millis) }) { _ -> -1 }, Clock.now())
+              } }
+              (xs, Random.nextInt(1000))
+            }
+            fun schedules(): String = [1, 2, 3, 4, 5].map({ n -> Runtime.deterministic(n).run { scenario() } }).toString
+            fun main() = {
+              println("h${"\u00e9"} " + readLine() + " " + twice(21).toString)
+              println(handle { gen(10000); 0 } with Gen { yield(n) -> { val r = resume(()); r + n } }.toString)
+              println(handle { gen(100); 0 } with Gen { yield(n) -> { val k = ({ resume(()) }); k() + n } }.toString)
+              println(par([1, 2, 3]) { n -> Clock.sleep(1.millis); n * 2 }.toString)
+              println(schedules())
+              println(Runtime.deterministic(1).cluster(["a", "b"]) { me -> nodes().size }.toString)
+              println(recover({ fail("caught") }) { e: String -> e })
+              deep(0)
+            }
+            """.trimIndent(),
+        )
+        File(dir, "util").mkdir()
+        File(dir, "util/lib.weft").writeText("pub effect Gen { yield(n: Int): Unit }\npub val two: Int = 2\npub fun twice(n: Int): Int = n * two")
+        val app = File(dir, "app").path
+        val built = execute(NATIVE_WEFT, "build", "--native", "-o", app, source.path)
+        assertEquals("built $app 0", built.lines().last(), built)
+        val out = execute(app, input = "\u20ac\n")
+        val (schedules, others) = out.lines().filter { it != "actor 'w' crashed: uncaught failure: \"boom\"" }.partition { it.startsWith("[([") }
+        assertEquals(1, schedules.size, out)
+        assertEquals("h\u00e9 \u20ac 42\n50005000\n5050\n[2, 4, 6]\n[2, 2]\ncaught\nweft: stack overflow", others.joinToString("\n").substringBefore(" (at"))
+        // The two engines agree here as well, schedules included.
+        assertEquals(out.substringBefore("weft:"), execute(NATIVE_WEFT, "run", source.path, input = "\u20ac\n").substringBefore("weft:"))
+        assertEquals("weft: unknown option --nonsense 1", execute(app, "--nonsense"))
+    }
+}
+
+/**
+ * Runs the tests inside of a native executable, where there is no JUnit: `./gradlew nativeTest`. An argument picks the
+ * classes that have it in their names.
+ */
+fun main(args: Array<String>) {
+    val classes = listOf(
+        SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, ActorTest::class,
+        CheckerTest::class, SimulationTest::class, CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class,
+        MailboxTest::class, LiveClusterTest::class, ClusterProcessTest::class, NativeBuild::class,
+    ).map { it.java }.filter { c -> args.isEmpty() || args.any { it in c.simpleName } }
+    var passed = 0
+    var failed = 0
+    for (c in classes) {
+        val methods = c.methods.sortedBy { it.name }
+        for (m in methods.filter { it.isAnnotationPresent(Test::class.java) && it.name !in NEED_A_JVM }) {
+            val test = c.getConstructor().newInstance()
+            val dir = Files.createTempDirectory("weft-test").toFile()
+            val run = FutureTask { m.invoke(test, *m.parameterTypes.map { dir }.toTypedArray()) }
+            val thread = Thread.ofPlatform().daemon().start(run)
+            try {
+                run.get(LIMIT, TimeUnit.SECONDS)
+                passed++
+            } catch (e: TimeoutException) {
+                failed++
+                println("FAIL  ${c.simpleName}: ${m.name}\nnot done after $LIMIT seconds, at\n${thread.stackTrace.take(12).joinToString("\n")}")
+            } catch (e: ExecutionException) {
+                failed++
+                val why = (e.cause as? InvocationTargetException)?.targetException ?: e.cause!!
+                println("FAIL  ${c.simpleName}: ${m.name}\n${why.stackTraceToString().lines().take(12).joinToString("\n").take(2000)}")
+            } finally {
+                methods.filter { it.isAnnotationPresent(AfterTest::class.java) }.forEach { it.invoke(test) }
+                dir.deleteRecursively()
+            }
+        }
+    }
+    println("$passed passed, $failed failed")
+    exitProcess(if (failed == 0) 0 else 1)
+}

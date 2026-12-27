@@ -29,6 +29,8 @@ application {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // Needs GraalVM; `nativeTest` runs it.
+    exclude("weft/NativeBuild*")
     jvmArgs(continuations)
     // The test classes share nothing, so each gets its own JVM when there are cores to spare.
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
@@ -61,13 +63,10 @@ val runtimeJar = tasks.register<Jar>("runtimeJar") {
     from({ configurations.runtimeClasspath.get().map { zipTree(it) } })
 }
 
-tasks.register<Exec>("nativeWeft") {
-    description = "Builds weft as a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
-    group = "build"
+fun Exec.nativeImage(name: String, main: String, classes: FileCollection, options: List<String> = emptyList()) {
     val graal = providers.environmentVariable("GRAALVM_HOME")
-    val out = layout.buildDirectory.file("native/weft")
+    val out = layout.buildDirectory.file("native/$name")
     val settings = layout.projectDirectory.dir("src/main/native")
-    val classes = files(nativeResources, tasks.jar, configurations.runtimeClasspath)
     dependsOn(runtimeJar)
     inputs.files(classes, settings)
     inputs.property("graal", graal.orElse(""))
@@ -76,7 +75,29 @@ tasks.register<Exec>("nativeWeft") {
     argumentProviders.add(CommandLineArgumentProvider {
         listOf(
             "--no-fallback", continuations, "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
-            "-cp", classes.asPath, "weft.MainKt", "-o", out.get().asFile.path,
-        )
+            "-cp", classes.asPath, main, "-o", out.get().asFile.path,
+        ) + options
     })
+}
+
+val nativeWeft = tasks.register<Exec>("nativeWeft") {
+    description = "Builds weft as a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+    group = "build"
+    nativeImage("weft", "weft.MainKt", files(nativeResources, tasks.jar, configurations.runtimeClasspath))
+}
+
+val nativeTests = tasks.register<Exec>("nativeTests") {
+    // Tests are found by reflection, and the time that optimising them takes does not pay.
+    nativeImage(
+        "tests", "weft.NativeTestsKt", files(nativeResources, sourceSets.test.get().runtimeClasspath),
+        listOf("-H:+UnlockExperimentalVMOptions", "-H:Preserve=package=weft", "-Ob"),
+    )
+    mustRunAfter(nativeWeft)
+}
+
+tasks.register<Exec>("nativeTest") {
+    description = "Runs the tests in a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+    group = "verification"
+    dependsOn(nativeWeft, nativeTests)
+    commandLine(layout.buildDirectory.file("native/tests").get().asFile.path)
 }
