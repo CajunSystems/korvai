@@ -36,9 +36,11 @@ class ClusterProcessTest {
 
     private fun launch(name: String, file: File): Node {
         val log = home.resolve("$name.log").toFile()
-        val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
-        val command = listOfNotNull(java, "--add-exports=java.base/jdk.internal.vm=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"), "weft.MainKt", "run",
-            "--interpret".takeIf { System.getProperty("weft.interpret") != null }, "--node", name, file.path)
+        val weft = if (isNative) listOf(NATIVE_WEFT) else {
+            val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
+            listOf(java, "--add-exports=java.base/jdk.internal.vm=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"), "weft.MainKt")
+        }
+        val command = weft + listOfNotNull("run", "--interpret".takeIf { System.getProperty("weft.interpret") != null }, "--node", name, file.path)
         val p = ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).apply { environment()["WEFT_HOME"] = home.resolve("home").toString() }.start()
         processes += p
         return Node(p, log)

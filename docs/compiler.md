@@ -55,6 +55,31 @@ Milliseconds for a warm run on the development container, one sample each, so on
 | 50,000 operations whose clause goes on after `resume` | 82 | 113 |
 | 50,000 actor round trips | 380 | 374 |
 
+## Native executables
+
+`weft build --native` gives the program's jar to GraalVM's `native-image`. The classes are the same, so everything
+works the same: continuations, clusters with TLS, deterministic runs. The jar says itself what `native-image` has to
+know, so `native-image -jar app.jar` works too. A build takes a minute or so, and an executable only runs on the system and
+kind of processor that it was built on.
+
+One measurement on the development container (4 cores, GraalVM Community 25.0.2), the second of two rounds in one process:
+
+| | Native | Jar |
+| --- | --- | --- |
+| Start, print a line and end | 5 ms, 20 MB | 168 ms, 68 MB |
+| `weft check examples/counter.weft` | 9 ms, 25 MB | 318 ms, 78 MB |
+| `fib(38)` | 190 ms | 120 ms |
+| 2M operations on a state handler | 90 ms | 40 ms |
+| 200,000 operations whose clause goes on after `resume` | 1,500 ms | 530 ms |
+| 100,000 actor round trips | 3,000 ms | 2,300 ms |
+
+So: native for commands, small containers and nodes that come and go, a jar for work that keeps the processor busy.
+Under load native needed no less memory than the jar did.
+
+A native `weft` cannot load the classes that it compiles, so its `run` and `test` use the interpreter. `check` and
+`build` are the same, and a jar that it builds is the same to the byte. `./gradlew nativeTest` runs the tests inside
+an executable.
+
 ## Limits
 
 - **Size.** The JVM takes 64 KB of code for a function and some 65,000 constants for a module. List literals and strings

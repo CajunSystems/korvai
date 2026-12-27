@@ -2,6 +2,7 @@ package weft
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlin.system.exitProcess
 
 /** Finds the source of a module from its path, or null if there is none. */
@@ -56,8 +57,8 @@ object Weft {
         }
     }
 
-    /** Gets [module] ready to run, with its top-level `val`s evaluated. */
-    fun program(module: Module, host: Host = Host(), interpret: Boolean = false): Program =
+    /** Gets [module] ready to run, with its top-level `val`s evaluated. Only a JVM can run bytecode that is new. */
+    fun program(module: Module, host: Host = Host(), interpret: Boolean = isNative): Program =
         if (interpret) Interpreter(module, prelude, host) else Compiled(module, prelude, host)
 }
 
@@ -69,7 +70,8 @@ private const val USAGE = """usage: weft <command> <file>
   test --seed <n> <file>  the same, but every forAllSeeds tries only seed n
   run --interpret <file>  the same for run and test, without compiling to bytecode
   build <file>            compile the file to a jar in the current folder, for java -jar
-  build -o <jar> <file>   the same, naming the jar
+  build -o <out> <file>   the same, naming what to make
+  build --native <file>   compile the file to an executable that needs no Java; needs GraalVM to build it
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON
   cluster status          show the nodes on this machine and those they are connected to; or, with --join or
@@ -83,13 +85,14 @@ for clusters, with run and with jars:
   --cluster <name>        which cluster to be in, if not that of the file's name
 Nodes on several machines need the same WEFT_SECRET in the environment, or the same ~/.weft/secret."""
 
-private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean, val out: String?, val cluster: ClusterOptions)
+private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val cluster: ClusterOptions)
 
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check") } ?: return null
     var json = false
-    var interpret = false
+    var interpret = isNative
     var out: String? = null
+    var native = false
     var seed: Long? = null
     val cluster = ClusterOptions()
     val files = ArrayList<String>()
@@ -99,6 +102,7 @@ private fun options(args: Array<String>): Options? {
             args[i] == "--json" && command == "check" -> json = true
             args[i] == "--interpret" && command in setOf("run", "test") -> interpret = true
             args[i] == "-o" && command == "build" -> out = args.getOrNull(++i) ?: return null
+            args[i] == "--native" && command == "build" -> native = true
             args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
             command == "run" && cluster.take(args[i], args.getOrNull(i + 1)) -> i++
             args[i].startsWith("-") -> return null
@@ -106,7 +110,7 @@ private fun options(args: Array<String>): Options? {
         }
         i++
     }
-    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret, out, cluster) }
+    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret, out, native, cluster) }
 }
 
 private fun printErrors(errors: List<WeftError>) {
@@ -151,16 +155,30 @@ private fun runTests(module: Module, options: Options): Boolean {
     return failed == 0
 }
 
+/** Why a program cannot be built to [out], as far as that can be told before the long wait. */
+internal fun unwritable(source: File, out: File): String? = when {
+    // Such as the folder of the program's modules.
+    out.isDirectory -> "it is a folder"
+    out.exists() && Files.isSameFile(source.toPath(), out.toPath()) -> "it is the program's source"
+    else -> null
+}
+
 private fun build(module: Module, options: Options): Boolean {
     if ("main" !in module.values) {
         System.err.println("weft: ${options.file} has no 'main' function to run")
         return false
     }
-    val out = File(options.out ?: (File(options.file).nameWithoutExtension + ".jar"))
+    val name = File(options.file).nameWithoutExtension
+    val extension = if (!options.native) ".jar" else if (File.separatorChar == '\\') ".exe" else ""
+    val out = File(options.out ?: (name + extension))
+    unwritable(File(options.file), out)?.let {
+        System.err.println("weft: cannot write $out: $it; name another file with -o")
+        return false
+    }
     return try {
-        buildJar(module, Weft.prelude, out, File(options.file).nameWithoutExtension)
-        println("built $out")
-        true
+        val problem = if (options.native) buildNative(module, Weft.prelude, out, name) else null.also { buildJar(module, Weft.prelude, out, name) }
+        if (problem == null) println("built $out") else System.err.println("weft: $problem")
+        problem == null
     } catch (e: IOException) {
         System.err.println("weft: cannot write $out: ${e.message}")
         false

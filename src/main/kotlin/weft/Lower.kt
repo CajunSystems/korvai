@@ -8,7 +8,8 @@ class Lower(private val module: Module) {
     val handlers = ArrayList<IHandle>()
 
     /** The top-level functions of this module, and the defaults of its parameters. */
-    private val funs = HashMap<FunDecl, IrFun>()
+    /** In the order written, so that the same program always gives the same classes. */
+    private val funs = LinkedHashMap<FunDecl, IrFun>()
     private val defaults = HashMap<Param, IrFun>()
     private val bridges = HashMap<Any, IrFun>()
 

@@ -8,9 +8,10 @@
 A statically typed, effect-native language for the JVM, in which concurrency, actors and supervision are
 ordinary effects with swappable handlers.
 
-**Status: phases 1 to 4 of the draft spec.** Programs are type- and effect-checked, then compiled to JVM bytecode.
+**Status: phases 1 to 5 of the draft spec.** Programs are type- and effect-checked, then compiled to JVM bytecode
+or to a native executable.
 Programs can run as a cluster of nodes, on one machine or several. Concurrent programs, simulated clusters included, can
-be tested on a deterministic runtime. Native executables (phase 5) are still to come.
+be tested on a deterministic runtime.
 
 ```
 fun query(id: Int): Int / {Fail[String]} = if id < 0 { fail("bad id") } else { id }
@@ -30,6 +31,21 @@ build/install/weft/bin/weft run examples/counter.weft
 `weft test <file>` runs a file's `test` and `property` blocks. `weft check <file>` only checks, and with `--json` prints the errors
 for tools. `weft build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.weft`, next to the file being run.
 Needs JDK 25 or later.
+
+## Native executables
+
+With GraalVM 25 or later in `GRAALVM_HOME`, `--native` makes an executable that needs no Java and starts in milliseconds:
+
+```bash
+build/install/weft/bin/weft build --native examples/cluster-work.weft
+```
+
+```bash
+./cluster-work --node w1
+```
+
+`./gradlew nativeWeft` does the same for `weft` itself, in `build/native/weft`. [`docs/compiler.md`](docs/compiler.md) says
+when a jar is the better choice.
 
 ## Clusters
 

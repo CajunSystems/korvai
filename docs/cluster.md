@@ -59,6 +59,8 @@ A headless service (`clusterIP: None`) has a DNS name that stands for the addres
 `publishNotReadyAddresses: true`, so that pods which are still starting find each other. These are the parts of the pod's
 description that matter, for a jar made with `weft build`:
 
+An executable made with `weft build --native` takes the same options, with its own name in place of `java -jar app.jar`.
+
 ```yaml
 command: [java, -jar, app.jar, --node, $(POD_NAME), --discover, "dns:app.default.svc.cluster.local"]
 env:

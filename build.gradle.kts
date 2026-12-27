@@ -29,6 +29,8 @@ application {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // Needs GraalVM; `nativeTest` runs it.
+    exclude("weft/NativeBuild*")
     jvmArgs(continuations)
     // The test classes share nothing, so each gets its own JVM when there are cores to spare.
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
@@ -45,3 +47,59 @@ val interpreterTest = tasks.register<Test>("interpreterTest") {
     systemProperty("weft.interpret", "true")
 }
 tasks.check { dependsOn(interpreterTest) }
+
+// ---- weft itself as a native executable, in build/native ----
+
+val nativeResources = layout.buildDirectory.dir("native/resources")
+
+/** The jar that `weft build` takes the runtime from, as an executable has no class path. */
+val runtimeJar = tasks.register<Jar>("runtimeJar") {
+    destinationDirectory = nativeResources.map { it.dir("weft") }
+    archiveFileName = "runtime.jar"
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(sourceSets.main.get().output)
+    from({ configurations.runtimeClasspath.get().map { zipTree(it) } })
+}
+
+fun Exec.nativeImage(name: String, main: String, classes: FileCollection, options: List<String> = emptyList()) {
+    val graal = providers.environmentVariable("GRAALVM_HOME")
+    val out = layout.buildDirectory.file("native/$name")
+    val settings = layout.projectDirectory.dir("src/main/native")
+    dependsOn(runtimeJar)
+    inputs.files(classes, settings)
+    inputs.property("graal", graal.orElse(""))
+    outputs.file(out)
+    executable = graal.map { "$it/bin/native-image" }.getOrElse("native-image")
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf(
+            "--no-fallback", continuations, "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
+            // As in the jars that weft makes, see Build.kt.
+            "--initialize-at-run-time=sun.net.InetAddressCachePolicy",
+            "-cp", classes.asPath, main, "-o", out.get().asFile.path,
+        ) + options
+    })
+}
+
+val nativeWeft = tasks.register<Exec>("nativeWeft") {
+    description = "Builds weft as a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+    group = "build"
+    nativeImage("weft", "weft.MainKt", files(nativeResources, tasks.jar, configurations.runtimeClasspath))
+}
+
+val nativeTests = tasks.register<Exec>("nativeTests") {
+    // Tests are found by reflection, and the time that optimising them takes does not pay.
+    nativeImage(
+        "tests", "weft.NativeTestsKt", files(nativeResources, sourceSets.test.get().runtimeClasspath),
+        listOf("-H:+UnlockExperimentalVMOptions", "-H:Preserve=package=weft", "-Ob"),
+    )
+    mustRunAfter(nativeWeft)
+}
+
+tasks.register<Exec>("nativeTest") {
+    description = "Runs the tests in a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+    group = "verification"
+    dependsOn(nativeWeft, nativeTests)
+    commandLine(layout.buildDirectory.file("native/tests").get().asFile.path)
+}

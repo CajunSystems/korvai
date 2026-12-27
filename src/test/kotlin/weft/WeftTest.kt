@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
 /** Both engines have to pass every test. */
-private val INTERPRET = System.getProperty("weft.interpret") != null
+private val INTERPRET = isNative || System.getProperty("weft.interpret") != null
 
 internal fun program(module: Module, host: Host = Host()) = Weft.program(module, host, INTERPRET)
 
@@ -418,9 +418,28 @@ class CompilerTest : WeftTest() {
     }
 
     @Test
+    fun `the same program gives the same classes`() {
+        val source = (1..40).joinToString("\n") { "fun f$it(n: Int): Int = [n].map { x -> x + $it }.size + ${1000 + it}" } + "\nfun main() = ()"
+        val (a, b) = List(2) { Weft.load("test.weft", source).compiled.bytes }
+        assertTrue(a.contentEquals(b))
+    }
+
+    @Test
+    fun `a build does not replace the program's source`(@org.junit.jupiter.api.io.TempDir dir: File) {
+        val source = File(dir, "server").also { it.writeText("fun main() = ()") }
+        File(dir, "lib").mkdir()
+        assertEquals("it is the program's source", unwritable(source, source))
+        assertEquals("it is the program's source", unwritable(source, File(dir, "lib/../server")))
+        assertEquals("it is a folder", unwritable(source, File(dir, "lib")))
+        assertEquals(null, unwritable(source, File(dir, "server.jar")))
+        File(dir, "old").writeText("")
+        assertEquals(null, unwritable(source, File(dir, "old")))
+    }
+
+    @Test
     fun `a built jar runs on its own`(@org.junit.jupiter.api.io.TempDir dir: File) {
         fun java(jar: File): Triple<Int, String, String> {
-            val p = ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-jar", jar.path).directory(dir)
+            val p = ProcessBuilder((System.getProperty("java.home") ?: System.getenv("JAVA_HOME")) + "/bin/java", "-jar", jar.path).directory(dir)
                 .redirectError(File(dir, "err")).redirectOutput(File(dir, "out")).start()
             return Triple(p.waitFor(), File(dir, "out").readText().trim(), File(dir, "err").readText())
         }
@@ -431,6 +450,9 @@ class CompilerTest : WeftTest() {
         val jar = File(dir, "app.jar")
         buildJar(good, Weft.prelude, jar, "app")
         assertEquals(0 to "82\nno", java(jar).let { it.first to it.second })
+        // Or a native node would go on using old addresses.
+        val settings = java.util.jar.JarFile(jar).use { j -> j.getInputStream(j.getEntry("META-INF/native-image/weft/app/native-image.properties")).readBytes().decodeToString() }
+        assertContains(settings, "--initialize-at-run-time=sun.net.InetAddressCachePolicy")
         val again = File(dir, "again.jar")
         buildJar(good, Weft.prelude, again, "app")
         assertTrue(jar.readBytes().contentEquals(again.readBytes()))
