@@ -100,6 +100,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | --- | --- |
 | `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, a chat between nodes, and work shared between nodes |
 | `src/main/resources/weft/prelude.weft` | The standard library, including supervision, written in Weft |
+| [`site/`](site/README.md) | The website, with a guide for AI agents in [`site/content/agents.md`](site/content/agents.md) |
 | `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
 | [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
