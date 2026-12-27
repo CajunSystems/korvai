@@ -167,7 +167,16 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 - **The stack.** Suspending a virtual thread takes stack for each of its frames, so it can fail with half of the stack
   free. The JDK's locks do not recover from that, so the runtime is built around it. See [`compiler.md`](compiler.md).
 
+## Found while building bounded mailboxes
+
+- **`onFull = Fail` has no type.** `send` would have to declare a failure that depends on how its target was spawned, which
+  a `Ref` does not say. So the sender chooses: `sendWithin(ref, msg, 0.seconds)` fails with `Timeout` if there is no room.
+- **`DropOldest` is added**, as in Cajun. `Block` is the default, also as in Cajun.
+- **What the runtime sends has no limit.** Otherwise a full mailbox could lose a `Down`, or a supervisor the news of a failure.
+- **`finally` blocks do not wait for room.** Whoever has to make room may itself be waiting for the block to end. The message still gets its turn.
+- **A sender whose own mailbox is full** panics when it sends to itself, since nobody else can make room.
+
 ## Not implemented yet
 
-Bounded mailboxes, `Channel`, `race`, `timeout`, generated inputs for `property`, the `Java` effect, `use`, a real `Net`,
+`Channel`, `race`, `timeout`, generated inputs for `property`, the `Java` effect, `use`, a real `Net`,
 `Ref.contramap`, `weft why` and `weft check --deny`.

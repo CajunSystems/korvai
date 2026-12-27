@@ -47,6 +47,19 @@ build/install/weft/bin/weft run --node bob examples/cluster-chat.weft
 `examples/cluster-work.weft` shares work that way. See [`docs/cluster.md`](docs/cluster.md) for several
 machines or Kubernetes, and for what is guaranteed. `weft cluster status` shows who is connected and who holds which name.
 
+## Actors that cannot keep up
+
+A mailbox is unbounded unless `spawn`, `entry` or `child` says otherwise:
+
+```
+val store = spawn("store", mailbox = Bounded(1000)) { serve() }
+```
+
+`send` then waits for room, on whichever node the sender is. `Bounded(1000, DropNewest)` and `Bounded(1000, DropOldest)` lose
+messages instead. `sendWithin(ref, msg, 1.second)` fails with `Timeout` rather than wait longer, and `ask` counts the
+wait as part of its time. Two actors that send to each other's full mailboxes wait forever, which a
+deterministic run reports as a deadlock.
+
 ## Finding concurrency bugs
 
 A deterministic run depends only on its seed. `forAllSeeds` tries many and reports the first that fails, with a

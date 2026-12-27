@@ -152,7 +152,15 @@ send(w, Pause)
 ## Rules that must be explicit
 
 - **Delivery** is at most once, in order between two actors while the connection lasts. A reconnect may lose messages.
-  One message can have up to 16 MB. A node that lets 64 MB pile up loses its connection.
+  One message can have up to 16 MB.
+- **A slow actor holds up its senders only.** If its mailbox is `Bounded(n)`, `send` waits on every node. For
+  that, a node may have `n` messages to the actor under way, at most 256, and hears when they get into the mailbox. So the actor's node
+  can hold that many more for each other node. The drop policies apply where the actor is, and nobody is told.
+- **A slow connection holds up its senders too.** With more than 1 MB queued for a node, `send` waits until
+  half of it is gone. TCP finds out how fast the network is. An *unbounded* mailbox is
+  not protected by either: if its actor is slower than the network, it grows as it would on one node.
+- **What nodes say among themselves does not wait**: names, groups, watches and the messages of `finally` blocks. If 64 MB of
+  it are queued, the connection is given up.
 - **`NodeLost` is a suspicion.** The node may be alive behind a partition, and its actors may still be running.
 - **Names are eventually consistent.** After a partition two nodes may hold the same name; on healing one registration
   wins and the other actor gets a message. A guaranteed singleton needs consensus, which is out of scope.
