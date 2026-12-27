@@ -1,0 +1,205 @@
+# Clustering as easy as on the BEAM
+
+**Built:** real nodes (`weft run --node a`, see `examples/cluster-chat.weft`) and simulated ones
+(`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.weft`), with names, groups, `send`, `ask` and
+`watch` between nodes, `spawnOn` to start actors on others, discovery by DNS, and `weft cluster status`.
+
+The draft spec puts cluster membership out of scope for v1. This brings
+membership, naming and remote spawn in, and leaves sharding and persistence out.
+
+## Running nodes
+
+```bash
+weft run --node a app.weft
+```
+
+```bash
+weft run --node b app.weft
+```
+
+Two terminals on one machine, no configuration: the nodes find each other and form a cluster. A jar made with
+`weft build` takes the same options. The program does not change; its `main` may perform `Cluster`, and stops with an
+error that says so if it is started without `--node`.
+
+Across machines, one node has to be reachable at a known address, and all need the same secret:
+
+```bash
+WEFT_SECRET=... weft run --node a --listen 0.0.0.0 app.weft
+```
+
+```bash
+WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--node <name>` | What this node is called. A second node of that name is refused. |
+| `--join <host[:port]>` | A member to find the cluster by; the rest are learned from it. Can be given several times. It is called again and again, so the order in which nodes start does not matter, and its name need not resolve yet. |
+| `--discover dns:<name[:port]>` | Find members at all the addresses that a DNS name stands for, on port 7410 if none is given. The node then listens on that port too, on all its addresses, unless `--listen` says otherwise. |
+| `--listen <host[:port]>` | Where to take connections, on port 7410 if none is given. Without this option it is a free port, on this machine only unless a `--join` names another machine. |
+| `--cluster <name>` | Which cluster to be in. By default it is the name of the program's file, so different programs do not mix. |
+
+`WEFT_SECRET` has to be at least 32 characters, such as from `openssl rand -hex 32`. Without it the secret is
+`~/.weft/secret`, made on first use and readable only by its owner. `WEFT_HOME` replaces `~/.weft`.
+
+| On the BEAM | In Weft |
+| --- | --- |
+| `iex --sname a --cookie c` | `--node a`, with a secret made on first use |
+| `Node.connect`, then a full mesh | `--join` one node; the rest are learned from it |
+| `send(pid, msg)` works across nodes | `send(ref, msg)` works across nodes |
+| `Process.monitor`, `:nodedown` | `watch`, with reason `NodeLost` |
+| `:global.register_name` | `register(name, lost)` / `lookup(name)` |
+| `:pg` process groups | `joinGroup(name)` / `members(name)` |
+| `Node.spawn(node, fun)` | `spawnOn(node, entry, arg)`, for what the program declares as an entry |
+| `:observer`, remote shell | `weft cluster status` |
+
+### In Kubernetes
+
+A headless service (`clusterIP: None`) has a DNS name that stands for the addresses of all its pods. Give it
+`publishNotReadyAddresses: true`, so that pods which are still starting find each other. These are the parts of the pod's
+description that matter, for a jar made with `weft build`:
+
+```yaml
+command: [java, -jar, app.jar, --node, $(POD_NAME), --discover, "dns:app.default.svc.cluster.local"]
+env:
+  - name: POD_NAME
+    valueFrom: {fieldRef: {fieldPath: metadata.name}}
+  - name: WEFT_SECRET
+    valueFrom: {secretKeyRef: {name: app-cluster, key: secret}}
+```
+
+The name is looked up every five seconds, and every second while a node is alone. Pods that start together may each be alone
+for a moment, so two actors can register one name before they meet; see the rules below. This was tested with a small DNS
+server and separate networks, not yet in a real Kubernetes cluster.
+
+### Looking at a cluster
+
+```bash
+weft cluster status
+```
+
+```
+cluster cluster-chat: 3 nodes
+  NODE   ADDRESS        UP      ACTORS  CONNECTED TO
+  pod-1  10.9.0.1:7410  2m 5s   2       pod-2, pod-3
+  pod-2  10.9.0.2:7410  2m 2s   2       pod-1, pod-3
+  pod-3  10.9.0.3:7410  2m 2s   2       pod-1, pod-2
+groups
+  room: pod-1, pod-2, pod-3
+```
+
+It asks the nodes on this machine, then those they are connected to, and does not join. `--join` and `--discover` say where
+to ask instead, and `--cluster` picks one cluster. It needs the same secret as the nodes. Where there is only a jar, use
+`java -jar app.jar cluster status`, for example through `kubectl exec`.
+
+The exit code is 0 if all is well, and 1 if no node was found, one does not answer, two are not connected, or a name is held
+twice. A node that the others have given up is not shown, since nobody remembers it: compare the number of nodes with what
+you expect.
+
+## The API is an effect
+
+```
+effect Cluster {
+  node(): Node
+  nodes(): List[Node]
+  lookup[M](name: ActorName[M]): Option[Ref[M]]
+  members[M](group: ActorName[M]): List[Ref[M]]
+  register[M](name: ActorName[M], lost: (Ref[M]) -> M): Boolean / {Actor[M]}
+  joinGroup[M](group: ActorName[M]): Unit / {Actor[M]}
+  spawnOn[A, M](node: Node, entry: Entry[A, M], arg: A): Ref[M] / {Fail[SpawnError]}
+}
+
+val counter: ActorName[CounterMsg] = actorName("counter")
+```
+
+An actor registers itself, not another one, because `lost` has to be a message of its own type: it is what the actor
+receives if another claim to the name wins.
+
+A function that can reach other machines says so in its row, and `--deny Cluster` will work once `--deny` exists.
+
+## Starting actors on other nodes
+
+```
+val worker: Entry[Job, WorkerMsg] = entry { job -> work(job) }
+
+val w = spawnOn(Node("b"), worker, Job(1, 100))   // a Ref[WorkerMsg]
+send(w, Pause)
+```
+
+- **An entry is the value of a top-level val.** Every node with the same program has it, so only its name and the argument
+  travel. It can use the effects that `main` has handlers for, but not handlers of the spawner, which are on another node.
+  Several arguments go into a record or a tuple.
+- **`spawnOn` waits for the other node's answer**, so what it gives is an actor that has started.
+  It fails with `Unreachable` if the node is not there or is lost while waiting, in which case the actor may have started, and
+  with `NoEntry` if the node runs a version of the program without the entry or with other types for it.
+- **The actor belongs to its node.** It outlives its spawner, and is stopped when `main` returns over there. To know how it
+  ends, `watch` it; a failure that nobody watches is printed by the node it was on.
+- In a simulated cluster entries use the handlers around the call of `cluster`, so a test can handle `Console`, for example.
+
+`examples/cluster-work.weft` shares work between nodes, and repeats what a lost node had been given.
+
+## Where Weft can do better than the BEAM
+
+- **Typed names.** `lookup(counter)` is a `Ref[CounterMsg]`, not an untyped pid. Nodes compare a fingerprint of the
+  message type when a name is resolved, so a rolling deploy with an incompatible protocol fails with a clear error (now a panic)
+  rather than a match failure in some actor.
+- **Simulated clusters in tests.** `Runtime.deterministic(seed).cluster(["a", "b"])` runs every node in one process on
+  the seeded scheduler, with random delays, and can partition links and crash nodes. A split brain becomes a seed to replay. This is the
+  strongest reason to build clustering here at all.
+- **Safer by default.** A BEAM cookie gives full remote code execution. Here nodes only exchange messages, names and
+  watches, and requests to start what the program declares as an entry. All links use TLS 1.3.
+
+## Rules that must be explicit
+
+- **Delivery** is at most once, in order between two actors while the connection lasts. A reconnect may lose messages.
+  One message can have up to 16 MB.
+- **A slow actor holds up its senders only.** If its mailbox is `Bounded(n)`, `send` waits on every node. For
+  that, a node may have `n` messages to the actor under way, at most 256, and hears when they get into the mailbox. So the actor's node
+  can hold that many more for each other node. The drop policies apply where the actor is, and nobody is told.
+- **A slow connection holds up its senders too.** With more than 1 MB queued for a node, `send` waits until
+  half of it is gone. TCP finds out how fast the network is. An *unbounded* mailbox is
+  not protected by either: if its actor is slower than the network, it grows as it would on one node.
+- **What nodes say among themselves does not wait**: names, groups, watches and the messages of `finally` blocks. If 64 MB of
+  it are queued, the connection is given up.
+- **`NodeLost` is a suspicion.** The node may be alive behind a partition, and its actors may still be running.
+- **Names are eventually consistent.** After a partition two nodes may hold the same name; on healing one registration
+  wins and the other actor gets a message. A guaranteed singleton needs consensus, which is out of scope.
+- **Closures do not travel.** `spawnOn` takes an entry and a sendable argument, because nodes may run different
+  builds.
+- **Supervision stays on one node.** A supervisor watches remote actors but does not restart them.
+
+- **The older claim to a name wins**, then the node whose name sorts first. Real nodes have clocks that disagree, so
+  there "older" will be approximate, but every node still picks the same winner.
+- **Every node remembers losing claims too.** Otherwise a node that saw both sides of a partial partition would think
+  the name free once the winner stopped, while the loser still held it.
+
+## How real nodes work
+
+- **One connection for every two nodes.** Both may call each other at once; the node whose name sorts first decides
+  which connection stays. A node tells each member about the others, which is how the mesh becomes complete.
+- **The secret is proven, not sent.** Each node makes up a certificate when it starts, and nobody checks it. Instead,
+  both sides show a keyed hash of what they say about themselves, bound to that TLS session, so someone in the middle
+  cannot pass a proof on. Whoever has the secret can send any message to any actor, so guard it like a password.
+- **Finding nodes on one machine.** Each writes its address to a file in `~/.weft/clusters/<cluster>/`. If a node was
+  killed, whoever comes next and finds nobody there removes the file.
+- **Losing nodes.** A node says goodbye when it exits, and its process ending breaks the connection, so others know at
+  once. If the machine or the network fails, a node is lost after five seconds without a sign of life.
+- **Different builds.** Values name their constructors and carry a fingerprint of the type. A message that uses a type
+  that is declared differently or missing on the other side is dropped there, with a line on standard error.
+- **Refs outlive nodes safely.** A `Ref` holds the id that its node got when it started, so it never reaches an actor of
+  a later node with the same name.
+
+## What the simulation leaves out
+
+- Nodes run the same code for names, watching and encoding as real ones, but not the connections and the handshake.
+- Failures are only those the program asks for: links do not break at random.
+- A crashed node does not restart.
+- All nodes share one clock.
+- Handlers installed outside the cluster, and the variables the body captures, are shared by all nodes.
+
+## Order of work
+
+1. ~~Protocol fingerprints and the simulated cluster.~~ Done.
+2. ~~Codecs, TCP with TLS, `--node`/`--join`, and nodes that find each other on one machine.~~ Done.
+3. ~~`spawnOn`.~~ Done.
+4. ~~DNS discovery and `weft cluster status`.~~ Done.

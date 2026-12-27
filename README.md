@@ -1,0 +1,90 @@
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/weft-logo-dark.svg">
+    <img src="assets/logo/weft-logo.svg" alt="Weft" width="320">
+  </picture>
+</h1>
+
+A statically typed, effect-native language for the JVM, in which concurrency, actors and supervision are
+ordinary effects with swappable handlers.
+
+**Status: phases 1 to 4 of the draft spec.** Programs are type- and effect-checked, then compiled to JVM bytecode.
+Programs can run as a cluster of nodes, on one machine or several. Concurrent programs, simulated clusters included, can
+be tested on a deterministic runtime. Native executables (phase 5) are still to come.
+
+```
+fun query(id: Int): Int / {Fail[String]} = if id < 0 { fail("bad id") } else { id }
+
+fun load(id: Int): Int / {Clock} = query(id)
+// error: query performs Fail[String], but 'load' allows only {Clock}
+```
+
+```bash
+./gradlew installDist
+```
+
+```bash
+build/install/weft/bin/weft run examples/counter.weft
+```
+
+`weft test <file>` runs a file's `test` and `property` blocks. `weft check <file>` only checks, and with `--json` prints the errors
+for tools. `weft build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.weft`, next to the file being run.
+Needs JDK 25 or later.
+
+## Clusters
+
+Run these in two terminals and type. The nodes find each other, and more can join:
+
+```bash
+build/install/weft/bin/weft run --node ann examples/cluster-chat.weft
+```
+
+```bash
+build/install/weft/bin/weft run --node bob examples/cluster-chat.weft
+```
+
+`send`, `ask` and `watch` work between nodes as they do within one, and `spawnOn` starts an actor on another node:
+`examples/cluster-work.weft` shares work that way. See [`docs/cluster.md`](docs/cluster.md) for several
+machines or Kubernetes, and for what is guaranteed. `weft cluster status` shows who is connected and who holds which name.
+
+## Actors that cannot keep up
+
+A mailbox is unbounded unless `spawn`, `entry` or `child` says otherwise:
+
+```
+val store = spawn("store", mailbox = Bounded(1000)) { serve() }
+```
+
+`send` then waits for room, on whichever node the sender is. `Bounded(1000, DropNewest)` and `Bounded(1000, DropOldest)` lose
+messages instead. `sendWithin(ref, msg, 1.second)` fails with `Timeout` rather than wait longer, and `ask` counts the
+wait as part of its time. Two actors that send to each other's full mailboxes wait forever, which a
+deterministic run reports as a deadlock.
+
+## Finding concurrency bugs
+
+A deterministic run depends only on its seed. `forAllSeeds` tries many and reports the first that fails, with a
+simplified schedule. Time is virtual, so a 30 minute timeout takes none.
+
+```
+property "no lost increments" {
+  forAllSeeds(10_000) { seed -> Runtime.deterministic(seed).run { concurrentIncrements() } }
+}
+```
+
+```
+FAIL  no lost increments
+      seed 0 failed: an increment was lost (at examples/race.weft:21:3)
+      simplest schedule found, with 1 forced choice(s): ...
+```
+
+`weft test --seed <n> <file>` replays one seed. `Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> ... }`
+runs several nodes at once, and `partition`, `heal` and `crash` break them: see `examples/leader.weft`.
+
+| Path | What it is |
+| --- | --- |
+| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, a chat between nodes, and work shared between nodes |
+| `src/main/resources/weft/prelude.weft` | The standard library, including supervision, written in Weft |
+| `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
+| [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
+| [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
+| [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |

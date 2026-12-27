@@ -1,0 +1,38 @@
+// A planted race: `add` reads the cell and then writes it back, so another fiber can get in between.
+
+type CellMsg =
+  | Read(replyTo: Ref[Int])
+  | Write(value: Int)
+
+fun cell(n: Int): Unit / {Actor[CellMsg], Actors} =
+  match receive() {
+    Read(r)  -> { send(r, n); cell(n) }
+    Write(v) -> cell(v)
+  }
+
+fun add(c: Ref[CellMsg], by: Int): Unit / {Actors, Fail[Timeout]} = {
+  val n = ask(c, { r -> Read(r) }, 1.second)
+  send(c, Write(n + by))
+}
+
+fun concurrentIncrements(): Unit / {Actors, Fiber, Fail[Timeout]} = {
+  val c = spawn("cell") { cell(0) }
+  par([1, 1]) { by -> add(c, by) }
+  assert(ask(c, { r -> Read(r) }, 1.second) == 2, "an increment was lost")
+}
+
+property "no lost increments" {
+  forAllSeeds(10_000) { seed ->
+    Runtime.deterministic(seed).run { concurrentIncrements() }
+  }
+}
+
+test "a long timeout takes no time" {
+  val waited = Runtime.deterministic(seed = 42).run {
+    val start = Clock.now()
+    receiveWithin(30.minutes)
+    val m: Option[Int] = receiveWithin(1.second)
+    Clock.now() - start
+  }
+  assert(waited == 1801.seconds)
+}

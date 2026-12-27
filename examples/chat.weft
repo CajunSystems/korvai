@@ -1,0 +1,103 @@
+// The chat room from the spec. The network is an effect, so here it is a script: each client types its
+// lines 40 ms apart and then hangs up, which kills its session, and `watch` tells the room.
+
+effect Net {
+  readLine(sock: Socket): String
+  writeLine(sock: Socket, line: String): Unit
+}
+
+record Socket(user: String)
+type NetError = Closed(user: String)
+
+type RoomMsg =
+  | Join(name: String, session: Ref[SessionMsg])
+  | Say(from: String, text: String)
+  | Left(session: Ref[SessionMsg])
+
+type SessionMsg =
+  | Deliver(from: String, text: String)
+
+fun room(members: Map[Ref[SessionMsg], String])
+    : Unit / {Actor[RoomMsg], Actors} =
+  match receive() {
+    Join(name, s) -> {
+      watch(s) { _ -> Left(s) }
+      broadcast(members, "*", name + " joined")
+      room(members.put(s, name))
+    }
+    Say(from, text) -> {
+      broadcast(members, from, text)
+      room(members)
+    }
+    Left(s) -> {
+      val rest = members.remove(s)
+      match members.get(s) {
+        Some(name) -> broadcast(rest, "*", name + " left")
+        None -> ()
+      }
+      room(rest)
+    }
+  }
+
+fun broadcast(ms: Map[Ref[SessionMsg], String], from: String, text: String)
+    : Unit / {Actors} =
+  ms.keys.forEach { s -> send(s, Deliver(from, text)) }
+
+fun session(sock: Socket, room: Ref[RoomMsg], name: String)
+    : Unit / {Actor[SessionMsg], Actors, Fiber, Net, Fail[NetError]} =
+  scope {
+    fork { loop { send(room, Say(name, sock.readLine())) } }   // reader fiber
+    loop {
+      match receive() { Deliver(f, t) -> sock.writeLine(f + ": " + t) }
+    }
+  }
+
+// The lines a client has yet to type.
+effect Script {
+  next(): Option[String]
+}
+
+fun withScript[A, e](lines: List[String], body: () -> A / {Script | e}): A / e = {
+  var left = lines
+  handle body() with Script {
+    next() -> {
+      val line = left.first
+      left = left.drop(1)
+      resume(line)
+    }
+  }
+}
+
+// Net for one client: reads come from the script, writes go to the console. A read that waits does not
+// hold up writes, because this handler has no mutable state of its own.
+fun scripted[A, e](lines: List[String], body: () -> A / {Net | e}): A / {Clock, Console, Fail[NetError] | e} =
+  withScript(lines) {
+    handle body() with Net {
+      readLine(sock) -> {
+        Clock.sleep(40.millis)
+        match next() {
+          Some(line) -> resume(line)
+          None -> fail(Closed(sock.user))
+        }
+      }
+      writeLine(sock, line) -> resume(Console.println("[" + sock.user + "] " + line))
+    }
+  }
+
+fun connect(name: String, script: List[String], room: Ref[RoomMsg]): Ref[SessionMsg] / {Actors, Fiber, Clock, Console} = {
+  val s = spawn(name) { scripted(script) { session(Socket(name), room, name) } }
+  send(room, Join(name, s))
+  s
+}
+
+// Watches both sessions and returns once they are gone.
+fun main(): Unit / {Console} =
+  Runtime.live.run {
+    val r = spawn("room") { room(emptyMap()) }
+    watch(connect("ada", ["hello", "anyone here?", "never mind", "bye"], r)) { _ -> "ada" }
+    Clock.sleep(60.millis)
+    watch(connect("bob", ["hi ada"], r)) { _ -> "bob" }
+    receive()
+    receive()
+    ()
+  }

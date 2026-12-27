@@ -1,0 +1,31 @@
+// Handlers from the spec: state is library code, not a language feature. So is `recover`, in the prelude.
+
+effect State[S] {
+  get(): S
+  put(s: S): Unit
+}
+
+fun runState[S, A, e](init: S, body: () -> A / {State[S] | e}): (A, S) / e = {
+  var s = init
+  handle body() with State[S] {
+    get()    -> resume(s)
+    put(n)   -> { s = n; resume(()) }
+    return a -> (a, s)
+  }
+}
+
+fun countTo(n: Int): Unit / {State[Int]} =
+  if State.get() < n {
+    State.put(State.get() + 1)
+    countTo(n)
+  }
+
+fun main(): Unit / {Console} = {
+  val (_, total) = runState(0) { countTo(1000) }
+  Console.println("counted to " + total.toString())
+  Console.println(recover({ fail("boom") }) { err -> "recovered from " + err })
+}
+
+test "state is threaded through the body" {
+  assert(runState(1) { put(get() + 1); get() * 10 } == (20, 2))
+}

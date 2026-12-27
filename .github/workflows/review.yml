@@ -1,0 +1,36 @@
+name: review
+
+# Claude reviews each pull request once, when it is opened or stops being a draft. It needs the Claude GitHub app on the
+# repository and one of the two secrets below. GitHub gives no secrets to pull requests from forks, so those are skipped.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  id-token: write # to get the Claude app's own token, which posts the comments
+
+jobs:
+  review:
+    name: Claude
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      READY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - if: env.READY != 'true'
+        run: echo "::notice::No review, because the repository has no CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret."
+      - if: env.READY == 'true'
+        uses: actions/checkout@v7
+      - if: env.READY == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          plugin_marketplaces: https://github.com/anthropics/claude-plugins-official.git
+          plugins: code-review@claude-plugins-official
+          prompt: /code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}
+          claude_args: --allowedTools "mcp__github_inline_comment__create_inline_comment"

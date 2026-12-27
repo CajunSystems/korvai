@@ -1,0 +1,53 @@
+// One leader per cluster. A partition can leave two for a while; once it heals, exactly one steps down.
+
+type LeaderMsg =
+  | WhoLeads(replyTo: Ref[Node])
+  | StepDown(winner: Ref[LeaderMsg])
+  | Retry
+
+val leader: ActorName[LeaderMsg] = actorName("leader")
+
+// Stands for election every second until it wins, then leads until it is told that another claim won.
+fun candidate(): Unit / {Actor[LeaderMsg], Actors, Cluster, Clock} =
+  if register(leader, { winner -> StepDown(winner) }) {
+    lead()
+  } else {
+    Clock.sleep(1.second)
+    candidate()
+  }
+
+fun lead(): Unit / {Actor[LeaderMsg], Actors, Cluster, Clock} =
+  match receive() {
+    WhoLeads(r) -> { send(r, node()); lead() }
+    StepDown(_) -> candidate()
+    Retry -> lead()
+  }
+
+fun whoLeads(): Option[Node] / {Cluster, Actors} =
+  match lookup(leader) {
+    Some(l) -> recover({ Some(ask(l, { r -> WhoLeads(r) }, 1.second)) }) { _ -> None }
+    None -> None
+  }
+
+property "every node agrees on the leader after a partition" {
+  forAllSeeds(300) { seed -> {
+    val views = Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> {
+      spawn("candidate") { candidate() }
+      Clock.sleep(3.seconds)
+      if me == Node("a") {
+        partition(Node("a"), Node("b"))
+        partition(Node("a"), Node("c"))
+        Clock.sleep(20.seconds)
+        heal(Node("a"), Node("b"))
+        heal(Node("a"), Node("c"))
+      } else {
+        Clock.sleep(15.seconds)
+        assert(whoLeads() != None, "no leader on the majority side")
+      }
+      Clock.sleep(30.seconds)
+      whoLeads()
+    } }
+    val agreed = views.filter { v -> Some(v) == views.first && v != Some(None) }
+    assert(agreed.size == 3, "no agreement: " + views.toString)
+  } }
+}
