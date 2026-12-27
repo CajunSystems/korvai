@@ -3,14 +3,20 @@ package weft
 import java.io.File
 import kotlin.system.exitProcess
 
+/** Finds the source of a module from its path, or null if there is none. */
+typealias Sources = (List<String>) -> Pair<String, String>?
+
 class CompileErrors(val errors: List<WeftError>) : Exception(errors.joinToString("\n") { it.message!! })
 
 object Weft {
     private val checker = Checker()
 
-    private fun load(file: String, source: String, parent: Module?): Module {
+    private fun load(file: String, source: String, parent: Module?, import: (Import) -> Module): Module {
         val module = try {
-            Module(Parser(Lexer(file, source).lex()).program(), parent)
+            val parser = Parser(Lexer(file, source).lex())
+            val imports = parser.imports()
+            val decls = parser.program()
+            Module(decls, parent, imports.map { it to import(it) })
         } catch (e: WeftError) {
             throw CompileErrors(listOf(e))
         }
@@ -23,13 +29,38 @@ object Weft {
 
     val prelude: Module by lazy {
         val source = Weft::class.java.getResource("/weft/prelude.weft")!!.readText()
-        load("prelude.weft", source, null)
+        load("prelude.weft", source, null) { throw WeftError(it.pos, "the prelude cannot import") }
     }
 
-    /** Parses and checks [source], or throws [CompileErrors]. */
-    fun load(file: String, source: String): Module = load(file, source, prelude)
+    /** Parses and checks [source] and what it imports, or throws [CompileErrors]. */
+    fun load(file: String, source: String, sources: Sources = { null }): Module {
+        val loaded = HashMap<List<String>, Module>()
+        val loading = ArrayList<List<String>>()
+        fun import(i: Import): Module {
+            loaded[i.path]?.let { return it }
+            val name = i.path.joinToString(".")
+            if (i.path in loading) throw WeftError(i.pos, "$name imports itself, directly or through other modules")
+            val (path, text) = sources(i.path) ?: throw WeftError(i.pos, "there is no module $name (looked for ${i.path.joinToString("/")}.weft)")
+            loading += i.path
+            return load(path, text, prelude, ::import).also {
+                loading -= i.path
+                loaded[i.path] = it
+            }
+        }
+        return load(file, source, prelude, ::import)
+    }
 
-    fun interpreter(module: Module, host: Host = Host()) = Interpreter(prelude, host).also { it.initVals(module) }
+    fun interpreter(module: Module, host: Host = Host()): Interpreter {
+        val interp = Interpreter(prelude, host)
+        val done = HashSet<Module>()
+        fun init(m: Module) {
+            if (!done.add(m)) return
+            m.imports.forEach { init(it.second) }
+            interp.initVals(m)
+        }
+        init(module)
+        return interp
+    }
 }
 
 private const val USAGE = """usage: weft <command> <file>
@@ -38,11 +69,10 @@ private const val USAGE = """usage: weft <command> <file>
   test <file>    run the file's test blocks
   check <file>   check names, types and effects; with --json, print the errors as JSON"""
 
-private fun printErrors(errors: List<WeftError>, source: String) {
-    val lines = source.lines()
+private fun printErrors(errors: List<WeftError>) {
     for (e in errors) {
         System.err.println(e.message)
-        val line = lines.getOrNull(e.pos.line - 1) ?: continue
+        val line = File(e.pos.file).takeIf { it.isFile }?.readLines()?.getOrNull(e.pos.line - 1) ?: continue
         val n = e.pos.line.toString()
         val indent = line.take(e.pos.col - 1).map { if (it == '\t') '\t' else ' ' }.joinToString("")
         System.err.println(" $n | $line\n ${" ".repeat(n.length)} | $indent^")
@@ -95,14 +125,18 @@ fun main(argv: Array<String>) {
     }
     val source = file.readText()
     val ok = try {
-        val module = Weft.load(args[1], source)
+        val module = Weft.load(args[1], source) { path ->
+            // Module paths start from the folder of the file being run.
+            val f = File(file.parentFile ?: File("."), path.joinToString("/") + ".weft")
+            if (f.isFile) f.path to f.readText() else null
+        }
         when (args[0]) {
             "run" -> true.also { Weft.interpreter(module).runMain(module) }
             "test" -> runTests(module)
             else -> true.also { if (asJson) printJson(emptyList()) }
         }
     } catch (e: CompileErrors) {
-        if (asJson) printJson(e.errors) else printErrors(e.errors, source)
+        if (asJson) printJson(e.errors) else printErrors(e.errors)
         false
     } catch (e: Exit) {
         System.err.println("weft: ${Natives.describe(e)}")

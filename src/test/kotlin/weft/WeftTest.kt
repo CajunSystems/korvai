@@ -624,6 +624,50 @@ class CheckerTest : WeftTest() {
     fun `an actor's failure does not reach whoever spawned it`() = ok("fun f(): Unit / {Actors} = { spawn(\"a\") { send(receive(), 1); fail(\"x\") }; () }")
 }
 
+class ModuleTest : WeftTest() {
+    private val shapes = """
+        pub type Shape = Square(side: Int)
+        pub effect Log { log(s: String): Unit }
+        pub fun area(s: Shape): Int = match s { Square(n) -> times(n, n) }
+        pub val unitSquare: Shape = Square(1)
+        fun times(a, b) = a * b
+    """
+
+    private fun load(main: String, vararg files: Pair<String, String>) =
+        Weft.load("main.weft", main) { path -> files.toMap()[path.joinToString("/")]?.let { path.joinToString("/") + ".weft" to it } }
+
+    private fun rejects(message: String, main: String, vararg files: Pair<String, String>) =
+        assertContains(assertFailsWith<CompileErrors> { load(main, *files) }.message!!, message)
+
+    @Test
+    fun `public names can be imported`() {
+        val out = ByteArrayOutputStream()
+        val m = load(
+            """
+            import geo.shapes.{Shape, Log, area, unitSquare}
+            fun main() = handle { log((area(Square(3)) + unitSquare.area()).toString) } with Log { log(s) -> resume(println(s)) }
+            """,
+            "geo/shapes" to shapes,
+        )
+        Weft.interpreter(m, Host(PrintStream(out))).runMain(m)
+        assertEquals("10", out.toString().trim())
+    }
+
+    @Test
+    fun `bad imports are rejected`() {
+        rejects("'times' is private to shapes", "import shapes.{times}\nfun main() = ()", "shapes" to shapes)
+        rejects("shapes has no 'volume'", "import shapes.{volume}\nfun main() = ()", "shapes" to shapes)
+        rejects("unknown name 'area'", "import shapes.{Shape}\nfun main() = area(Square(1))", "shapes" to shapes)
+        rejects("there is no module nowhere", "import nowhere.{x}\nfun main() = ()")
+        rejects("a imports itself", "import a.{x}\nfun main() = ()", "a" to "import b.{y}\npub val x: Int = y", "b" to "import a.{x}\npub val y: Int = x")
+        rejects("imports go at the top", "fun main() = ()\nimport shapes.{area}", "shapes" to shapes)
+    }
+
+    @Test
+    fun `errors in an imported module name its file`() =
+        rejects("shapes.weft:1:20: error: expected Int but found String", "import shapes.{f}\nfun main() = ()", "shapes" to "pub fun f(): Int = \"x\"")
+}
+
 class ExamplesTest : WeftTest() {
     private fun example(name: String) = File("examples/$name.weft").readText()
 

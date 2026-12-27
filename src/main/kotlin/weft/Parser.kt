@@ -50,6 +50,29 @@ class Parser(private val toks: List<Token>) {
 
     // ---- Declarations ----
 
+    /** The imports, which come before everything else in a file. */
+    fun imports(): List<Import> {
+        val out = ArrayList<Import>()
+        while (at("import")) {
+            val pos = next().pos
+            val path = ArrayList<String>()
+            path += lower("a module name")
+            expect(".")
+            while (!at("{")) {
+                path += lower("a module name or '{'")
+                expect(".")
+            }
+            next()
+            out += Import(path, commaList("}") {
+                if (tok.type != T.LOWER && tok.type != T.UPPER) fail("expected a name to import but found ${tok.describe()}")
+                next().let { it.text to it.pos }
+            }, pos)
+            if (!tok.newlineBefore && !at(";")) fail("expected a new line after the import")
+            accept(";")
+        }
+        return out
+    }
+
     fun program(): List<Decl> {
         val out = ArrayList<Decl>()
         while (tok.type != T.EOF) {
@@ -98,6 +121,7 @@ class Parser(private val toks: List<Token>) {
                 expect("=")
                 ValDecl(name, t, bodyExpr(), pos, pub)
             }
+            at("import") -> fail("imports go at the top of the file")
             accept("test") -> {
                 if (tok.type != T.STRING) fail("expected a test name in quotes")
                 val name = next().value as String

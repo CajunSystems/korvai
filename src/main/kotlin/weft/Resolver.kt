@@ -1,7 +1,7 @@
 package weft
 
-/** The top-level names of a file, falling back to those of [parent] (the prelude). */
-class Module(val decls: List<Decl>, val parent: Module?) {
+/** The top-level names of a file, then those it imports, then those of [parent] (the prelude). */
+class Module(val decls: List<Decl>, val parent: Module?, val imports: List<Pair<Import, Module>> = emptyList()) {
     val values = HashMap<String, Decl>()
     val types = HashMap<String, TypeDecl>()
     val ctors = HashMap<String, CtorDecl>()
@@ -14,9 +14,39 @@ class Module(val decls: List<Decl>, val parent: Module?) {
     /** The unannotated functions and vals that each declaration of this module refers to. */
     val uses = HashMap<Decl, LinkedHashSet<Decl>>()
 
-    fun ctor(name: String): CtorDecl? = ctors[name] ?: parent?.ctors?.get(name)?.takeIf { it.isPub }
-    fun effect(name: String): EffectDecl? = effects[name] ?: parent?.effects?.get(name)?.takeIf { it.isPub }
-    fun type(name: String): TypeDecl? = types[name] ?: parent?.types?.get(name)?.takeIf { it.isPub }
+    /** What each imported name comes from. Importing a type imports its constructors. */
+    private val imported = Module.Names()
+
+    class Names {
+        val values = HashMap<String, Decl>()
+        val types = HashMap<String, TypeDecl>()
+        val ctors = HashMap<String, CtorDecl>()
+        val effects = HashMap<String, EffectDecl>()
+    }
+
+    fun ctor(name: String): CtorDecl? = ctors[name] ?: imported.ctors[name] ?: parent?.ctors?.get(name)?.takeIf { it.isPub }
+    fun effect(name: String): EffectDecl? = effects[name] ?: imported.effects[name] ?: parent?.effects?.get(name)?.takeIf { it.isPub }
+    fun type(name: String): TypeDecl? = types[name] ?: imported.types[name] ?: parent?.types?.get(name)?.takeIf { it.isPub }
+    fun importedValue(name: String): Decl? = imported.values[name]
+    fun importedOps(name: String): List<OpDecl> = imported.effects.values.mapNotNull { it.op(name) }
+
+    /** Fills in the imported names, reporting those that do not exist or are private. */
+    fun link(error: (Pos, String) -> Unit) {
+        for ((i, m) in imports) for ((name, pos) in i.names) {
+            val found = listOfNotNull(m.values[name], m.types[name], m.effects[name])
+            val path = i.path.joinToString(".")
+            if (found.isEmpty()) error(pos, "$path has no '$name'")
+            else if (found.none { it.isPub }) error(pos, "'$name' is private to $path")
+            for (d in found) if (d.isPub) {
+                val old = when (d) {
+                    is TypeDecl -> imported.types.put(name, d).also { d.ctors.forEach { c -> imported.ctors[c.name] = c } }
+                    is EffectDecl -> imported.effects.put(name, d)
+                    else -> imported.values.put(name, d)
+                }
+                if (old != null && old !== d) error(pos, "'$name' is imported from two modules")
+            }
+        }
+    }
     fun method(type: String, name: String): FunDecl? = (parent ?: this).methods["$type.$name"]
 }
 
@@ -45,6 +75,7 @@ class Resolver(private val module: Module) {
     }
 
     fun resolve(): List<WeftError> {
+        module.link(::error)
         for (d in module.decls) when (d) {
             is FunDecl -> if (d.receiver == null) declare(module.values, d, "'val' or 'fun'") else module.methods[d.fullName] = d
             is ValDecl -> declare(module.values, d, "'val' or 'fun'")
@@ -87,8 +118,8 @@ class Resolver(private val module: Module) {
     }
 
     /**
-     * A bare name means, in order: a local, then a declaration of this file, then one of the prelude. Within a
-     * file, functions come before effect operations, and an operation name that two effects share is ambiguous.
+     * A bare name means, in order: a local, then a declaration of this file, an import, or one of the prelude. Within
+     * each, functions come before effect operations, and an operation name that two effects share is ambiguous.
      */
     private fun global(name: String, pos: Pos): Target? {
         var m: Module? = module
@@ -98,7 +129,11 @@ class Resolver(private val module: Module) {
                 if (own) module.uses.getValue(current) += it
                 return DeclTarget(it)
             }
-            val ops = m.effects.values.filter { own || it.isPub }.mapNotNull { it.op(name) }
+            var ops = m.effects.values.filter { own || it.isPub }.mapNotNull { it.op(name) }
+            if (own && ops.isEmpty()) {
+                m.importedValue(name)?.let { return DeclTarget(it) }
+                ops = m.importedOps(name)
+            }
             if (ops.size > 1) {
                 val options = ops.map { "${it.effect.name}.$name" }.sorted().joinToString(" or ")
                 error(pos, "'$name' is ambiguous: write $options")

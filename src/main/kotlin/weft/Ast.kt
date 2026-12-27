@@ -15,6 +15,9 @@ data class Row(val effects: List<NamedType>, val tail: String?)
 
 // ---- Declarations ----
 
+/** `import a.b.{X, y}` takes public names from `a/b.weft`. */
+class Import(val path: List<String>, val names: List<Pair<String, Pos>>, val pos: Pos)
+
 class Param(val name: String, val type: TypeExpr?, val default: Expr?, val pos: Pos)
 
 sealed interface Decl {
