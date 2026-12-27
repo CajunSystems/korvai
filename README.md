@@ -1,4 +1,9 @@
-# Weft
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/weft-logo-dark.svg">
+    <img src="assets/logo/weft-logo.svg" alt="Weft" width="320">
+  </picture>
+</h1>
 
 A statically typed, effect-native language for the JVM, in which concurrency, actors and supervision are
 ordinary effects with swappable handlers.
