@@ -1,0 +1,297 @@
+package weft
+
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.io.path.deleteRecursively
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** Nodes that talk over real connections, most of them in this process. */
+@OptIn(ExperimentalPathApi::class)
+class LiveClusterTest : WeftTest() {
+    private val folders = ArrayList<Path>()
+
+    @AfterTest
+    fun cleanUp() {
+        folders.forEach { it.deleteRecursively() }
+    }
+
+    private fun folder(): Path = Files.createTempDirectory("weft-cluster").also(folders::add)
+
+    private val secret = "0123456789abcdef0123456789abcdef"
+    private val local = Address("127.0.0.1", 0)
+
+    private fun config(name: String, home: Path, secret: String? = null, listen: Address = local, join: List<Address> = emptyList(), cluster: String = "test") =
+        ClusterConfig(name, cluster, listen, join, ClusterHome(home, secret))
+
+    private inner class Running(val out: ByteArrayOutputStream, val err: ByteArrayOutputStream, private val end: CompletableFuture<Unit>) {
+        /** What it printed, once it has ended. */
+        fun output(): String {
+            try {
+                end.get(20, TimeUnit.SECONDS)
+            } catch (e: ExecutionException) {
+                throw e.cause!!
+            } catch (e: java.util.concurrent.TimeoutException) {
+                throw AssertionError("still running; printed: $out\n$err", e)
+            }
+            return out.toString().trimEnd()
+        }
+    }
+
+    private fun start(source: String, config: ClusterConfig): Running {
+        val module = Weft.load("test.weft", source)
+        val out = ByteArrayOutputStream()
+        val err = ByteArrayOutputStream()
+        val end = CompletableFuture<Unit>()
+        thread(isDaemon = true) {
+            try {
+                program(module, Host(PrintStream(out, true), PrintStream(err, true), cluster = config)).runMain()
+                end.complete(Unit)
+            } catch (e: Throwable) {
+                end.completeExceptionally(e)
+            }
+        }
+        return Running(out, err, end)
+    }
+
+    private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
+    private val service = """
+        record Item(n: Int, tags: Map[String, List[Double]], next: Option[Item])
+        type Msg =
+          | Get(item: Item, replyTo: Ref[Item])
+          | Add(n: Int)
+          | Total(replyTo: Ref[Int])
+          | Lost(to: Ref[Msg])
+          | Crash
+          | Stop
+        val name: ActorName[Msg] = actorName("service")
+        val everyone: ActorName[Msg] = actorName("everyone")
+        fun serve(total: Int): Unit / {Actor[Msg], Actors, Cluster, Console, Fail[String]} = match receive() {
+          Get(item, r) -> { send(r, Item(item.n + 1, item.tags, Some(item))); serve(total) }
+          Add(n) -> serve(total * 7 % 1000003 + n)
+          Total(r) -> { send(r, total); serve(total) }
+          Lost(w) -> { println("lost"); serve(total) }
+          Crash -> fail("boom")
+          Stop -> ()
+        }
+        fun count(s: Ref[Msg], i: Int): Unit / {Actors} = if i <= 20000 { send(s, Add(i)); count(s, i + 1) }
+        // Until there are as many nodes.
+        fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(5.millis); await(n) }
+        fun find(): Ref[Msg] / {Cluster, Clock} = match lookup(name) {
+          Some(r) -> r
+          None -> { Clock.sleep(5.millis); find() }
+        }
+    """
+
+    private fun service(main: String) = "$service\nfun main() = {\n$main\n}"
+
+    private val server = service("val s = spawn(\"server\") { register(name, { w -> Lost(w) }); joinGroup(everyone); serve(0) }\nawait(2)\nawait(1)")
+
+    private fun client(main: String) = service("val s = find()\nClock.sleep(200.millis) // long enough to be noticed\n$main")
+
+    private fun withServer(main: String): String {
+        val home = folder()
+        val a = start(server, config("a", home))
+        val b = start(client(main), config("b", home))
+        val output = b.output()
+        assertEquals("", a.output())
+        return output
+    }
+
+    @Test
+    fun `values travel both ways`() = assertEquals(
+        """Some(Item(2, Map("x" -> [1.5]), Some(Item(1, Map("x" -> [1.5]), None))))""",
+        withServer("""val m = emptyMap().put("x", [1.5]); println(recover({ Some(ask(s, { r -> Get(Item(1, m, None), r) }, 5.seconds)) }, { _ -> None }).toString)""")
+
+    )
+
+    @Test
+    fun `messages arrive in order`() {
+        var expected = 0L
+        for (i in 1L..20_000) expected = expected * 7 % 1000003 + i
+        assertEquals("$expected", withServer("count(s, 1)\nprintln(recover({ ask(s, { r -> Total(r) }, 15.seconds) }, { _ -> 0 - 1 }).toString)"))
+    }
+
+    @Test
+    fun `watchers hear how an actor ended`() = assertEquals(
+        "Down(Failed(\"boom\"))\nDown(Failed(\"boom\"))",
+        withServer(
+            """
+            spawn("watcher") {
+              watch(s) { d -> d.toString }
+              send(s, Crash)
+              println(receive())
+              watch(s) { d -> d.toString }
+              println(receive())
+            }
+            Clock.sleep(1.second)
+            """,
+        ),
+    )
+
+    @Test
+    fun `what a node said before it left arrives`() {
+        val home = folder()
+        val a = start(service("val s = spawn(\"server\") { register(name, { w -> Lost(w) }); match receive() { Add(n) -> println(n.toString); _ -> () } }\nawait(2)\nawait(1)\nClock.sleep(100.millis)"), config("a", home))
+        val b = start(client("send(s, Add(5))"), config("b", home))
+        b.output()
+        assertEquals("5", a.output())
+    }
+
+    private fun meet(count: Int) = service(
+        """
+        spawn("member") { joinGroup(everyone); serve(0) }
+        await($count)
+        all($count)
+        println(nodes().map({ n -> n.name }).toString)
+        println(members(everyone).size.toString)
+        Clock.sleep(1.second)
+        """,
+    ) + "\nfun all(n: Int): Unit / {Cluster, Clock} = if members(everyone).size != n { Clock.sleep(5.millis); all(n) }"
+
+    @Test
+    fun `nodes that start at once all find each other`() {
+        val home = folder()
+        val names = listOf("a", "b", "c", "d", "e", "f")
+        val all = names.map { start(meet(6), config(it, home)) }
+        for (n in all) assertEquals("[\"a\", \"b\", \"c\", \"d\", \"e\", \"f\"]\n6", n.output())
+        assertEquals(emptyList(), Files.list(home.resolve("clusters/test")).use { it.toList() })
+    }
+
+    @Test
+    fun `joining one node is enough`() {
+        val at = Address("127.0.0.1", freePort())
+        // The nodes have no folder in common, as if on three machines. Two of them start before the one they join.
+        val rest = listOf("b", "c").map { start(meet(3), config(it, folder(), secret, join = listOf(at))) }
+        Thread.sleep(300)
+        val all = rest + start(meet(3), config("a", folder(), secret, listen = at))
+        for (n in all) assertEquals("[\"a\", \"b\", \"c\"]\n3", n.output())
+        assertContains(rest[0].err.toString(), "cannot join $at, and keeps trying")
+    }
+
+    private val alone = service("Clock.sleep(700.millis)\nprintln(nodes().map({ n -> n.name }).toString)")
+
+    @Test
+    fun `another secret or cluster is turned away`() {
+        val at = Address("127.0.0.1", freePort())
+        val a = start(alone, config("a", folder(), secret, listen = at))
+        Thread.sleep(100)
+        val b = start(alone, config("b", folder(), secret.reversed(), join = listOf(at)))
+        val c = start(alone, config("c", folder(), secret, join = listOf(at), cluster = "other"))
+        assertEquals(listOf("[\"a\"]", "[\"b\"]", "[\"c\"]"), listOf(a, b, c).map { it.output() })
+        assertContains(b.err.toString(), "different cluster secret")
+        assertContains(a.err.toString(), "different cluster secret")
+        assertContains(c.err.toString(), "belongs to another cluster")
+        assertFailsWith<Panic> { ClusterHome(folder(), "short").secret }
+    }
+
+    @Test
+    fun `a name is for one node`() {
+        val home = folder()
+        val a = start(service("Clock.sleep(2500.millis)\nprintln(nodes().map({ n -> n.name }).toString)"), config("a", home))
+        Thread.sleep(500)
+        val began = System.nanoTime()
+        assertEquals("the cluster already has a node named 'a'", assertFailsWith<Panic> { start(alone, config("a", home)).output() }.msg)
+        assertTrue(System.nanoTime() - began < 2_000_000_000, "it need not wait for a node that answers")
+        assertEquals("[\"a\"]", a.output())
+
+        val twins = List(3) { start(alone, config("a", home)) }.map { runCatching { it.output() } }
+        assertEquals(1, twins.count { it.isSuccess }, "$twins")
+    }
+
+    @Test
+    fun `strangers do no harm`() {
+        val at = Address("127.0.0.1", freePort())
+        val a = start(meet(2), config("a", folder(), secret, listen = at))
+        val random = java.util.Random(1)
+        val open = ArrayList<Socket>()
+        repeat(30) { i ->
+            val s = connect(at)
+            open += s
+            if (i % 3 == 0) s.getOutputStream().write(ByteArray(500).also(random::nextBytes))
+            if (i % 3 == 1) runCatching {
+                // Speaks TLS, but not our language.
+                val t = Tls(secret.toByteArray()).wrap(s, client = true)
+                t.outputStream.write(byteArrayOf(0x7f, -1, -1, -1) + ByteArray(100))
+                t.outputStream.flush()
+            }
+        }
+        val b = start(meet(2), config("b", folder(), secret, join = listOf(at)))
+        for (n in listOf(a, b)) assertEquals("[\"a\", \"b\"]\n2", n.output())
+        open.forEach { it.close() }
+    }
+
+    @Test
+    fun `a proof cannot be passed on`() {
+        // Somebody in the middle has one session with each side.
+        val tls = Tls(secret.toByteArray())
+        val hello = "hello".toByteArray()
+        fun session() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val far = CompletableFuture.supplyAsync { tls.wrap(server.accept(), client = false) }
+            tls.wrap(Socket("127.0.0.1", server.localPort), client = true) to far.get(10, TimeUnit.SECONDS)
+        }
+        val (client, server) = session()
+        val (other, _) = session()
+        val proof = tls.proof(client, true, hello).toList()
+        assertEquals(proof, tls.proof(server, true, hello).toList())
+        assertTrue(proof != tls.proof(other, true, hello).toList())
+        assertTrue(proof != tls.proof(server, false, hello).toList())
+        assertTrue(proof != tls.proof(server, true, "hellp".toByteArray()).toList())
+        assertTrue(proof != Tls(secret.reversed().toByteArray()).proof(server, true, hello).toList())
+    }
+
+    private fun connect(at: Address): Socket {
+        repeat(500) { runCatching { return Socket(at.host, at.port) }.onFailure { Thread.sleep(10) } }
+        throw AssertionError("nobody listens on $at")
+    }
+
+    @Test
+    fun `a node with another version of the program is told apart`() {
+        val home = folder()
+        val a = start(server, config("a", home))
+        // The name's message type differs, and so does what is sent to a member that was reached all the same.
+        val b = start(client("()").replace("Add(n: Int)", "Add(m: Int)"), config("b", home))
+        assertContains(assertFailsWith<Panic> { b.output() }.msg, "the name 'service' belongs to an actor on a with a different message type")
+        a.output()
+    }
+
+    @Test
+    fun `only main can be a node`() {
+        assertContains(panic("println(nodes().toString)"), "start it with --node")
+        assertContains(errors("test \"t\" { println(nodes().toString) }").single(), "performs Cluster")
+    }
+
+    @Test
+    fun `options`() {
+        fun config(vararg args: String): ClusterConfig? {
+            val o = ClusterOptions()
+            for (i in args.indices step 2) assertTrue(o.take(args[i], args.getOrNull(i + 1)))
+            return o.config("my app", ClusterHome(Path.of("unused"), secret))
+        }
+        assertEquals(null, config())
+        config("--node", "a")!!.let {
+            assertEquals("a my_app 127.0.0.1:0 []", "${it.node} ${it.cluster} ${it.listen} ${it.join}")
+        }
+        config("--node", "a", "--join", "10.0.0.5", "--join", "[::1]:99", "--cluster", "x")!!.let {
+            assertEquals("a x 0.0.0.0:0 [10.0.0.5:7410, [::1]:99]", "${it.node} ${it.cluster} ${it.listen} ${it.join}")
+        }
+        assertEquals("0.0.0.0:7410", config("--node", "a", "--listen", "0.0.0.0")!!.listen.toString())
+        for (bad in listOf(arrayOf("--join", "10.0.0.5"), arrayOf("--node"), arrayOf("--node", "../x"), arrayOf("--node", "a", "--join", "h:p"), arrayOf("--node", "a", "--listen", "127.0.0.1:70000")))
+            assertFailsWith<Panic>(bad.joinToString(" ")) { config(*bad) }
+    }
+}

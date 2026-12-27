@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 /** Both engines have to pass every test. */
 private val INTERPRET = System.getProperty("weft.interpret") != null
 
-private fun program(module: Module, host: Host = Host()) = Weft.program(module, host, INTERPRET)
+internal fun program(module: Module, host: Host = Host()) = Weft.program(module, host, INTERPRET)
 
 abstract class WeftTest {
     /** Runs a program and returns what it printed. */
@@ -1337,7 +1337,7 @@ class ClusterTest : WeftTest() {
 
     @Test
     fun `cluster effects need a cluster`() {
-        assertContains(errors("fun main() = println(nodes().toString)")[0], "Cluster")
+        assertContains(errors("fun main() = crash(Node(\"a\"))")[0], "Network")
         for (f in listOf("fun f(s: String) = { val x = actorName(s); () }", "fun f[M](s: String): ActorName[M] = actorName[M](s)"))
             assertContains(errors("$f\nfun main() = ()")[0], "actorName needs to know the message type")
     }
