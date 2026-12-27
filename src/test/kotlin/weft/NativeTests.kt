@@ -71,7 +71,7 @@ class NativeBuild {
         val out = execute(app, input = "\u20ac\n")
         val (schedules, others) = out.lines().filter { it != "actor 'w' crashed: uncaught failure: \"boom\"" }.partition { it.startsWith("[([") }
         assertEquals(1, schedules.size, out)
-        assertEquals("h\u00e9 \u20ac 42\n50005000\n5050\n[2, 4, 6]\n[2, 2]\ncaught\nweft: stack overflow", others.joinToString("\n").substringBefore(" (at"))
+        assertEquals("h\u00e9 \u20ac 42\n50005000\n5050\n[2, 4, 6]\n[Some(2), Some(2)]\ncaught\nweft: stack overflow", others.joinToString("\n").substringBefore(" (at"))
         // The two engines agree here as well, schedules included.
         assertEquals(out.substringBefore("weft:"), execute(NATIVE_WEFT, "run", source.path, input = "\u20ac\n").substringBefore("weft:"))
         assertEquals("weft: unknown option --nonsense 1", execute(app, "--nonsense"))
