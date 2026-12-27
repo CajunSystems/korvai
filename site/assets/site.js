@@ -65,11 +65,14 @@ document.body.append(dialog);
 
 let entries, picked = 0;
 
+/** For comparing: the pages have curly quotes, and people type either kind. Every character stays in its place. */
+const plain = s => s.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+
 function results(query) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const words = plain(query).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   return entries.map(e => {
-    const head = e.head.toLowerCase(), text = e.text.toLowerCase();
+    const head = plain(e.head), text = plain(e.text);
     let score = 0;
     for (const w of words) {
       if (head === w) score += 12;
@@ -93,9 +96,9 @@ function pick(i) {
 function show() {
   if (!entries) return;
   const query = input.value.trim(), found = results(query);
-  const first = query.toLowerCase().split(/\s+/)[0];
+  const first = plain(query).split(/\s+/)[0];
   list.replaceChildren(...found.map((e, i) => {
-    const at = Math.max(0, e.text.toLowerCase().indexOf(first) - 30);
+    const at = Math.max(0, plain(e.text).indexOf(first) - 30);
     const link = make("a", { href: up + e.url, tabIndex: -1 },
       make("b", { textContent: e.head === e.page ? e.page : `${e.page}: ${e.head}` }),
       make("span", { textContent: (at ? "…" : "") + e.text.slice(at, at + 140) }));
