@@ -382,6 +382,36 @@ class LiveClusterTest : WeftTest() {
     }
 
     @Test
+    fun `senders wait for a node that does not keep up`() {
+        // 200 MB in all, far more than a connection may have queued.
+        for (mailbox in listOf("Unbounded", "Bounded(2)")) {
+            val home = folder()
+            val source = """
+                type Msg = Data(text: String) | Total(to: Ref[Int])
+                val sink: Entry[Int, Msg] = entry({ _ -> count(0) }, mailbox = $mailbox)
+                fun count(n: Int): Unit / {Actor[Msg], Actors} = match receive() { Data(t) -> count(n + t.size); Total(to) -> send(to, n) }
+                fun twice(s: String, n: Int): String = if n == 0 { s } else { twice(s + s, n - 1) }
+                fun many(to: Ref[Msg], text: String, n: Int): Unit / {Actors} = if n > 0 { send(to, Data(text)); many(to, text, n - 1) }
+                fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(1.millis); await(n) }
+                fun main() = {
+                  await(2)
+                  if node() == Node("a") { await(1) } else {
+                    val s = spawnOn(Node("a"), sink, 0)
+                    val text = twice("x", 20)
+                    scope { [1, 2, 3, 4].forEach { _ -> fork { many(s, text, 50) } } }
+                    println(recover({ ask(s, { to -> Total(to) }, 15.seconds).toString }) { t -> t.toString })
+                  }
+                }
+            """
+            val a = start(source, config("a", home))
+            val b = start(source, config("b", home))
+            assertEquals((200L shl 20).toString(), b.output())
+            assertEquals("", a.output())
+            assertTrue("keep up" !in "${a.err}${b.err}", "${a.err}${b.err}")
+        }
+    }
+
+    @Test
     fun `only main can be a node`() {
         assertContains(panic("println(nodes().toString)"), "start it with --node")
         assertContains(errors("test \"t\" { println(nodes().toString) }").single(), "performs Cluster")

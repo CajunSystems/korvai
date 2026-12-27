@@ -63,6 +63,7 @@ class Encoder(private val node: ClusterNode) : Output() {
         fixed(r.node.uid)
         long(r.id)
         string(r.name)
+        long(r.window)
     }
 
     fun name(n: ActorNameV) {
@@ -176,7 +177,7 @@ open class Input(bytes: ByteArray) {
 class Decoder(bytes: ByteArray, private val node: ClusterNode) : Input(bytes) {
     private val ctors = ArrayList<Ctor>()
 
-    fun ref() = RemoteRef(NodeId(string(), fixed()), long(), string())
+    fun ref() = RemoteRef(NodeId(string(), fixed()), long(), string(), long())
     fun name() = ActorNameV(string(), string())
 
     fun entry(): EntryV {

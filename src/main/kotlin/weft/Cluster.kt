@@ -1,5 +1,6 @@
 package weft
 
+import java.util.TreeMap
 import java.util.TreeSet
 
 /** A name for actors that means the same on every node. [type] identifies the message type by its structure. */
@@ -10,8 +11,11 @@ data class NodeId(val name: String, val uid: Long) : Comparable<NodeId> {
     override fun compareTo(other: NodeId) = compareValuesBy(this, other, { it.name }, { it.uid })
 }
 
-/** An actor on another node, or one on this node that has ended. [name] is only for people. */
-class RemoteRef(val node: NodeId, val id: Long, val name: String) {
+/**
+ * An actor on another node, or one on this node that has ended. [name] is only for people. If senders have
+ * to wait for room there, a node may have [window] messages to it on the way or waiting; otherwise that is 0.
+ */
+class RemoteRef(val node: NodeId, val id: Long, val name: String, val window: Long = 0) {
     override fun equals(other: Any?) = other is RemoteRef && node == other.node && id == other.id
     override fun hashCode() = 31 * node.hashCode() + id.hashCode()
 }
@@ -36,7 +40,11 @@ enum class SpawnProblem(val ctor: String) { UNREACHABLE("Unreachable"), NO_ENTRY
 
 /** How a node reaches the others. Messages between two nodes arrive in order or not at all. */
 interface Transport {
+    /** Never waits. */
     fun send(from: ClusterNode, to: NodeId, message: ByteArray)
+
+    /** Null if [to] keeps up with what is sent to it. If not, this is signalled once it does, or is lost. */
+    fun busy(to: NodeId): WaitQueue? = null
     fun now(): Long
 }
 
@@ -79,9 +87,10 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
             a.onClose {
                 actors -= n
                 ended[n] = a
+                for ((p, taken) in intakes) taken.remove(n)?.let { accept(p, n, it) }
             }
         }
-        RemoteRef(id, n, a.name)
+        RemoteRef(id, n, a.name, window(a))
     }
 
     /** What [r] is on this node: the actor itself, if it is one of this node's. */
@@ -207,11 +216,109 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     // ---- Messages and watching ----
 
-    /** Throws a [Panic] if [message] cannot be sent. Nobody is told if it does not arrive. */
-    fun deliver(to: RemoteRef, message: Any?) {
-        if (to.node == id) return // it has ended, or [actorAt] would have found it
-        val m = message(Kind.DELIVER) { long(to.id); value(message) }
-        locked { if (to.node in peers) transport.send(this, to.node, m) }
+    /**
+     * Sends [message], once the connection and the actor's mailbox have room if it is to [wait]. False means that they
+     * had none in time. Throws a [Panic] if it cannot be sent. Nobody is told if it does not arrive.
+     */
+    fun deliver(to: RemoteRef, message: Any?, by: CancelToken, timeoutNanos: Long?, wait: Boolean): Boolean {
+        if (to.node == id) return true // it has ended, or [actorAt] would have found it
+        val start = clock()
+        val counted = wait && to.window > 0
+        if (counted && !reserve(to, by, timeoutNanos)) return false
+        var sent = false
+        try {
+            val m = message(Kind.DELIVER) { long(to.id); bool(counted); value(message) }
+            sent = put(to.node, m, by, timeoutNanos?.let { it - (clock() - start) }, wait)
+            return sent
+        } finally {
+            if (counted && !sent) locked { accepted(to, 1) }
+        }
+    }
+
+    private fun put(to: NodeId, m: ByteArray, by: CancelToken, timeoutNanos: Long?, wait: Boolean): Boolean {
+        val busy = locked {
+            if (to !in peers) return true
+            transport.busy(to).takeIf { wait } ?: return true.also { transport.send(this, to, m) }
+        }
+        return by.await(busy, timeoutNanos) {
+            if (to in peers) when (transport.busy(to)) {
+                null -> transport.send(this, to, m)
+                busy -> return@await null
+                else -> Unit // a new connection, and what was sent before it may be lost
+            }
+        } != null
+    }
+
+    // An actor that is slow must not hold up the others on its node, so the connection never waits for a mailbox. Instead,
+    // each node may have a limited number of messages to one actor under way, and hears when they get into its mailbox.
+
+    /** Messages to one actor of another node. */
+    private class Flow {
+        /** How many are on the way or waiting for room, as far as is known here. */
+        var open = 0L
+        var senders = 0
+        var lost = false
+        val changed = WaitQueue()
+    }
+
+    private val flows = HashMap<RemoteRef, Flow>()
+
+    /** For each node, how many of its messages to an actor got in that it was not told of yet. */
+    private val intakes = TreeMap<NodeId, HashMap<Long, Long>>()
+
+    private fun window(a: ActorCell) = a.bound?.takeIf { it.onFull == OnFull.BLOCK }?.let { minOf(it.capacity, WINDOW) } ?: 0
+
+    /** Waits until one more message may be on its way to [to], and counts it. */
+    private fun reserve(to: RemoteRef, by: CancelToken, timeoutNanos: Long?): Boolean {
+        val flow = locked {
+            if (to.node !in peers) return true
+            val f = flows.getOrPut(to) { Flow() }
+            if (f.open < to.window) {
+                f.open++
+                return true
+            }
+            f.also { it.senders++ }
+        }
+        try {
+            return by.await(flow.changed, timeoutNanos) { if (flow.lost || flow.open < to.window) Unit.also { flow.open++ } else null } != null
+        } finally {
+            locked {
+                flow.senders--
+                release(to, flow)
+            }
+        }
+    }
+
+    private fun accepted(to: RemoteRef, count: Long) {
+        val f = flows[to] ?: return
+        f.open = maxOf(0, f.open - count)
+        f.changed.signalAll()
+        release(to, f)
+    }
+
+    private fun release(to: RemoteRef, f: Flow) {
+        if (f.open == 0L && f.senders == 0 && flows[to] === f) flows -= to
+    }
+
+    private fun accept(from: NodeId, actor: Long, count: Long) = transport.send(this, from, message(Kind.ACCEPTED) { long(actor); long(count) })
+
+    private fun arrived(from: NodeId, to: Long, counted: Boolean, message: Any?) {
+        val a = actors[to]
+        val taken = intakes[from]
+        when {
+            !counted || taken == null -> a?.post(message)
+            a == null -> accept(from, to, 1)
+            else -> a.post(message) {
+                // The connection that it came by may be gone by now.
+                if (intakes[from] === taken) {
+                    val n = (taken[to] ?: 0) + 1
+                    if (n >= window(a) / 4) {
+                        taken -= to
+                        accept(from, to, n)
+                    } else taken[to] = n
+                }
+            }
+        }
     }
 
     fun watch(target: RemoteRef, by: ActorCell, toMessage: Any?): Unit = locked {
@@ -256,7 +363,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     // ---- What nodes say to each other ----
 
-    private enum class Kind { DELIVER, WATCH, WATCH_EVENT, CLAIMED, RELEASED, JOINED, LEFT, SPAWN, SPAWNED }
+    private enum class Kind { DELIVER, WATCH, WATCH_EVENT, CLAIMED, RELEASED, JOINED, LEFT, SPAWN, SPAWNED, ACCEPTED }
 
     private inline fun message(kind: Kind, write: Encoder.() -> Unit) = Encoder(this).also { it.byte(kind.ordinal); it.write() }.toByteArray()
     private fun tellAll(m: ByteArray) = peers.forEach { transport.send(this, it, m) }
@@ -277,9 +384,16 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
             when (Kind.entries.getOrNull(d.byte()) ?: throw Undecodable("a message of an unknown kind")) {
                 Kind.DELIVER -> {
                     val to = d.long()
-                    val m = d.value()
-                    locked { actors[to]?.send(m) }
+                    val counted = d.bool()
+                    val m = try {
+                        d.value()
+                    } catch (e: Undecodable) {
+                        if (counted) locked { if (from in peers) accept(from, to, 1) }
+                        throw e
+                    }
+                    locked { arrived(from, to, counted, m) }
                 }
+                Kind.ACCEPTED -> locked { accepted(RemoteRef(from, d.long(), ""), d.long()) }
                 Kind.WATCH -> locked { watched(from, d.long(), d.long()) }
                 Kind.WATCH_EVENT -> {
                     val w = d.long()
@@ -307,6 +421,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     fun peerUp(p: NodeId): Unit = locked {
         if (!peers.add(p)) return
+        intakes[p] = HashMap()
         claims.filter { it in holders }.forEach { transport.send(this, p, claimed(it)) }
         for ((g, ms) in groups) ms.filter { it.node == id }.forEach { transport.send(this, p, joined(g, it)) }
     }
@@ -314,6 +429,11 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     /** Messages to or from [p] may have been lost, so nothing it said counts any more. */
     fun peerLost(p: NodeId): Unit = locked {
         if (!peers.remove(p)) return
+        intakes -= p
+        for (f in flows.filterKeys { it.node == p }.also { flows -= it.keys }.values) {
+            f.lost = true
+            f.changed.signalAll()
+        }
         claims.removeIf { it.ref.node == p }
         groups.values.forEach { ms -> ms.removeIf { it.node == p } }
         groups.values.removeIf { it.isEmpty() }
@@ -324,6 +444,9 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     private companion object {
         const val REMEMBER = 1_000
         const val MAX_EVENT = 1 shl 20
+
+        /** Enough that a sender need not wait for answers to come back, unless the mailbox is full. */
+        const val WINDOW = 256L
     }
 }
 

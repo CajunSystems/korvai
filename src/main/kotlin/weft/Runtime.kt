@@ -158,6 +158,9 @@ class WaitQueue {
     fun signalAll() = waiting.forEach { it.signal() }
 }
 
+/** The time in nanoseconds that timeouts go by, from any starting point. */
+fun clock() = Simulation.current?.now ?: System.nanoTime()
+
 /** Waits for something that is certain to happen, ignoring cancellation. */
 private fun awaitUncancellable(on: WaitQueue, done: () -> Boolean) {
     CancelToken(null).await(on) { if (done()) Unit else null }

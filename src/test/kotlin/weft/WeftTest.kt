@@ -1715,4 +1715,96 @@ class MailboxTest : WeftTest() {
             fun total(left: Int, sum: Int): Int / {Actor[Int]} = if left == 0 { sum } else { total(left - 1, sum + receive()) }
         """),
     )
+
+    /** A cluster in which "a" has an actor with a bounded mailbox and the others run [body] with its ref, `x`. */
+    private fun remote(bounded: String, actor: String, body: String, nodes: String = """["a", "b"]""") = main(
+        """
+        forAllSeeds(30) { seed -> {
+          val r = Runtime.deterministic(seed).cluster($nodes) { me ->
+            if me == Node("a") {
+              spawn("x", mailbox = $bounded) { val _ = register(box, { _ -> -1 }); $actor }
+              Clock.sleep(60.seconds)
+              ""
+            } else {
+              Clock.sleep(1.second)
+              match lookup(box) { Some(x) -> { $body }; None -> fail("not found") }
+            }
+          }
+          println(r.toString)
+        } }
+        """,
+        """
+        val box: ActorName[Int] = actorName("box")
+        fun many(a: Ref[Int], from: Int, to: Int): Unit / {Actors} = if from <= to { send(a, from); many(a, from + 1, to) }
+        fun take(n: Int, got: List[Int]): List[Int] / {Actor[Int], Clock} = if n == 0 { got } else { Clock.sleep(10.millis); take(n - 1, got.append(receive())) }
+        """,
+    ).lines().toSet()
+
+    @Test
+    fun `a sender on another node waits for room and nothing is lost`() {
+        for (capacity in listOf(1, 3, 1000)) assertEquals(
+            setOf("""[Some(""), Some("true")]"""),
+            remote(
+                "Bounded($capacity)",
+                "val got = take(40, []); val next = receive(); assert(got.fold(0) { acc, n -> if n == acc + 1 { n } else { -1 } } == 40 && next == 41, got.toString)",
+                "many(x, 1, 41); val start = Clock.now(); Clock.sleep(5.seconds); (Clock.now() - start == 5.seconds).toString",
+            ),
+        )
+    }
+
+    @Test
+    fun `sending to a full mailbox on another node can time out`() = assertEquals(
+        // Two get into the mailbox and two may wait on the way.
+        setOf("""[Some(""), Some("Timeout 4")]"""),
+        remote(
+            "Bounded(2)", "Clock.sleep(50.seconds)",
+            """
+            var sent = 0
+            val r = recover({ loop { sendWithin(x, 1, 1.second); sent = sent + 1 } }) { t -> t.toString }
+            r + " " + sent.toString
+            """,
+        ),
+    )
+
+    @Test
+    fun `senders go on when the node or the actor is gone`() {
+        for (end in listOf("crash(Node(\"a\"))", "send(x, 7)")) assertEquals(
+            setOf(if ("crash" in end) """[None, Some("done")]""" else """[Some(""), Some("done")]"""),
+            remote(
+                "Bounded(2)", "Clock.sleep(20.seconds)",
+                """
+                scope {
+                  [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach { n -> fork { send(x, n) } }
+                  fork { Clock.sleep(5.seconds); $end }
+                  ()
+                }
+                many(x, 1, 20)
+                "done"
+                """,
+            ),
+        )
+    }
+
+    @Test
+    fun `an actor that is slow does not hold up others on its node`() = assertEquals(
+        setOf("""[Some("true"), Some("")]"""),
+        main("""
+            forAllSeeds(30) { seed -> println(Runtime.deterministic(seed).cluster(["a", "b"]) { me ->
+              if me == Node("a") {
+                spawn("slow", mailbox = Bounded(1)) { val _ = register(slow, { _ -> -1 }); Clock.sleep(60.seconds) }
+                val _ = register(quick, { _ -> -1 })
+                val start = Clock.now()
+                val _ = receive()
+                (Clock.now() - start < 3.seconds).toString
+              } else {
+                Clock.sleep(1.second)
+                match (lookup(slow), lookup(quick)) {
+                  (Some(s), Some(q)) -> scope { val t = fork { [1, 2, 3, 4, 5, 6].forEach { n -> send(s, n) } }; Clock.sleep(1.second); send(q, 1); Clock.sleep(1.second); t.cancel() }
+                  _ -> fail("not found")
+                }
+                ""
+              }
+            }.toString) }
+        """, "val slow: ActorName[Int] = actorName(\"slow\")\nval quick: ActorName[Int] = actorName(\"quick\")").lines().toSet(),
+    )
 }

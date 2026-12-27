@@ -155,6 +155,8 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
 
     override fun send(from: ClusterNode, to: NodeId, message: ByteArray) = locked { links[to]?.send(Frame.MESSAGE, message) ?: Unit }
 
+    override fun busy(to: NodeId) = links[to]?.let { l -> l.room.takeIf { l.full } }
+
     // ---- Finding others ----
 
     private fun accept() {
@@ -390,13 +392,23 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         private val queue = LinkedBlockingQueue<Pair<Frame, ByteArray>>()
         private val queued = AtomicLong()
         val isLocal = sameMachine(plain)
+
+        /** Whether more is queued than is good, so that actors have to wait before they send more. */
+        @Volatile
+        var full = false
+            private set
+
+        /** Signalled when this is no longer [full], or lost. */
+        val room = WaitQueue()
         private lateinit var reader: Thread
         private lateinit var writer: Thread
 
+        /** Called with the lock. */
         fun send(kind: Frame, bytes: ByteArray) {
             if (bytes.size > MAX_FRAME) throw Panic("a message of ${bytes.size} bytes is too large to be sent to another node", null)
             val before = queued.getAndAdd(bytes.size.toLong())
             if (before > MAX_QUEUED) return // it is being dropped
+            if (before + bytes.size > HIGH) full = true
             queue += kind to bytes
             if (before + bytes.size > MAX_QUEUED) {
                 sys.report("node ${id.name} drops its connection to ${peer.name}, which does not keep up")
@@ -417,7 +429,10 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
                     queue.poll(HEARTBEAT_MILLIS, TimeUnit.MILLISECONDS)
                 } ?: (Frame.HEARTBEAT to ByteArray(0))
                 val (kind, bytes) = next
-                queued.addAndGet(-bytes.size.toLong())
+                if (queued.addAndGet(-bytes.size.toLong()) <= LOW && full) locked {
+                    full = false
+                    room.signalAll()
+                }
                 output.writeInt(bytes.size)
                 output.writeByte(kind.ordinal)
                 output.write(bytes)
@@ -459,7 +474,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
             }
         }
 
-        fun goodbye() = send(Frame.GOODBYE, ByteArray(0))
+        fun goodbye() = locked { send(Frame.GOODBYE, ByteArray(0)) }
 
         fun awaitEnd(deadline: Long) {
             if (::reader.isInitialized) reader.join(maxOf(1, (deadline - System.nanoTime()) / 1_000_000))
@@ -469,6 +484,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
             if (links[peer] === this) {
                 links -= peer
                 node.peerLost(peer)
+                room.signalAll()
                 for (t in targets.values) if (t.id == peer) t.seen = System.nanoTime()
             }
         }
@@ -495,6 +511,12 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         const val RETRY_MAX = 5_000_000_000
         const val MAX_STRANGERS = 64
         const val MAX_FRAME = 16 shl 20
+
+        /** Actors wait from [HIGH] bytes on until there are only [LOW]. That keeps the connection busy, and what comes after them is soon sent. */
+        const val HIGH = 1L shl 20
+        const val LOW = HIGH / 2
+
+        /** What nodes say among themselves does not wait, so there is a point where a connection has to be given up. */
         const val MAX_QUEUED = 64L shl 20
         const val READER_STACK = 16L shl 20
     }

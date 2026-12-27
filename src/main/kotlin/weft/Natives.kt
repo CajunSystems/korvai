@@ -229,8 +229,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     private fun send(ctx: Ctx, to: Any?, message: Any?, timeoutNanos: Long?, pos: Pos): Boolean {
         val far = remote(to, ctx, pos)
         if (far != null) try {
-            node(ctx, pos).deliver(far, message)
-            return true
+            return node(ctx, pos).deliver(far, message, ctx.token, timeoutNanos, wait = !ctx.masked)
         } catch (e: Panic) {
             throw Panic(e.msg, pos)
         }
@@ -342,9 +341,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     /** The mailbox behind `ask`, which holds one message. */
     private class ReplySlot(val ref: ActorCell) {
-        private val made = now()
-        fun left(nanos: Long) = nanos - (now() - made)
-        private fun now() = Simulation.current?.now ?: System.nanoTime()
+        private val made = clock()
+        fun left(nanos: Long) = nanos - (clock() - made)
     }
 
     @Suppress("UNCHECKED_CAST")
