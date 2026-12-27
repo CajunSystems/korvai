@@ -2,7 +2,7 @@
 
 The core idea holds up: the counter and chat examples run on handlers, and supervision could be written in
 Weft itself. The problems below are mostly places where the types in the spec cannot be checked as written.
-They have to be settled before phase 2, because the checker will turn each one into a rule.
+They had to be settled before phase 2, because the checker turns each one into a rule.
 
 "Now" says what the phase 1 interpreter did. "Proposed" was the recommendation at the time.
 
@@ -23,7 +23,19 @@ They have to be settled before phase 2, because the checker will turn each one i
 - **A function that writes its result type also states its row**, and no row means pure. Leaving out the result type of
   a private function infers both.
 
-## Must be settled before the type checker
+### Found while building the checker
+
+- **A row variable can hide a second `Fail`.** `fun a[e](g: () -> Int / e): Int / e = recover({ g() + fail(1) }) { ... }`
+  looks fine, but `recover` would also catch a `Fail[String]` from `g`. The checker works out that `a`'s `e` may only
+  contain `Fail[Int]` and enforces it at each call. The limit is not visible in `a`'s signature. If the types agree, the
+  inner handler does catch `g`'s failure.
+- **`scope { fork { ... } }` is rejected**, because its result is the `Task`. End the scope with `()`, or join.
+- **Being inside a `scope` is not tracked.** `fork` without one is still a panic, since the row only says `Fiber`.
+- **Actors that outlive a handler** (point 6) are still a panic too.
+- **Methods need a type that is already known**, so `fun f(x) = x.size()` needs an annotation on `x`.
+- **Local functions are not generic**; only top-level ones are.
+
+## Settled before the type checker
 
 ### 1. A row with two `Fail`s is ambiguous
 
@@ -127,14 +139,15 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 
 ## Missing from the spec
 
-- **Modules and visibility.** "Public functions must annotate" has no way to say public, and there are no imports.
-  Phase 2 needs this.
+- **Modules and visibility.** "Public functions must annotate" had no way to say public, and there were no imports.
+  Both are now implemented.
 - **`finally` and `use` syntax.** `try { } finally { }` is implemented; `use` is not.
 - **`Net`** is used throughout but is not in the table of built-in effects.
 - **Equality, ordering and `toString` on generic types.** `Map` keys need the first. Without type classes these have
   to be built in.
 - **Partial handlers.** Now a handler must cover every operation of its effect.
 
-## Not implemented from phase 1's surroundings
+## Not implemented yet
 
-Bounded mailboxes, `Channel`, `race`, `timeout`, `property` tests, the `Java` effect, `use`, and a real `Net`.
+Bounded mailboxes, `Channel`, `race`, `timeout`, `property` tests, the `Java` effect, `use`, a real `Net`,
+`Ref.contramap`, `weft why` and `weft check --deny`.
