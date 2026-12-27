@@ -43,7 +43,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     /** Complete once the program's top-level vals have their values. */
     private val entries = HashMap<String, EntryV>()
 
-    fun entry(body: Any?, name: String, type: String) = EntryV(name, type, body).also { entries[name] = it }
+    fun entry(body: Any?, mailbox: Any?, name: String, type: String, pos: Pos) = EntryV(name, type, body, bound(mailbox, pos)).also { entries[name] = it }
 
     // ---- System messages ----
 
@@ -112,7 +112,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     private fun visitors(node: ClusterNode, handlers: HandlerNode?, pos: Pos): Group {
         val group = Group(CancelToken(null), isScope = false)
         node.starter = { e, arg ->
-            val cell = ActorCell(e.name.substringAfterLast('.'), group, null, this, node)
+            val cell = ActorCell(e.name.substringAfterLast('.'), group, null, this, node, e.bound)
             val ctx = Ctx(handlers, group.token, group, cell, true, false, node, Worker.current, this)
             // In one step, or closing the group could come in between.
             locked {
@@ -169,9 +169,18 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         }
     }
 
-    private fun spawn(ctx: Ctx, name: String, body: Any?, supervisor: ActorCell?, pos: Pos): ActorCell {
+    private fun bound(mailbox: Any?, pos: Pos): Bound? {
+        val fields = (mailbox as DataV).fields
+        if (fields.isEmpty()) return null
+        val capacity = int(fields[0], pos)
+        if (capacity < 1) throw Panic("a mailbox needs a capacity of at least 1", pos)
+        val name = (fields[1] as DataV).ctor.name
+        return Bound(capacity, OnFull.entries.first { it.ctor == name })
+    }
+
+    private fun spawn(ctx: Ctx, name: String, body: Any?, bound: Bound?, supervisor: ActorCell?, pos: Pos): ActorCell {
         ensureRoom(REGION_ROOM)
-        val cell = ActorCell(name, ctx.group, supervisor, this, ctx.node)
+        val cell = ActorCell(name, ctx.group, supervisor, this, ctx.node, bound)
         ctx.group.add(cell)
         startActor(cell, body, ctx, pos)
         return cell
@@ -215,6 +224,24 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         else -> expected("Ref", r, pos)
     }
     private fun node(ctx: Ctx, pos: Pos) = ctx.node ?: throw Panic("this is not running in a cluster; start it with --node <name>", pos)
+
+    /** False means that the message was not sent in time. */
+    private fun send(ctx: Ctx, to: Any?, message: Any?, timeoutNanos: Long?, pos: Pos): Boolean {
+        val far = remote(to, ctx, pos)
+        if (far != null) try {
+            node(ctx, pos).deliver(far, message)
+            return true
+        } catch (e: Panic) {
+            throw Panic(e.msg, pos)
+        }
+        val cell = to as ActorCell
+        // Whoever has to end before a `finally` block has room may be waiting for the block itself.
+        if (ctx.masked) cell.post(message)
+        else if (timeoutNanos == null && cell === ctx.actor && ctx.ownsMailbox && cell.isFull())
+            throw Panic("actor '${cell.name}' would wait forever: its own mailbox is full, and only it can make room", pos)
+        else return cell.send(message, ctx.token, timeoutNanos)
+        return true
+    }
 
     private fun message(m: Any?, ctx: Ctx, pos: Pos) =
         if (m is ActorCell.Event) call(m.toMessage, m.event, ctx, pos) else m
@@ -265,15 +292,13 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         }
         op("Actor.self") { ctx, _, _ -> ctx.actor }
         op("Actors.send") { ctx, a, pos ->
-            val to = remote(a[0], ctx, pos)
-            if (to == null) (a[0] as ActorCell).send(a[1])
-            else try {
-                node(ctx, pos).deliver(to, a[1])
-            } catch (e: Panic) {
-                throw Panic(e.msg, pos)
-            }
+            send(ctx, a[0], a[1], null, pos)
+            Unit
         }
-        op("Actors.spawn") { ctx, a, pos -> spawn(ctx, string(a[0], pos), a[1], null, pos) }
+        op("Actors.sendWithin") { ctx, a, pos ->
+            if (send(ctx, a[0], a[1], duration(a[2], pos).nanos, pos)) Unit else perform(failOp, arrayOf(data("Timeout")), ctx, pos)
+        }
+        op("Actors.spawn") { ctx, a, pos -> spawn(ctx, string(a[0], pos), a[1], bound(a[2], pos), null, pos) }
         op("Actor.watch") { ctx, a, pos ->
             val target = remote(a[0], ctx, pos)
             val me = ctx.actor
@@ -301,7 +326,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         op("Network.heal") { _, a, pos -> network(pos).heal(peer(a[0], pos), peer(a[1], pos)) }
         op("Network.crash") { _, a, pos -> crash(peer(a[0], pos), pos) }
 
-        op("Supervision.startChild") { ctx, a, pos -> spawn(ctx, string(a[0], pos), (a[1] as BootV).start, ctx.actor, pos) }
+        op("Supervision.startChild") { ctx, a, pos -> (a[1] as BootV).let { spawn(ctx, string(a[0], pos), it.start, it.bound, ctx.actor, pos) } }
         op("Supervision.haltChild") { _, a, pos -> ref(a[0], pos).halt() }
         op("Supervision.restartChild") { ctx, a, pos -> startActor(ref(a[0], pos), (a[1] as BootV).start, ctx, pos) }
         op("Supervision.releaseChild") { _, a, pos -> ref(a[0], pos).close(a[1]) }
@@ -316,7 +341,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     fun extern(name: String): Native = externs[name] ?: error("extern fun $name is not implemented")
 
     /** The mailbox behind `ask`, which holds one message. */
-    private class ReplySlot(val ref: ActorCell)
+    private class ReplySlot(val ref: ActorCell) {
+        private val made = now()
+        fun left(nanos: Long) = nanos - (now() - made)
+        private fun now() = Simulation.current?.now ?: System.nanoTime()
+    }
 
     @Suppress("UNCHECKED_CAST")
     private fun list(v: Any?) = v as PersistentList<Any?>
@@ -390,26 +419,24 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "replySlot" to Native { ctx, _, _ -> ReplySlot(ActorCell("reply", null, null, this, ctx.node)) },
         "ReplySlot.ref" to Native { _, a, _ -> (a[0] as ReplySlot).ref },
         "ReplySlot.await" to Native { ctx, a, pos ->
-            val cell = (a[0] as ReplySlot).ref
-            val answer = try {
-                cell.receive(ctx.token, duration(a[1], pos).nanos, { null }) { some(it) }
-            } finally {
-                cell.close(normal)
-            }
+            val slot = a[0] as ReplySlot
+            val answer = slot.ref.receive(ctx.token, slot.left(duration(a[1], pos).nanos), { null }) { some(it) }
             if (answer == null) perform(failOp, arrayOf(data("Timeout")), ctx, pos) else (answer as DataV).fields[0]
         },
 
+        "ReplySlot.close" to Native { _, a, _ -> (a[0] as ReplySlot).ref.close(normal) },
+
         "actorName" to Native { _, _, pos -> throw Panic("actorName must be called directly", pos) },
         "entry" to Native { _, a, pos ->
-            if (a.size == 1) throw Panic("entry must be called directly", pos)
-            entry(a[0], a[1] as String, a[2] as String)
+            if (a.size == 2) throw Panic("entry must be called directly", pos)
+            entry(a[0], a[1], a[2] as String, a[3] as String, pos)
         },
         "childKey" to Native { _, a, pos -> ChildKeyV(string(a[0], pos)) },
         "ChildKey.name" to Native { _, a, _ -> (a[0] as ChildKeyV).name },
         // These two only change the static type.
         "ChildKey.any" to Native { _, a, _ -> a[0] },
         "ChildKey.claim" to Native { _, a, _ -> a[1] },
-        "boot" to Native { _, a, _ -> BootV(a[0], a[1]) },
+        "boot" to Native { _, a, pos -> BootV(a[0], a[1], bound(a[2], pos)) },
         "Boot.decide" to Native { ctx, a, pos -> call((a[0] as BootV).decide, a[1], ctx, pos) },
     )
 

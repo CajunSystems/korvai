@@ -1541,3 +1541,178 @@ class ExamplesTest : WeftTest() {
         program(m).runTest(m.tests[1])
     }
 }
+
+class MailboxTest : WeftTest() {
+    private fun det(body: String, decls: String = "") = main("Runtime.deterministic(1).run {\n$body\n}", decls)
+
+    /** An actor that prints what it gets, one message a second, from the first second on. */
+    private val slow = """
+        fun slow(): Unit / {Actor[Int], Clock, Console} = loop { Clock.sleep(1.second); println("got " + receive().toString) }
+    """
+
+    @Test
+    fun `a sender waits for room`() = assertEquals(
+        // 1 and 2 have room at once, and 3 and 4 once 1 and 2 are taken.
+        "sent 1\nsent 2\ngot 1\nsent 3\ngot 2\nsent 4\ngot 3\ngot 4",
+        det("""
+            val a = spawn("a", mailbox = Bounded(2)) { slow() }
+            [1, 2, 3, 4].forEach { n -> { send(a, n); println("sent " + n.toString) } }
+            Clock.sleep(5.seconds)
+        """, slow),
+    )
+
+    @Test
+    fun `messages that do not fit can be dropped`() {
+        for ((policy, kept) in listOf("DropNewest" to "[1, 2]", "DropOldest" to "[4, 5]")) assertEquals(
+            kept,
+            det("""
+                val me = self()
+                val a = spawn("a", { Clock.sleep(1.second); val x = receive(); val y = receive(); send(me, [x, y]); receive() == 0 }, Bounded(2, $policy))
+                [1, 2, 3, 4, 5].forEach { n -> send(a, n) }
+                println(receive().toString)
+            """),
+        )
+    }
+
+    @Test
+    fun `sendWithin gives up`() = assertEquals(
+        "Timeout\nTimeout\nsent\ngot 1\ngot 4",
+        det("""
+            val a = spawn("a", mailbox = Bounded(1)) { Clock.sleep(1500.millis); val x = receive(); Clock.sleep(1.second); slow(x) }
+            val attempt = { n: Int, d: Duration -> println(recover({ sendWithin(a, n, d); "sent" }) { t -> t.toString }) }
+            send(a, 1)
+            attempt(2, 0.seconds)
+            attempt(3, 1.second)
+            attempt(4, 1.second)
+            Clock.sleep(5.seconds)
+        """, """
+            fun slow(first: Int): Unit / {Actor[Int], Console} = { println("got " + first.toString); println("got " + receive().toString) }
+        """),
+    )
+
+    @Test
+    fun `the time limit of ask includes the wait for room`() = assertEquals(
+        "Timeout after 2 seconds: true",
+        det("""
+            val a = spawn("a", mailbox = Bounded(1)) { Clock.sleep(1500.millis); val _ = receive(); Clock.sleep(60.seconds) }
+            send(a, None)
+            val start = Clock.now()
+            val r = recover({ ask(a, { to -> Some(to) }, 2.seconds) }) { t -> t.toString }
+            println(r + " after 2 seconds: " + (Clock.now() - start == 2.seconds).toString)
+        """),
+    )
+
+    @Test
+    fun `waiting senders keep their order and go on when the actor ends`() = assertEquals(
+        "[1, 2, 3]\ndone",
+        det("""
+            val me = self()
+            val a = spawn("a", mailbox = Bounded(1)) { Clock.sleep(1.second); val x = receive(); val y = receive(); val z = receive(); send(me, [x, y, z]) }
+            scope { [1, 2, 3, 4, 5, 6].forEach { n -> fork { Clock.sleep(n.millis); send(a, n) } } }
+            println(receive().toString)
+            println("done")
+        """),
+    )
+
+    @Test
+    fun `a cancelled sender takes its message back`() = assertEquals(
+        "got 1\ngot 3",
+        det("""
+            val a = spawn("a", mailbox = Bounded(1)) { slow() }
+            send(a, 1)
+            scope {
+              val t = fork { send(a, 2) }
+              Clock.sleep(10.millis)
+              t.cancel()
+            }
+            send(a, 3)
+            Clock.sleep(5.seconds)
+        """, slow),
+    )
+
+    @Test
+    fun `what the runtime sends always has room`() = assertEquals(
+        "[-1, 2, 3]",
+        det("""
+            val me = self()
+            val a = spawn("a", mailbox = Bounded(2, DropOldest)) {
+              watch(spawn("b") { () }) { _ -> -1 }
+              Clock.sleep(2.seconds)
+              send(me, [receive(), receive(), receive()])
+            }
+            Clock.sleep(1.second)
+            [1, 2, 3].forEach { n -> send(a, n) }
+            println(receive().toString)
+        """),
+    )
+
+    @Test
+    fun `a finally block does not wait for room`() = assertEquals(
+        "[1, 2]",
+        det("""
+            val me = self()
+            val a = spawn("a", mailbox = Bounded(1)) {
+              scope {
+                val t = fork { try { Clock.sleep(60.seconds) } finally { send(me, []) } }
+                Clock.sleep(1.second)
+                t.cancel()
+              }
+              val x = receive()
+              send(me, [x, receive()])
+            }
+            send(a, 1); send(a, 2)
+            val _ = receive()
+            println(receive().toString)
+        """),
+    )
+
+    @Test
+    fun `waiting forever for room is reported`() {
+        assertContains(
+            panic("""
+                Runtime.deterministic(1).run {
+                  val me = self()
+                  val a = spawn("a", mailbox = Bounded(1)) { val b = receive(); send(b, 1); send(b, 2); send(b, 3) }
+                  val b = spawn("b", mailbox = Bounded(1)) { Clock.sleep(1.second); send(a, self()); send(a, self()); send(a, self()) }
+                  receive() == 0
+                }
+            """),
+            "deadlock: everything is waiting (main, a, b)",
+        )
+        assertContains(
+            run("fun main() = { val a = spawn(\"a\", mailbox = Bounded(1)) { send(self(), 1); send(self(), 2) }; watch(a) { d -> d }; println(receive().toString) }"),
+            "'a' would wait forever: its own mailbox is full",
+        )
+    }
+
+    @Test
+    fun `a supervised child keeps its bound and its messages`() = assertEquals(
+        "0\n1\n2\n3",
+        det("""
+            val sup = spawn("sup") { supervise(OneForOne(5, 1.minute), [child(key, mailbox = Bounded(1)) { work() }]) }
+            val a = recover({ findChild(sup, key, 1.second) }) { _ -> fail("none") }
+            [0, 1, 2, 3].forEach { n -> send(a, n) }
+            Clock.sleep(5.seconds)
+        """, """
+            val key: ChildKey[Int] = childKey("w")
+            fun work(): Unit / {Actor[Int], Fail[String], Clock, Console} = { Clock.sleep(100.millis); println(receive().toString); fail("again") }
+        """),
+    )
+
+    @Test
+    fun `a mailbox needs room`() = assertContains(panic("spawn(\"a\", mailbox = Bounded(0)) { receive() == 1 }"), "capacity of at least 1")
+
+    @Test
+    fun `many senders lose nothing`() = assertEquals(
+        "20000",
+        main("""
+            val me = self()
+            val a = spawn("a", mailbox = Bounded(3)) { send(me, total(20000, 0)) }
+            scope { [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].forEach { _ -> fork { many(a, 2000) } } }
+            println(receive().toString)
+        """, """
+            fun many(a: Ref[Int], n: Int): Unit / {Actors} = if n > 0 { send(a, 1); many(a, n - 1) }
+            fun total(left: Int, sum: Int): Int / {Actor[Int]} = if left == 0 { sum } else { total(left - 1, sum + receive()) }
+        """),
+    )
+}

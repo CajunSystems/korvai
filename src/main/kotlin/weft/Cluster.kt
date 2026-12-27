@@ -29,7 +29,7 @@ private data class Claim(val name: ActorNameV, val ref: RemoteRef, val since: Lo
 private class Holder(val actor: ActorCell, val lost: Any?)
 
 /** A [body] that other nodes can start by its [name]. [type] identifies the types of its argument and messages. */
-class EntryV(val name: String, val type: String, val body: Any?)
+class EntryV(val name: String, val type: String, val body: Any?, val bound: Bound?)
 
 /** Why an actor was not started on another node, by the name of the constructor of `SpawnError`. */
 enum class SpawnProblem(val ctor: String) { UNREACHABLE("Unreachable"), NO_ENTRY("NoEntry") }

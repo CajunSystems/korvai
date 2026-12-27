@@ -154,9 +154,9 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
         val given = arrayOfNulls<Any?>(e.args.size + offset)
         if (hasSelf) given[0] = self
         e.args.forEachIndexed { i, a -> given[i + offset] = eval(a.value, env, ctx) }
-        (f as? Name)?.entryName?.let { return natives.entry(given[0], it, f.typeTag!!) }
-        (f as? Name)?.typeTag?.let { return ActorNameV(given[0] as String, it) }
+        (f as? Name)?.typeTag?.takeIf { f.entryName == null }?.let { return ActorNameV(given[0] as String, it) }
         val args = arrange(target?.let(::params), given, e.slots, hasSelf, ctx)
+        (f as? Name)?.entryName?.let { return natives.entry(args[0], args[1], it, f.typeTag!!, e.pos) }
 
         return if (tail && (fn is Closure || fn is Resumption)) TailCall(fn as Fn, args, e.pos)
         else force((fn as Fn).enter(ctx, args, e.pos), ctx)

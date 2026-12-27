@@ -284,15 +284,25 @@ interface SystemMessages {
     fun entry(name: String): EntryV?
 }
 
+/** How many messages a mailbox holds, and what becomes of others. The names are those of the constructors of `OnFull`. */
+class Bound(val capacity: Long, val onFull: OnFull)
+enum class OnFull(val ctor: String) { BLOCK("Block"), DROP_NEWEST("DropNewest"), DROP_OLDEST("DropOldest") }
+
 /**
  * An actor's address and mailbox; this is what a `Ref` is. It outlives any one run ("incarnation") of the
  * body, so a supervised actor keeps its reference and queued messages across restarts.
  */
 class ActorCell(
     val name: String, private val owner: Group?, private val supervisor: ActorCell?, private val sys: SystemMessages,
-    val node: ClusterNode? = null,
+    val node: ClusterNode? = null, val bound: Bound? = null,
 ) {
     private val mailbox = ArrayDeque<Any?>()
+
+    /** How many [Counted] messages are in the [mailbox]. */
+    private var held = 0L
+
+    /** Those for which there was no room, in the order in which they get in. Empty unless the mailbox is full. */
+    private val waiting = ArrayDeque<Waiting>()
     private val arrived = WaitQueue()
     private val ended = WaitQueue()
     private val watchers = ArrayList<(Any?, Boolean) -> Unit>()
@@ -312,11 +322,75 @@ class ActorCell(
     /** A mailbox entry that becomes a message when it is received, so Weft code runs in the receiver. */
     class Event(val event: Any?, val toMessage: Any?)
 
-    fun send(msg: Any?) = locked {
-        if (!closed) {
-            mailbox.addLast(msg)
-            arrived.signalAll()
+    /** A message that takes up room in a bounded mailbox. */
+    private class Counted(val msg: Any?)
+
+    /** A message that is not in the mailbox yet. [onDone] is called once it got in, was dropped, or the actor has ended. */
+    class Waiting(val msg: Any?, private val onDone: () -> Unit) {
+        val changed = WaitQueue()
+        var done = false
+            private set
+
+        fun done() {
+            done = true
+            onDone()
+            changed.signalAll()
         }
+    }
+
+    /** For what the runtime sends, which is never held up. */
+    fun send(msg: Any?) = locked { if (!closed) add(msg) }
+
+    private fun add(msg: Any?) {
+        mailbox.addLast(msg)
+        arrived.signalAll()
+    }
+
+    /** Sends an actor's message without waiting. If it has to wait for room, the result says when it is [Waiting.done]. */
+    fun post(msg: Any?, onDone: () -> Unit = {}): Waiting? = locked {
+        when {
+            closed -> Unit
+            bound == null -> add(msg)
+            held < bound.capacity -> count(msg)
+            bound.onFull == OnFull.BLOCK -> return Waiting(msg, onDone).also(waiting::addLast)
+            bound.onFull == OnFull.DROP_OLDEST -> {
+                mailbox.removeAt(mailbox.indexOfFirst { it is Counted })
+                held--
+                count(msg)
+            }
+        }
+        onDone()
+        null
+    }
+
+    private fun count(msg: Any?) {
+        held++
+        add(Counted(msg))
+    }
+
+    /** Sends an actor's message and waits for room if it has to. False means that it was not sent in time. */
+    fun send(msg: Any?, by: CancelToken, timeoutNanos: Long?): Boolean {
+        val w = post(msg) ?: return true
+        try {
+            by.await(w.changed, timeoutNanos) { if (w.done) Unit else null }
+        } finally {
+            locked { if (!w.done) waiting -= w }
+        }
+        return w.done
+    }
+
+    /** Whether a sender would have to wait. */
+    fun isFull() = bound?.onFull == OnFull.BLOCK && locked { !closed && held >= bound.capacity }
+
+    private fun take(): Any? {
+        val m = mailbox.removeFirst()
+        if (m !is Counted) return m
+        held--
+        waiting.removeFirstOrNull()?.let {
+            count(it.msg)
+            it.done()
+        }
+        return m.msg
     }
 
     /** Its number on its [node], once another node has heard of it. */
@@ -324,7 +398,7 @@ class ActorCell(
 
     /** Null means the timeout passed. */
     fun receive(by: CancelToken, timeoutNanos: Long?, onTimeout: () -> Any?, onMessage: (Any?) -> Any?): Any? {
-        val box = by.await(arrived, timeoutNanos) { if (mailbox.isEmpty()) null else Box(mailbox.removeFirst()) }
+        val box = by.await(arrived, timeoutNanos) { if (mailbox.isEmpty()) null else Box(take()) }
         return if (box == null) onTimeout() else onMessage(box.msg)
     }
 
@@ -401,6 +475,8 @@ class ActorCell(
             reason = why
             if (node != null && incarnation > 0) node.running--
             mailbox.clear()
+            waiting.forEach { it.done() }
+            waiting.clear()
             watchers.forEach { it(sys.down(why), true) }
             watchers.clear()
             closing.forEach { it() }

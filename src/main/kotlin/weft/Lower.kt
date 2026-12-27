@@ -226,17 +226,18 @@ class Lower(private val module: Module) {
         val args = e.args.map { expr(it.value) }
         if (f is Name) {
             if (f.target == LocalTarget && fn.find(f.name) === RETURN) return args[0]
-            f.entryName?.let { return ICallNative("entry", listOf(args[0], IConst(it), IConst(f.typeTag!!)), e.pos) }
-            f.typeTag?.let { return IActorName(args[0], it) }
+            f.typeTag?.takeIf { f.entryName == null }?.let { return IActorName(args[0], it) }
         }
         val target = if (f is Name) f.target else if (f is Select && f.target == null) f.resolved else null
-        if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos)
+        if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos, (f as? Name)?.entryName?.let { listOf(IConst(it), IConst(f.typeTag!!)) }.orEmpty())
         if (f is Select) (f.member as? FunMember)?.let { return callKnown(it.target, listOf(expr(f.target!!)) + args, e.slots, true, f.name, e.pos) }
         return ICallValue(expr(f), args, e.pos)
     }
 
-    /** Calls what a name refers to. [args] are in the order written and [slots] say which parameters they are for. */
-    private fun callKnown(t: Target, args: List<Ir>, slots: IntArray?, hasSelf: Boolean, name: String, pos: Pos): Ir {
+    /** Calls what a name refers to. [args] are in the order written and [slots] say which parameters they are for. [extra] go after all others. */
+    private fun callKnown(
+        t: Target, args: List<Ir>, slots: IntArray?, hasSelf: Boolean, name: String, pos: Pos, extra: List<Ir> = emptyList(),
+    ): Ir {
         val params = when (t) {
             LocalTarget -> null
             is OpTarget -> t.op.params
@@ -246,7 +247,7 @@ class Lower(private val module: Module) {
             LocalTarget -> error("unreachable")
             is OpTarget -> IPerform(t.op, home(t.op.effect).name, args, pos)
             is DeclTarget -> when (val d = t.decl) {
-                is FunDecl -> if (d.body == null) ICallNative(d.fullName, args, pos) else ICall(irFun(d), args, pos)
+                is FunDecl -> if (d.body == null) ICallNative(d.fullName, args + extra, pos) else ICall(irFun(d), args, pos)
                 else -> INew(d as CtorDecl, home(d).name, args)
             }
         }

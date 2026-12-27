@@ -92,10 +92,19 @@ pub effect Actor[M] {
   watch[T](r: Ref[T], message: (WatchEvent) -> M): Unit
 }
 
+// How many messages an actor lets wait. What the runtime itself sends, such as watch events, never counts or is dropped.
+pub type Mailbox = Unbounded | Bounded(capacity: Int, onFull: OnFull = Block)
+pub type OnFull =
+  | Block        // `send` waits for room, which slows the sender down; in a `finally` block it does not wait
+  | DropNewest   // the message being sent is lost
+  | DropOldest   // the message that has waited longest is lost
+
 // What anybody can do with actors. A body's failure ends the actor and does not reach the spawner.
 pub effect Actors {
   send[T](to: Ref[T], msg: T): Unit
-  spawn[M, A, E, e](name: String, body: () -> A / {Actor[M], Fail[E] | e}): Ref[M] / e
+  // Fails if the message still had no room after that time, and then it is not sent. With 0.seconds it never waits.
+  sendWithin[T](to: Ref[T], msg: T, d: Duration): Unit / {Fail[Timeout]}
+  spawn[M, A, E, e](name: String, body: () -> A / {Actor[M], Fail[E] | e}, mailbox: Mailbox = Unbounded): Ref[M] / e
 }
 
 pub type Timeout = Timeout
@@ -144,7 +153,8 @@ pub extern fun actorName[M](name: String): ActorName[M]
 // top-level val, so that every node with the same program has it too. Only the effects with default handlers are there.
 pub extern type Entry[A, M]
 pub extern fun entry[A, M, T, E](
-  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random}
+  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random},
+  mailbox: Mailbox = Unbounded
 ): Entry[A, M]
 
 pub type SpawnError =
@@ -205,12 +215,17 @@ pub fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
 extern type ReplySlot[M]
 extern fun replySlot[M](): ReplySlot[M]
 extern fun ReplySlot.ref[M](s: ReplySlot[M]): Ref[M]
-extern fun ReplySlot.await[M](s: ReplySlot[M], within: Duration): M / {Fail[Timeout]}
+extern fun ReplySlot.await[M](s: ReplySlot[M], within: Duration): M / {Fail[Timeout]}   // since the slot was made
+extern fun ReplySlot.close[M](s: ReplySlot[M]): Unit
 
 pub fun ask[Req, Res](to: Ref[Req], mk: (Ref[Res]) -> Req, within: Duration): Res / {Actors, Fail[Timeout]} = {
   val reply = replySlot[Res]()
-  send(to, mk(reply.ref))
-  reply.await(within)
+  try {
+    sendWithin(to, mk(reply.ref), within)
+    reply.await(within)
+  } finally {
+    reply.close()
+  }
 }
 
 // ---- Supervision ----
@@ -233,7 +248,7 @@ extern type Boot[e]
 extern fun ChildKey.name[M](key: ChildKey[M]): String
 extern fun ChildKey.any[M](key: ChildKey[M]): AnyKey
 extern fun ChildKey.claim[M](key: ChildKey[M], found: AnyRef): Ref[M]
-extern fun boot[M, A, E, e](start: () -> A / {Actor[M], Fail[E] | e}, decide: (E) -> Directive): Boot[e]
+extern fun boot[M, A, E, e](start: () -> A / {Actor[M], Fail[E] | e}, decide: (E) -> Directive, mailbox: Mailbox): Boot[e]
 extern fun Boot.decide[e](b: Boot[e], error: Any): Directive
 
 pub record ChildSpec[e](key: AnyKey, name: String, boot: Boot[e])
@@ -242,8 +257,9 @@ pub record ChildSpec[e](key: AnyKey, name: String, boot: Boot[e])
 pub fun child[M, A, E, e](
   key: ChildKey[M],
   start: () -> A / {Actor[M], Fail[E] | e},
-  decide: (E) -> Directive = { _ -> Restart }
-): ChildSpec[e] = ChildSpec(key.any, key.name, boot(start, decide))
+  decide: (E) -> Directive = { _ -> Restart },
+  mailbox: Mailbox = Unbounded
+): ChildSpec[e] = ChildSpec(key.any, key.name, boot(start, decide, mailbox))
 
 pub type SupervisorMsg =
   | LookupChild(key: AnyKey, replyTo: Ref[AnyRef])

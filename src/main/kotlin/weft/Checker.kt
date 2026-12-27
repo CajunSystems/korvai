@@ -892,7 +892,8 @@ class Checker {
         if (offset == 1 && n > 0) given[0] = true
         val out = ArrayList<Pair<Expr, Int>>()
         args.forEachIndexed { i, a ->
-            val at = if (a.name == null) i + offset else c.params?.indexOfFirst { it.name == a.name } ?: -1
+            // One without a name is for the first parameter that is left, so that a lambda can come after named arguments.
+            val at = if (a.name == null) given.indexOf(false).let { if (it < 0) n else it } else c.params?.indexOfFirst { it.name == a.name } ?: -1
             if (at < 0) return null.also { error(a.value.pos, "${c.name} has no parameter '${a.name}'") }
             if (at >= n) return null.also { error(pos, "${c.name} takes ${n - offset} argument(s) but got ${args.size}") }
             if (given[at]) return null.also { error(a.value.pos, "'${a.name ?: c.params?.get(at)?.name}' is given twice") }

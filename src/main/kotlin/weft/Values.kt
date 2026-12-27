@@ -41,7 +41,7 @@ data object RuntimesV
 
 /** A child's key; every one is different, whatever its name. */
 class ChildKeyV(val name: String)
-class BootV(val start: Any?, val decide: Any?)
+class BootV(val start: Any?, val decide: Any?, val bound: Bound?)
 class RuntimeStackV(val name: String)
 
 /** A `var` that a function captures, which other fibers may see. */
