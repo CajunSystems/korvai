@@ -1,17 +1,74 @@
 package weft
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.TreeMap
 import java.util.jar.Attributes
 import java.util.jar.JarFile
+import java.util.jar.JarInputStream
 import java.util.jar.JarOutputStream
 import java.util.jar.Manifest
 import java.util.zip.ZipEntry
 
+/** Where a native `weft`, which has no class path, keeps a jar of the classes that a program needs to run. */
+private const val RUNTIME = "/weft/runtime.jar"
+
+/** Whether this is a native executable, which cannot load classes that were compiled after it was built. */
+val isNative = System.getProperty("org.graalvm.nativeimage.imagecode") != null
+
+/** Tells GraalVM's native-image what [Standalone] looks up by name, as it leaves out whatever seems to be unused. */
+private fun metadata(modules: List<CompiledModule>): String {
+    val natives = Natives::class.java.name
+    val methods = """{"name": "${'$'}constructors", "parameterTypes": []}, """ +
+        listOf("\$init", "\$main").joinToString { """{"name": "$it", "parameterTypes": ["$natives"]}""" }
+    val types = modules.mapIndexed { i, m ->
+        // The runtime needs the prelude's Fail for its own errors.
+        val fields = if (i == 0) """, "fields": [{"name": "op${'$'}Fail${'$'}fail"}]""" else ""
+        """    {"type": "${m.className}", "methods": [$methods]$fields}"""
+    }
+    return """{
+  "reflection": [
+${types.joinToString(",\n")}
+  ],
+  "resources": [{"glob": "${Standalone.MODULES}"}, {"glob": "${Standalone.NAME}"}]
+}
+"""
+}
+
+/** The `native-image` command of a GraalVM, or null if there is none to be found. */
+private fun nativeImage(): File? {
+    val homes = listOf("GRAALVM_HOME", "JAVA_HOME").mapNotNull(System::getenv).map { "$it/bin" }
+    val name = if (File.separatorChar == '\\') "native-image.cmd" else "native-image"
+    return (homes + System.getenv("PATH").orEmpty().split(File.pathSeparator)).filter { it.isNotEmpty() }.map { File(it, name) }.firstOrNull { it.canExecute() }
+}
+
+/** Makes the executable [out] of [main], and returns what went wrong, if anything did. */
+fun buildNative(main: Module, prelude: Module, out: File, name: String): String? {
+    val command = nativeImage() ?: return "a native executable needs GraalVM 25 or later: set GRAALVM_HOME to where it is, or put its native-image on the PATH"
+    val dir = Files.createTempDirectory("weft").toFile()
+    try {
+        val jar = File(dir, "$name.jar")
+        buildJar(main, prelude, jar, name)
+        println("building ${out.path} with $command, which takes a minute or so")
+        val log = File(dir, "log")
+        val process = ProcessBuilder(command.path, "--no-fallback", "-jar", jar.path, "-o", File(dir, "app").path).redirectErrorStream(true).redirectOutput(log).start()
+        if (process.waitFor() != 0) return "native-image failed:\n${log.readText().trimEnd()}"
+        val made = File(dir, "app").takeIf { it.isFile } ?: File(dir, "app.exe")
+        Files.move(made.toPath(), out.absoluteFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        return null
+    } finally {
+        dir.deleteRecursively()
+    }
+}
+
 /** Writes [main] to [out] as a jar that `java -jar` runs, with the runtime in it. The same program makes the same jar. */
 fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     val entries = TreeMap<String, ByteArray>()
-    for (path in System.getProperty("java.class.path").split(File.pathSeparator).map(::File)) when {
+    val embedded = Weft::class.java.getResourceAsStream(RUNTIME)
+    if (embedded != null) JarInputStream(embedded).use { jar ->
+        for (e in generateSequence { jar.nextJarEntry }) if (!e.isDirectory) entries[e.name] = jar.readBytes()
+    } else for (path in System.getProperty("java.class.path").split(File.pathSeparator).map(::File)) when {
         path.isDirectory -> path.walk().filter { it.isFile }.forEach { entries.putIfAbsent(it.relativeTo(path).invariantSeparatorsPath, it.readBytes()) }
         path.isFile -> JarFile(path).use { jar ->
             for (e in jar.entries()) if (!e.isDirectory) entries.putIfAbsent(e.name, jar.getInputStream(e).readBytes())
@@ -24,6 +81,7 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     for (m in modules) entries[m.className.replace('.', '/') + ".class"] = m.bytes
     entries[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
     entries[Standalone.NAME] = name.toByteArray()
+    entries["META-INF/native-image/weft/app/reachability-metadata.json"] = metadata(modules).toByteArray()
 
     val manifest = Manifest()
     manifest.mainAttributes.apply {

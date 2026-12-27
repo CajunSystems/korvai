@@ -45,3 +45,38 @@ val interpreterTest = tasks.register<Test>("interpreterTest") {
     systemProperty("weft.interpret", "true")
 }
 tasks.check { dependsOn(interpreterTest) }
+
+// ---- weft itself as a native executable, in build/native ----
+
+val nativeResources = layout.buildDirectory.dir("native/resources")
+
+/** The jar that `weft build` takes the runtime from, as an executable has no class path. */
+val runtimeJar = tasks.register<Jar>("runtimeJar") {
+    destinationDirectory = nativeResources.map { it.dir("weft") }
+    archiveFileName = "runtime.jar"
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from(sourceSets.main.get().output)
+    from({ configurations.runtimeClasspath.get().map { zipTree(it) } })
+}
+
+tasks.register<Exec>("nativeWeft") {
+    description = "Builds weft as a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+    group = "build"
+    val graal = providers.environmentVariable("GRAALVM_HOME")
+    val out = layout.buildDirectory.file("native/weft")
+    val settings = layout.projectDirectory.dir("src/main/native")
+    val classes = files(nativeResources, tasks.jar, configurations.runtimeClasspath)
+    dependsOn(runtimeJar)
+    inputs.files(classes, settings)
+    inputs.property("graal", graal.orElse(""))
+    outputs.file(out)
+    executable = graal.map { "$it/bin/native-image" }.getOrElse("native-image")
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf(
+            "--no-fallback", continuations, "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
+            "-cp", classes.asPath, "weft.MainKt", "-o", out.get().asFile.path,
+        )
+    })
+}
