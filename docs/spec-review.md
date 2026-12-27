@@ -142,7 +142,7 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 | `match f() { ... }` | `{` could be a trailing lambda | No trailing lambda in a `match` or `if` head; use parentheses |
 | Line breaks | Not mentioned | End a statement, except inside `( )` and `[ ]` |
 | `xs.map(f)` vs `fun map(xs, f)` | Method calls are never defined | `x.f(a)` is a field, a built-in method, or `f(x, a)` |
-| "Tail calls between actor functions" | Phase 4 only turns *self* calls into loops | All tail calls are safe; phase 4 needs a plan for mutual ones |
+| "Tail calls between actor functions" | Phase 4 only turns *self* calls into loops | All tail calls are safe, mutual ones and those of function values included |
 | `Int` | No width | 64-bit, wrapping |
 | Pure annotation on Java calls | A way around `--deny Java` | Not built; `--deny` should report these annotations |
 | Pinning by `synchronized` | Listed as a risk, but fixed in JDK 24 | Only native frames still pin |
@@ -156,6 +156,16 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 - **Equality, ordering and `toString` on generic types.** `Map` keys need the first. Without type classes these have
   to be built in.
 - **Partial handlers.** Now a handler must cover every operation of its effect.
+
+## Found while building phase 4
+
+- **Continuations cannot change threads.** The spec captures every handler that is not tail-resumptive with the JDK's
+  `Continuation`. That only works if `resume` is called by the thread that ran the body. When `resume` escapes its clause
+  (stored, passed on, or called inside a function), the handled computation gets a virtual thread instead.
+- **"Tail-resumptive means a direct call" is not enough when the body forks.** Two fibers can perform at once, so a clause
+  that assigns a captured `var` could run twice at the same time. Such clauses take turns.
+- **The stack.** Suspending a virtual thread takes stack for each of its frames, so it can fail with half of the stack
+  free. The JDK's locks do not recover from that, so the runtime is built around it. See [`compiler.md`](compiler.md).
 
 ## Not implemented yet
 

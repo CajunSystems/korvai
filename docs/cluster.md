@@ -91,5 +91,5 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 2. **Codecs** for sendable types, then the real transport: TCP, `--node`/`--join`, local discovery, TLS.
 3. **Last:** `spawnOn`, DNS discovery and `weft cluster status`.
 
-This does not depend on the bytecode compiler, so it can come before phase 4. `ClusterNode` holds the membership, naming
+`ClusterNode` holds the membership, naming
 and watching logic and reaches other nodes only through `Transport`, so real nodes can reuse it.
