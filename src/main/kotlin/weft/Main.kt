@@ -2,6 +2,7 @@ package weft
 
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import kotlin.system.exitProcess
 
 /** Finds the source of a module from its path, or null if there is none. */
@@ -154,6 +155,14 @@ private fun runTests(module: Module, options: Options): Boolean {
     return failed == 0
 }
 
+/** Why a program cannot be built to [out], as far as that can be told before the long wait. */
+internal fun unwritable(source: File, out: File): String? = when {
+    // Such as the folder of the program's modules.
+    out.isDirectory -> "it is a folder"
+    out.exists() && Files.isSameFile(source.toPath(), out.toPath()) -> "it is the program's source"
+    else -> null
+}
+
 private fun build(module: Module, options: Options): Boolean {
     if ("main" !in module.values) {
         System.err.println("weft: ${options.file} has no 'main' function to run")
@@ -162,9 +171,8 @@ private fun build(module: Module, options: Options): Boolean {
     val name = File(options.file).nameWithoutExtension
     val extension = if (!options.native) ".jar" else if (File.separatorChar == '\\') ".exe" else ""
     val out = File(options.out ?: (name + extension))
-    // Such as the folder of the program's modules. Better to say so before the long wait than after.
-    if (out.isDirectory) {
-        System.err.println("weft: cannot write $out: it is a folder; name another file with -o")
+    unwritable(File(options.file), out)?.let {
+        System.err.println("weft: cannot write $out: $it; name another file with -o")
         return false
     }
     return try {

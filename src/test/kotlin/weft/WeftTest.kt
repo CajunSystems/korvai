@@ -425,6 +425,18 @@ class CompilerTest : WeftTest() {
     }
 
     @Test
+    fun `a build does not replace the program's source`(@org.junit.jupiter.api.io.TempDir dir: File) {
+        val source = File(dir, "server").also { it.writeText("fun main() = ()") }
+        File(dir, "lib").mkdir()
+        assertEquals("it is the program's source", unwritable(source, source))
+        assertEquals("it is the program's source", unwritable(source, File(dir, "lib/../server")))
+        assertEquals("it is a folder", unwritable(source, File(dir, "lib")))
+        assertEquals(null, unwritable(source, File(dir, "server.jar")))
+        File(dir, "old").writeText("")
+        assertEquals(null, unwritable(source, File(dir, "old")))
+    }
+
+    @Test
     fun `a built jar runs on its own`(@org.junit.jupiter.api.io.TempDir dir: File) {
         fun java(jar: File): Triple<Int, String, String> {
             val p = ProcessBuilder((System.getProperty("java.home") ?: System.getenv("JAVA_HOME")) + "/bin/java", "-jar", jar.path).directory(dir)
