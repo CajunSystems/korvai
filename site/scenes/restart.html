@@ -1,0 +1,5 @@
+<!-- The counter fails on a negative increment. The supervisor restarts it from 0 on the same mailbox, so the next message, which was waiting, still arrives. The answer is 2. -->
+<svg aria-hidden="true"><line x1="76%" y1="22%" x2="76%" y2="72%"/></svg>
+<div class="actor" data-id="app" style="--x:17;--y:72"><b>app</b><span data-v>got 2</span></div>
+<div class="actor" data-id="sup" style="--x:76;--y:20"><b>supervisor</b><span data-v>watching</span></div>
+<div class="actor big" data-id="counter" style="--x:76;--y:72"><b>counter</b><span data-v>n = 2</span></div>
