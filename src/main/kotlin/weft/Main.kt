@@ -1,6 +1,7 @@
 package weft
 
 import java.io.File
+import java.io.IOException
 import kotlin.system.exitProcess
 
 /** Finds the source of a module from its path, or null if there is none. */
@@ -61,29 +62,33 @@ private const val USAGE = """usage: weft <command> <file>
   test <file>             run the file's test and property blocks
   test --seed <n> <file>  the same, but every forAllSeeds tries only seed n
   run --interpret <file>  the same for run and test, without compiling to bytecode
+  build <file>            compile the file to a jar in the current folder, for java -jar
+  build -o <jar> <file>   the same, naming the jar
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON"""
 
-private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean)
+private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean, val out: String?)
 
 private fun options(args: Array<String>): Options? {
-    val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "check") } ?: return null
+    val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check") } ?: return null
     var json = false
     var interpret = false
+    var out: String? = null
     var seed: Long? = null
     val files = ArrayList<String>()
     var i = 1
     while (i < args.size) {
         when {
             args[i] == "--json" && command == "check" -> json = true
-            args[i] == "--interpret" && command != "check" -> interpret = true
+            args[i] == "--interpret" && command in setOf("run", "test") -> interpret = true
+            args[i] == "-o" && command == "build" -> out = args.getOrNull(++i) ?: return null
             args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
             args[i].startsWith("-") -> return null
             else -> files += args[i]
         }
         i++
     }
-    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret) }
+    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret, out) }
 }
 
 private fun printErrors(errors: List<WeftError>) {
@@ -128,6 +133,22 @@ private fun runTests(module: Module, options: Options): Boolean {
     return failed == 0
 }
 
+private fun build(module: Module, options: Options): Boolean {
+    if ("main" !in module.values) {
+        System.err.println("weft: ${options.file} has no 'main' function to run")
+        return false
+    }
+    val out = File(options.out ?: (File(options.file).nameWithoutExtension + ".jar"))
+    return try {
+        buildJar(module, Weft.prelude, out)
+        println("built $out")
+        true
+    } catch (e: IOException) {
+        System.err.println("weft: cannot write $out: ${e.message}")
+        false
+    }
+}
+
 fun main(args: Array<String>) {
     val options = options(args) ?: run {
         System.err.println(USAGE)
@@ -146,15 +167,16 @@ fun main(args: Array<String>) {
             if (f.isFile) f.path to f.readText() else null
         }
         when (options.command) {
-            "run" -> true.also { Weft.program(module, interpret = options.interpret).runMain() }
-            "test" -> runTests(module, options)
+            "run" -> reportingExit { Weft.program(module, interpret = options.interpret).runMain() }
+            "build" -> build(module, options)
+            "test" -> {
+                var passed = false
+                reportingExit { passed = runTests(module, options) } && passed
+            }
             else -> true.also { if (options.json) printJson(emptyList()) }
         }
     } catch (e: CompileErrors) {
         if (options.json) printJson(e.errors) else printErrors(e.errors)
-        false
-    } catch (e: Exit) {
-        System.err.println("weft: ${Natives.describe(e)}")
         false
     }
     System.out.flush()

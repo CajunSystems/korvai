@@ -124,9 +124,11 @@ private class Emit(private val module: Module, private val lower: Lower) {
             b.areturn()
         }
         (module.values["main"] as? FunDecl)?.let { d ->
-            cb.withMethodBody("\$main", method(FN), ACC_PUBLIC or ACC_STATIC) { b ->
+            cb.withMethodBody("\$main", method(VOID, NATIVES), ACC_PUBLIC or ACC_STATIC) { b ->
+                b.aload(b.parameterSlot(0))
                 Body(b, null).lambda(lower.value(lower.functions.first { it.name == d.name && !it.isLambda }))
-                b.areturn()
+                Body(b, null).pos(d.pos)
+                b.invokevirtual(NATIVES, "root", method(OBJECT, FN, POS)).pop().return_()
             }
         }
         if (module.parent == null) cb.withMethodBody("\$constructors", method(CTOR.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->

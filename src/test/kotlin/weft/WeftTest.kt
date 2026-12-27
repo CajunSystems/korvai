@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
 /** Both engines have to pass every test. */
@@ -372,6 +373,30 @@ class CompilerTest : WeftTest() {
             """,
         )
         assertEquals("true", out)
+    }
+
+    @Test
+    fun `a built jar runs on its own`(@org.junit.jupiter.api.io.TempDir dir: File) {
+        fun java(jar: File): Triple<Int, String, String> {
+            val p = ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-jar", jar.path).directory(dir)
+                .redirectError(File(dir, "err")).redirectOutput(File(dir, "out")).start()
+            return Triple(p.waitFor(), File(dir, "out").readText().trim(), File(dir, "err").readText())
+        }
+        val lib = "pub val base: Int = twice(20)\npub fun twice(n: Int): Int = n * 2"
+        val good = Weft.load("app.weft", "import util.lib.{base, twice}\nval n = base + 1\nfun main() = { println(twice(n).toString); println(recover({ fail(\"no\") }) { e -> e }) }") {
+            if (it == listOf("util", "lib")) "util/lib.weft" to lib else null
+        }
+        val jar = File(dir, "app.jar")
+        buildJar(good, Weft.prelude, jar)
+        assertEquals(0 to "82\nno", java(jar).let { it.first to it.second })
+        val again = File(dir, "again.jar")
+        buildJar(good, Weft.prelude, again)
+        assertTrue(jar.readBytes().contentEquals(again.readBytes()))
+
+        buildJar(Weft.load("bad.weft", "fun main() = {\n  val zero = 0\n  println((1 / zero).toString)\n}"), Weft.prelude, jar)
+        val (code, _, err) = java(jar)
+        assertEquals(1, code)
+        assertTrue("division by zero (at bad.weft:3:" in err, err)
     }
 
     @Test

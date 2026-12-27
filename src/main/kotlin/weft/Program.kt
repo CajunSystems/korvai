@@ -1,6 +1,8 @@
 package weft
 
 import java.lang.invoke.MethodHandles
+import java.lang.reflect.InvocationTargetException
+import kotlin.system.exitProcess
 
 /** A loaded program, ready to run. */
 interface Program {
@@ -25,27 +27,19 @@ class Compiled(private val main: Module, prelude: Module, host: Host) : Program 
     private val tests: Array<*>
 
     init {
-        val modules = LinkedHashSet<Module>()
-        fun add(m: Module) {
-            if (m in modules) return
-            m.imports.forEach { add(it.second) }
-            modules += m
-        }
-        add(prelude)
-        add(main)
-        val loader = ProgramLoader(modules.associate { it.compiled.className to it.compiled.bytes })
-        fun load(m: Module) = Class.forName(m.compiled.className, true, loader)
-
-        natives = nativesFor(load(prelude), host)
+        val modules = inOrder(main, prelude).map { it.compiled }
+        val loader = ProgramLoader(modules.associate { it.className to it.bytes })
+        val classes = modules.map { Class.forName(it.className, true, loader) }
+        natives = nativesFor(classes.first(), host)
         loader.natives = natives
-        modules.forEach { initialise(load(it), natives) }
-        entry = load(main)
+        classes.forEach { invoke(it, "\$init", natives) }
+        entry = classes.last()
         tests = entry.getMethod("\$tests").invoke(null) as Array<*>
     }
 
     override fun runMain() {
         if ("main" !in main.values) throw Panic("there is no 'main' function", null)
-        natives.root(entry.getMethod("\$main").invoke(null) as Fn, main.values.getValue("main").pos)
+        invoke(entry, "\$main", natives)
     }
 
     override fun runTest(t: TestDecl) {
@@ -53,15 +47,60 @@ class Compiled(private val main: Module, prelude: Module, host: Host) : Program 
     }
 }
 
+/** [main] and all that it imports, each after what it imports itself; the [prelude] is first and [main] last. */
+fun inOrder(main: Module, prelude: Module): List<Module> {
+    val modules = LinkedHashSet<Module>()
+    fun add(m: Module) {
+        if (m in modules) return
+        m.imports.forEach { add(it.second) }
+        modules += m
+    }
+    add(prelude)
+    add(main)
+    return modules.toList()
+}
+
+/** What `weft build` makes: the classes of one program, next to this runtime, on the class path. */
+object Standalone {
+    /** Lists the classes of the modules in the order in which they have to be initialised. */
+    const val MODULES = "weft/app/modules"
+    internal lateinit var natives: Natives
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        val names = Standalone::class.java.getResource("/$MODULES")!!.readText().lines()
+        exitProcess(if (reportingExit { run(names.map { Class.forName(it) }) }) 0 else 1)
+    }
+
+    private fun run(classes: List<Class<*>>) {
+        natives = nativesFor(classes.first(), Host())
+        classes.forEach { invoke(it, "\$init", natives) }
+        invoke(classes.last(), "\$main", natives)
+    }
+}
+
+/** Runs [program] and prints why it failed, if it did. */
+fun reportingExit(program: () -> Unit): Boolean {
+    val ok = try {
+        program()
+        true
+    } catch (e: Exit) {
+        System.err.println("weft: ${Natives.describe(e)}")
+        false
+    }
+    System.out.flush()
+    return ok
+}
+
 private fun nativesFor(prelude: Class<*>, host: Host): Natives {
     val ctors = prelude.getMethod("\$constructors").invoke(null) as Array<*>
     return Natives(ctors.associate { (it as Ctor).name to it }, prelude.getField("op\$Fail\$fail").get(null) as Op, host)
 }
 
-/** Evaluates the `val`s of a compiled module, whose imports have been initialised. */
-private fun initialise(module: Class<*>, natives: Natives) = try {
-    module.getMethod("\$init", Natives::class.java).invoke(null, natives)
-} catch (e: java.lang.reflect.InvocationTargetException) {
+/** Calls a method that every compiled module has: `$init` evaluates its `val`s, and `$main` runs its main function. */
+private fun invoke(module: Class<*>, method: String, natives: Natives) = try {
+    module.getMethod(method, Natives::class.java).invoke(null, natives)
+} catch (e: InvocationTargetException) {
     throw e.targetException
 }
 
@@ -73,7 +112,7 @@ fun pos(lookup: MethodHandles.Lookup, name: String, type: Class<*>, file: String
 /** The extern function that [name] stands for, with `-` for the dot that a constant's name cannot have. */
 @Suppress("UNUSED_PARAMETER")
 fun native(lookup: MethodHandles.Lookup, name: String, type: Class<*>): Native =
-    (lookup.lookupClass().classLoader as ProgramLoader).natives.extern(name.replace('-', '.'))
+    ((lookup.lookupClass().classLoader as? ProgramLoader)?.natives ?: Standalone.natives).extern(name.replace('-', '.'))
 
 /** A top-level `val`, which is null until it is evaluated. */
 fun defined(v: Any?, name: String, pos: Pos): Any = v ?: throw Panic("'$name' is used before it is defined", pos)
