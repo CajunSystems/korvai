@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
 /** Both engines have to pass every test. */
-private val INTERPRET = System.getProperty("weft.interpret") != null
+private val INTERPRET = isNative || System.getProperty("weft.interpret") != null
 
 internal fun program(module: Module, host: Host = Host()) = Weft.program(module, host, INTERPRET)
 
@@ -418,9 +418,16 @@ class CompilerTest : WeftTest() {
     }
 
     @Test
+    fun `the same program gives the same classes`() {
+        val source = (1..40).joinToString("\n") { "fun f$it(n: Int): Int = [n].map { x -> x + $it }.size + ${1000 + it}" } + "\nfun main() = ()"
+        val (a, b) = List(2) { Weft.load("test.weft", source).compiled.bytes }
+        assertTrue(a.contentEquals(b))
+    }
+
+    @Test
     fun `a built jar runs on its own`(@org.junit.jupiter.api.io.TempDir dir: File) {
         fun java(jar: File): Triple<Int, String, String> {
-            val p = ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-jar", jar.path).directory(dir)
+            val p = ProcessBuilder((System.getProperty("java.home") ?: System.getenv("JAVA_HOME")) + "/bin/java", "-jar", jar.path).directory(dir)
                 .redirectError(File(dir, "err")).redirectOutput(File(dir, "out")).start()
             return Triple(p.waitFor(), File(dir, "out").readText().trim(), File(dir, "err").readText())
         }
