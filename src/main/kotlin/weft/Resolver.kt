@@ -1,0 +1,242 @@
+package weft
+
+/** The top-level names of a file, falling back to those of [parent] (the prelude). */
+class Module(val decls: List<Decl>, val parent: Module?) {
+    val values = HashMap<String, Decl>()
+    val types = HashMap<String, TypeDecl>()
+    val ctors = HashMap<String, CtorDecl>()
+    val effects = HashMap<String, EffectDecl>()
+    val tests = decls.filterIsInstance<TestDecl>()
+
+    fun ctor(name: String): CtorDecl? = ctors[name] ?: parent?.ctor(name)
+    fun effect(name: String): EffectDecl? = effects[name] ?: parent?.effect(name)
+}
+
+/** Binds every name to what it refers to and reports all the names that refer to nothing. */
+class Resolver(private val module: Module, private val builtins: Set<String>) {
+    private val errors = ArrayList<WeftError>()
+
+    private class Scope(val parent: Scope?) {
+        val names = HashMap<String, Boolean>() // name -> mutable
+        fun find(n: String): Boolean? = names[n] ?: parent?.find(n)
+
+        /** Set on the scope that holds a clause's parameters. */
+        var clauseOf: Handle? = null
+        var resumeUses = 0
+    }
+
+    private fun error(pos: Pos, msg: String) {
+        errors += WeftError(pos, msg)
+    }
+
+    private fun <D : Decl> declare(map: HashMap<String, D>, d: D, what: String) {
+        val old = map.put(d.name, d)
+        if (old != null) error(d.pos, "$what '${d.name}' is already defined at line ${old.pos.line}")
+    }
+
+    fun resolve(): List<WeftError> {
+        for (d in module.decls) when (d) {
+            is FunDecl, is ValDecl -> declare(module.values, d, "'val' or 'fun'")
+            is TypeDecl -> {
+                declare(module.types, d, "type")
+                d.ctors.forEach { declare(module.ctors, it, "constructor") }
+            }
+            is EffectDecl -> {
+                declare(module.effects, d, "effect")
+                d.ops.groupBy { it.name }.values.filter { it.size > 1 }
+                    .forEach { error(it[1].pos, "operation '${it[1].name}' is declared twice in effect ${d.name}") }
+            }
+            is TestDecl, is CtorDecl -> Unit
+        }
+        for (d in module.decls) when (d) {
+            is FunDecl -> expr(d.body, params(d.params, null))
+            is ValDecl -> expr(d.value, Scope(null))
+            is TestDecl -> expr(d.body, Scope(null))
+            is TypeDecl -> d.ctors.forEach { params(it.params, null) }
+            is EffectDecl -> d.ops.forEach { params(it.params, null) }
+            is CtorDecl -> Unit
+        }
+        return errors.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
+    }
+
+    /** Defaults may refer to earlier parameters. */
+    private fun params(ps: List<Param>, parent: Scope?): Scope {
+        val s = Scope(parent)
+        for (p in ps) {
+            p.default?.let { expr(it, s) }
+            if (p.name != "_" && s.names.put(p.name, false) != null) error(p.pos, "duplicate parameter '${p.name}'")
+        }
+        return s
+    }
+
+    /**
+     * A bare name means, in order: a local, then a declaration of this file, then one of the prelude. Within a
+     * file, functions come before effect operations, and an operation name that two effects share is ambiguous.
+     */
+    private fun global(name: String, pos: Pos): Target? {
+        var m: Module? = module
+        while (m != null) {
+            m.values[name]?.let { return DeclTarget(it) }
+            val ops = m.effects.values.mapNotNull { it.op(name) }
+            if (ops.size > 1) {
+                val options = ops.map { "${it.effect.name}.$name" }.sorted().joinToString(" or ")
+                error(pos, "'$name' is ambiguous: write $options")
+            }
+            if (ops.isNotEmpty()) return OpTarget(ops[0])
+            m = m.parent
+        }
+        return if (name in builtins) BuiltinTarget(name) else null
+    }
+
+    private fun expr(e: Expr, s: Scope) {
+        when (e) {
+            is Lit -> Unit
+            is Name -> name(e, s)
+            is Call -> {
+                val fn = e.fn
+                if (fn is Select) select(fn, s, isCall = true) else expr(fn, s)
+                e.args.forEach { expr(it.value, s) }
+            }
+            is Select -> select(e, s, isCall = false)
+            is Lambda -> expr(e.body, params(e.params, s))
+            is Block -> block(e, Scope(s))
+            is If -> {
+                expr(e.cond, s)
+                expr(e.then, s)
+                e.otherwise?.let { expr(it, s) }
+            }
+            is Match -> {
+                expr(e.subject, s)
+                for (arm in e.arms) {
+                    val inner = Scope(s)
+                    pattern(arm.pattern, inner, false)
+                    arm.guard?.let { expr(it, inner) }
+                    expr(arm.body, inner)
+                }
+            }
+            is ListExpr -> e.items.forEach { expr(it, s) }
+            is TupleExpr -> e.items.forEach { expr(it, s) }
+            is Binary -> {
+                expr(e.left, s)
+                expr(e.right, s)
+            }
+            is Unary -> expr(e.operand, s)
+            is TryFinally -> {
+                expr(e.body, s)
+                expr(e.cleanup, s)
+            }
+            is Handle -> handle(e, s)
+        }
+    }
+
+    private fun name(e: Name, s: Scope) {
+        e.target = when {
+            s.find(e.name) != null -> LocalTarget
+            e.name[0].isUpperCase() -> module.ctor(e.name)?.let { DeclTarget(it) }
+            else -> global(e.name, e.pos)
+        } ?: (if (e.name in builtins) BuiltinTarget(e.name) else null)
+        if (e.name == "resume") generateSequence(s) { it.parent }.firstOrNull { "resume" in it.names }?.let { it.resumeUses++ }
+        if (e.target != null) return
+        when {
+            e.name == "resume" -> error(e.pos, "'resume' can only be used in a handler clause")
+            module.effect(e.name) != null -> error(e.pos, "effect ${e.name} is not a value; call one of its operations")
+            else -> error(e.pos, "unknown name '${e.name}'")
+        }
+    }
+
+    private fun select(e: Select, s: Scope, isCall: Boolean) {
+        val target = e.target!!
+        if (target is Name && target.name[0].isUpperCase() && module.ctor(target.name) == null) {
+            val eff = module.effect(target.name)
+            if (eff != null) {
+                val op = eff.op(e.name)
+                if (op == null) error(e.pos, "effect ${eff.name} has no operation '${e.name}'")
+                else e.resolved = OpTarget(op)
+                e.target = null
+                return
+            }
+        }
+        expr(target, s)
+        if (isCall) e.resolved = if (s.find(e.name) != null) LocalTarget else global(e.name, e.pos)
+    }
+
+    private fun block(b: Block, s: Scope) {
+        for (st in b.stmts) when (st) {
+            is ExprStmt -> expr(st.expr, s)
+            is Let -> {
+                expr(st.value, s)
+                pattern(st.pattern, s, st.mutable)
+            }
+            is Assign -> {
+                expr(st.value, s)
+                when (s.find(st.name)) {
+                    null -> error(st.pos, "cannot assign to '${st.name}': it is not a local var")
+                    false -> error(st.pos, "cannot assign to '${st.name}': it is a val")
+                    true -> generateSequence(s) { it.parent }.takeWhile { st.name !in it.names }.forEach { it.clauseOf?.serial = true }
+                }
+            }
+        }
+    }
+
+    private fun handle(e: Handle, s: Scope) {
+        expr(e.body, s)
+        val eff = module.effect(e.effect)
+        if (eff == null) error(e.pos, "unknown effect '${e.effect}'")
+        else {
+            e.decl = eff
+            for ((name, cs) in e.clauses.groupBy { it.op }) {
+                if (cs.size > 1) error(cs[1].pos, "duplicate clause for '$name'")
+                val op = eff.op(name)
+                if (op == null) error(cs[0].pos, "effect ${eff.name} has no operation '$name'")
+                else if (op.params.size != cs[0].params.size)
+                    error(cs[0].pos, "'$name' takes ${op.params.size} argument(s), but the clause names ${cs[0].params.size}")
+            }
+            val missing = eff.ops.map { it.name } - e.clauses.map { it.op }.toSet()
+            if (missing.isNotEmpty()) error(e.pos, "handler for ${eff.name} is missing ${missing.joinToString()}")
+        }
+        for (c in e.clauses + listOfNotNull(e.returnClause)) {
+            val inner = Scope(s)
+            c.params.forEach { inner.names[it] = false }
+            if (c !== e.returnClause) {
+                inner.names["resume"] = false
+                inner.clauseOf = e
+            }
+            expr(c.body, inner)
+            c.tailResumptive = tailResumes(c.body).let { it != null && it == inner.resumeUses }
+        }
+    }
+
+    /** How many tail calls of `resume` [e] has, or null if some path ends in neither one nor a failure. */
+    private fun tailResumes(e: Expr): Int? = when (e) {
+        is Call -> {
+            val fn = e.fn
+            val target = (fn as? Name)?.target ?: (fn as? Select)?.takeIf { it.target == null }?.resolved
+            when {
+                fn is Name && fn.name == "resume" && e.args.size == 1 && e.args[0].name == null -> 1
+                target is OpTarget && target.op.result == NamedType("Nothing", emptyList()) -> 0
+                else -> null
+            }
+        }
+        is Block -> (e.stmts.lastOrNull() as? ExprStmt)?.let { tailResumes(it.expr) }
+        is If -> e.otherwise?.let { sum(listOf(e.then, it)) }
+        is Match -> sum(e.arms.map { it.body })
+        else -> null
+    }
+
+    private fun sum(es: List<Expr>): Int? = es.fold(0 as Int?) { n, e -> tailResumes(e)?.let { n?.plus(it) } }
+
+    private fun pattern(p: Pattern, s: Scope, mutable: Boolean) {
+        when (p) {
+            is WildPat, is LitPat -> Unit
+            is VarPat -> s.names[p.name] = mutable
+            is TuplePat -> p.items.forEach { pattern(it, s, mutable) }
+            is CtorPat -> {
+                val c = module.ctor(p.name)
+                if (c == null) error(p.pos, "unknown constructor '${p.name}'")
+                else if (c.params.size != p.args.size)
+                    error(p.pos, "${p.name} has ${c.params.size} field(s), but the pattern has ${p.args.size}")
+                p.args.forEach { pattern(it, s, mutable) }
+            }
+        }
+    }
+}

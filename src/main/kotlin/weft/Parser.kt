@@ -1,0 +1,451 @@
+package weft
+
+class Parser(private val toks: List<Token>) {
+    private var p = 0
+    private val tok get() = toks[p]
+
+    /** False while parsing the head of `match` or `if`, where `{` opens the arms, not a trailing lambda. */
+    private var trailingLambda = true
+
+    // ---- Token helpers ----
+
+    private fun next() = toks[p].also { if (it.type != T.EOF) p++ }
+    private fun Token.isText(s: String) = (type == T.SYMBOL || type == T.KEYWORD) && text == s
+    private fun at(s: String) = tok.isText(s)
+    private fun accept(s: String) = at(s).also { if (it) p++ }
+    private fun fail(msg: String, t: Token = tok): Nothing = throw WeftError(t.pos, msg)
+    private fun expect(s: String) = if (at(s)) next() else fail("expected '$s' but found ${tok.describe()}")
+    private fun lower(what: String) = if (tok.type == T.LOWER) next().text else fail("expected $what but found ${tok.describe()}")
+    private fun upper(what: String) = if (tok.type == T.UPPER) next().text else fail("expected $what but found ${tok.describe()}")
+
+    /** Parses items separated by commas up to [close], which is consumed; a trailing comma is allowed. */
+    private fun <A> commaList(close: String, item: () -> A): List<A> {
+        val out = ArrayList<A>()
+        while (!at(close)) {
+            out += item()
+            if (!accept(",")) break
+        }
+        expect(close)
+        return out
+    }
+
+    /** Inside `{ }`, items end at a line break, `;` or `,`. */
+    private fun endOfItem(allowComma: Boolean) {
+        if (accept(";") || (allowComma && accept(","))) {
+            while (accept(";")) Unit
+            return
+        }
+        if (!at("}") && !tok.newlineBefore) fail("expected a line break or ';' before ${tok.describe()}")
+    }
+
+    private fun <A> nested(trailing: Boolean, body: () -> A): A {
+        val saved = trailingLambda
+        trailingLambda = trailing
+        try {
+            return body()
+        } finally {
+            trailingLambda = saved
+        }
+    }
+
+    // ---- Declarations ----
+
+    fun program(): List<Decl> {
+        val out = ArrayList<Decl>()
+        while (tok.type != T.EOF) {
+            if (accept(";")) continue
+            out += decl()
+            if (tok.type != T.EOF && !tok.newlineBefore && !at(";")) fail("expected a new line before ${tok.describe()}")
+        }
+        return out
+    }
+
+    private fun decl(): Decl {
+        val pos = tok.pos
+        return when {
+            accept("fun") -> {
+                val name = lower("a function name")
+                val tps = typeParams()
+                expect("(")
+                val params = commaList(")") { param() }
+                val result = if (accept(":")) type(allowRow = false) else null
+                val row = if (accept("/")) row() else null
+                expect("=")
+                FunDecl(name, tps, params, result, row, bodyExpr(), pos)
+            }
+            accept("type") -> {
+                val name = upper("a type name")
+                val tps = typeParams()
+                expect("=")
+                accept("|")
+                val ctors = ArrayList<CtorDecl>()
+                do ctors += ctor(isRecord = false) while (accept("|"))
+                TypeDecl(name, tps, ctors, pos)
+            }
+            accept("record") -> {
+                val cpos = tok.pos
+                val name = upper("a record name")
+                val tps = typeParams()
+                expect("(")
+                TypeDecl(name, tps, listOf(CtorDecl(name, commaList(")") { param() }, true, cpos)), pos)
+            }
+            accept("effect") -> effect(pos)
+            accept("val") -> {
+                val name = lower("a name")
+                val t = if (accept(":")) type() else null
+                expect("=")
+                ValDecl(name, t, bodyExpr(), pos)
+            }
+            accept("test") -> {
+                if (tok.type != T.STRING) fail("expected a test name in quotes")
+                val name = next().value as String
+                if (!at("{")) fail("expected '{'")
+                TestDecl(name, block(), pos)
+            }
+            else -> fail("expected a declaration (fun, type, record, effect, val or test) but found ${tok.describe()}")
+        }
+    }
+
+    private fun ctor(isRecord: Boolean): CtorDecl {
+        val pos = tok.pos
+        val name = upper("a constructor name")
+        val params = if (at("(") && !tok.newlineBefore) {
+            next()
+            commaList(")") { param() }
+        } else emptyList()
+        return CtorDecl(name, params, isRecord, pos)
+    }
+
+    private fun effect(pos: Pos): EffectDecl {
+        val name = upper("an effect name")
+        val tps = typeParams()
+        expect("{")
+        val ops = ArrayList<OpDecl>()
+        while (!accept("}")) {
+            val opos = tok.pos
+            val op = lower("an operation name")
+            val otps = typeParams()
+            expect("(")
+            val params = commaList(")") { param() }
+            expect(":")
+            val result = type(allowRow = false)
+            val row = if (accept("/")) row() else null
+            ops += OpDecl(op, otps, params, result, row, opos)
+            endOfItem(allowComma = false)
+        }
+        return EffectDecl(name, tps, ops, pos)
+    }
+
+    private fun typeParams(): List<String> =
+        if (accept("[")) commaList("]") { if (tok.type == T.UPPER || tok.type == T.LOWER) next().text else fail("expected a type parameter") }
+        else emptyList()
+
+    private fun param(): Param {
+        val pos = tok.pos
+        val name = lower("a parameter name")
+        val t = if (accept(":")) type() else null
+        val default = if (accept("=")) nested(true) { expr() } else null
+        return Param(name, t, default, pos)
+    }
+
+    // ---- Types ----
+
+    /** [allowRow] is false for a function's own result type, whose `/ row` belongs to the function. */
+    private fun type(allowRow: Boolean = true): TypeExpr {
+        if (accept("(")) {
+            val items = commaList(")") { type() }
+            if (accept("->")) {
+                val result = type(allowRow)
+                return FunType(items, result, if (allowRow && accept("/")) row() else null)
+            }
+            return if (items.size == 1) items[0] else TupleType(items)
+        }
+        if (tok.type == T.LOWER && tok.text != "_") fail("type names start with an upper-case letter")
+        return namedType()
+    }
+
+    private fun namedType(): NamedType {
+        if (tok.type == T.LOWER && tok.text == "_") {
+            next()
+            return NamedType("_", emptyList())
+        }
+        val name = upper("a type")
+        return NamedType(name, if (at("[") && !tok.newlineBefore) typeArgs() else emptyList())
+    }
+
+    private fun typeArgs(): List<TypeExpr> {
+        expect("[")
+        return commaList("]") { type() }
+    }
+
+    private fun row(): Row {
+        if (tok.type == T.LOWER) return Row(emptyList(), next().text)
+        expect("{")
+        val effects = ArrayList<NamedType>()
+        while (!at("}") && !at("|")) {
+            effects += namedType()
+            if (!accept(",")) break
+        }
+        val tail = if (accept("|")) lower("an effect variable") else null
+        expect("}")
+        return Row(effects, tail)
+    }
+
+    // ---- Expressions ----
+
+    private fun atLambda(): Boolean {
+        if (!at("{")) return false
+        var q = p + 1
+        while (toks[q].type == T.LOWER) {
+            q++
+            if (toks[q].isText(":")) { // skip a type annotation up to ',' or '->' at this depth
+                var depth = 0
+                q++
+                while (toks[q].type != T.EOF) {
+                    val t = toks[q]
+                    if (depth == 0 && (t.isText(",") || t.isText("->") || t.isText("}") || t.isText("="))) break
+                    if (t.isText("(") || t.isText("[")) depth++
+                    if (t.isText(")") || t.isText("]")) depth--
+                    q++
+                }
+            }
+            if (toks[q].isText("->")) return true
+            if (!toks[q].isText(",")) return false
+            q++
+        }
+        return false
+    }
+
+    /**
+     * An expression in body position (after `=` or `->`), where a plain `{ ... }` is a block. Everywhere
+     * else a plain `{ ... }` is a function of no arguments.
+     */
+    private fun bodyExpr(): Expr = nested(true) { if (at("{") && !atLambda()) block() else expr() }
+
+    private fun block(): Block {
+        val pos = expect("{").pos
+        return nested(true) { Block(stmtsUntilClose(), pos) }
+    }
+
+    private fun stmtsUntilClose(): List<Stmt> {
+        val out = ArrayList<Stmt>()
+        while (accept(";")) Unit
+        while (!accept("}")) {
+            out += stmt()
+            endOfItem(allowComma = false)
+        }
+        return out
+    }
+
+    private fun stmt(): Stmt {
+        val pos = tok.pos
+        if (at("val") || at("var")) {
+            val mutable = next().text == "var"
+            val pat = pattern()
+            if (mutable && pat !is VarPat) throw WeftError(pat.pos, "var needs a single name")
+            val t = if (accept(":")) type() else null
+            expect("=")
+            return Let(pat, mutable, t, bodyExpr(), pos)
+        }
+        if (tok.type == T.LOWER && toks[p + 1].isText("=")) {
+            val name = next().text
+            next()
+            return Assign(name, bodyExpr(), pos)
+        }
+        return ExprStmt(bodyExpr())
+    }
+
+    private val levels = listOf(
+        setOf("||"), setOf("&&"), setOf("==", "!="), setOf("<", ">", "<=", ">="), setOf("+", "-"), setOf("*", "/", "%"),
+    )
+
+    private fun expr(level: Int = 0): Expr {
+        if (level == levels.size) return unary()
+        var left = expr(level + 1)
+        while (tok.type == T.SYMBOL && tok.text in levels[level] && !tok.newlineBefore) {
+            val op = next()
+            left = Binary(op.text, left, expr(level + 1), op.pos)
+        }
+        return left
+    }
+
+    private fun unary(): Expr {
+        val pos = tok.pos
+        if (at("-") || at("!")) {
+            val op = next().text
+            val e = unary()
+            if (op == "-" && e is Lit && e.value is Long) return Lit(-e.value, pos)
+            if (op == "-" && e is Lit && e.value is Double) return Lit(-e.value, pos)
+            return Unary(op, e, pos)
+        }
+        return postfix(primary())
+    }
+
+    private fun postfix(start: Expr): Expr {
+        var e = start
+        while (true) {
+            val pos = tok.pos
+            e = when {
+                at(".") -> {
+                    next()
+                    Select(e, lower("a field or method name"), pos)
+                }
+                tok.newlineBefore -> return e
+                at("[") -> {
+                    typeArgs() // explicit type arguments; used by the phase 2 checker
+                    if (!at("(") && !(at(".") || e is Select)) fail("expected '(' after type arguments")
+                    e
+                }
+                at("(") -> {
+                    next()
+                    val args = nested(true) { commaList(")") { arg() } }
+                    Call(e, if (atTrailingLambda()) args + Arg(null, lambda()) else args, pos)
+                }
+                atTrailingLambda() -> Call(e, listOf(Arg(null, lambda())), pos)
+                else -> return e
+            }
+        }
+    }
+
+    private fun atTrailingLambda() = trailingLambda && at("{") && !tok.newlineBefore
+
+    private fun arg(): Arg {
+        if (tok.type == T.LOWER && toks[p + 1].isText("=")) {
+            val name = next().text
+            next()
+            return Arg(name, expr())
+        }
+        return Arg(null, expr())
+    }
+
+    private fun lambda(): Lambda {
+        val hasParams = atLambda()
+        val pos = expect("{").pos
+        return nested(true) {
+            val params = ArrayList<Param>()
+            if (hasParams) {
+                do {
+                    val ppos = tok.pos
+                    val name = lower("a parameter name")
+                    params += Param(name, if (accept(":")) type() else null, null, ppos)
+                } while (accept(","))
+                expect("->")
+            }
+            Lambda(params, Block(stmtsUntilClose(), pos), pos)
+        }
+    }
+
+    private fun primary(): Expr {
+        val t = tok
+        when (t.type) {
+            T.INT, T.DOUBLE, T.STRING -> return Lit(next().value!!, t.pos)
+            T.LOWER, T.UPPER -> {
+                if (t.text == "_") fail("'_' can only be used in patterns and types")
+                return Name(next().text, t.pos)
+            }
+            T.EOF -> fail("unexpected end of file")
+            else -> Unit
+        }
+        return when {
+            accept("true") -> Lit(true, t.pos)
+            accept("false") -> Lit(false, t.pos)
+            accept("(") -> nested(true) {
+                val items = commaList(")") { expr() }
+                when (items.size) {
+                    0 -> Lit(Unit, t.pos)
+                    1 -> items[0]
+                    else -> TupleExpr(items, t.pos)
+                }
+            }
+            accept("[") -> nested(true) { ListExpr(commaList("]") { expr() }, t.pos) }
+            at("{") -> lambda()
+            accept("if") -> {
+                val cond = nested(false) { expr() }
+                val then = block()
+                val otherwise = if (accept("else")) (if (at("if")) primary() else block()) else null
+                If(cond, then, otherwise, t.pos)
+            }
+            accept("match") -> match(t.pos)
+            accept("handle") -> handle(t.pos)
+            accept("try") -> {
+                val body = block()
+                if (!at("finally")) fail("expected 'finally'; errors are caught with a Fail handler, not try")
+                next()
+                TryFinally(body, block(), t.pos)
+            }
+            else -> fail("expected an expression but found ${t.describe()}")
+        }
+    }
+
+    private fun match(pos: Pos): Expr {
+        val subject = nested(false) { expr() }
+        expect("{")
+        val arms = ArrayList<Arm>()
+        while (!accept("}")) {
+            val pat = pattern()
+            val guard = if (accept("if")) nested(false) { expr() } else null
+            expect("->")
+            arms += Arm(pat, guard, bodyExpr())
+            endOfItem(allowComma = true)
+        }
+        if (arms.isEmpty()) throw WeftError(pos, "match needs at least one arm")
+        return Match(subject, arms, pos)
+    }
+
+    private fun handle(pos: Pos): Expr {
+        val body = if (at("{")) block() else nested(true) { expr() }
+        expect("with")
+        val effect = upper("an effect name")
+        val args = if (at("[")) typeArgs() else emptyList()
+        expect("{")
+        val clauses = ArrayList<Clause>()
+        var ret: Clause? = null
+        while (!accept("}")) {
+            val cpos = tok.pos
+            if (accept("return")) {
+                if (ret != null) throw WeftError(cpos, "duplicate return clause")
+                val name = lower("a name for the result")
+                expect("->")
+                ret = Clause("return", listOf(name), bodyExpr(), cpos)
+            } else {
+                val op = lower("an operation name")
+                expect("(")
+                val params = commaList(")") { lower("a parameter name") }
+                expect("->")
+                clauses += Clause(op, params, bodyExpr(), cpos)
+            }
+            endOfItem(allowComma = true)
+        }
+        return Handle(body, effect, args, clauses, ret, pos)
+    }
+
+    // ---- Patterns ----
+
+    private fun pattern(): Pattern {
+        val t = tok
+        return when {
+            t.type == T.INT || t.type == T.DOUBLE || t.type == T.STRING -> LitPat(next().value!!, t.pos)
+            accept("true") -> LitPat(true, t.pos)
+            accept("false") -> LitPat(false, t.pos)
+            accept("-") -> when (val v = next().value) {
+                is Long -> LitPat(-v, t.pos)
+                is Double -> LitPat(-v, t.pos)
+                else -> fail("expected a number after '-'", t)
+            }
+            t.type == T.LOWER -> if (next().text == "_") WildPat(t.pos) else VarPat(t.text, t.pos)
+            t.type == T.UPPER -> {
+                next()
+                CtorPat(t.text, if (!tok.newlineBefore && accept("(")) commaList(")") { pattern() } else emptyList(), t.pos)
+            }
+            accept("(") -> {
+                val items = commaList(")") { pattern() }
+                when (items.size) {
+                    0 -> LitPat(Unit, t.pos)
+                    1 -> items[0]
+                    else -> TuplePat(items, t.pos)
+                }
+            }
+            else -> fail("expected a pattern but found ${t.describe()}")
+        }
+    }
+}
