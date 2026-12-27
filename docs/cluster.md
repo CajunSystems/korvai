@@ -1,35 +1,56 @@
 # Clustering as easy as on the BEAM
 
-**Built: simulated clusters** (`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.weft`) with names, groups,
-remote `send` and `watch`, partitions and crashes. **Not built: real nodes**, so the commands below do not work yet.
+**Built:** real nodes (`weft run --node a`, see `examples/cluster-chat.weft`) and simulated ones
+(`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.weft`), with names, groups, and `send`, `ask` and
+`watch` between nodes. **Not built:** `spawnOn`, DNS discovery and `weft cluster status`.
 
 The draft spec puts cluster membership out of scope for v1. This brings
 membership, naming and remote spawn in, and leaves sharding and persistence out.
 
-## What it should feel like
+## Running nodes
 
 ```bash
-weft run app.weft --node a
+weft run --node a app.weft
 ```
 
 ```bash
-weft run app.weft --node b
+weft run --node b app.weft
 ```
 
-Two terminals on one machine, no configuration: the nodes find each other and form a cluster. Across machines
-one flag changes, `--join a@10.0.0.5` or `--discover dns:weft.default.svc` for Kubernetes. The program does not
-change, because `Runtime.cluster` handles the same `Actor` effect as `Runtime.live`.
+Two terminals on one machine, no configuration: the nodes find each other and form a cluster. A jar made with
+`weft build` takes the same options. The program does not change; its `main` may perform `Cluster`, and stops with an
+error that says so if it is started without `--node`.
+
+Across machines, one node has to be reachable at a known address, and all need the same secret:
+
+```bash
+WEFT_SECRET=... weft run --node a --listen 0.0.0.0 app.weft
+```
+
+```bash
+WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--node <name>` | What this node is called. A second node of that name is refused. |
+| `--join <host[:port]>` | A member to find the cluster by; the rest are learned from it. Can be given several times. It is called again and again, so the order in which nodes start does not matter. |
+| `--listen <host[:port]>` | Where to take connections, on port 7410 if none is given. Without this option it is a free port, on this machine only unless a `--join` names another machine. |
+| `--cluster <name>` | Which cluster to be in. By default it is the name of the program's file, so different programs do not mix. |
+
+`WEFT_SECRET` has to be at least 32 characters, such as from `openssl rand -hex 32`. Without it the secret is
+`~/.weft/secret`, made on first use and readable only by its owner. `WEFT_HOME` replaces `~/.weft`.
 
 | On the BEAM | In Weft |
 | --- | --- |
-| `iex --sname a --cookie c` | `--node a`, with a secret created on first use for local clusters |
+| `iex --sname a --cookie c` | `--node a`, with a secret made on first use |
 | `Node.connect`, then a full mesh | `--join` one node; the rest are learned from it |
 | `send(pid, msg)` works across nodes | `send(ref, msg)` works across nodes |
 | `Process.monitor`, `:nodedown` | `watch`, with reason `NodeLost` |
 | `:global.register_name` | `register(name, lost)` / `lookup(name)` |
 | `:pg` process groups | `joinGroup(name)` / `members(name)` |
-| `Node.spawn(node, fun)` | `spawnOn(node, ...)`, top-level functions only |
-| `:observer`, remote shell | `weft cluster status` to start with |
+| `Node.spawn(node, fun)` | `spawnOn(node, ...)`, top-level functions only (not built) |
+| `:observer`, remote shell | `weft cluster status` to start with (not built) |
 
 ## The API is an effect
 
@@ -59,12 +80,13 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 - **Simulated clusters in tests.** `Runtime.deterministic(seed).cluster(["a", "b"])` runs every node in one process on
   the seeded scheduler, with random delays, and can partition links and crash nodes. A split brain becomes a seed to replay. This is the
   strongest reason to build clustering here at all.
-- **Safer by default.** A BEAM cookie gives full remote code execution. Here a node can only be asked to start
-  functions its own program declares as entries, and links between machines use TLS.
+- **Safer by default.** A BEAM cookie gives full remote code execution. Here nodes only exchange messages, names and
+  watches, and later requests to start functions that the program declares as entries. All links use TLS 1.3.
 
 ## Rules that must be explicit
 
 - **Delivery** is at most once, in order between two actors while the connection lasts. A reconnect may lose messages.
+  One message can have up to 16 MB. A node that lets 64 MB pile up loses its connection.
 - **`NodeLost` is a suspicion.** The node may be alive behind a partition, and its actors may still be running.
 - **Names are eventually consistent.** After a partition two nodes may hold the same name; on healing one registration
   wins and the other actor gets a message. A guaranteed singleton needs consensus, which is out of scope.
@@ -77,9 +99,25 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 - **Every node remembers losing claims too.** Otherwise a node that saw both sides of a partial partition would think
   the name free once the winner stopped, while the loser still held it.
 
+## How real nodes work
+
+- **One connection for every two nodes.** Both may call each other at once; the node whose name sorts first decides
+  which connection stays. A node tells each member about the others, which is how the mesh becomes complete.
+- **The secret is proven, not sent.** Each node makes up a certificate when it starts, and nobody checks it. Instead,
+  both sides show a keyed hash of what they say about themselves, bound to that TLS session, so someone in the middle
+  cannot pass a proof on. Whoever has the secret can send any message to any actor, so guard it like a password.
+- **Finding nodes on one machine.** Each writes its address to a file in `~/.weft/clusters/<cluster>/`. If a node was
+  killed, whoever comes next and finds nobody there removes the file.
+- **Losing nodes.** A node says goodbye when it exits, and its process ending breaks the connection, so others know at
+  once. If the machine or the network fails, a node is lost after five seconds without a sign of life.
+- **Different builds.** Values name their constructors and carry a fingerprint of the type. A message that uses a type
+  that is declared differently or missing on the other side is dropped there, with a line on standard error.
+- **Refs outlive nodes safely.** A `Ref` holds the id that its node got when it started, so it never reaches an actor of
+  a later node with the same name.
+
 ## What the simulation leaves out
 
-- Messages are passed as values, not encoded, so codecs are still untested.
+- Nodes run the same code for names, watching and encoding as real ones, but not the connections and the handshake.
 - Failures are only those the program asks for: links do not break at random.
 - A crashed node does not restart.
 - All nodes share one clock.
@@ -88,8 +126,5 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 ## Order of work
 
 1. ~~Protocol fingerprints and the simulated cluster.~~ Done.
-2. **Codecs** for sendable types, then the real transport: TCP, `--node`/`--join`, local discovery, TLS.
-3. **Last:** `spawnOn`, DNS discovery and `weft cluster status`.
-
-`ClusterNode` holds the membership, naming
-and watching logic and reaches other nodes only through `Transport`, so real nodes can reuse it.
+2. ~~Codecs, TCP with TLS, `--node`/`--join`, and nodes that find each other on one machine.~~ Done.
+3. **Next:** `spawnOn`, DNS discovery (`--discover dns:weft.default.svc`, for Kubernetes) and `weft cluster status`.

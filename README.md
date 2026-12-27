@@ -4,8 +4,8 @@ A statically typed, effect-native language for the JVM, in which concurrency, ac
 ordinary effects with swappable handlers.
 
 **Status: phases 1 to 4 of the draft spec.** Programs are type- and effect-checked, then compiled to JVM bytecode.
-Concurrent programs, simulated clusters included, can be tested on a deterministic runtime. Clusters of real machines
-and native executables (phase 5) are still to come.
+Programs can run as a cluster of nodes, on one machine or several. Concurrent programs, simulated clusters included, can
+be tested on a deterministic runtime. Native executables (phase 5) are still to come.
 
 ```
 fun query(id: Int): Int / {Fail[String]} = if id < 0 { fail("bad id") } else { id }
@@ -25,6 +25,21 @@ build/install/weft/bin/weft run examples/counter.weft
 `weft test <file>` runs a file's `test` and `property` blocks. `weft check <file>` only checks, and with `--json` prints the errors
 for tools. `weft build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.weft`, next to the file being run.
 Needs JDK 25 or later.
+
+## Clusters
+
+Run these in two terminals and type. The nodes find each other, and more can join:
+
+```bash
+build/install/weft/bin/weft run --node ann examples/cluster-chat.weft
+```
+
+```bash
+build/install/weft/bin/weft run --node bob examples/cluster-chat.weft
+```
+
+`send`, `ask` and `watch` work between nodes as they do within one. See [`docs/cluster.md`](docs/cluster.md) for several
+machines, and for what is guaranteed.
 
 ## Finding concurrency bugs
 
@@ -48,9 +63,9 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 
 | Path | What it is |
 | --- | --- |
-| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), and a leader election |
+| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, and a chat between nodes |
 | `src/main/resources/weft/prelude.weft` | The standard library, including supervision, written in Weft |
 | `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
 | [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
-| [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: what works in simulation, and the plan for real nodes |
+| [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, what is guaranteed, and what is still to come |
