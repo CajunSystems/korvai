@@ -100,7 +100,7 @@ you expect.
 
 ## The API is an effect
 
-```
+```weft part
 effect Cluster {
   node(): Node
   nodes(): List[Node]
@@ -121,7 +121,7 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 
 ## Starting actors on other nodes
 
-```
+```weft part
 val worker: Entry[Job, WorkerMsg] = entry { job -> work(job) }
 
 val w = spawnOn(Node("b"), worker, Job(1, 100))   // a Ref[WorkerMsg]

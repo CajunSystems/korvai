@@ -1,0 +1,81 @@
+"""The pages of the site, in reading order, and how their Markdown is put together."""
+
+import os
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTENT = ROOT / "site" / "content"
+SITE_URL = os.environ.get("SITE_URL", "https://cajunsystems.github.io/weft").rstrip("/")
+REPO_URL = "https://github.com/CajunSystems/weft"
+
+# slug, title in menus, source, one line that says when to read it
+GROUPS = [
+    ("Learn", [
+        ("start", "Get started", CONTENT / "start.md", "Install Weft, then run, test and build a first program."),
+        ("tour", "Language tour", CONTENT / "tour.md", "The whole language: values, types, effects, handlers, concurrency, actors and modules."),
+        ("testing", "Testing concurrency", CONTENT / "testing.md", "Find races and deadlocks with seeded runs, and break simulated clusters."),
+        ("examples", "Examples", CONTENT / "examples.md", "The complete source of every example program."),
+    ]),
+    ("Look up", [
+        ("library", "Standard library", CONTENT / "library.md", "Signatures of every built-in type, method, effect and function."),
+        ("cli", "Command line", CONTENT / "cli.md", "Every command and option, exit codes, and the JSON format of errors."),
+        ("agents", "For AI agents", CONTENT / "agents.md", "Rules for writing Weft that checks the first time, and mistakes to avoid. Read this before writing any Weft."),
+    ]),
+    ("In depth", [
+        ("cluster", "Clusters", ROOT / "docs" / "cluster.md", "Running nodes, finding actors on other nodes, and what is guaranteed."),
+        ("compiler", "The compiler", ROOT / "docs" / "compiler.md", "How programs become bytecode or native executables, and the limits."),
+        ("spec-review", "Design notes", ROOT / "docs" / "spec-review.md", "Problems found in the draft spec, the decisions made, and what is not built yet."),
+    ]),
+]
+PAGES = [p for _, pages in GROUPS for p in pages]
+
+
+def library() -> str:
+    """What the prelude lets programs use, as signatures, under the prelude's own headings."""
+    text = (ROOT / "src/main/resources/weft/prelude.weft").read_text()
+    out = []
+    for part in re.split(r"^// ---- ", text, flags=re.M)[1:]:
+        heading, body = part.split("\n", 1)
+        heading = re.sub(r"`", "", heading.strip(" -")).split(":")[0].split(";")[0]
+        decls = []
+        # A declaration starts in the first column, with the comments right above it.
+        for chunk in re.findall(r"(?:^//.*\n)*^(?:pub|extern|fun|record|type|effect|val)\b.*\n(?:^(?:[ \t})|].*)?\n)*", body, flags=re.M):
+            code = re.sub(r"^//.*\n", "", chunk, flags=re.M)
+            private = {"ReplySlot", "AnyKey", "AnyRef", "Boot", "ChildKey"}
+            method = re.match(r"extern fun (\w+)\.", code)
+            if not (code.startswith("pub") or method and method[1] not in private):
+                continue
+            if re.match(r"pub fun", code):
+                chunk = re.sub(r"\s=(?:\s*\{?\n[\s\S]*| \S[\s\S]*)$", "", chunk) if "{ _ -> Restart }" not in code else chunk.split("): ChildSpec")[0] + "): ChildSpec[e]"
+            decls.append(re.sub(r"^((?:pub )?)extern ", r"\1", chunk.strip("\n"), flags=re.M).replace("pub ", ""))
+        # One-line declarations that stand together in the prelude stay together.
+        code = ""
+        for d in decls:
+            code += ("\n" if code and ("\n" in d or multi) else "") + d + "\n"
+            multi = "\n" in d
+        out.append(f"## {heading}\n\n```weft part\n{code}```\n")
+    return "\n".join(out)
+
+
+def usage() -> str:
+    text = (ROOT / "src/main/kotlin/weft/Main.kt").read_text()
+    return re.search(r'USAGE = """(.*?)"""', text, re.S)[1]
+
+
+def source(path: Path) -> str:
+    """A page's Markdown with everything filled in that is taken from the repository."""
+    text = path.read_text()
+    text = text.replace("{{library}}", library()).replace("{{usage}}", usage()).replace("{{site}}", SITE_URL)
+
+    def include(m):
+        lines = (ROOT / m[1]).read_text().rstrip("\n").split("\n")
+        if m[2]:
+            lines = lines[int(m[2]) - 1:int(m[3])]
+        return "\n".join(lines)
+
+    text = re.sub(r"\{\{(examples/[\w./-]+)(?: (\d+)-(\d+))?\}\}", include, text)
+    left = re.search(r"\{\{(?!motion )[^}\n]*\}\}", text)
+    if left:
+        raise SystemExit(f"{path}: nothing fills in {left[0]}")
+    return text
