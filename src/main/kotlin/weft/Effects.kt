@@ -1,6 +1,5 @@
 package weft
 
-import kotlin.concurrent.withLock
 
 // ---- Threads ----
 
@@ -101,7 +100,7 @@ class Handler(
         private var value: Any? = null
         private var exit: Exit? = null
 
-        protected fun answer(v: Any?, e: Exit?) = runtimeLock.withLock {
+        protected fun answer(v: Any?, e: Exit?) = locked {
             if (!done) {
                 done = true
                 value = v
@@ -218,7 +217,7 @@ class Handler(
         }
     }
 
-    private fun send(e: Event) = runtimeLock.withLock {
+    private fun send(e: Event) = locked {
         if (finished && e is Request) e.abort(exited()) else {
             events.addLast(e)
             arrived.signalAll()
@@ -236,13 +235,20 @@ class Handler(
     /** Lets the body run until something needs attention. All that the body asked for before must be answered. */
     private fun take(): Event {
         val c = coroutine
-        val e = if (c == null) CancelToken(null).await(arrived, handOff = true) { events.removeFirstOrNull() }!!
-        else runtimeLock.withLock { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } } ?: resumeBody(c)
+        val e = try {
+            if (c == null) CancelToken(null).await(arrived, handOff = true) { events.removeFirstOrNull() }!!
+            else locked { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } } ?: resumeBody(c)
+        } catch (e: StackOverflowError) {
+            // The owner's own, as the body turns its into a panic. Nobody will serve the body from here on.
+            bodyToken.cancel()
+            over()
+            throw e
+        }
         if (e !is Request) over()
         return e
     }
 
-    private fun over() = runtimeLock.withLock {
+    private fun over() = locked {
         finished = true
         events.forEach { (it as? Request)?.abort(exited()) }
         events.clear()
@@ -255,10 +261,6 @@ class Handler(
             owner.handlers = this
             try {
                 c.run()
-            } catch (e: StackOverflowError) {
-                // Not from the body, which turns its own into a panic. There is no going on with it.
-                over()
-                throw e
             } finally {
                 owner.handlers = outer
             }
@@ -267,7 +269,7 @@ class Handler(
                 return it
             }
             // Suspended because of the queue.
-            runtimeLock.withLock { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } }?.let { return it }
+            locked { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } }?.let { return it }
         }
     }
 
@@ -279,11 +281,11 @@ class Handler(
         while (true) {
             var result = runCatching {
                 when (ev) {
-                    is Done -> (ev as Done).value.let { if (ret == null) it else call(ret, it, ctx, pos) }
-                    is Threw -> throw (ev as Threw).exit
-                    is Raise -> throw (ev as Raise).exit
+                    is Done -> ev.value.let { if (ret == null) it else call(ret, it, ctx, pos) }
+                    is Threw -> throw ev.exit
+                    is Raise -> throw ev.exit
                     is Perform -> {
-                        val p = ev as Perform
+                        val p = ev
                         if (coroutine != null && def.clauses[p.op.index].waits) Waiting(p, ctx).also(waiting::add).proceed(null)
                         else clause(p, Resumption(this, p), ctx)
                     }
@@ -399,6 +401,7 @@ class Resumption(
     }
 
     override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
+        if (wait == null) ensureRoom(REGION_ROOM)
         use(pos)
         if (wait != null) return wait(args[0])
         // From here on, effects the body performs that this handler does not catch go to the resumer's handlers.
@@ -423,8 +426,10 @@ fun perform(op: Op, args: Array<Any?>, ctx: Ctx, pos: Pos): Any? {
     return ctx.natives.default(op, pos)(ctx, args, pos)
 }
 
-fun handle(def: HandlerDef, body: Fn, clauses: Array<Fn>, ret: Fn?, ctx: Ctx, pos: Pos): Any? =
-    Handler(def, clauses, ret, ctx, pos).handle(body)
+fun handle(def: HandlerDef, body: Fn, clauses: Array<Fn>, ret: Fn?, ctx: Ctx, pos: Pos): Any? {
+    ensureRoom(REGION_ROOM)
+    return Handler(def, clauses, ret, ctx, pos).handle(body)
+}
 
 /** `try ... finally`: [cleanup] always runs, and cancellation does not interrupt it. */
 fun tryFinally(body: Fn, cleanup: Fn, ctx: Ctx, pos: Pos): Any? {

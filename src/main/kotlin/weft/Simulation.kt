@@ -1,6 +1,7 @@
 package weft
 
 import java.util.PriorityQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Semaphore
 import java.util.random.RandomGenerator
 import java.util.random.RandomGeneratorFactory
@@ -48,7 +49,8 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     var now = 0L
         private set
 
-    private val strands = ArrayList<Strand>()
+    // Only the running strand changes this, but one that failed may end the run at the same time.
+    private val strands = CopyOnWriteArrayList<Strand>()
     private val timers = PriorityQueue<Timer>(compareBy({ it.at }, { it.order }))
     private var timerCount = 0L
     private var forks = 0
@@ -56,27 +58,34 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     private lateinit var root: Strand
     private var running: Strand? = null
     private var lastWoken: Strand? = null
-    private val dead = ArrayList<Strand>()
+    private val dead = CopyOnWriteArrayList<Strand>()
 
     @Volatile
     private var over = false
+    private var result: Result<Any?>? = null
+    private val ended = WaitQueue()
 
     /** Runs [body] as the first strand and returns when it does; whatever is still running then is dropped. */
     fun <A> run(body: () -> A): A {
-        var result: Result<A>? = null
-        val ended = WaitQueue()
-        root = add("main", null) {
-            val r = runCatching(body)
-            runtimeLock.withLock {
-                result = r
-                ended.signalAll()
-            }
-        }
+        ensureRoom(REGION_ROOM)
+        root = add("main", null) { end(runCatching(body)) }
         running = root
         root.turn.release()
         // Handlers from outside this run belong to the caller, which serves them while it waits.
         CancelToken(null).await(ended, outside = true) { result }
-        return result!!.getOrElse { throw toExit(it) }
+        @Suppress("UNCHECKED_CAST")
+        return result!!.getOrElse { throw toExit(it) } as A
+    }
+
+    /** Ends the run, unless it has ended already: [run] returns [r] and all strands stop where they are. */
+    private fun end(r: Result<Any?>) {
+        locked {
+            // First, as strands that notice that it is over have nothing to say about how it ended.
+            if (result == null) result = r
+            over = true
+            ended.signalAll()
+        }
+        (strands + dead).forEach { it.turn.release() }
     }
 
     fun launch(name: String?, node: ClusterNode? = running!!.node, body: () -> Unit) {
@@ -91,6 +100,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     private fun add(name: String, node: ClusterNode?, body: () -> Unit): Strand {
         val s = Strand(this, name, node)
         strands += s
+        if (over) throw Killed()
         Thread.startVirtualThread {
             local.set(s)
             s.turn.acquireUninterruptibly()
@@ -107,10 +117,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 
     private fun finish(s: Strand) {
         strands -= s
-        if (s === root) {
-            over = true
-            (strands + dead).forEach { it.turn.release() }
-        } else give(next(null))
+        give(next(null))
     }
 
     /** Stops every strand of [node] for good, without running its `finally` blocks. */
@@ -132,7 +139,9 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
         val me = self()
         lastWoken = null
         if (++steps > MAX_STEPS) throw Panic("still running after $MAX_STEPS steps", pos)
-        switch(me, next(me))
+        val to = next(me)
+        if (to !== me) ensureRoom(LOCK_ROOM)
+        switch(me, to)
         if (trace) events += Event(me.name, what, pos)
     }
 
@@ -150,6 +159,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 
     /** See [CancelToken.await]. */
     fun await(token: CancelToken, on: WaitQueue, timeoutNanos: Long?, handOff: Boolean, poll: () -> Any?): Any? {
+        ensureRoom(LOCK_ROOM)
         val me = self()
         val deadline = timeoutNanos?.let { if (it > Long.MAX_VALUE - now) Long.MAX_VALUE else now + it }
         on.waiting += token
@@ -198,7 +208,13 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     private fun switch(me: Strand, to: Strand) {
         if (to !== me) {
             give(to)
-            me.turn.acquireUninterruptibly()
+            try {
+                me.turn.acquireUninterruptibly()
+            } catch (e: StackOverflowError) {
+                // See CancelToken.awaitLive. The next strand is already running, so this one cannot go on by itself.
+                end(Result.failure(Panic("stack overflow: a fiber of a deterministic run is too deep to be suspended", null)))
+                throw Killed()
+            }
         }
         if (over) throw Killed()
         me.runnable = true

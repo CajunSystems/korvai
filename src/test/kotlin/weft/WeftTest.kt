@@ -299,6 +299,7 @@ class CompilerTest : WeftTest() {
     fun `swapping arguments in a self call`() =
         assertEquals("(2, 1)", main("println(swap(3, 1, 2).toString)", "fun swap(n: Int, a: Int, b: Int): (Int, Int) = if n == 0 { (a, b) } else { swap(n - 1, b, a) }"))
 
+    /** Nor does resuming, but only a continuation can wait for the rest of the body off the stack. */
     @Test
     fun `tail calls of every kind take no stack`() = assertEquals(
         "true\n0\n0\ndone",
@@ -307,7 +308,7 @@ class CompilerTest : WeftTest() {
             println(even(1000000).toString)
             println(through({ n -> n }, 1000000).toString)
             println(viaLambda(1000000).toString)
-            println(handle { ticks(200000); "done" } with Tick { tick() -> { val u = resume(()); u } })
+            println(handle { ticks(${if (Coroutine.AVAILABLE) 200000 else 1000}); "done" } with Tick { tick() -> { val u = resume(()); u } })
             """,
             """
             effect Tick { tick(): Unit }
@@ -325,11 +326,12 @@ class CompilerTest : WeftTest() {
     fun `a full stack is a panic, whatever filled it`() {
         val out = main(
             """
-            [0, 1, 2].forEach { kind -> {
+            [0, 1, 2, 3].forEach { kind -> {
               var died = 0
               var i = 0
-              count(200, { n -> {
-                val a = spawn("w") { once(kind, 1000 + n * 500); () }
+              count(if kind == 3 { 10 } else { 200 }, { n -> {
+                val sink = spawn("sink") { drain(0) }
+                val a = spawn("w") { if kind == 3 { flood(sink, n * 40) } else { once(kind, 1000 + n * 500) }; () }
                 watch(a) { e -> match e { Down(Crashed(_)) -> 1; _ -> 0 } }
                 died = died + receive()
               } })
@@ -338,6 +340,8 @@ class CompilerTest : WeftTest() {
             """,
             """
             effect Gen { emit(n: Int): Int }
+            fun drain(n: Int): Unit / {Actor[Int]} = drain(n + receive())
+            fun flood(to: Ref[Int], pause: Int): Int / {Actors} = if pause > 0 { 1 + flood(to, pause - 1) } else { send(to, 1); 1 + flood(to, 1) }
             fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
             fun pad(k: Int): Int / {Gen} = if k == 0 { emit(1) } else { 1 + pad(k - 1) }
             fun plain(k: Int, f: () -> Int): Int = if k == 0 { f() } else { 1 + plain(k - 1, f) }
@@ -347,7 +351,27 @@ class CompilerTest : WeftTest() {
               else { plain(k, { handle emit(1) with Gen { emit(n) -> { val r = resume(n); r } } }) } }
             """,
         )
-        assertEquals("true\ntrue\ntrue", out)
+        assertEquals("true\ntrue\ntrue\ntrue", out)
+    }
+
+    @Test
+    fun `a deterministic run survives a full stack`() {
+        val out = main(
+            """
+            var died = 0
+            count(150, { n -> {
+              val a = spawn("w") { Runtime.deterministic(n).run { scope { par([1, 2]) { i -> deep(500 + n * 200) } } }; () }
+              watch(a) { e -> match e { Down(Crashed(_)) -> 1; _ -> 0 } }
+              died = died + receive()
+            } })
+            println((died > 0).toString)
+            """,
+            """
+            fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
+            fun deep(k: Int): Int / {Clock} = if k == 0 { Clock.sleep(1.millis); 0 } else { 1 + deep(k - 1) }
+            """,
+        )
+        assertEquals("true", out)
     }
 
     @Test

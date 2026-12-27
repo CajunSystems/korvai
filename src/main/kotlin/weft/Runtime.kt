@@ -1,5 +1,6 @@
 package weft
 
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -32,12 +33,29 @@ fun toExit(t: Throwable, pos: Pos? = null): Exit = when (t) {
 /** Guards all fiber and actor state. Never held while Weft code runs. */
 val runtimeLock = ReentrantLock()
 
+/** Runs [block] with the [runtimeLock], or not at all if the stack is too full to get through it. */
+inline fun <A> locked(block: () -> A): A {
+    if (!runtimeLock.isHeldByCurrentThread) ensureRoom(LOCK_ROOM)
+    return runtimeLock.withLock(block)
+}
+
+/**
+ * Overflows the stack now if [frames] small frames do not fit. An overflow inside the JDK's locks and conditions can
+ * leave them broken, with a thread that nobody will ever wake, so nothing that uses them may start on a full stack.
+ */
+fun ensureRoom(frames: Int): Int = if (frames == 0) 0 else 1 + ensureRoom(frames - 1)
+
+const val LOCK_ROOM = 256
+
+/** For what has to clean up after itself, which must not fail once it has begun. */
+const val REGION_ROOM = 2 * LOCK_ROOM
+
 /**
  * Cancels a region of one fiber (its whole body, a `scope` or a handled computation) and everything
  * nested in it. Cancellation is seen at the next effect operation, including one already blocked.
  */
 class CancelToken(private val parent: CancelToken?) {
-    private val wake = runtimeLock.newCondition()
+    private val sleepers = ArrayList<Thread>(1)
     private val children = LinkedHashSet<CancelToken>()
 
     /** The simulated thread blocked in [await], if any. */
@@ -48,20 +66,20 @@ class CancelToken(private val parent: CancelToken?) {
         private set
 
     init {
-        if (parent != null) runtimeLock.withLock {
+        if (parent != null) locked {
             parent.children += this
             cancelled = parent.cancelled
         }
     }
 
-    fun cancel(): Unit = runtimeLock.withLock {
+    fun cancel(): Unit = locked {
         cancelled = true
         signal()
         children.forEach { it.cancel() }
     }
 
     fun close() {
-        if (parent != null) runtimeLock.withLock { parent.children -= this }
+        if (parent != null) locked { parent.children -= this }
     }
 
     fun check() {
@@ -95,29 +113,42 @@ class CancelToken(private val parent: CancelToken?) {
         }
     }
 
-    private fun awaitLive(on: WaitQueue, timeoutNanos: Long?, poll: () -> Any?): Any? = runtimeLock.withLock {
+    /**
+     * Sleeps without the lock. A thread that has used half of its stack may fail to: suspending a virtual thread takes
+     * stack for every frame it has. Here that is an overflow like any other, where a `Condition` would be left broken.
+     */
+    private fun awaitLive(on: WaitQueue, timeoutNanos: Long?, poll: () -> Any?): Any? {
         val deadline = timeoutNanos?.let { System.nanoTime() + it }
-        on.waiting += this
+        val me = Thread.currentThread()
+        locked {
+            check()
+            poll()?.let { return it }
+            on.waiting += this
+            sleepers += me
+        }
         try {
             while (true) {
-                check()
-                poll()?.let { return it }
-                if (deadline == null) wake.await()
+                if (deadline == null) LockSupport.park(this)
                 else {
                     val left = deadline - System.nanoTime()
                     if (left <= 0) return null
-                    wake.awaitNanos(left)
+                    LockSupport.parkNanos(this, left)
+                }
+                locked {
+                    check()
+                    poll()?.let { return it }
                 }
             }
-            @Suppress("UNREACHABLE_CODE")
-            null
         } finally {
-            on.waiting -= this
+            runtimeLock.withLock {
+                on.waiting -= this
+                sleepers -= me
+            }
         }
     }
 
     internal fun signal() {
-        wake.signalAll()
+        sleepers.forEach(LockSupport::unpark)
         strand?.let { it.sim.wake(it) }
     }
 }
@@ -171,8 +202,9 @@ class Group(val token: CancelToken, val isScope: Boolean) {
         private set
 
     fun fork(run: (CancelToken) -> Any?): TaskV {
+        ensureRoom(REGION_ROOM)
         val task = TaskV(this, CancelToken(token))
-        runtimeLock.withLock { live++ }
+        locked { live++ }
         launch(null) {
             var value: Any? = null
             var exit: Exit? = null
@@ -183,7 +215,7 @@ class Group(val token: CancelToken, val isScope: Boolean) {
             }
             if (exit is Killed) return@launch
             task.token.close()
-            runtimeLock.withLock {
+            locked {
                 task.done = true
                 task.value = value
                 task.exit = exit
@@ -200,7 +232,7 @@ class Group(val token: CancelToken, val isScope: Boolean) {
     }
 
     fun join(task: TaskV, by: CancelToken, pos: Pos): Exit? {
-        if (runtimeLock.withLock { task.group.closed }) throw Panic("this Task has escaped the scope that created it", pos)
+        if (locked { task.group.closed }) throw Panic("this Task has escaped the scope that created it", pos)
         by.await(task.waiters) { if (task.done) Unit else null }
         return task.exit
     }
@@ -212,7 +244,7 @@ class Group(val token: CancelToken, val isScope: Boolean) {
     fun close() {
         if (isScope) awaitUncancellable(changed) { live == 0 }
         while (true) {
-            val last = runtimeLock.withLock {
+            val last = locked {
                 if (actors.isEmpty()) closed = true
                 actors.lastOrNull()
             } ?: break
@@ -221,12 +253,12 @@ class Group(val token: CancelToken, val isScope: Boolean) {
         token.close()
     }
 
-    internal fun add(a: ActorCell) = runtimeLock.withLock {
+    internal fun add(a: ActorCell) = locked {
         if (closed) throw Unwind()
         actors += a
     }
 
-    internal fun remove(a: ActorCell) = runtimeLock.withLock { actors -= a }
+    internal fun remove(a: ActorCell) = locked { actors -= a }
 }
 
 // ---- Actors ----
@@ -271,7 +303,7 @@ class ActorCell(
     /** A mailbox entry that becomes a message when it is received, so Weft code runs in the receiver. */
     class Event(val event: Any?, val toMessage: Any?)
 
-    fun send(msg: Any?) = runtimeLock.withLock {
+    fun send(msg: Any?) = locked {
         if (!closed) {
             mailbox.addLast(msg)
             arrived.signalAll()
@@ -285,17 +317,17 @@ class ActorCell(
     }
 
     /** Calls [tell] with each event about this actor and whether it is the last. */
-    fun watchedBy(tell: (Any?, Boolean) -> Unit): Unit = runtimeLock.withLock {
+    fun watchedBy(tell: (Any?, Boolean) -> Unit): Unit = locked {
         if (closed) tell(sys.down(reason), true) else watchers += tell
     }
 
-    fun onClose(run: () -> Unit): Unit = runtimeLock.withLock {
+    fun onClose(run: () -> Unit): Unit = locked {
         if (closed) run() else closing += run
     }
 
     fun start(body: (CancelToken) -> Unit) {
         val t = CancelToken(null)
-        runtimeLock.withLock {
+        locked {
             check(!running && !closed) { "actor $name cannot be started now" }
             token = t
             running = true
@@ -320,7 +352,7 @@ class ActorCell(
             is Unwind -> sys.stopped
             else -> sys.failed(exit)
         }
-        val unseen = runtimeLock.withLock {
+        val unseen = locked {
             running = false
             ended.signalAll()
             when {
@@ -337,7 +369,7 @@ class ActorCell(
 
     /** Ends the current incarnation, `finally` blocks included, and keeps the mailbox. */
     fun halt() {
-        runtimeLock.withLock {
+        locked {
             halting = true
             token?.cancel()
         }
@@ -350,7 +382,7 @@ class ActorCell(
     }
 
     /** Closes the mailbox for good and tells the watchers. */
-    fun close(why: Any?) = runtimeLock.withLock {
+    fun close(why: Any?) = locked {
         if (!closed) {
             closed = true
             reason = why

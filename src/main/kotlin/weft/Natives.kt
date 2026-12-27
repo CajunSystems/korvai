@@ -5,7 +5,6 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
-import kotlin.concurrent.withLock
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentMapOf
@@ -71,6 +70,7 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
     fun root(body: Fn, pos: Pos): Any? = root { ctx -> call(body, ctx, pos) }
 
     private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
+        ensureRoom(REGION_ROOM)
         val group = Group(CancelToken(parent), isScope = false)
         val cell = ActorCell("main", null, null, this, node)
         try {
@@ -82,6 +82,7 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
     }
 
     private fun scope(ctx: Ctx, body: Any?, pos: Pos): Any? {
+        ensureRoom(REGION_ROOM)
         val group = Group(CancelToken(ctx.token), isScope = true)
         var result: Any? = null
         var exit: Exit? = null
@@ -113,6 +114,7 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
     }
 
     private fun spawn(ctx: Ctx, name: String, body: Any?, supervisor: ActorCell?, pos: Pos): ActorCell {
+        ensureRoom(REGION_ROOM)
         val cell = ActorCell(name, ctx.group, supervisor, this, ctx.node)
         ctx.group.add(cell)
         startActor(cell, body, ctx, pos)
@@ -369,7 +371,7 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
         val run = ClusterRun(SimulatedNetwork(sim, names, this))
         val nodes = run.network.nodes
         clusterRun = run
-        fun update(change: () -> Unit) = runtimeLock.withLock {
+        fun update(change: () -> Unit) = locked {
             change()
             run.changed.signalAll()
         }
@@ -397,7 +399,7 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
     private fun crash(n: ClusterNode, pos: Pos) {
         val run = clusterRun!!
         network(pos) // checks that there is one
-        runtimeLock.withLock { run.changed.signalAll() }
+        locked { run.changed.signalAll() }
         run.network.crash(n)
     }
 
