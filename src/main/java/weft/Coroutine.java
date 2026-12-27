@@ -20,8 +20,9 @@ final class Coroutine {
         continuation = new Continuation(scope, body);
     }
 
-    /** Runs the body until it suspends or ends. */
+    /** Runs the body until it suspends or ends. A StackOverflowError may mean that the body can never go on. */
     void run() {
+        ensureRoom(ROOM);
         continuation.run();
     }
 
@@ -31,8 +32,19 @@ final class Coroutine {
 
     /** Called from inside the body, however deep, other coroutines included. */
     void suspend() {
+        ensureRoom(ROOM);
         Continuation.yield(scope);
     }
+
+    /**
+     * Overflows the stack now if it is about to, because the JDK's code for continuations does not survive it. Any
+     * method call fails if the stack is nearly full, so this only has to go deeper than that code does.
+     */
+    private static int ensureRoom(int frames) {
+        return frames == 0 ? 0 : 1 + ensureRoom(frames - 1);
+    }
+
+    private static final int ROOM = 64;
 
     private static boolean available() {
         try {

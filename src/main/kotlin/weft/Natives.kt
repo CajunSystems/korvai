@@ -68,6 +68,8 @@ class Natives(private val ctors: Map<String, Ctor>, private val failOp: Op, priv
         return result
     }
 
+    fun root(body: Fn, pos: Pos): Any? = root { ctx -> call(body, ctx, pos) }
+
     private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
         val group = Group(CancelToken(parent), isScope = false)
         val cell = ActorCell("main", null, null, this, node)

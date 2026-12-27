@@ -1,12 +1,19 @@
 package weft
 
 /** The top-level names of a file, then those it imports, then those of [parent] (the prelude). */
-class Module(val decls: List<Decl>, val parent: Module?, val imports: List<Pair<Import, Module>> = emptyList()) {
+class Module(
+    /** Unique in a program, and empty for the file being run. */
+    val name: String,
+    val decls: List<Decl>, val parent: Module?, val imports: List<Pair<Import, Module>> = emptyList(),
+) {
     val values = HashMap<String, Decl>()
     val types = HashMap<String, TypeDecl>()
     val ctors = HashMap<String, CtorDecl>()
     val effects = HashMap<String, EffectDecl>()
     val tests = decls.filterIsInstance<TestDecl>()
+
+    /** This module as JVM bytecode. */
+    val compiled by lazy { CompiledModule(this) }
 
     /** Built-in methods by receiver type and name. */
     val methods = HashMap<String, FunDecl>()
@@ -64,9 +71,8 @@ class Resolver(private val module: Module) {
         var clauseOf: Handle? = null
         var resumeUses = 0
 
-        /** Set on the scope around a function's parameters and on that around a handled computation. */
-        var inLambda = false
-        var bodyOf: Handle? = null
+        /** Set on the scope around a function and on that around a handled computation. */
+        var isFunction = false
     }
 
     private fun error(pos: Pos, msg: String) {
@@ -158,7 +164,7 @@ class Resolver(private val module: Module) {
                 e.args.forEach { expr(it.value, s) }
             }
             is Select -> select(e, s, isCall = false)
-            is Lambda -> expr(e.body, params(e.params, Scope(s).also { it.inLambda = true }))
+            is Lambda -> expr(e.body, params(e.params, Scope(s).also { it.isFunction = true }))
             is Block -> block(e, Scope(s))
             is If -> {
                 expr(e.cond, s)
@@ -209,9 +215,7 @@ class Resolver(private val module: Module) {
         val clause = scopes.firstOrNull { "resume" in it.names } ?: return
         clause.resumeUses++
         val h = clause.clauseOf ?: return
-        val between = scopes.takeWhile { it !== clause }
-        if (!isCall || between.any { it.inLambda }) h.resumeEscapes = true
-        h.resumedIn += between.mapNotNull { it.bodyOf }
+        if (!isCall || scopes.takeWhile { it !== clause }.any { it.isFunction }) h.resumeEscapes = true
     }
 
     private fun select(e: Select, s: Scope, isCall: Boolean) {
@@ -250,7 +254,7 @@ class Resolver(private val module: Module) {
     }
 
     private fun handle(e: Handle, s: Scope) {
-        expr(e.body, Scope(s).also { it.bodyOf = e })
+        expr(e.body, Scope(s).also { it.isFunction = true })
         val eff = module.effect(e.effect)
         if (eff == null) error(e.pos, "unknown effect '${e.effect}'")
         else {
@@ -274,6 +278,7 @@ class Resolver(private val module: Module) {
             }
             expr(c.body, inner)
             c.tailResumptive = tailResumes(c.body).let { it != null && it == inner.resumeUses }
+            c.waits = inner.resumeUses > resumesAtEnd(c.body)
         }
     }
 
@@ -292,6 +297,15 @@ class Resolver(private val module: Module) {
         is If -> e.otherwise?.let { sum(listOf(e.then, it)) }
         is Match -> sum(e.arms.map { it.body })
         else -> null
+    }
+
+    /** How many of the calls of `resume` in [e] are tail calls. */
+    private fun resumesAtEnd(e: Expr): Int = when (e) {
+        is Call -> if ((e.fn as? Name)?.name == "resume") 1 else 0
+        is Block -> (e.stmts.lastOrNull() as? ExprStmt)?.let { resumesAtEnd(it.expr) } ?: 0
+        is If -> resumesAtEnd(e.then) + (e.otherwise?.let(::resumesAtEnd) ?: 0)
+        is Match -> e.arms.sumOf { resumesAtEnd(it.body) }
+        else -> 0
     }
 
     private fun sum(es: List<Expr>): Int? = es.fold(0 as Int?) { n, e -> tailResumes(e)?.let { n?.plus(it) } }

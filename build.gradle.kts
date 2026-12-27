@@ -24,10 +24,10 @@ tasks.compileJava { options.compilerArgs.add(continuations) }
 application {
     mainClass = "weft.MainKt"
     applicationName = "weft"
-    applicationDefaultJvmArgs = listOf(continuations)
+    applicationDefaultJvmArgs = listOf(continuations, "-Xss16m")
 }
 
-tasks.test {
+tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     jvmArgs(continuations)
     // The test classes share nothing, so each gets its own JVM when there are cores to spare.
@@ -36,3 +36,12 @@ tasks.test {
     // Resolve example files from the project root.
     workingDir = projectDir
 }
+
+val interpreterTest = tasks.register<Test>("interpreterTest") {
+    description = "Runs the tests on the interpreter instead of the compiler."
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    systemProperty("weft.interpret", "true")
+}
+tasks.check { dependsOn(interpreterTest) }

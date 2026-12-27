@@ -2,12 +2,6 @@ package weft
 
 import kotlinx.collections.immutable.toPersistentList
 
-/** A loaded program, ready to run. */
-interface Program {
-    fun runMain()
-    fun runTest(t: TestDecl)
-}
-
 /** One local binding; environments are linked lists of them, so closures share `var`s. */
 private class Env(val name: String, @Volatile var value: Any?, val next: Env?)
 

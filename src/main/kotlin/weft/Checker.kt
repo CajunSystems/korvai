@@ -42,6 +42,7 @@ class Checker {
         }
         m.values["main"]?.let(::checkMain)
         checkLimits()
+        for (d in m.decls) if (d is FunDecl) d.signature = funs.getValue(d).type
         return errors.distinctBy { it.pos to it.msg }.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
     }
 
@@ -538,6 +539,7 @@ class Checker {
     /** Checks [e] against a type known from its surroundings, which gives lambdas their parameter types. */
     private fun check(e: Expr, wanted: Ty, env: Env, at: Allowed) {
         val w = prune(wanted)
+        e.ty = w
         when {
             e is Lambda && w is TFun -> {
                 if (e.params.size != w.params.size) return error(e.pos, "expected a function of ${w.params.size} parameter(s) but this one has ${e.params.size}")
@@ -545,6 +547,7 @@ class Checker {
                 e.params.zip(w.params) { p, t ->
                     p.type?.let { expect(t, convert(it, env.types, p.pos, true), p.pos) }
                     inner.bind(p.name, t, false)
+                    p.ty = t
                 }
                 check(e.body, w.result, inner, Allowed(w.row, "the function passed here"))
             }
@@ -557,7 +560,9 @@ class Checker {
         }
     }
 
-    private fun infer(e: Expr, env: Env, at: Allowed): Ty = when (e) {
+    private fun infer(e: Expr, env: Env, at: Allowed): Ty = typeOf(e, env, at).also { e.ty = it }
+
+    private fun typeOf(e: Expr, env: Env, at: Allowed): Ty = when (e) {
         is Lit -> literal(e.value)
         is Name -> callee(e, env).let { it.first ?: it.second!!.type }.let(::reopen)
         is Select -> if (e.target == null) reopen(callee(e, env).second!!.type) else {
@@ -567,7 +572,10 @@ class Checker {
         is Call -> call(e, env, at)
         is Lambda -> {
             val inner = Env(env)
-            val params = e.params.map { p -> (p.type?.let { convert(it, env.types, p.pos, true) } ?: Var(false)).also { inner.bind(p.name, it, false) } }
+            val params = e.params.map { p -> (p.type?.let { convert(it, env.types, p.pos, true) } ?: Var(false)).also {
+                inner.bind(p.name, it, false)
+                p.ty = it
+            } }
             val row = Var(true, open = true)
             TFun(params, infer(e.body, inner, Allowed(row, "this function")), row)
         }
@@ -631,7 +639,10 @@ class Checker {
     private fun pattern(p: Pattern, t: Ty, env: Env, mutable: Boolean) {
         when (p) {
             is WildPat -> Unit
-            is VarPat -> env.bind(p.name, t, mutable)
+            is VarPat -> {
+                env.bind(p.name, t, mutable)
+                p.ty = t
+            }
             is LitPat -> if (!isCon(t, "Any")) expect(literal(p.value), t, p.pos)
             is TuplePat -> {
                 val items = p.items.map { Var(false) }

@@ -10,6 +10,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
+/** Both engines have to pass every test. */
+private val INTERPRET = System.getProperty("weft.interpret") != null
+
+private fun program(module: Module, host: Host = Host()) = Weft.program(module, host, INTERPRET)
+
 abstract class WeftTest {
     /** Runs a program and returns what it printed. */
     protected fun run(source: String, input: List<String> = emptyList()): String = run(source, input) { _, _ -> }
@@ -20,7 +25,7 @@ abstract class WeftTest {
         val lines = input.iterator()
         val module = Weft.load("test.weft", source)
         val host = Host(PrintStream(out), PrintStream(err)) { if (lines.hasNext()) lines.next() else null }
-        assertTimeoutPreemptively(Duration.ofSeconds(20)) { Weft.interpreter(module, host).runMain() }
+        assertTimeoutPreemptively(Duration.ofSeconds(20)) { program(module, host).runMain() }
         check(out.toString(), err.toString())
         return out.toString().trimEnd()
     }
@@ -218,6 +223,161 @@ class HandlerTest : WeftTest() {
     @Test
     fun `standard input`() {
         assertEquals("a|b|", run("fun main() = println(readLine() + \"|\" + readLine() + \"|\" + readLine())", listOf("a", "b")))
+    }
+}
+
+/** What compiling could get wrong: how values are held, order of evaluation, tail calls and the stack. */
+class CompilerTest : WeftTest() {
+    @Test
+    fun `numbers and booleans keep their values in every position`() = assertEquals(
+        "(7, 2.5, true) [1, 2] Some(3) P(4, 0.5, false) 12 3.5 true\n-9223372036854775808 true false",
+        main(
+            """
+            var n = 5
+            val inc = { k -> n = n + k }
+            inc(2)
+            val d = 2.5
+            println((n, d, n > 6 && !(d > 3.0)).toString + " " + [1, id(2)].toString + " " + Some(id(1) + 2).toString + " "
+              + P(4, id(0.5), !id(true)).toString + " " + apply2({ a, b -> a * b }, 3, 4).toString + " " + P(1, 3.5, true).d.toString + " " + pick(P(1, 1.0, true)).toString)
+            println((9223372036854775807 + 1).toString + " " + (0.0 / 0.0 == 0.0 / 0.0).toString + " " + (0.0 / 0.0 < 1.0 || 0.0 / 0.0 >= 1.0).toString)
+            """,
+            """
+            record P(n: Int, d: Double, b: Boolean)
+            fun id[A](x: A): A = x
+            fun apply2[A, B, C](f: (A, B) -> C, a: A, b: B): C = f(a, b)
+            fun pick(p: P): Boolean = match p { P(1, _, b) -> b; P(_, d, _) if d > 2.0 -> true; _ -> false }
+            """,
+        ),
+    )
+
+    @Test
+    fun `arguments run in the order written, then the defaults`() = assertEquals(
+        "b\na\nd\n(1, 2, 3)\n(5, 6, 11)",
+        main(
+            """
+            println(f(b = say("b", 2), a = say("a", 1), c = say("d", 3)).toString)
+            println(f(5, 6).toString)
+            """,
+            """
+            fun say(s: String, n: Int): Int / {Console} = { println(s); n }
+            fun f(a: Int, b: Int = a + 1, c: Int = a + b): (Int, Int, Int) = (a, b, c)
+            """,
+        ),
+    )
+
+    @Test
+    fun `functions with many parameters work as values`() = assertEquals(
+        "15 21 E(1, 2, 3, 4, 5)",
+        main(
+            """
+            val base = 6
+            val g = { a, b, c, d, e -> a + b + c + d + e + base }
+            println(use(sum5).toString + " " + use(g).toString + " " + use(E).toString)
+            """,
+            """
+            type E = E(a: Int, b: Int, c: Int, d: Int, e: Int)
+            fun sum5(a: Int, b: Int, c: Int, d: Int, e: Int): Int = a + b + c + d + e
+            fun use[R](f: (Int, Int, Int, Int, Int) -> R): R = f(1, 2, 3, 4, 5)
+            """,
+        ),
+    )
+
+    @Test
+    fun `loops made of tail calls capture fresh variables`() = assertEquals(
+        "[3, 2, 1] [30, 20, 10]",
+        main(
+            "println(collect(3, []).map { f -> f() }.toString + \" \" + cells(3, []).map { f -> { f(); f() } }.toString)",
+            """
+            fun collect(n: Int, fs: List[() -> Int]): List[() -> Int] = if n == 0 { fs } else { collect(n - 1, fs.append({ n })) }
+            fun cells(n: Int, fs: List[() -> Int]): List[() -> Int] =
+              if n == 0 { fs } else { var x = n * 5; cells(n - 1, fs.append({ x = x + n * 5 / 2 * 0; x = x; x * 2 })) }
+            """,
+        ),
+    )
+
+    @Test
+    fun `swapping arguments in a self call`() =
+        assertEquals("(2, 1)", main("println(swap(3, 1, 2).toString)", "fun swap(n: Int, a: Int, b: Int): (Int, Int) = if n == 0 { (a, b) } else { swap(n - 1, b, a) }"))
+
+    @Test
+    fun `tail calls of every kind take no stack`() = assertEquals(
+        "true\n0\n0\ndone",
+        main(
+            """
+            println(even(1000000).toString)
+            println(through({ n -> n }, 1000000).toString)
+            println(viaLambda(1000000).toString)
+            println(handle { ticks(200000); "done" } with Tick { tick() -> { val u = resume(()); u } })
+            """,
+            """
+            effect Tick { tick(): Unit }
+            fun ticks(n: Int): Unit / {Tick} = if n > 0 { tick(); ticks(n - 1) }
+            fun even(n: Int): Boolean = if n == 0 { true } else { odd(n - 1) }
+            fun odd(n: Int): Boolean = if n == 0 { false } else { even(n - 1) }
+            fun through(f: (Int) -> Int, n: Int): Int = if n == 0 { f(0) } else { apply({ m -> through(f, m) }, n - 1) }
+            fun apply(f: (Int) -> Int, n: Int): Int = f(n)
+            fun viaLambda(n: Int): Int = { val g = { m -> if m == 0 { 0 } else { viaLambda(m - 1) } }; g(n) }
+            """,
+        ),
+    )
+
+    @Test
+    fun `a full stack is a panic, whatever filled it`() {
+        val out = main(
+            """
+            [0, 1, 2].forEach { kind -> {
+              var died = 0
+              var i = 0
+              count(200, { n -> {
+                val a = spawn("w") { once(kind, 1000 + n * 500); () }
+                watch(a) { e -> match e { Down(Crashed(_)) -> 1; _ -> 0 } }
+                died = died + receive()
+              } })
+              println((died > 0).toString)
+            } }
+            """,
+            """
+            effect Gen { emit(n: Int): Int }
+            fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
+            fun pad(k: Int): Int / {Gen} = if k == 0 { emit(1) } else { 1 + pad(k - 1) }
+            fun plain(k: Int, f: () -> Int): Int = if k == 0 { f() } else { 1 + plain(k - 1, f) }
+            fun once(kind: Int, k: Int): Int =
+              if kind == 0 { handle pad(k) with Gen { emit(n) -> { val r = resume(n); r } } }
+              else { if kind == 1 { handle pad(k) with Gen { emit(n) -> if n < 0 { 0 } else { resume(n) } } }
+              else { plain(k, { handle emit(1) with Gen { emit(n) -> { val r = resume(n); r } } }) } }
+            """,
+        )
+        assertEquals("true\ntrue\ntrue", out)
+    }
+
+    @Test
+    fun `both engines run the same schedules`() {
+        val module = Weft.load("test.weft", """
+            type M = Go(r: Ref[Int]) | Boom
+            fun w(n: Int): Unit / {Actor[M], Actors, Clock, Random, Fail[String]} = match receive() {
+              Go(r) -> { Clock.sleep(Random.nextInt(50).millis); send(r, n); w(n + 1) }
+              Boom -> fail("boom")
+            }
+            val k: ChildKey[M] = childKey("w")
+            effect Count { count(): Int }
+            fun scenario() = {
+              val sup = spawn("sup") { supervise(OneForOne(5, 10.seconds), [child(k, { w(0) })]) }
+              val c = findChild(sup, k, 1.second)
+              var n = 0
+              val xs = handle par([1, 2, 3, 4]) { i -> {
+                if i == 3 { send(c, Boom) }
+                Clock.sleep(Random.nextInt(9).millis)
+                (i, recover({ ask(c, { r -> Go(r) }, 90.millis) }) { _ -> -1 }, count(), Clock.now())
+              } } with Count { count() -> { n = n + 1; Clock.sleep(1.millis); resume(n) } }
+              (xs, n, Random.nextInt(1000))
+            }
+            fun upTo(n: Int, acc: List[Int]): List[Int] = if n == 0 { acc } else { upTo(n - 1, acc.append(n)) }
+            fun main() = upTo(100, []).forEach { s -> println(Runtime.deterministic(s).run { scenario() }.toString) }
+        """)
+        fun output(interpret: Boolean) = ByteArrayOutputStream().also { Weft.program(module, Host(PrintStream(it)), interpret).runMain() }.toString()
+        val compiled = output(false)
+        assertEquals(output(true), compiled)
+        assertEquals(100, compiled.trim().lines().size)
     }
 }
 
@@ -819,7 +979,7 @@ class SimulationTest : WeftTest() {
             fun last(s: String): Unit / {Actor[M], Actors} = match receive() { Set(x) -> last(x); Get(r) -> { send(r, s); last(s) } }
         """
         val m = Weft.load("test.weft", source)
-        fun problem(seed: Long?) = assertFailsWith<Panic> { Weft.interpreter(m, Host(seed = seed)).runTest(m.tests[0]) }.msg
+        fun problem(seed: Long?) = assertFailsWith<Panic> { program(m, Host(seed = seed)).runTest(m.tests[0]) }.msg
         val first = problem(null)
         assertContains(first, "failed: uncaught failure: \"b was last\"")
         // "b" can only be last if both "c" and "d" overtake it, or it is held back once.
@@ -1029,7 +1189,7 @@ class ModuleTest : WeftTest() {
             """,
             "geo/shapes" to shapes,
         )
-        Weft.interpreter(m, Host(PrintStream(out))).runMain()
+        program(m, Host(PrintStream(out))).runMain()
         assertEquals("10", out.toString().trim())
     }
 
@@ -1069,21 +1229,21 @@ class ExamplesTest : WeftTest() {
         for (name in listOf("counter", "state")) {
             val m = Weft.load(name, example(name))
             assertEquals(1, m.tests.size)
-            m.tests.forEach(Weft.interpreter(m)::runTest)
+            m.tests.forEach(program(m)::runTest)
         }
     }
 
     @Test
     fun leader() {
         val m = Weft.load("leader", example("leader"))
-        m.tests.forEach(Weft.interpreter(m)::runTest)
+        m.tests.forEach(program(m)::runTest)
     }
 
     @Test
     fun race() {
         val m = Weft.load("race", example("race"))
-        val message = assertFailsWith<Panic> { Weft.interpreter(m).runTest(m.tests[0]) }.msg
+        val message = assertFailsWith<Panic> { program(m).runTest(m.tests[0]) }.msg
         assertContains(message, "an increment was lost")
-        Weft.interpreter(m).runTest(m.tests[1])
+        program(m).runTest(m.tests[1])
     }
 }

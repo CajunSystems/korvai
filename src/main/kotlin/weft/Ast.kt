@@ -18,7 +18,10 @@ data class Row(val effects: List<NamedType>, val tail: String?)
 /** `import a.b.{X, y}` takes public names from `a/b.weft`. */
 class Import(val path: List<String>, val names: List<Pair<String, Pos>>, val pos: Pos)
 
-class Param(val name: String, val type: TypeExpr?, val default: Expr?, val pos: Pos)
+class Param(val name: String, val type: TypeExpr?, val default: Expr?, val pos: Pos) {
+    /** Its type, for a lambda's parameter; filled in by the [Checker]. */
+    var ty: Ty? = null
+}
 
 sealed interface Decl {
     val name: String
@@ -32,6 +35,9 @@ class FunDecl(
     val result: TypeExpr?, val row: Row?, val body: Expr?, override val pos: Pos, override val isPub: Boolean,
 ) : Decl {
     val fullName get() = if (receiver == null) name else "$receiver.$name"
+
+    /** Filled in by the [Checker]. */
+    lateinit var signature: TFun
 }
 
 class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos) : Decl {
@@ -82,6 +88,9 @@ class EffectDecl(
 
 sealed class Expr {
     abstract val pos: Pos
+
+    /** Filled in by the [Checker]. */
+    var ty: Ty? = null
 }
 
 class Lit(val value: Any, override val pos: Pos) : Expr()
@@ -135,6 +144,9 @@ class TryFinally(val body: Expr, val cleanup: Expr, override val pos: Pos) : Exp
 class Clause(val op: String, val params: List<String>, val body: Expr, val pos: Pos) {
     /** See [ClauseDef.tailResumptive]. */
     var tailResumptive = false
+
+    /** See [ClauseDef.waits]. */
+    var waits = false
 }
 class Handle(
     val body: Expr, val effect: String, val effectArgs: List<TypeExpr>, val clauses: List<Clause>,
@@ -145,17 +157,13 @@ class Handle(
     /** See [HandlerDef.serial]. */
     var serial = false
 
-    /** A clause uses `resume` as a value or in a function, so there is no telling which thread will call it. */
+    /** The opposite of [HandlerDef.local]. */
     var resumeEscapes = false
 
-    /** Handled computations in clauses that call this handler's `resume`. */
-    val resumedIn = ArrayList<Handle>()
-    private val local: Boolean by lazy { !resumeEscapes && resumedIn.all { it.local } }
-
     val def by lazy {
-        HandlerDef(decl.tag, serial, local, decl.ops.map { op ->
+        HandlerDef(decl.tag, serial, !resumeEscapes, decl.ops.map { op ->
             val c = clauses.first { it.op == op.name }
-            ClauseDef(op.tag, c.tailResumptive, c.tailResumptive && isSimple(c.body), c.pos)
+            ClauseDef(op.tag, c.tailResumptive, c.tailResumptive && isSimple(c.body), c.waits, c.pos)
         }.toTypedArray())
     }
 }
@@ -207,7 +215,9 @@ sealed interface Pattern {
     val pos: Pos
 }
 class WildPat(override val pos: Pos) : Pattern
-class VarPat(val name: String, override val pos: Pos) : Pattern
+class VarPat(val name: String, override val pos: Pos) : Pattern {
+    var ty: Ty? = null
+}
 class LitPat(val value: Any, override val pos: Pos) : Pattern
 class TuplePat(val items: List<Pattern>, override val pos: Pos) : Pattern
 class CtorPat(val name: String, val args: List<Pattern>, override val pos: Pos) : Pattern {

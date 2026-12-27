@@ -11,12 +11,12 @@ class CompileErrors(val errors: List<WeftError>) : Exception(errors.joinToString
 object Weft {
     private val checker = Checker()
 
-    private fun load(file: String, source: String, parent: Module?, import: (Import) -> Module): Module {
+    private fun load(name: String, file: String, source: String, parent: Module?, import: (Import) -> Module): Module {
         val module = try {
             val parser = Parser(Lexer(file, source).lex())
             val imports = parser.imports()
             val decls = parser.program()
-            Module(decls, parent, imports.map { it to import(it) })
+            Module(name, decls, parent, imports.map { it to import(it) })
         } catch (e: WeftError) {
             throw CompileErrors(listOf(e))
         }
@@ -29,7 +29,7 @@ object Weft {
 
     val prelude: Module by lazy {
         val source = Weft::class.java.getResource("/weft/prelude.weft")!!.readText()
-        load(Natives.PRELUDE, source, null) { throw WeftError(it.pos, "the prelude cannot import") }
+        load("prelude", Natives.PRELUDE, source, null) { throw WeftError(it.pos, "the prelude cannot import") }
     }
 
     /** Parses and checks [source] and what it imports, or throws [CompileErrors]. */
@@ -42,15 +42,17 @@ object Weft {
             if (i.path in loading) throw WeftError(i.pos, "$name imports itself, directly or through other modules")
             val (path, text) = sources(i.path) ?: throw WeftError(i.pos, "there is no module $name (looked for ${i.path.joinToString("/")}.weft)")
             loading += i.path
-            return load(path, text, prelude, ::import).also {
+            return load(name, path, text, prelude, ::import).also {
                 loading -= i.path
                 loaded[i.path] = it
             }
         }
-        return load(file, source, prelude, ::import)
+        return load("", file, source, prelude, ::import)
     }
 
-    fun interpreter(module: Module, host: Host = Host()): Program = Interpreter(module, prelude, host)
+    /** Gets [module] ready to run, with its top-level `val`s evaluated. */
+    fun program(module: Module, host: Host = Host(), interpret: Boolean = false): Program =
+        if (interpret) Interpreter(module, prelude, host) else Compiled(module, prelude, host)
 }
 
 private const val USAGE = """usage: weft <command> <file>
@@ -58,27 +60,30 @@ private const val USAGE = """usage: weft <command> <file>
   run <file>              run the file's main function
   test <file>             run the file's test and property blocks
   test --seed <n> <file>  the same, but every forAllSeeds tries only seed n
+  run --interpret <file>  the same for run and test, without compiling to bytecode
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON"""
 
-private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?)
+private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean)
 
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "check") } ?: return null
     var json = false
+    var interpret = false
     var seed: Long? = null
     val files = ArrayList<String>()
     var i = 1
     while (i < args.size) {
         when {
             args[i] == "--json" && command == "check" -> json = true
+            args[i] == "--interpret" && command != "check" -> interpret = true
             args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
             args[i].startsWith("-") -> return null
             else -> files += args[i]
         }
         i++
     }
-    return files.singleOrNull()?.let { Options(command, it, json, seed) }
+    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret) }
 }
 
 private fun printErrors(errors: List<WeftError>) {
@@ -109,11 +114,11 @@ private fun printJson(errors: List<WeftError>) = println(
     },
 )
 
-private fun runTests(module: Module, seed: Long?): Boolean {
-    val interp = Weft.interpreter(module, Host(seed = seed))
+private fun runTests(module: Module, options: Options): Boolean {
+    val program = Weft.program(module, Host(seed = options.seed), options.interpret)
     var failed = 0
     for (t in module.tests) try {
-        interp.runTest(t)
+        program.runTest(t)
         println("ok    ${t.name}")
     } catch (e: Exit) {
         failed++
@@ -141,8 +146,8 @@ fun main(args: Array<String>) {
             if (f.isFile) f.path to f.readText() else null
         }
         when (options.command) {
-            "run" -> true.also { Weft.interpreter(module).runMain() }
-            "test" -> runTests(module, options.seed)
+            "run" -> true.also { Weft.program(module, interpret = options.interpret).runMain() }
+            "test" -> runTests(module, options)
             else -> true.also { if (options.json) printJson(emptyList()) }
         }
     } catch (e: CompileErrors) {

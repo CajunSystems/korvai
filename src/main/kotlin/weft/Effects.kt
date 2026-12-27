@@ -52,6 +52,8 @@ class ClauseDef(
     val tailResumptive: Boolean,
     /** Calls nothing that could block or perform an effect. */
     val simple: Boolean,
+    /** Goes on after `resume` returns. */
+    val waits: Boolean,
     val pos: Pos,
 )
 
@@ -60,7 +62,7 @@ class HandlerDef(
     val effect: EffectTag,
     /** A clause assigns a `var` from outside itself, so clauses must not overlap when the body forks. */
     val serial: Boolean,
-    /** `resume` is only ever called by the thread that runs the clause. */
+    /** `resume` is only ever called by the clause itself, not by functions or handled computations in it. */
     val local: Boolean,
     val clauses: Array<ClauseDef>,
 )
@@ -236,21 +238,30 @@ class Handler(
         val c = coroutine
         val e = if (c == null) CancelToken(null).await(arrived, handOff = true) { events.removeFirstOrNull() }!!
         else runtimeLock.withLock { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } } ?: resumeBody(c)
-        if (e !is Request) runtimeLock.withLock {
-            finished = true
-            events.forEach { (it as? Request)?.abort(exited()) }
-            events.clear()
-            wanted = false
-        }
+        if (e !is Request) over()
         return e
+    }
+
+    private fun over() = runtimeLock.withLock {
+        finished = true
+        events.forEach { (it as? Request)?.abort(exited()) }
+        events.clear()
+        wanted = false
     }
 
     private fun resumeBody(c: Coroutine): Event {
         while (true) {
             outer = owner.handlers
             owner.handlers = this
-            c.run()
-            owner.handlers = outer
+            try {
+                c.run()
+            } catch (e: StackOverflowError) {
+                // Not from the body, which turns its own into a panic. There is no going on with it.
+                over()
+                throw e
+            } finally {
+                owner.handlers = outer
+            }
             mine?.let {
                 mine = null
                 return it
@@ -261,25 +272,70 @@ class Handler(
     }
 
     /** Runs clauses for the body's operations until it is over; returns the result of the `handle`. */
-    internal fun drive(ctx: Ctx): Any? {
-        while (true) when (val ev = take()) {
-            is Done -> return if (ret == null) ev.value else call(ret, ev.value, ctx, pos)
-            is Threw -> throw ev.exit
-            is Raise -> {
-                discard(ev, ctx)
-                throw ev.exit
-            }
-            is Perform -> {
-                val result = try {
-                    clause(ev, Resumption(this, ev), ctx)
-                } catch (t: Throwable) {
-                    if (!finished) discard(ev, ctx)
-                    throw t
+    internal fun drive(ctx: Ctx, first: Event = take()): Any? {
+        // Clauses that wait for `resume` to return, innermost last.
+        val waiting = ArrayList<Waiting>()
+        var ev = first
+        while (true) {
+            var result = runCatching {
+                when (ev) {
+                    is Done -> (ev as Done).value.let { if (ret == null) it else call(ret, it, ctx, pos) }
+                    is Threw -> throw (ev as Threw).exit
+                    is Raise -> throw (ev as Raise).exit
+                    is Perform -> {
+                        val p = ev as Perform
+                        if (coroutine != null && def.clauses[p.op.index].waits) Waiting(p, ctx).also(waiting::add).proceed(null)
+                        else clause(p, Resumption(this, p), ctx)
+                    }
                 }
-                if (result === RESUMED) continue
-                if (!finished) discard(ev, ctx)
-                return result
             }
+            while (true) {
+                if (result.getOrNull() === RESUMED) {
+                    if (waiting.lastOrNull()?.op === ev) waiting.removeLast()
+                    break
+                }
+                if (result.getOrNull() === WAITS) {
+                    (ev as Perform).resume(waiting.last().resumedWith)
+                    break
+                }
+                // This is what the last `resume` returns, or the `handle` if there is none left.
+                if (!finished) result = runCatching {
+                    discard(ev as Request, ctx)
+                    result.getOrThrow()
+                }
+                if (waiting.lastOrNull()?.op === ev) waiting.removeLast()
+                val w = waiting.lastOrNull() ?: return result.getOrThrow()
+                ev = w.op
+                result = runCatching { w.proceed(result) }
+            }
+            ev = take()
+        }
+    }
+
+    /**
+     * A clause that goes on after `resume` returns. It is a coroutine too, so while it waits it is not on the stack:
+     * a body can be resumed any number of times, and always from the same depth.
+     */
+    private inner class Waiting(val op: Perform, ctx: Ctx) {
+        var resumedWith: Any? = null
+        private var answer: Result<Any?>? = null
+        private var result: Result<Any?>? = null
+        private val self: Coroutine = Coroutine {
+            val resume = Resumption(this@Handler, op) { v ->
+                resumedWith = v
+                suspendSelf()
+                answer!!.getOrThrow()
+            }
+            result = runCatching { clause(op, resume, ctx) }
+        }
+
+        private fun suspendSelf() = self.suspend()
+
+        /** Runs the clause until it is over or gives [WAITS]. [resumed] is what its `resume` returns. */
+        fun proceed(resumed: Result<Any?>?): Any? {
+            answer = resumed
+            self.run()
+            return result.let { if (it == null) WAITS else it.getOrThrow() }
         }
     }
 
@@ -290,7 +346,6 @@ class Handler(
         val inner = if (ev.masked) ctx.masked() else ctx
         if (c.tailResumptive) {
             ev.resume(force(fn.enter(inner, ev.args, c.pos), inner))
-            res.used = true
             return RESUMED
         }
         try {
@@ -315,42 +370,37 @@ class Handler(
         cause.abort() // no effect if it was already resumed
         while (!finished) {
             val ev = take() as? Request ?: return
-            if (ev !is Perform || !ev.masked) {
-                ev.abort()
-                continue
-            }
-            val r = Resumption(this, ev)
-            try {
-                clause(ev, r, ctx)
+            if (ev is Perform && ev.masked) try {
+                drive(ctx, ev)
             } catch (_: Exit) {
                 // The body is already being discarded, so there is nobody to tell.
-            }
-            if (!r.used) ev.abort()
+            } else ev.abort()
         }
     }
 
     private companion object {
         val RESUMED = Any()
+        val WAITS = Any()
     }
 }
 
-/** What `resume` is in a clause that is not tail-resumptive. */
-class Resumption(private val handler: Handler, private val op: Handler.Perform) : Fn {
-    private val called = java.util.concurrent.atomic.AtomicBoolean()
+/** What `resume` is in a clause that is not tail-resumptive. [wait] makes a call that is not a tail call. */
+class Resumption(
+    private val handler: Handler, private val op: Handler.Perform, private val wait: ((Any?) -> Any?)? = null,
+) : Fn {
+    private val used = java.util.concurrent.atomic.AtomicBoolean()
 
     @Volatile
     var clauseDone = false
-    var used
-        get() = called.get()
-        set(v) = called.set(v)
 
     fun use(pos: Pos) {
-        if (clauseDone && !used) throw Panic("resume was called after its handler clause returned", pos)
-        if (!called.compareAndSet(false, true)) throw Panic("resume was called twice", pos)
+        if (clauseDone && !used.get()) throw Panic("resume was called after its handler clause returned", pos)
+        if (!used.compareAndSet(false, true)) throw Panic("resume was called twice", pos)
     }
 
     override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
         use(pos)
+        if (wait != null) return wait(args[0])
         // From here on, effects the body performs that this handler does not catch go to the resumer's handlers.
         handler.next = ctx.handlers
         op.resume(args[0])

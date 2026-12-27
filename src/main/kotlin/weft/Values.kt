@@ -2,6 +2,7 @@ package weft
 
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.persistentListOf
 
 // Int is Long, Double, String, Boolean and Unit are themselves; List and Map are persistent collections.
 
@@ -94,6 +95,11 @@ fun force(v: Any?, ctx: Ctx): Any? {
     while (r is TailCall) r = r.fn.enter(ctx, r.args, r.pos)
     return r
 }
+
+/** For compiled code. */
+fun tailCall(fn: Fn, args: Array<Any?>, pos: Pos) = TailCall(fn, args, pos)
+fun listOf(items: Array<Any?>): Any = persistentListOf(*items)
+fun isA(v: Any?, ctor: Ctor): Boolean = v is DataV && v.ctor === ctor
 
 fun call(fn: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter0(ctx, pos), ctx)
 fun call(fn: Any?, a: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter1(ctx, a, pos), ctx)
