@@ -1,0 +1,123 @@
+# Review of the draft spec
+
+The core idea holds up: the counter and chat examples run on handlers, and supervision could be written in
+Weft itself. The problems below are mostly places where the types in the spec cannot be checked as written.
+They have to be settled before phase 2, because the checker will turn each one into a rule.
+
+"Now" says what the phase 1 interpreter does. "Proposed" is a recommendation, not a decision.
+
+## Must be settled before the type checker
+
+### 1. A row with two `Fail`s is ambiguous
+
+Rows are sets keyed by effect, but `{Fail[NetError], Fail[Timeout]}` holds two instances of one effect. After
+erasure, a handler for `Fail[NetError]` cannot tell that a `Timeout` is not its own. The same happens with
+`recover(body)` when `body`'s own row variable `e` also contains `Fail`: `recover` catches errors it was never
+meant to see. "Duplicates do not matter" rules out Koka's fix, which relies on duplicates.
+
+- **Now:** the innermost `Fail` handler catches every failure.
+- **Proposed:** one instance of each effect per row; combine errors with a sum type. It keeps inference
+  principal and errors readable. The cost is wrapping errors when composing functions. The alternative, a row
+  entry per error type, is nicer to use but needs type tags at run time.
+
+### 2. `Actor[M]` mixes two effects
+
+`receive` and `self` depend on `M`; `send`, `spawn` and `watch` do not. That is why the spec needs `Actor[_]`
+for `ask` and `broadcast`, and a wildcard inside a row has no unification rule. It also lets a forked fiber
+call `receive()`, giving a single-consumer mailbox two consumers.
+
+- **Now:** one effect; `receive` in a forked fiber is a panic.
+- **Proposed:** `Actor[M] { receive, receiveWithin, self }` and `Actors { send, spawn, watch }`. `fork` then
+  refuses a body whose row contains `Actor[M]`.
+
+### 3. `watch` delivers messages the actor's type does not mention
+
+`watch` puts `Down(ref, reason)` in a mailbox of type `M`. Nothing checks that `M` has such a constructor, and
+`Restarted(ref)` would crash the spec's own chat room, whose `RoomMsg` has no case for it.
+
+- **Now:** as the spec says, matching constructors by name.
+- **Proposed:** `watch(ref, { event -> RoomMsg })`: the watcher says how to turn the event into its own
+  message. This also removes the need to name a `Ref` whose type is unknown.
+
+### 4. Variance, `Any` and `narrow`
+
+- `Ref` is contravariant, so `Ref[SessionMsg]` is **not** a `Ref[Any]`; it is the other way round. Every
+  `Ref[Any]` parameter in the spec (`watch`, `Down`) should be `Ref[Nothing]`.
+- `narrow` is described as restricting a protocol, which is safe, but the counter example uses it to turn an
+  untyped lookup result into a `Ref[CounterMsg]`, which is an unchecked cast.
+- Subtyping (`Any`, contravariance, row subsumption) and Hindley-Milner inference do not combine cheaply.
+
+**Proposed:** no subtyping. `Nothing` is a fresh type variable, subsumption comes from open rows, and children
+are looked up by a typed key (`ChildKey[M]`) that returns a `Ref[M]`. `ref.contramap(f)` covers adapting.
+
+### 5. `fork`, `spawn` and `ChildSpec` lose their effects
+
+`fork[A](body: () -> A / {Fiber | e}): Task[A]` mentions `e` but never says who performs it, so forking would
+launder effects: a function could do `Net` in a fiber without `Net` in its row. That breaks the "effects are
+permissions" promise.
+
+**Proposed:** operations may have rows, `fork[A, e](body: () -> A / e): Task[A] / e`. `spawn` likewise, with the
+body's `Fail` removed, since it becomes a `Down`. `ChildSpec` needs `e` as a parameter.
+
+### 6. What a handler means once its body forks
+
+The spec does not say what happens when a fiber performs an operation whose handler belongs to its parent. The
+"tail-resumptive fast path" makes it visible: as a direct call, the clause runs in the performing fiber, so two
+fibers race on `runState`'s `var s`. Without it, clauses run one at a time, and one that blocks stalls every
+other fiber. The chat example lost messages this way during development.
+
+- **Now, and proposed:** a tail-resumptive clause runs in the performing fiber, unless a clause of that handler
+  assigns a captured `var`; then all of them run one at a time.
+- **Still open:** `fork` can capture a `var` directly and race on it. The sendable check for messages should
+  apply to `fork` and `spawn` bodies too.
+- **Still open:** a fiber or actor can outlive a handler installed inside its scope. Now a panic; the checker
+  should reject it.
+
+### 7. Cancellation is not a `Fail`
+
+If cancellation arrives as `Fail[Cancelled]`, any generic `recover` swallows it and the task carries on.
+
+- **Now, and proposed:** cancellation only runs `finally` blocks and cannot be caught. `Fail[Cancelled]` is what
+  `join` raises for a task that was cancelled, a case the spec leaves out.
+
+### 8. Supervision needs primitives the spec does not have
+
+Restarting under the same `Ref` means running a new body on an old mailbox, which `spawn` cannot do. So
+strategies are "ordinary code" only if something like `restartChild` is public.
+
+- **Now:** a small `Supervision` effect (start, halt, restart, release, incarnation); `supervise` is Weft code in
+  the prelude. Incarnation numbers stop a stale crash report from restarting a child twice.
+- `Resume` is dropped: a failed child's continuation is gone, so there is nothing to resume.
+- A child that returns normally is not restarted. The spec does not say.
+
+## Smaller corrections
+
+| Spec | Problem | Now |
+| --- | --- | --- |
+| `Console.println(ask(...))` in the counter | Passes an `Int` to `println(s: String)` | `.toString()` |
+| `main(): Unit / {Console, Java}` | `app()` can also fail with `Timeout` | Row corrected in the example |
+| Actors at the end of `main` | "The scope waits for all" would never return, since actors loop forever | Tasks are joined; actors are stopped, last started first |
+| `scope` around `fork { fail(e) }` | Which comes first, the outer handler or cancelling siblings? | Siblings stop, then the scope re-raises |
+| "Lexical scope" for handlers | The rule described is dynamic scope | Dynamic, as described |
+| `{ ... }` | Both a block and a function of no arguments | Block after `=` or `->` and as a statement; function elsewhere |
+| `match f() { ... }` | `{` could be a trailing lambda | No trailing lambda in a `match` or `if` head; use parentheses |
+| Line breaks | Not mentioned | End a statement, except inside `( )` and `[ ]` |
+| `xs.map(f)` vs `fun map(xs, f)` | Method calls are never defined | `x.f(a)` is a field, a built-in method, or `f(x, a)` |
+| "Tail calls between actor functions" | Phase 4 only turns *self* calls into loops | All tail calls are safe; phase 4 needs a plan for mutual ones |
+| `Int` | No width | 64-bit, wrapping |
+| Pure annotation on Java calls | A way around `--deny Java` | Not built; `--deny` should report these annotations |
+| Pinning by `synchronized` | Listed as a risk, but fixed in JDK 24 | Only native frames still pin |
+
+## Missing from the spec
+
+- **Modules and visibility.** "Public functions must annotate" has no way to say public, and there are no imports.
+  Phase 2 needs this.
+- **`finally` and `use` syntax.** `try { } finally { }` is implemented; `use` is not.
+- **`Net`** is used throughout but is not in the table of built-in effects.
+- **Equality, ordering and `toString` on generic types.** `Map` keys need the first. Without type classes these have
+  to be built in.
+- **Partial handlers.** Now a handler must cover every operation of its effect.
+
+## Not implemented from phase 1's surroundings
+
+Bounded mailboxes, `Channel`, `race`, `timeout`, `property` tests, the `Java` effect, `use`, and a real `Net`.
