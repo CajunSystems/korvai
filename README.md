@@ -3,8 +3,9 @@
 A statically typed, effect-native language for the JVM, in which concurrency, actors and supervision are
 ordinary effects with swappable handlers.
 
-**Status: phases 1 and 2 of the draft spec.** Programs are type- and effect-checked, then run by a tree-walking
-interpreter. The deterministic test runtime (phase 3) and the bytecode compiler (phase 4) are still to come.
+**Status: phases 1 to 3 of the draft spec.** Programs are type- and effect-checked, then run by a tree-walking
+interpreter. Concurrent programs, simulated clusters included, can be tested on a deterministic runtime. Clusters of
+real machines and the bytecode compiler (phase 4) are still to come.
 
 ```
 fun query(id: Int): Int / {Fail[String]} = if id < 0 { fail("bad id") } else { id }
@@ -21,14 +22,34 @@ fun load(id: Int): Int / {Clock} = query(id)
 build/install/weft/bin/weft run examples/counter.weft
 ```
 
-`weft test <file>` runs a file's `test` blocks. `weft check <file>` only checks, and with `--json` prints the errors
+`weft test <file>` runs a file's `test` and `property` blocks. `weft check <file>` only checks, and with `--json` prints the errors
 for tools. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.weft`, next to the file being run.
 Needs JDK 21 or later (the bytecode compiler in phase 4 will need 25).
 
+## Finding concurrency bugs
+
+A deterministic run depends only on its seed. `forAllSeeds` tries many and reports the first that fails, with a
+simplified schedule. Time is virtual, so a 30 minute timeout takes none.
+
+```
+property "no lost increments" {
+  forAllSeeds(10_000) { seed -> Runtime.deterministic(seed).run { concurrentIncrements() } }
+}
+```
+
+```
+FAIL  no lost increments
+      seed 0 failed: an increment was lost (at examples/race.weft:21:3)
+      simplest schedule found, with 1 forced choice(s): ...
+```
+
+`weft test --seed <n> <file>` replays one seed. `Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> ... }`
+runs several nodes at once, and `partition`, `heal` and `crash` break them: see `examples/leader.weft`.
+
 | Path | What it is |
 | --- | --- |
-| `examples/` | The supervised counter, chat room and state handler from the spec |
+| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), and a leader election |
 | `src/main/resources/weft/prelude.weft` | The standard library, including supervision, written in Weft |
 | `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
-| [`docs/cluster.md`](docs/cluster.md) | Proposal: clustering as easy as on the BEAM |
+| [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: what works in simulation, and the plan for real nodes |

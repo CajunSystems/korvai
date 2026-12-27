@@ -35,6 +35,16 @@ They had to be settled before phase 2, because the checker turns each one into a
 - **Methods need a type that is already known**, so `fun f(x) = x.size()` needs an annotation on `x`.
 - **Local functions are not generic**; only top-level ones are.
 
+### Found while building the deterministic runtime
+
+- **Switching happens only at effect operations** (and when something blocks). Fibers share no other state, since a
+  `var` cannot be captured by `fork`, so nothing is missed.
+- **Seeds sample, they do not prove.** 10,000 passing seeds are strong evidence, not all interleavings.
+- **The schedule is simplified, the seed is not.** `--seed` replays the original run and simplifies it again.
+- **A deadlock is a panic** that names the waiting fibers. So is a run of more than a million steps.
+- **Handlers from outside the run** keep working, but `readLine` on the real terminal is refused.
+- **No trailing lambda in an `if` or `match` head** is easy to trip over; the error should suggest parentheses.
+
 ## Settled before the type checker
 
 ### 1. A row with two `Fail`s is ambiguous
@@ -149,5 +159,5 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 
 ## Not implemented yet
 
-Bounded mailboxes, `Channel`, `race`, `timeout`, `property` tests, the `Java` effect, `use`, a real `Net`,
+Bounded mailboxes, `Channel`, `race`, `timeout`, generated inputs for `property`, the `Java` effect, `use`, a real `Net`,
 `Ref.contramap`, `weft why` and `weft check --deny`.
