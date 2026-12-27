@@ -4,7 +4,24 @@ The core idea holds up: the counter and chat examples run on handlers, and super
 Weft itself. The problems below are mostly places where the types in the spec cannot be checked as written.
 They have to be settled before phase 2, because the checker will turn each one into a rule.
 
-"Now" says what the phase 1 interpreter does. "Proposed" is a recommendation, not a decision.
+"Now" says what the phase 1 interpreter did. "Proposed" was the recommendation at the time.
+
+## Decisions (27 Dec 2026)
+
+- **One instance of each effect per row.** Combine errors with a sum type, using `mapFail` to wrap them. Chosen over a
+  row entry per error type because it can be loosened later without breaking most programs. A consequence: `join`
+  cannot raise `Fail[Cancelled]` next to a task's own error, so joining a cancelled task is a panic and `joinOption`
+  returns `None`.
+- **The other proposals below are adopted**, with these shapes:
+  - `Actor[M]` is `receive`, `receiveWithin`, `self` and `watch`; `Actors` is `send` and `spawn`. `watch` belongs with
+    `M` because it delivers to the caller's own mailbox: `watch(ref) { event -> message }`.
+  - A supervised child has a typed key: `childKey[M](name)`, `child(key, start)` and `findChild(sup, key, within)`.
+    Keys compare by identity, so no cast is needed. `narrow` is gone.
+  - A failure and a bug are different: `Failed(error)` and `Crashed(message)`. `decide` sees only the first, with its
+    own type. A crash always restarts.
+- **Modules:** one file is one module, private unless `pub`, explicit imports. `pub` functions write their types and row.
+- **A function that writes its result type also states its row**, and no row means pure. Leaving out the result type of
+  a private function infers both.
 
 ## Must be settled before the type checker
 
