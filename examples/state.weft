@@ -1,0 +1,36 @@
+// Handlers from the spec: state and recovery are library code, not language features.
+
+effect State[S] {
+  get(): S
+  put(s: S): Unit
+}
+
+fun runState[S, A, e](init: S, body: () -> A / {State[S] | e}): (A, S) / e = {
+  var s = init
+  handle body() with State[S] {
+    get()    -> resume(s)
+    put(n)   -> { s = n; resume(()) }
+    return a -> (a, s)
+  }
+}
+
+fun recover[E, A, e](body: () -> A / {Fail[E] | e}, onErr: (E) -> A / e): A / e =
+  handle body() with Fail[E] {
+    fail(err) -> onErr(err)     // no resume: abort the body
+  }
+
+fun countTo(n: Int): Unit / {State[Int]} =
+  if State.get() < n {
+    State.put(State.get() + 1)
+    countTo(n)
+  }
+
+fun main(): Unit / {Console} = {
+  val (_, total) = runState(0) { countTo(1000) }
+  Console.println("counted to " + total.toString())
+  Console.println(recover({ fail("boom") }) { err -> "recovered from " + err })
+}
+
+test "state is threaded through the body" {
+  assert(runState(1) { put(get() + 1); get() * 10 } == (20, 2))
+}

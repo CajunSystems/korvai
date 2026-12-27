@@ -1,0 +1,40 @@
+// The supervised counter from the spec: a crash restarts the actor, and callers keep the same Ref.
+
+type CounterMsg =
+  | Inc(by: Int)
+  | Get(replyTo: Ref[Int])
+
+fun counter(n: Int): Unit / {Actor[CounterMsg], Fail[String]} =
+  match receive() {
+    Inc(k) if k < 0 -> fail("negative increment")
+    Inc(k)          -> counter(n + k)
+    Get(r)          -> { send(r, n); counter(n) }
+  }
+
+fun app(): Unit / {Actor[Unit], Fiber, Console, Fail[Timeout]} = {
+  val sup = spawn("sup") {
+    supervise(OneForOne(maxRestarts = 3, within = 10.seconds), [
+      ChildSpec("counter", { counter(0) })
+    ])
+  }
+  val c = ask(sup, { r -> LookupChild("counter", r) }, 1.second)
+    .narrow[CounterMsg]
+
+  send(c, Inc(5))
+  send(c, Inc(-1))          // crash -> restart with n = 0
+  send(c, Inc(2))
+  Console.println(ask(c, { r -> Get(r) }, 1.second).toString())   // prints 2
+}
+
+fun main(): Unit / {Console, Fail[Timeout]} =
+  Runtime.live.run { app() }
+
+test "counter survives a crash" {
+  val c = spawn("sup") {
+    supervise(OneForOne(maxRestarts = 3, within = 10.seconds), [ChildSpec("counter", { counter(0) })])
+  }
+  val ref = ask(c, { r -> LookupChild("counter", r) }, 1.second)
+  send(ref, Inc(-1))
+  send(ref, Inc(2))
+  assert(ask(ref, { r -> Get(r) }, 1.second) == 2)
+}
