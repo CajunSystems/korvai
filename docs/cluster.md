@@ -2,7 +2,7 @@
 
 **Built:** real nodes (`weft run --node a`, see `examples/cluster-chat.weft`) and simulated ones
 (`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.weft`), with names, groups, `send`, `ask` and
-`watch` between nodes, and `spawnOn` to start actors on others. **Not built:** DNS discovery and `weft cluster status`.
+`watch` between nodes, `spawnOn` to start actors on others, discovery by DNS, and `weft cluster status`.
 
 The draft spec puts cluster membership out of scope for v1. This brings
 membership, naming and remote spawn in, and leaves sharding and persistence out.
@@ -35,6 +35,7 @@ WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
 | --- | --- |
 | `--node <name>` | What this node is called. A second node of that name is refused. |
 | `--join <host[:port]>` | A member to find the cluster by; the rest are learned from it. Can be given several times. It is called again and again, so the order in which nodes start does not matter. |
+| `--discover dns:<name[:port]>` | Find members at all the addresses that a DNS name stands for, on port 7410 if none is given. The node then listens on that port too, on all its addresses, unless `--listen` says otherwise. |
 | `--listen <host[:port]>` | Where to take connections, on port 7410 if none is given. Without this option it is a free port, on this machine only unless a `--join` names another machine. |
 | `--cluster <name>` | Which cluster to be in. By default it is the name of the program's file, so different programs do not mix. |
 
@@ -50,7 +51,50 @@ WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
 | `:global.register_name` | `register(name, lost)` / `lookup(name)` |
 | `:pg` process groups | `joinGroup(name)` / `members(name)` |
 | `Node.spawn(node, fun)` | `spawnOn(node, entry, arg)`, for what the program declares as an entry |
-| `:observer`, remote shell | `weft cluster status` to start with (not built) |
+| `:observer`, remote shell | `weft cluster status` |
+
+### In Kubernetes
+
+A headless service (`clusterIP: None`) has a DNS name that stands for the addresses of all its pods. Give it
+`publishNotReadyAddresses: true`, so that pods which are still starting find each other. These are the parts of the pod's
+description that matter, for a jar made with `weft build`:
+
+```yaml
+command: [java, -jar, app.jar, --node, $(POD_NAME), --discover, "dns:app.default.svc.cluster.local"]
+env:
+  - name: POD_NAME
+    valueFrom: {fieldRef: {fieldPath: metadata.name}}
+  - name: WEFT_SECRET
+    valueFrom: {secretKeyRef: {name: app-cluster, key: secret}}
+```
+
+The name is looked up every five seconds, and every second while a node is alone. Pods that start together may each be alone
+for a moment, so two actors can register one name before they meet; see the rules below. This was tested with a small DNS
+server and separate networks, not yet in a real Kubernetes cluster.
+
+### Looking at a cluster
+
+```bash
+weft cluster status
+```
+
+```
+cluster cluster-chat: 3 nodes
+  NODE   ADDRESS        UP      ACTORS  CONNECTED TO
+  pod-1  10.9.0.1:7410  2m 5s   2       pod-2, pod-3
+  pod-2  10.9.0.2:7410  2m 2s   2       pod-1, pod-3
+  pod-3  10.9.0.3:7410  2m 2s   2       pod-1, pod-2
+groups
+  room: pod-1, pod-2, pod-3
+```
+
+It asks the nodes on this machine, then those they are connected to, and does not join. `--join` and `--discover` say where
+to ask instead, and `--cluster` picks one cluster. It needs the same secret as the nodes. Where there is only a jar, use
+`java -jar app.jar cluster status`, for example through `kubectl exec`.
+
+The exit code is 0 if all is well, and 1 if no node was found, one does not answer, two are not connected, or a name is held
+twice. A node that the others have given up is not shown, since nobody remembers it: compare the number of nodes with what
+you expect.
 
 ## The API is an effect
 
@@ -150,4 +194,4 @@ send(w, Pause)
 1. ~~Protocol fingerprints and the simulated cluster.~~ Done.
 2. ~~Codecs, TCP with TLS, `--node`/`--join`, and nodes that find each other on one machine.~~ Done.
 3. ~~`spawnOn`.~~ Done.
-4. **Next:** DNS discovery (`--discover dns:weft.default.svc`, for Kubernetes) and `weft cluster status`.
+4. ~~DNS discovery and `weft cluster status`.~~ Done.

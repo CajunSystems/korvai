@@ -1,7 +1,5 @@
 package weft
 
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -10,7 +8,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.security.MessageDigest
+import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -34,7 +32,22 @@ class ClusterConfig(
     /** Members to look for besides those on this machine. */
     val join: List<Address>,
     val home: ClusterHome,
+    val discover: Discovery? = null,
 )
+
+/** Finds members by a [name] that stands for the addresses of all of them, as that of a headless service in Kubernetes. */
+class Discovery(val name: String, val port: Int, private val resolve: (String) -> List<String> = ::lookUp) {
+    /** None if there is no such name, which is so until the first node is up. */
+    fun find(): List<Address> = resolve(name).map { Address(it, port) }
+
+    private companion object {
+        fun lookUp(name: String) = try {
+            InetAddress.getAllByName(name).map { it.hostAddress }
+        } catch (_: UnknownHostException) {
+            emptyList()
+        }
+    }
+}
 
 /**
  * A member of a cluster of processes. Every two nodes have one connection, whichever of them made it, and a node that
@@ -60,12 +73,22 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
     private var stopping = false
     private val complaints = HashSet<String>()
 
+    /** Addresses that turned out to be this node's. */
+    private val own = HashSet<Address>()
+
+    /** Whether the first search for members is still going on. */
+    private var searching = config.discover != null
+    private val started = System.nanoTime()
+
     /** An address that a member may have. */
     private class Target {
         var id: NodeId? = null
         var calling = false
         var failures = 0
         var next = 0L
+
+        /** When it was last known to be of use. */
+        var seen = System.nanoTime()
         var complaint: String? = null
         var refusal: Refused? = null
 
@@ -89,6 +112,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         locked { (config.join + others).forEach { targets[it] = Target() } }
         thread(isDaemon = true, name = "weft-accept") { accept() }
         thread(isDaemon = true, name = "weft-connect") { connect() }
+        config.discover?.let { thread(isDaemon = true, name = "weft-discover") { discover(it) } }
 
         val deadline = System.nanoTime() + START_WAIT
         while (true) {
@@ -98,7 +122,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
                 // seem to hold its name for a while.
                 val final = refusal?.holder?.let { it.settled || it.id < id } ?: false
                 val over = System.nanoTime() >= deadline
-                if (!final && !over && (refusal != null || targets.values.any { it.untried })) return@locked null to false
+                if (!final && !over && (refusal != null || searching || targets.values.any { it.untried })) return@locked null to false
                 settled = refusal == null
                 refusal to true
             }
@@ -176,6 +200,24 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         }
     }
 
+    /** Looks for members again and again, since they come and go. */
+    private fun discover(by: Discovery) {
+        var before = emptySet<Address>()
+        while (true) {
+            val found = by.find().toSet()
+            val alone = locked {
+                if (stopping) return
+                for (a in found) if (a !in own) targets.getOrPut(a) { Target() }.seen = System.nanoTime()
+                // A node that is not in the list any more is gone for good, unless it is still connected.
+                targets.entries.removeIf { (a, t) -> a in before && a !in found && t.id !in links && a !in config.join }
+                searching = false
+                links.isEmpty()
+            }
+            before = found
+            Thread.sleep(if (alone) 1_000 else 5_000)
+        }
+    }
+
     private fun call(a: Address, t: Target) {
         var complaint: String? = null
         var gone = false
@@ -201,10 +243,13 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         }
         val news = locked {
             t.calling = false
-            if (gone || found == id) targets -= a // a node can come across its own address
+            if (found == id) own += a // which a node can come across
+            val useless = System.nanoTime() - t.seen > FORGET && a !in config.join
+            if (gone || found == id || useless) targets -= a
             if (found != null) t.id = found
             t.refusal = refusal
             t.failures = if (found != null && found in links) 0 else t.failures + 1
+            if (found != null) t.seen = System.nanoTime()
             t.next = System.nanoTime() + minOf(RETRY_MIN shl minOf(t.failures, 10), RETRY_MAX)
             complaint?.takeIf { it != t.complaint && !stopping && (settled || refusal == null) }.also { t.complaint = complaint }
         }
@@ -212,20 +257,10 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         if (news != null) sys.report("node ${id.name} cannot join $a, and keeps trying: $news")
     }
 
-    /**
-     * The connection is of no use. [report] says whether somebody should look into it. If this node's name is taken,
-     * [nameTaken] is set, and [holder] too if it was the node with that name which said so.
-     */
-    private class Refused(
-        message: String, val peer: NodeId? = null, val report: Boolean = false, val nameTaken: Boolean = false, val holder: Hello? = null,
-    ) : Exception(message)
-
     private enum class Verdict { WELCOME, CONNECTED, NAME_TAKEN, OTHER_CLUSTER }
 
-    private class Hello(val cluster: String, val id: NodeId, val settled: Boolean, val host: String, val port: Int)
-
     /** Finds out who is at the other end of [plain] and makes it a [Link] if the two nodes want one. */
-    private fun greet(plain: Socket, client: Boolean): NodeId {
+    private fun greet(plain: Socket, client: Boolean): NodeId? {
         var kept = false
         try {
             plain.soTimeout = HANDSHAKE_MILLIS
@@ -233,47 +268,24 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
             // The timeout is for one read, and a stranger may send a byte at a time.
             val watchdog = timer.schedule({ closeQuietly(plain) }, 3L * HANDSHAKE_MILLIS, TimeUnit.MILLISECONDS)
             try {
-                val s = tls.wrap(plain, client)
-                val input = DataInputStream(BufferedInputStream(s.inputStream))
-                val output = DataOutputStream(BufferedOutputStream(s.outputStream))
-                fun write(b: ByteArray) {
-                    output.writeInt(b.size)
-                    output.write(b)
-                    output.flush()
+                val mine = Hello(Purpose.MEMBER, config.cluster, id, locked { settled }, address.host, address.port)
+                val c = Channel(tls, plain, client, mine, config.home.secretFile)
+                val hello = c.theirs
+                if (hello.purpose == Purpose.STATUS) {
+                    c.write(status().toByteArray())
+                    return null
                 }
-                fun read(): ByteArray {
-                    val n = input.readInt()
-                    if (n !in 0..MAX_HELLO) throw Refused("it does not speak like a node")
-                    return ByteArray(n).also(input::readFully)
-                }
-
-                val mine = Encoder(node).run {
-                    fixed(PROTOCOL)
-                    string(config.cluster)
-                    string(id.name)
-                    fixed(id.uid)
-                    bool(locked { settled })
-                    string(address.host)
-                    count(address.port)
-                    toByteArray()
-                }
-                write(mine)
-                write(tls.proof(s, client, mine))
-                val theirs = read()
-                if (!MessageDigest.isEqual(read(), tls.proof(s, !client, theirs)))
-                    throw Refused("it has a different cluster secret (see WEFT_SECRET or ${config.home.secretFile})", report = true)
-                val hello = hello(theirs)
 
                 val peer = hello.id
                 if (peer == id) throw Refused("it is this node", peer)
-                val link = Link(peer, plain, s, input, output, seenAt(hello, plain))
+                val link = Link(peer, plain, c.socket, c.input, c.output, seenAt(hello, plain))
                 fun verdict() = when {
                     hello.cluster != config.cluster -> Verdict.OTHER_CLUSTER
                     peer.name == id.name || links.keys.any { it.name == peer.name && it != peer } -> Verdict.NAME_TAKEN
                     else -> Verdict.WELCOME
                 }
-                fun tell(v: Verdict) = write(byteArrayOf(v.ordinal.toByte()))
-                fun hear() = Verdict.entries.getOrNull(read().firstOrNull()?.toInt() ?: -1) ?: throw Refused("it does not speak like a node")
+                fun tell(v: Verdict) = c.write(byteArrayOf(v.ordinal.toByte()))
+                fun hear() = Verdict.entries.getOrNull(c.read().firstOrNull()?.toInt() ?: -1) ?: throw Refused("it does not speak like a node")
                 if (id < peer) {
                     // The arbiter hears first whether the other has anything against it.
                     refuse(hear(), hello, mine = false)
@@ -308,9 +320,11 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         }
     }
 
-    private fun hello(bytes: ByteArray): Hello = Decoder(bytes, node).run {
-        if (fixed() != PROTOCOL) throw Refused("it runs an incompatible version of Weft", report = true)
-        Hello(string(), NodeId(string(), fixed()), bool(), string(), long().toInt()).also { if (it.port !in 1..0xffff) throw Undecodable("bad port") }
+    private fun status(): NodeStatus = locked {
+        NodeStatus(
+            id, config.cluster, address, (System.nanoTime() - started) / 1_000_000, node.running, links.values.associate { it.peer to it.address }.toSortedMap(),
+            node.ownNames(), node.ownGroups(),
+        )
     }
 
     /** Where this node reaches the sender of [hello], if it can. */
@@ -455,6 +469,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
             if (links[peer] === this) {
                 links -= peer
                 node.peerLost(peer)
+                for (t in targets.values) if (t.id == peer) t.seen = System.nanoTime()
             }
         }
 
@@ -468,7 +483,6 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "weft-timer").apply { isDaemon = true } }
         const val LOOPBACK = "127.0.0.1"
         const val MAX_COMPLAINTS = 100
-        const val PROTOCOL = 0x57454654_00000002 // "WEFT", version 2
         const val HANDSHAKE_MILLIS = 5_000
         const val HEARTBEAT_MILLIS = 1_000L
 
@@ -476,10 +490,10 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         const val SILENCE_MILLIS = 5_000
         const val START_WAIT = 8_000_000_000
         const val STOP_WAIT = 2_000_000_000L
+        const val FORGET = 86_400_000_000_000L
         const val RETRY_MIN = 50_000_000L
         const val RETRY_MAX = 5_000_000_000
         const val MAX_STRANGERS = 64
-        const val MAX_HELLO = 1_024
         const val MAX_FRAME = 16 shl 20
         const val MAX_QUEUED = 64L shl 20
         const val READER_STACK = 16L shl 20

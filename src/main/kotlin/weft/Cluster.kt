@@ -90,6 +90,16 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     fun constructor(type: String, name: String) = sys.constructor(type, name)
     fun entry(name: String) = sys.entry(name)
 
+    // ---- Status ----
+
+    /** How many actors run on this node. */
+    internal var running = 0
+
+    fun ownNames(): Map<String, String> = locked { holders.entries.associate { (c, h) -> c.name.name to h.actor.name }.toSortedMap() }
+    fun ownGroups(): Map<String, Int> = locked {
+        groups.entries.map { (g, ms) -> g.name to ms.count { it.node == id } }.filter { it.second > 0 }.toMap().toSortedMap()
+    }
+
     // ---- Starting actors elsewhere ----
 
     /** Starts an actor on this node, or gives null if the node is stopping. Set while the node takes requests. */

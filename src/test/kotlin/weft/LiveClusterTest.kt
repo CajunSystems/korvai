@@ -35,8 +35,8 @@ class LiveClusterTest : WeftTest() {
     private val secret = "0123456789abcdef0123456789abcdef"
     private val local = Address("127.0.0.1", 0)
 
-    private fun config(name: String, home: Path, secret: String? = null, listen: Address = local, join: List<Address> = emptyList(), cluster: String = "test") =
-        ClusterConfig(name, cluster, listen, join, ClusterHome(home, secret))
+    private fun config(name: String, home: Path, secret: String? = null, listen: Address = local, join: List<Address> = emptyList(), cluster: String = "test", discover: Discovery? = null) =
+        ClusterConfig(name, cluster, listen, join, ClusterHome(home, secret), discover)
 
     private inner class Running(val out: ByteArrayOutputStream, val err: ByteArrayOutputStream, private val end: CompletableFuture<Unit>) {
         /** What it printed, once it has ended. */
@@ -187,6 +187,73 @@ class LiveClusterTest : WeftTest() {
     private val alone = service("Clock.sleep(700.millis)\nprintln(nodes().map({ n -> n.name }).toString)")
 
     @Test
+    fun `nodes find each other by a DNS name`() {
+        val port = freePort()
+        // Linux has all of 127.0.0.0/8 on this machine, but macOS does not.
+        org.junit.jupiter.api.Assumptions.assumeTrue(runCatching { ServerSocket(0, 1, InetAddress.getByName("127.0.0.2")).close() }.isSuccess)
+        // Nobody is listed at first, and one address leads nowhere.
+        val listed = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val names = listOf("a", "b", "c")
+        val all = names.mapIndexed { i, n ->
+            val dns = Discovery("app.test", port) { name -> if (name == "app.test") listed.toList() else emptyList() }
+            start(meet(3), config(n, folder(), secret, listen = Address("127.0.0.${i + 2}", port), discover = dns))
+        }
+        Thread.sleep(300)
+        listed += listOf("127.0.0.9", "127.0.0.2", "127.0.0.3", "127.0.0.4")
+        for (n in all) assertEquals("[\"a\", \"b\", \"c\"]\n3", n.output())
+    }
+
+    private fun status(home: Path, vararg args: String): Pair<Boolean, String> {
+        val out = ByteArrayOutputStream()
+        val well = ClusterStatus.main(args.toList(), ClusterHome(home, null), PrintStream(out, true))
+        return well to out.toString().trimEnd()
+    }
+
+    @Test
+    fun `status shows the nodes and what they hold`() {
+        val home = folder()
+        assertEquals(false to "no nodes are running on this machine", status(home))
+        val held = service("spawn(\"server\") { register(name, { w -> Lost(w) }); joinGroup(everyone); serve(0) }\nawait(2)\nawait(1)")
+        val other = service("spawn(\"one\") { joinGroup(everyone); serve(0) }\nspawn(\"two\") { joinGroup(everyone); serve(0) }\nawait(2)\nClock.sleep(3.seconds)")
+        val a = start(held, config("a", home))
+        val b = start(other, config("b", home))
+        val folder = home.resolve("clusters/test")
+        val want = Regex(
+            """
+            cluster test: 2 nodes
+              NODE  ADDRESS +UP  ACTORS  CONNECTED TO
+              a     127\\.0\\.0\\.1:\\d+ +\\ds  1       b
+              b     127\\.0\\.0\\.1:\\d+ +\\ds  2       a
+            names
+              service: server on a
+            groups
+              everyone: a, b \\(2\\)
+            """.trimIndent().replace("\\\\", "\\"),
+        )
+        var last = false to ""
+        for (i in 1..200) {
+            last = status(home)
+            if (last.first && want.matches(last.second)) break
+            Thread.sleep(10)
+        }
+        assertTrue(last.first && want.matches(last.second), last.second)
+
+        // What a killed node leaves behind is no problem, but an address that was asked for is.
+        val nobody = freePort()
+        Files.writeString(folder.resolve("dead@1"), "$nobody 127.0.0.1")
+        assertTrue(status(home).first)
+        assertEquals(false to "no nodes are running on this machine in cluster x", status(home, "--cluster", "x"))
+        assertContains(status(home, "--join", "127.0.0.1:$nobody").second, "127.0.0.1:$nobody does not answer")
+        val live = Files.list(folder).use { it.toList() }.first { it.fileName.toString().startsWith("a@") }.let(Files::readString).split(' ')[0]
+        assertContains(status(home, "--join", "127.0.0.1:$live").second, "cluster test: 2 nodes")
+        assertFailsWith<Panic> { status(home, "--node", "a") }
+        // Asking leaves no trace.
+        assertTrue("turned away" !in a.err.toString() + b.err)
+        b.output()
+        a.output()
+    }
+
+    @Test
     fun `another secret or cluster is turned away`() {
         val at = Address("127.0.0.1", freePort())
         val a = start(alone, config("a", folder(), secret, listen = at))
@@ -335,7 +402,11 @@ class LiveClusterTest : WeftTest() {
             assertEquals("a x 0.0.0.0:0 [10.0.0.5:7410, [::1]:99]", "${it.node} ${it.cluster} ${it.listen} ${it.join}")
         }
         assertEquals("0.0.0.0:7410", config("--node", "a", "--listen", "0.0.0.0")!!.listen.toString())
-        for (bad in listOf(arrayOf("--join", "10.0.0.5"), arrayOf("--node"), arrayOf("--node", "../x"), arrayOf("--node", "a", "--join", "h:p"), arrayOf("--node", "a", "--listen", "127.0.0.1:70000")))
+        config("--node", "a", "--discover", "dns:app.default.svc")!!.let {
+            assertEquals("0.0.0.0:7410 app.default.svc 7410", "${it.listen} ${it.discover!!.name} ${it.discover!!.port}")
+        }
+        config("--node", "a", "--discover", "dns:app:99", "--listen", "10.0.0.1")!!.let { assertEquals("10.0.0.1:99", "${it.listen}") }
+        for (bad in listOf(arrayOf("--discover", "dns:x"), arrayOf("--node", "a", "--discover", "x"), arrayOf("--node", "a", "--discover", "dns:x:0"), arrayOf("--join", "10.0.0.5"), arrayOf("--node"), arrayOf("--node", "../x"), arrayOf("--node", "a", "--join", "h:p"), arrayOf("--node", "a", "--listen", "127.0.0.1:70000")))
             assertFailsWith<Panic>(bad.joinToString(" ")) { config(*bad) }
     }
 }

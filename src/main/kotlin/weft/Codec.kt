@@ -20,14 +20,10 @@ private const val MAX_DEPTH = 1_000
 
 private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY }
 
-/**
- * Writes values for another node to read. Every value says what it is, and data names its constructor, so this needs no
- * types. [node] is where the actors that a value refers to become known to others.
- */
-class Encoder(private val node: ClusterNode) {
+/** Collects bytes. */
+open class Output {
     private val bytes = ByteArrayOutputStream()
     private val out = DataOutputStream(bytes)
-    private val ctors = HashMap<Ctor, Int>()
 
     fun toByteArray(): ByteArray = bytes.toByteArray()
 
@@ -53,6 +49,14 @@ class Encoder(private val node: ClusterNode) {
     }
 
     fun string(s: String) = blob(s.toByteArray())
+}
+
+/**
+ * Writes values for another node to read. Every value says what it is, and data names its constructor, so this needs no
+ * types. [node] is where the actors that a value refers to become known to others.
+ */
+class Encoder(private val node: ClusterNode) : Output() {
+    private val ctors = HashMap<Ctor, Int>()
 
     fun ref(r: RemoteRef) {
         string(r.node.name)
@@ -125,10 +129,9 @@ class Encoder(private val node: ClusterNode) {
     }
 }
 
-/** Reads what an [Encoder] on another node wrote, or throws [Undecodable]. */
-class Decoder(bytes: ByteArray, private val node: ClusterNode) {
+/** Reads what an [Output] collected, or throws [Undecodable]. */
+open class Input(bytes: ByteArray) {
     private val input = ByteBuffer.wrap(bytes)
-    private val ctors = ArrayList<Ctor>()
 
     private inline fun <A> read(take: ByteBuffer.() -> A): A = try {
         input.take()
@@ -167,6 +170,12 @@ class Decoder(bytes: ByteArray, private val node: ClusterNode) {
     }
 
     fun string() = String(blob())
+}
+
+/** Reads what an [Encoder] on another node wrote, or throws [Undecodable]. */
+class Decoder(bytes: ByteArray, private val node: ClusterNode) : Input(bytes) {
+    private val ctors = ArrayList<Ctor>()
+
     fun ref() = RemoteRef(NodeId(string(), fixed()), long(), string())
     fun name() = ActorNameV(string(), string())
 

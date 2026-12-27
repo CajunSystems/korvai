@@ -71,6 +71,12 @@ object Standalone {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        // For containers, which have the jar but not the weft command.
+        if (args.take(2) == listOf("cluster", "status")) {
+            var well = false
+            reportingExit { well = ClusterStatus.main(args.drop(2)) }
+            exitProcess(if (well) 0 else 1)
+        }
         fun resource(name: String) = Standalone::class.java.getResource("/$name")!!.readText()
         exitProcess(
             if (reportingExit {

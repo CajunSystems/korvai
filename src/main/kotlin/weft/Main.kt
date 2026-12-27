@@ -67,10 +67,13 @@ private const val USAGE = """usage: weft <command> <file>
   build -o <jar> <file>   the same, naming the jar
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON
+  cluster status          show the nodes on this machine and those they are connected to; or, with --join or
+                          --discover, those found that way
 
 for clusters, with run and with jars:
   --node <name>           what to call this node
   --join <host[:port]>    a node on another machine to find the cluster by; can be given several times
+  --discover dns:<name[:port]>  find nodes at the addresses that a DNS name stands for, all at that port
   --listen <host[:port]>  where other machines can join; port 7410 if not given
   --cluster <name>        which cluster to be in, if not that of the file's name
 Nodes on several machines need the same WEFT_SECRET in the environment, or the same ~/.weft/secret."""
@@ -160,6 +163,11 @@ private fun build(module: Module, options: Options): Boolean {
 }
 
 fun main(args: Array<String>) {
+    if (args.take(2) == listOf("cluster", "status")) {
+        var well = false
+        reportingExit { well = ClusterStatus.main(args.drop(2)) }
+        exitProcess(if (well) 0 else 1)
+    }
     val options = try {
         options(args)
     } catch (e: Panic) {

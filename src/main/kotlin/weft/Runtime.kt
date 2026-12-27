@@ -345,6 +345,7 @@ class ActorCell(
             running = true
             halting = false
             if (++incarnation > 1) watchers.forEach { it(sys.restarted, false) }
+            else if (node != null) node.running++
         }
         launch(name, node) {
             val exit = try {
@@ -398,6 +399,7 @@ class ActorCell(
         if (!closed) {
             closed = true
             reason = why
+            if (node != null && incarnation > 0) node.running--
             mailbox.clear()
             watchers.forEach { it(sys.down(why), true) }
             watchers.clear()

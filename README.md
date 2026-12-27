@@ -40,7 +40,7 @@ build/install/weft/bin/weft run --node bob examples/cluster-chat.weft
 
 `send`, `ask` and `watch` work between nodes as they do within one, and `spawnOn` starts an actor on another node:
 `examples/cluster-work.weft` shares work that way. See [`docs/cluster.md`](docs/cluster.md) for several
-machines, and for what is guaranteed.
+machines or Kubernetes, and for what is guaranteed. `weft cluster status` shows who is connected and who holds which name.
 
 ## Finding concurrency bugs
 
@@ -69,4 +69,4 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
 | [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
-| [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, what is guaranteed, and what is still to come |
+| [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |

@@ -68,6 +68,13 @@ class ClusterHome(private val dir: Path, givenSecret: String?) {
         list(f).mapNotNull(::read).distinct() - at
     }
 
+    /** Where nodes were started on this machine, in all clusters or [only] one. */
+    fun nodes(only: String?): List<Address> {
+        val all = dir.resolve("clusters")
+        if (!Files.isDirectory(all)) return emptyList()
+        return guarded { list(all).filter { only == null || it.fileName.toString() == only }.flatMap(::list).mapNotNull(::read).distinct() }
+    }
+
     private fun list(folder: Path) = Files.newDirectoryStream(folder).use { it.toList() }.filter { !it.fileName.toString().startsWith(".") }
 
     private fun read(file: Path): Address? = try {
@@ -112,6 +119,7 @@ class ClusterOptions {
     private var cluster: String? = null
     private var listen: String? = null
     private val join = ArrayList<String>()
+    private var discover: Discovery? = null
 
     /** Whether [name] is one of these options, and if so takes its [value]. */
     fun take(name: String, value: String?): Boolean {
@@ -122,27 +130,46 @@ class ClusterOptions {
             "--cluster" -> cluster = value
             "--listen" -> listen = value
             "--join" -> join += value
+            "--discover" -> {
+                // Java would remember for longer than a node may live. It reads this before the first lookup only.
+                java.security.Security.setProperty("networkaddress.cache.ttl", "1")
+                java.security.Security.setProperty("networkaddress.cache.negative.ttl", "1")
+                val m = Regex("dns:([^:]+)(?::(\\d{1,5}))?").matchEntire(value) ?: throw Panic("--discover takes dns:<name> or dns:<name>:<port>, not '$value'", null)
+                val port = m.groupValues[2].ifEmpty { "$DEFAULT_PORT" }.toInt()
+                if (port !in 1..0xffff) throw Panic("'$value' has an impossible port", null)
+                discover = Discovery(m.groupValues[1], port)
+            }
         }
         return true
     }
 
     /** Null if the program is not to run in a cluster. Its nodes are those of the same [program] unless told otherwise. */
     fun config(program: String, home: ClusterHome = ClusterHome.ofUser()): ClusterConfig? {
-        val name = node ?: if (cluster == null && listen == null && join.isEmpty()) return null else throw Panic("a cluster needs a name for this node: --node <name>", null)
+        val name = node ?: if (cluster == null && listen == null && join.isEmpty() && discover == null) return null else throw Panic("a cluster needs a name for this node: --node <name>", null)
         val members = join.map { address(it, DEFAULT_PORT) }
         // Members on other machines have to be able to call back.
         val everywhere = members.any { !java.net.InetAddress.getByName(it.host).isLoopbackAddress }
         return ClusterConfig(
             checked(name, "node"), checked(cluster ?: program.map { if (it.isLetterOrDigit() || it in "_.-") it else '_' }.joinToString("").trimStart('.').ifEmpty { "weft" }, "cluster"),
-            listen?.let { address(it, DEFAULT_PORT) } ?: Address(if (everywhere) "0.0.0.0" else "127.0.0.1", 0), members, home,
+            listen?.let { address(it, discover?.port ?: DEFAULT_PORT) }
+                // Nodes that are found by name alone are all expected at the same port.
+                ?: discover?.let { Address("0.0.0.0", it.port) }
+                ?: Address(if (everywhere) "0.0.0.0" else "127.0.0.1", 0),
+            members, home, discover,
         )
+    }
+
+    /** The addresses of the nodes to ask, or null if no option says where they are, and the cluster to ask about. */
+    fun places(): Pair<List<Address>?, String?> {
+        val at = (join.map { address(it, DEFAULT_PORT) } + discover?.find().orEmpty()).distinct()
+        return at.takeIf { join.isNotEmpty() || discover != null } to cluster
     }
 
     private fun checked(name: String, what: String) =
         name.takeIf { NAME.matches(it) } ?: throw Panic("'$name' cannot name a $what: use up to 64 letters, digits, '-', '_' and '.'", null)
 
     companion object {
-        private val NAMES = setOf("--node", "--cluster", "--listen", "--join")
+        private val NAMES = setOf("--node", "--cluster", "--listen", "--join", "--discover")
         private val NAME = Regex("[\\p{L}\\p{Nd}_-][\\p{L}\\p{Nd}_.-]{0,63}")
         const val DEFAULT_PORT = 7410
 
