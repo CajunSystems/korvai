@@ -12,7 +12,6 @@ import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
@@ -159,8 +158,25 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
 
     // ---- Finding others ----
 
+    /** Those that have called and not shown yet that they know the secret, the first one first. */
+    private val strangers = LinkedHashSet<Socket>()
+
+    /**
+     * Notes that [s] has called. If there are too many, the one that has waited longest has to go, of the address that has
+     * the most. So whoever only occupies places cannot keep a member out.
+     */
+    private fun met(s: Socket) {
+        val dropped = synchronized(strangers) {
+            strangers += s
+            if (strangers.size <= MAX_STRANGERS) null
+            else strangers.groupBy { it.inetAddress }.values.maxBy { it.size }.first().also { strangers -= it }
+        }
+        dropped?.let(::closeQuietly)
+    }
+
+    private fun known(s: Socket) = synchronized(strangers) { strangers -= s }
+
     private fun accept() {
-        val strangers = Semaphore(MAX_STRANGERS)
         while (true) {
             val s = try {
                 server.accept()
@@ -169,10 +185,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
                 Thread.sleep(100) // such as when there are too many open files
                 continue
             }
-            if (!strangers.tryAcquire()) {
-                closeQuietly(s)
-                continue
-            }
+            met(s)
             thread(isDaemon = true, name = "weft-greet") {
                 try {
                     greet(s, client = false)
@@ -183,7 +196,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
                     // Whoever it is will keep trying.
                     if (e.report && locked { complaints.size < MAX_COMPLAINTS && complaints.add(text) }) sys.report(text)
                 } finally {
-                    strangers.release()
+                    known(s)
                 }
             }
         }
@@ -240,7 +253,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
             if (e.nameTaken) refusal = e
             e.peer
         } catch (e: IOException) {
-            if (a in config.join) complaint = e.message ?: "no answer"
+            if (a in config.join) complaint = if (e is UnknownHostException) "there is no host '${a.host}' yet" else e.message ?: "no answer"
             null
         }
         val news = locked {
@@ -272,6 +285,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
             try {
                 val mine = Hello(Purpose.MEMBER, config.cluster, id, locked { settled }, address.host, address.port)
                 val c = Channel(tls, plain, client, mine, config.home.secretFile)
+                known(plain)
                 val hello = c.theirs
                 if (hello.purpose == Purpose.STATUS) {
                     c.write(status().toByteArray())

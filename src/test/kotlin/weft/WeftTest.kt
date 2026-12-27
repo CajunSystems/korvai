@@ -613,6 +613,118 @@ class FiberTest : WeftTest() {
 }
 
 class ActorTest : WeftTest() {
+    @Test
+    fun `a handler for Actor outside an actor or runtime is not for its mailbox`() = assertEquals(
+        "7\n8\nmocked",
+        main(
+            """
+            handle {
+              spawn("child") { match receive() { Msg(n) -> println(n.toString) } }.send(Msg(7))
+              sleep(50.millis)
+              Runtime.live.run { send(self(), Msg(8)); match receive() { Msg(n) -> println(n.toString) } }
+              println(receive())
+            } with Actor[String] {
+              receive() -> resume("mocked")
+              receiveWithin(d) -> resume(None)
+              self() -> fail("no")
+              watch(r, m) -> resume(())
+            }
+            """,
+            "type Msg = Msg(n: Int)",
+        ),
+    )
+
+    private val nobody = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SystemMessages::class.java)) { _, _, _ -> "x" } as SystemMessages
+
+    private fun size(of: Any, field: String) = when (val v = of.javaClass.getDeclaredField(field).also { it.isAccessible = true }.get(of)) {
+        is Map<*, *> -> v.values.sumOf { (it as? Map<*, *>)?.size ?: 1 }
+        else -> (v as Collection<*>).size
+    }
+
+    @Test
+    fun `watching keeps nobody in memory`() {
+        fun actor() = ActorCell("a", null, null, nobody)
+        val target = actor()
+        val by = actor()
+        repeat(3) { target.watchedBy(by, null) }
+        assertEquals(3, size(target, "watchers"))
+        by.close(null)
+        assertEquals(0, size(target, "watchers"))
+        val other = actor()
+        target.watchedBy(other, null)
+        target.close(null)
+        assertEquals(0, size(other, "closing"))
+        // Oneself, too.
+        other.watchedBy(other, null)
+        other.close(null)
+    }
+
+    @Test
+    fun `watching on another node keeps nobody in memory`() {
+        val nodes = HashMap<NodeId, ClusterNode>()
+        val wire = object : Transport {
+            override fun send(from: ClusterNode, to: NodeId, message: ByteArray) = nodes.getValue(to).receive(from.id, message)
+            override fun now() = 0L
+        }
+        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, nobody).also { n -> nodes[n.id] = n } }
+        a.peerUp(b.id)
+        b.peerUp(a.id)
+        val target = ActorCell("target", null, null, nobody, b)
+        val by = List(3) { ActorCell("by", null, null, nobody, a) }
+        by.forEach { a.watch(b.address(target), it, null) }
+        fun left() = listOf(size(a, "watches"), size(b, "watchers"), size(target, "watchers"))
+        assertEquals(listOf(3, 3, 3), left())
+        by[0].close(null)
+        assertEquals(listOf(2, 2, 2), left())
+        b.peerLost(a.id)
+        assertEquals(listOf(2, 0, 0), left())
+        a.peerLost(b.id)
+        a.peerUp(b.id)
+        b.peerUp(a.id)
+        a.watch(b.address(target), by[1], null)
+        target.close(null)
+        assertEquals(listOf(0, 0, 0), left())
+        assertEquals(0, size(by[1], "closing"))
+    }
+
+    @Test
+    fun `a cancelled readLine leaves the line to the next one`() {
+        val typed = java.util.concurrent.LinkedBlockingQueue<String>()
+        val out = ByteArrayOutputStream()
+        val module = Weft.load("test.weft", """
+            fun main() = {
+              scope { val t = fork { readLine() }; sleep(50.millis); cancel(t) }
+              println("ready")
+              println(readLine() + readLine())
+            }
+        """)
+        val runner = kotlin.concurrent.thread(isDaemon = true) { program(module, Host(PrintStream(out, true)) { typed.take() }).runMain() }
+        while ("ready" !in out.toString()) Thread.sleep(5)
+        typed += listOf("one", "two")
+        runner.join(10_000)
+        assertEquals("ready\nonetwo", out.toString().trimEnd())
+    }
+
+    @Test
+    fun `an actor can fail with a value of any depth`() = run(
+        """
+        type L = Nil | Cons(h: Int, t: L)
+        type E = End(e: WatchEvent)
+        fun mk(n: Int, l: L): L = if n == 0 { l } else { mk(n - 1, Cons(n, l)) }
+        fun main() = {
+          spawn("quiet") { fail(mk(300000, Nil)) }
+          val t = spawn("t") { sleep(1500.millis); fail(mk(300000, Nil)) }
+          watch(t) { e -> End(e) }
+          receive()
+          println("told")
+        }
+        """, emptyList(),
+    ) { out, err ->
+        assertEquals("told\n", out)
+        assertContains(err, "actor 'quiet' crashed: uncaught failure: Cons(1, Cons(2,")
+        assertTrue(err.length < 11_000)
+    }.let {}
+
     private val counter = """
         type Msg = Inc(by: Int) | Get(replyTo: Ref[Int]) | Quit
         fun counter(n) = match receive() {
@@ -1150,6 +1262,23 @@ class CodecTest : WeftTest() {
 }
 
 class ClusterTest : WeftTest() {
+    @Test
+    fun `simulated clusters can run at the same time`() = assertEquals(
+        "[[Some(1), Some(1)], [Some(1), Some(1)], [Some(1), Some(1)], [Some(1), Some(1)]]",
+        main(
+            """
+            println(par([1, 2, 3, 4]) { s ->
+              Runtime.deterministic(s).cluster(["a" + s.toString, "b" + s.toString]) { me ->
+                sleep(1.second)
+                partition(Node("a" + s.toString), Node("b" + s.toString))
+                sleep(20.seconds)
+                nodes().size
+              }
+            }.toString)
+            """,
+        ),
+    )
+
     private val lib = """
         type P = Ping(n: Int, r: Ref[Int]) | Die | Lost | Won
         val name: ActorName[P] = actorName("p")

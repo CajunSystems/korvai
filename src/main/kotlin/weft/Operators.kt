@@ -2,7 +2,7 @@
 
 package weft
 
-fun noMatch(v: Any?, pos: Pos) = Panic("no pattern matches ${show(v, true)}", pos)
+fun noMatch(v: Any?, pos: Pos) = Panic("no pattern matches ${brief(v, true)}", pos)
 
 fun negate(v: Any?): Any = when (v) {
     is Boolean -> !v

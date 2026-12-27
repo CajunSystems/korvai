@@ -24,6 +24,20 @@ class Decisions(private val forced: IntArray? = null) {
     }
 }
 
+/** Set while `forAllSeeds` runs its body, for the simulations in it to use. */
+class Exploration(val decisions: Decisions, val trace: Boolean) {
+    val events = ArrayList<Simulation.Event>()
+}
+
+/** What the nodes of a simulated cluster have come to. */
+internal class ClusterRun(val network: SimulatedNetwork) {
+    val results = HashMap<ClusterNode, Any?>()
+    val closed = HashSet<ClusterNode>()
+    val changed = WaitQueue()
+    var failure: Exit? = null
+    fun done(n: ClusterNode) = n in results || network.isCrashed(n)
+}
+
 /** A thread of a [Simulation]. [node] is the simulated machine it is on, if any. */
 class Strand(val sim: Simulation, val name: String, val node: ClusterNode?) {
     internal val turn = Semaphore(0)
@@ -48,6 +62,9 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     val events = ArrayList<Event>()
     var now = 0L
         private set
+
+    /** The simulated cluster, if this run is one. */
+    internal var cluster: ClusterRun? = null
 
     // Only the running strand changes this, but one that failed may end the run at the same time.
     private val strands = CopyOnWriteArrayList<Strand>()

@@ -282,6 +282,13 @@ class LiveClusterTest : WeftTest() {
     }
 
     @Test
+    fun `a member that cannot be found is looked for again`() {
+        val a = start(alone, config("a", folder(), secret, join = listOf(Address("nobody.invalid", 7410))))
+        assertEquals("[\"a\"]", a.output())
+        assertContains(a.err.toString(), "keeps trying: there is no host 'nobody.invalid' yet")
+    }
+
+    @Test
     fun `strangers do no harm`() {
         val at = Address("127.0.0.1", freePort())
         val a = start(meet(2), config("a", folder(), secret, listen = at))
@@ -301,6 +308,43 @@ class LiveClusterTest : WeftTest() {
         val b = start(meet(2), config("b", folder(), secret, join = listOf(at)))
         for (n in listOf(a, b)) assertEquals("[\"a\", \"b\"]\n2", n.output())
         open.forEach { it.close() }
+    }
+
+    @Test
+    fun `strangers who only wait cannot keep members out`() {
+        val at = Address("127.0.0.1", freePort())
+        val a = start(meet(2), config("a", folder(), secret, listen = at))
+        val open = List(150) { connect(at) }
+        val b = start(meet(2), config("b", folder(), secret, join = listOf(at)))
+        for (n in listOf(a, b)) assertEquals("[\"a\", \"b\"]\n2", n.output())
+        open.forEach { it.close() }
+    }
+
+    @Test
+    fun `an actor on another node can fail with a value of any depth`() {
+        val home = folder()
+        val source = """
+            type L = Nil | Cons(h: Int, t: L) | Next(l: L, n: Int)
+            type M = Go | End(e: WatchEvent)
+            fun list(n: Int, l: L): L = if n == 0 { l } else { list(n - 1, Cons(n, l)) }
+            fun nest(n: Int, l: L): L = if n == 0 { l } else { nest(n - 1, Next(l, n)) }
+            val bad: Entry[Boolean, Int] = entry { b -> { receive(); if b { fail(list(1000000, Nil)) } else { fail(nest(1000000, Nil)) } } }
+            fun end(b: Boolean) = {
+              val r = spawnOn(Node("b"), bad, b)
+              watch(r) { e -> End(e) }
+              send(r, 1)
+              match receive() { End(Down(Failed(_))) -> println("failed"); End(Down(Crashed(s))) -> println("crashed"); _ -> println("?") }
+            }
+            fun wait(n: Int): Unit / {Cluster, Clock} = if nodes().size < n { sleep(20.millis); wait(n) }
+            fun main() = {
+              wait(2)
+              if node() == Node("a") { end(true); end(false) } else { sleep(4.seconds) }
+            }
+        """
+        val b = start(source, config("b", home))
+        val a = start(source, config("a", home))
+        assertEquals("crashed\ncrashed", a.output())
+        b.output()
     }
 
     @Test
@@ -431,6 +475,8 @@ class LiveClusterTest : WeftTest() {
         config("--node", "a", "--join", "10.0.0.5", "--join", "[::1]:99", "--cluster", "x")!!.let {
             assertEquals("a x 0.0.0.0:0 [10.0.0.5:7410, [::1]:99]", "${it.node} ${it.cluster} ${it.listen} ${it.join}")
         }
+        // It may be there later.
+        assertEquals("0.0.0.0:0 [nobody.invalid:7410]", config("--node", "a", "--join", "nobody.invalid")!!.let { "${it.listen} ${it.join}" })
         assertEquals("0.0.0.0:7410", config("--node", "a", "--listen", "0.0.0.0")!!.listen.toString())
         config("--node", "a", "--discover", "dns:app.default.svc")!!.let {
             assertEquals("0.0.0.0:7410 app.default.svc 7410", "${it.listen} ${it.discover!!.name} ${it.discover!!.port}")

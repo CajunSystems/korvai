@@ -80,6 +80,7 @@ class Encoder(private val node: ClusterNode) : Output() {
 
     /** Throws a [Panic] if [v] holds something that means nothing on another node. */
     fun value(v: Any?, depth: Int = 0) {
+        if (depth > MAX_DEPTH) throw Panic("this value is nested too deeply to be sent to another node", null)
         var last = v
         while (last is DataV) {
             tag(Tag.DATA)
@@ -94,7 +95,6 @@ class Encoder(private val node: ClusterNode) : Output() {
 
     /** Writes anything but data. */
     private fun plain(v: Any?, depth: Int) {
-        if (depth > MAX_DEPTH) throw Panic("this value is nested too deeply to be sent to another node", null)
         when (v) {
             Unit -> tag(Tag.UNIT)
             false -> tag(Tag.FALSE)

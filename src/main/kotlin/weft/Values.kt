@@ -20,6 +20,7 @@ class EffectTag(val name: String, val builtin: Boolean)
 /** An operation; [index] is its place in the effect's declaration. */
 class Op(val effect: EffectTag, val name: String, val index: Int) {
     val isFail = effect.builtin && name == "fail"
+    val isActor = effect.builtin && effect.name == "Actor"
 }
 
 // ---- Data ----
@@ -128,13 +129,51 @@ class OpFn(private val op: Op) : Fn {
 
 // ---- Printing ----
 
-fun show(v: Any?, nested: Boolean = false): String = when (v) {
+fun show(v: Any?, nested: Boolean = false): String = StringBuilder().also { Printer(it, Int.MAX_VALUE).print(v, nested) }.toString()
+
+/** The start of what [show] gives. However deeply [v] is nested, this does not run out of stack. */
+fun brief(v: Any?, nested: Boolean = false, limit: Int = 1_000): String {
+    val out = StringBuilder()
+    Printer(out, limit).print(v, nested)
+    return if (out.length < limit) out.toString() else out.take(limit).toString() + "..."
+}
+
+/** Stops soon after [limit] characters, and with that also limits the depth, as every level prints something. */
+private class Printer(private val out: StringBuilder, private val limit: Int) {
+    private fun all(vs: Iterable<Any?>, start: String, end: String, each: (Any?) -> Unit = { print(it, true) }) {
+        out.append(start)
+        var first = true
+        for (v in vs) {
+            if (out.length >= limit) return
+            if (!first) out.append(", ")
+            first = false
+            each(v)
+        }
+        out.append(end)
+    }
+
+    fun print(v: Any?, nested: Boolean) {
+        when (v) {
+            is TupleV -> all(v.items.asIterable(), "(", ")")
+            is DataV -> {
+                out.append(v.ctor.name)
+                if (v.fields.isNotEmpty()) all(v.fields.asIterable(), "(", ")")
+            }
+            is PersistentList<*> -> all(v, "[", "]")
+            is PersistentMap<*, *> -> all(v.entries, "Map(", ")") {
+                it as Map.Entry<*, *>
+                print(it.key, true)
+                out.append(" -> ")
+                print(it.value, true)
+            }
+            else -> out.append(plain(v, nested))
+        }
+    }
+}
+
+private fun plain(v: Any?, nested: Boolean): String = when (v) {
     is String -> if (nested) "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n") + "\"" else v
     Unit -> "()"
-    is TupleV -> v.items.joinToString(", ", "(", ")") { show(it, true) }
-    is DataV -> v.ctor.name + if (v.fields.isEmpty()) "" else v.fields.joinToString(", ", "(", ")") { show(it, true) }
-    is PersistentList<*> -> v.joinToString(", ", "[", "]") { show(it, true) }
-    is PersistentMap<*, *> -> v.entries.joinToString(", ", "Map(", ")") { "${show(it.key, true)} -> ${show(it.value, true)}" }
     is DurationV -> when {
         v.nanos % 1_000_000_000 == 0L -> "${v.nanos / 1_000_000_000}s"
         v.nanos % 1_000_000 == 0L -> "${v.nanos / 1_000_000}ms"

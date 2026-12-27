@@ -72,8 +72,11 @@ sealed class HandlerNode {
     var next: HandlerNode? = null
 }
 
-/** The edge of a fiber or actor: a `fail` that gets here ends it instead of reaching the parent's handlers. */
-class FiberBoundary(outer: HandlerNode?) : HandlerNode() {
+/**
+ * The edge of a fiber or runtime. If it [ends], a `fail` that gets here ends the fiber instead of reaching the parent's
+ * handlers. If it has a [mailbox] of its own, `Actor` means that one, whatever handles `Actor` outside.
+ */
+class Boundary(outer: HandlerNode?, val ends: Boolean, val mailbox: Boolean) : HandlerNode() {
     init {
         next = outer
     }
@@ -420,7 +423,10 @@ fun perform(op: Op, args: Array<Any?>, ctx: Ctx, pos: Pos): Any? {
     var n = ctx.handlers
     while (n != null) {
         if (n is Handler && n.def.effect === op.effect) return n.perform(op, args, ctx)
-        if (n is FiberBoundary && op.isFail) throw Failure(args[0])
+        if (n is Boundary) {
+            if (n.ends && op.isFail) throw Failure(args[0])
+            if (n.mailbox && op.isActor) break
+        }
         n = n.next
     }
     return ctx.natives.default(op, pos)(ctx, args, pos)

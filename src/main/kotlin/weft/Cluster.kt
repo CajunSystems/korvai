@@ -21,7 +21,9 @@ class RemoteRef(val node: NodeId, val id: Long, val name: String, val window: Lo
 }
 
 /** An actor on this node watching [target] on another. */
-private class RemoteWatch(val target: RemoteRef, val by: ActorCell, val toMessage: Any?)
+private class RemoteWatch(val target: RemoteRef, val by: ActorCell, val toMessage: Any?) {
+    var end: ActorCell.OnClose? = null
+}
 
 /** [ref] holds [name] since [since]. */
 private data class Claim(val name: ActorNameV, val ref: RemoteRef, val since: Long) {
@@ -63,6 +65,9 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     private val groups = LinkedHashMap<ActorNameV, LinkedHashSet<RemoteRef>>()
     private val watches = HashMap<Long, RemoteWatch>()
     private var watchCount = 0L
+
+    /** Those that other nodes asked for, by the number that they gave them. */
+    private val watchers = TreeMap<NodeId, HashMap<Long, ActorCell.Watcher>>()
 
     fun reachable(): List<String> = locked { (peers.map { it.name } + name).sorted() }
 
@@ -323,25 +328,40 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     fun watch(target: RemoteRef, by: ActorCell, toMessage: Any?): Unit = locked {
         val w = ++watchCount
-        watches[w] = RemoteWatch(target, by, toMessage)
+        val watch = RemoteWatch(target, by, toMessage)
+        watches[w] = watch
         when (target.node) {
             id -> tell(w, sys.down(sys.stopped), last = true)
             in peers -> transport.send(this, target.node, message(Kind.WATCH) { long(w); long(target.id) })
             else -> tell(w, sys.down(sys.nodeLost), last = true)
+        }
+        if (w in watches) watch.end = by.onClose {
+            watches -= w
+            if (target.node in peers) transport.send(this, target.node, message(Kind.UNWATCH) { long(w) })
         }
     }
 
     private fun tell(watch: Long, event: Any?, last: Boolean) {
         val w = (if (last) watches.remove(watch) else watches[watch]) ?: return
         w.by.send(ActorCell.Event(event, w.toMessage))
+        if (last) w.end?.cancel()
     }
 
     private fun watched(from: NodeId, watch: Long, target: Long) {
+        val known = watchers[from] ?: return
         fun answer(event: Any?, last: Boolean) {
-            if (from in peers) transport.send(this, from, message(Kind.WATCH_EVENT) { long(watch); bool(last); blob(event(event)) })
+            if (last) known -= watch
+            // The node may have been lost, and be back since.
+            if (watchers[from] === known) transport.send(this, from, message(Kind.WATCH_EVENT) { long(watch); bool(last); blob(event(event)) })
         }
         val a = actors[target] ?: ended[target]
-        if (a == null) answer(sys.down(sys.stopped), true) else a.watchedBy(::answer)
+        if (a == null) return answer(sys.down(sys.stopped), true)
+        var over = false
+        val w = a.watchedBy { event, last ->
+            over = last
+            answer(event, last)
+        }
+        if (!over) known[watch] = w
     }
 
     /** An actor can fail with a value that cannot be sent, but its watchers have to be told all the same. */
@@ -350,9 +370,11 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
             Encoder(this).also { it.value(e) }.toByteArray()
         } catch (_: Panic) {
             null
+        } catch (_: StackOverflowError) {
+            null
         }
         if (sent != null && sent.size <= MAX_EVENT) return sent
-        return Encoder(this).also { it.value(sys.down(sys.crashed("it failed with a value that cannot be sent to another node: ${show(e).take(1_000)}"))) }.toByteArray()
+        return Encoder(this).also { it.value(sys.down(sys.crashed("it failed with a value that cannot be sent to another node: ${brief(e)}"))) }.toByteArray()
     }
 
     private fun event(from: NodeId, bytes: ByteArray): Any? = try {
@@ -363,7 +385,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     // ---- What nodes say to each other ----
 
-    private enum class Kind { DELIVER, WATCH, WATCH_EVENT, CLAIMED, RELEASED, JOINED, LEFT, SPAWN, SPAWNED, ACCEPTED }
+    private enum class Kind { DELIVER, WATCH, WATCH_EVENT, CLAIMED, RELEASED, JOINED, LEFT, SPAWN, SPAWNED, ACCEPTED, UNWATCH }
 
     private inline fun message(kind: Kind, write: Encoder.() -> Unit) = Encoder(this).also { it.byte(kind.ordinal); it.write() }.toByteArray()
     private fun tellAll(m: ByteArray) = peers.forEach { transport.send(this, it, m) }
@@ -395,6 +417,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
                 }
                 Kind.ACCEPTED -> locked { accepted(RemoteRef(from, d.long(), ""), d.long()) }
                 Kind.WATCH -> locked { watched(from, d.long(), d.long()) }
+                Kind.UNWATCH -> locked { watchers[from]?.remove(d.long())?.cancel() }
                 Kind.WATCH_EVENT -> {
                     val w = d.long()
                     val last = d.bool()
@@ -422,6 +445,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     fun peerUp(p: NodeId): Unit = locked {
         if (!peers.add(p)) return
         intakes[p] = HashMap()
+        watchers[p] = HashMap()
         claims.filter { it in holders }.forEach { transport.send(this, p, claimed(it)) }
         for ((g, ms) in groups) ms.filter { it.node == id }.forEach { transport.send(this, p, joined(g, it)) }
     }
@@ -430,6 +454,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     fun peerLost(p: NodeId): Unit = locked {
         if (!peers.remove(p)) return
         intakes -= p
+        watchers.remove(p)!!.values.toList().forEach { it.cancel() }
         for (f in flows.filterKeys { it.node == p }.also { flows -= it.keys }.values) {
             f.lost = true
             f.changed.signalAll()

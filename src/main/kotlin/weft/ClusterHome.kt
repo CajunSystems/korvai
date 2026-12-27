@@ -129,11 +129,12 @@ class ClusterOptions {
             "--node" -> node = value
             "--cluster" -> cluster = value
             "--listen" -> listen = value
-            "--join" -> join += value
+            "--join" -> {
+                lookUpAgain()
+                join += value
+            }
             "--discover" -> {
-                // Java would remember for longer than a node may live. It reads this before the first lookup only.
-                java.security.Security.setProperty("networkaddress.cache.ttl", "1")
-                java.security.Security.setProperty("networkaddress.cache.negative.ttl", "1")
+                lookUpAgain()
                 val m = Regex("dns:([^:]+)(?::(\\d{1,5}))?").matchEntire(value) ?: throw Panic("--discover takes dns:<name> or dns:<name>:<port>, not '$value'", null)
                 val port = m.groupValues[2].ifEmpty { "$DEFAULT_PORT" }.toInt()
                 if (port !in 1..0xffff) throw Panic("'$value' has an impossible port", null)
@@ -143,12 +144,25 @@ class ClusterOptions {
         return true
     }
 
+    private fun lookUpAgain() {
+        // Java would remember for longer than a node may live. It reads this before the first lookup only.
+        java.security.Security.setProperty("networkaddress.cache.ttl", "1")
+        java.security.Security.setProperty("networkaddress.cache.negative.ttl", "1")
+    }
+
+    /** A host that cannot be found yet may be one that is still starting, and that is another machine. */
+    private fun isElsewhere(host: String) = try {
+        !java.net.InetAddress.getByName(host).isLoopbackAddress
+    } catch (_: java.net.UnknownHostException) {
+        true
+    }
+
     /** Null if the program is not to run in a cluster. Its nodes are those of the same [program] unless told otherwise. */
     fun config(program: String, home: ClusterHome = ClusterHome.ofUser()): ClusterConfig? {
         val name = node ?: if (cluster == null && listen == null && join.isEmpty() && discover == null) return null else throw Panic("a cluster needs a name for this node: --node <name>", null)
         val members = join.map { address(it, DEFAULT_PORT) }
         // Members on other machines have to be able to call back.
-        val everywhere = members.any { !java.net.InetAddress.getByName(it.host).isLoopbackAddress }
+        val everywhere = members.any { isElsewhere(it.host) }
         return ClusterConfig(
             checked(name, "node"), checked(cluster ?: program.map { if (it.isLetterOrDigit() || it in "_.-") it else '_' }.joinToString("").trimStart('.').ifEmpty { "weft" }, "cluster"),
             listen?.let { address(it, discover?.port ?: DEFAULT_PORT) }
@@ -178,13 +192,7 @@ class ClusterOptions {
             val m = Regex("(?:\\[([^\\]]+)]|([^:]+))(?::(\\d{1,5}))?").matchEntire(s) ?: throw Panic("'$s' is not an address: use host:port", null)
             val port = m.groupValues[3].ifEmpty { "$defaultPort" }.toInt()
             if (port > 0xffff) throw Panic("'$s' has an impossible port", null)
-            val host = m.groupValues[1].ifEmpty { m.groupValues[2] }
-            try {
-                java.net.InetAddress.getByName(host)
-            } catch (_: java.net.UnknownHostException) {
-                throw Panic("cannot find the host '$host'", null)
-            }
-            return Address(host, port)
+            return Address(m.groupValues[1].ifEmpty { m.groupValues[2] }, port)
         }
     }
 }

@@ -3,8 +3,9 @@ package weft
 import java.io.PrintStream
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
+import kotlin.concurrent.withLock
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentMapOf
@@ -19,15 +20,49 @@ class Host(
     val cluster: ClusterConfig? = null,
     private val readLine: () -> String? = ::readlnOrNull,
 ) {
-    private val requests = LinkedBlockingQueue<(String?) -> Unit>()
+    /** Those that wait for a line, and lines that nobody waited for any more once they came. Guarded by [input]. */
+    private val waiting = ArrayDeque<(String?) -> Unit>()
+    private val unread = ArrayDeque<String?>()
+    private val input = ReentrantLock()
+    private val wanted = input.newCondition()
     private val reader by lazy {
-        // A blocking read cannot be interrupted, so it gets a thread of its own that cancellation can abandon.
-        thread(isDaemon = true, name = "weft-stdin") { while (true) requests.take()(readLine()) }
+        // A blocking read cannot be interrupted, so it gets a thread of its own. Its line is for whoever waits by then.
+        thread(isDaemon = true, name = "weft-stdin") {
+            while (true) {
+                input.withLock { while (waiting.isEmpty()) wanted.await() }
+                val line = readLine()
+                input.withLock { deliver(line, last = true) }
+            }
+        }
     }
 
-    fun requestLine(callback: (String?) -> Unit) {
-        requests.put(callback)
+    private fun deliver(line: String?, last: Boolean) {
+        val next = waiting.removeFirstOrNull()
+        if (next != null) next(line) else if (last) unread.addLast(line) else unread.addFirst(line)
+    }
+
+    /** Reads a line for [receive], which gets it from [callback] and may be cancelled while it waits. */
+    fun <A> readLine(callback: (String?) -> Unit, receive: () -> A): A {
+        var given: List<String?>? = null
+        val request = { line: String? ->
+            given = listOf(line)
+            callback(line)
+        }
+        input.withLock {
+            waiting.addLast(request)
+            if (unread.isNotEmpty()) deliver(unread.removeFirst(), last = false)
+            wanted.signal()
+        }
         reader
+        try {
+            return receive()
+        } catch (t: Throwable) {
+            input.withLock {
+                waiting.remove(request)
+                given?.let { deliver(it.single(), last = false) }
+            }
+            throw t
+        }
     }
 }
 
@@ -71,7 +106,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         Thread.startVirtualThread {
             try {
                 val token = CancelToken(null)
-                result = runtime(FiberBoundary(null), token, false, node, body)
+                result = runtime(null, token, false, node, body = body)
             } catch (t: Throwable) {
                 exit = toExit(t)
             }
@@ -109,11 +144,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     }
 
     /** The actors that other nodes start on [node], which run with the [handlers]. Until this is closed they can. */
-    private fun visitors(node: ClusterNode, handlers: HandlerNode?, pos: Pos): Group {
+    private fun visitors(node: ClusterNode, handlers: HandlerNode?, pos: Pos, exploring: Exploration? = null): Group {
         val group = Group(CancelToken(null), isScope = false)
         node.starter = { e, arg ->
             val cell = ActorCell(e.name.substringAfterLast('.'), group, null, this, node, e.bound)
-            val ctx = Ctx(handlers, group.token, group, cell, true, false, node, Worker.current, this)
+            val ctx = Ctx(handlers, group.token, group, cell, true, false, node, Worker.current, this, exploring)
             // In one step, or closing the group could come in between.
             locked {
                 if (!group.tryAdd(cell)) null
@@ -123,12 +158,13 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         return group
     }
 
-    private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
+    /** [outer] are the handlers around it. */
+    private fun runtime(outer: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, exploring: Exploration? = null, body: (Ctx) -> Any?): Any? {
         ensureRoom(REGION_ROOM)
         val group = Group(CancelToken(parent), isScope = false)
         val cell = ActorCell("main", null, null, this, node)
         try {
-            return body(Ctx(handlers, group.token, group, cell, true, masked, node, Worker.current, this))
+            return body(Ctx(Boundary(outer, ends = outer == null, mailbox = true), group.token, group, cell, true, masked, node, Worker.current, this, exploring))
         } finally {
             group.close()
             cell.close(normal)
@@ -158,11 +194,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     private fun startActor(cell: ActorCell, body: Any?, ctx: Ctx, pos: Pos) = startActor(cell, ctx, pos) { call(body, it, pos) }
 
     private fun startActor(cell: ActorCell, ctx: Ctx, pos: Pos, run: (Ctx) -> Any?) {
-        val boundary = FiberBoundary(ctx.handlers)
+        val boundary = Boundary(ctx.handlers, ends = true, mailbox = true)
         cell.start { token ->
             val group = Group(token, isScope = false)
             try {
-                run(Ctx(boundary, token, group, cell, true, false, ctx.node, Worker.current, this))
+                run(Ctx(boundary, token, group, cell, true, false, ctx.node, Worker.current, this, ctx.exploring))
             } finally {
                 group.close()
             }
@@ -252,8 +288,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         op("Console.readLine") { ctx, _, pos ->
             if (Simulation.current != null) throw Panic("a deterministic run cannot read the terminal; handle Console", pos)
             val inbox = ActorCell("stdin", null, null, this)
-            host.requestLine { inbox.send(it) }
-            inbox.receive(ctx.token, null, { null }) { it ?: "" }
+            host.readLine({ inbox.send(it) }) { inbox.receive(ctx.token, null, { null }) { it ?: "" } }
         }
         op("Fail.fail") { _, a, _ -> throw Failure(a[0]) }
         op("Clock.now") { _, _, _ -> DurationV(Simulation.current?.now ?: (System.currentTimeMillis() * 1_000_000)) }
@@ -269,7 +304,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
         op("Fiber.fork") { ctx, a, pos ->
             if (!ctx.group.isScope) throw Panic("fork can only be used inside a scope", pos)
-            val boundary = FiberBoundary(ctx.handlers)
+            val boundary = Boundary(ctx.handlers, ends = true, mailbox = false)
             ctx.group.fork { token ->
                 call(a[0], ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current), pos)
             }
@@ -302,7 +337,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             val target = remote(a[0], ctx, pos)
             val me = ctx.actor
             if (target != null) node(ctx, pos).watch(target, me, a[1])
-            else (a[0] as ActorCell).watchedBy { event, _ -> me.send(ActorCell.Event(event, a[1])) }
+            else (a[0] as ActorCell).watchedBy(me, a[1])
         }
 
         op("Cluster.node") { ctx, _, pos -> nodeData(node(ctx, pos).name) }
@@ -401,16 +436,16 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "Runtimes.live" to Native { _, _, _ -> RuntimeStackV("live") },
         "Runtimes.deterministic" to Native { _, a, pos -> SeedV(int(a[1], pos)) },
         "DeterministicRuntime.run" to Native { ctx, a, pos ->
-            simulate(a[0] as SeedV, pos) {
-                runtime(ctx.handlers, CancelToken(null), false) { call(a[1], it, pos) }
+            simulate(a[0] as SeedV, ctx, pos) {
+                runtime(ctx.handlers, CancelToken(null), false, exploring = ctx.exploring) { call(a[1], it, pos) }
             }
         },
         "DeterministicRuntime.cluster" to Native { ctx, a, pos ->
-            simulate(a[0] as SeedV, pos) { cluster(list(a[1]).map { string(it, pos) }, a[2], ctx, pos) }
+            simulate(a[0] as SeedV, ctx, pos) { cluster(list(a[1]).map { string(it, pos) }, a[2], ctx, pos) }
         },
         "forAllSeeds" to Native { ctx, a, pos -> forAllSeeds(int(a[0], pos), a[1], ctx, pos) },
         "RuntimeStack.run" to Native { ctx, a, pos ->
-            runtime(ctx.handlers, ctx.token, ctx.masked, ctx.node) { call(a[1], it, pos) }
+            runtime(ctx.handlers, ctx.token, ctx.masked, ctx.node, ctx.exploring) { call(a[1], it, pos) }
         },
         "scope" to Native { ctx, a, pos -> scope(ctx, a[0], pos) },
 
@@ -442,27 +477,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     private class SeedV(val seed: Long)
 
-    /** Set while `forAllSeeds` runs its body, for the simulations in it to use. */
-    private class Exploration(val decisions: Decisions, val trace: Boolean) {
-        val events = ArrayList<Simulation.Event>()
-    }
-
-    private var exploring: Exploration? = null
-
     // ---- Simulated clusters ----
 
-    private class ClusterRun(val network: SimulatedNetwork) {
-        val results = HashMap<ClusterNode, Any?>()
-        val closed = HashSet<ClusterNode>()
-        val changed = WaitQueue()
-        var failure: Exit? = null
-        fun done(n: ClusterNode) = n in results || network.isCrashed(n)
-    }
-
-    private var clusterRun: ClusterRun? = null
-
     private fun nodeData(name: String) = data("Node", name)
-    private fun network(pos: Pos) = clusterRun?.network ?: throw Panic("this is not running in a simulated cluster", pos)
+    private fun network(pos: Pos) = Simulation.current?.cluster?.network ?: throw Panic("this is not running in a simulated cluster", pos)
     private fun peer(v: Any?, pos: Pos): ClusterNode {
         val name = (v as DataV).fields[0]
         return network(pos).nodes.firstOrNull { it.name == name } ?: throw Panic("there is no node '$name'", pos)
@@ -474,16 +492,16 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         val sim = Simulation.current!!
         val run = ClusterRun(SimulatedNetwork(sim, names, this))
         val nodes = run.network.nodes
-        clusterRun = run
+        sim.cluster = run
         fun update(change: () -> Unit) = locked {
             change()
             run.changed.signalAll()
         }
         // All of them first, since a node can be asked before its own body starts.
-        val visitors = nodes.associateWith { visitors(it, ctx.handlers, pos) }
+        val visitors = nodes.associateWith { visitors(it, ctx.handlers, pos, ctx.exploring) }
         for (n in nodes) sim.launch("main", n) {
             try {
-                runtime(ctx.handlers, CancelToken(null), false, n) {
+                runtime(ctx.handlers, CancelToken(null), false, n, ctx.exploring) {
                     val v = call(body, nodeData(n.name), it, pos)
                     update { run.results[n] = v }
                     it.token.await(run.changed) { if (run.failure != null || nodes.all(run::done)) Unit else null }
@@ -504,15 +522,15 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     }
 
     private fun crash(n: ClusterNode, pos: Pos) {
-        val run = clusterRun!!
         network(pos) // checks that there is one
+        val run = Simulation.current!!.cluster!!
         locked { run.changed.signalAll() }
         run.network.crash(n)
     }
 
-    private fun simulate(seed: SeedV, pos: Pos, body: () -> Any?): Any? {
+    private fun simulate(seed: SeedV, ctx: Ctx, pos: Pos, body: () -> Any?): Any? {
         if (Simulation.current != null) throw Panic("a deterministic run cannot start another one", pos)
-        val x = exploring
+        val x = ctx.exploring
         val sim = Simulation(seed.seed, x?.decisions ?: Decisions(), x?.trace == true)
         try {
             return sim.run(body)
@@ -523,16 +541,13 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     /** Runs [body] for each seed until one fails, then looks for a simpler schedule with the same failure. */
     private fun forAllSeeds(count: Long, body: Any?, ctx: Ctx, pos: Pos) {
-        val inner = ctx.copy(handlers = FiberBoundary(ctx.handlers))
+        val inner = ctx.copy(handlers = Boundary(ctx.handlers, ends = true, mailbox = false))
         fun attempt(seed: Long, x: Exploration): Exit? {
-            exploring = x
             try {
-                call(body, seed, inner, pos)
+                call(body, seed, inner.copy(exploring = x), pos)
                 return null
             } catch (t: Throwable) {
                 return toExit(t, pos).also { if (it is Unwind || it is Killed) throw it }
-            } finally {
-                exploring = null
             }
         }
 
@@ -597,7 +612,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         const val PRELUDE = "prelude.weft"
 
         fun describe(exit: Exit) = when (exit) {
-            is Failure -> "uncaught failure: ${show(exit.error, true)}"
+            is Failure -> "uncaught failure: ${brief(exit.error, true, 10_000)}"
             is Panic -> exit.text()
             is Unwind, is Killed -> "cancelled"
         }

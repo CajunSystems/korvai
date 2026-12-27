@@ -182,6 +182,8 @@ data class Ctx(
     /** The thread that this runs on. */
     val worker: Worker,
     val natives: Natives,
+    /** Set inside `forAllSeeds`, for the simulations in its body to use. */
+    val exploring: Exploration? = null,
 ) {
     fun masked() = if (masked) this else copy(token = CancelToken(null), masked = true)
 }
@@ -308,8 +310,8 @@ class ActorCell(
     private val waiting = ArrayDeque<Waiting>()
     private val arrived = WaitQueue()
     private val ended = WaitQueue()
-    private val watchers = ArrayList<(Any?, Boolean) -> Unit>()
-    private val closing = ArrayList<() -> Unit>()
+    private val watchers = LinkedHashSet<Watcher>()
+    private val closing = LinkedHashSet<OnClose>()
     private var token: CancelToken? = null
     private var running = false
     private var halting = false
@@ -321,6 +323,16 @@ class ActorCell(
         private set
 
     private class Box(val msg: Any?)
+
+    /** Hears of what happens to an actor until [cancel] is called. */
+    inner class Watcher(val tell: (event: Any?, last: Boolean) -> Unit) {
+        fun cancel(): Unit = locked { watchers -= this }
+    }
+
+    /** Runs when the actor ends, unless [cancel] is called before that. */
+    inner class OnClose(val run: () -> Unit) {
+        fun cancel(): Unit = locked { closing -= this }
+    }
 
     /** A mailbox entry that becomes a message when it is received, so Weft code runs in the receiver. */
     class Event(val event: Any?, val toMessage: Any?)
@@ -406,12 +418,23 @@ class ActorCell(
     }
 
     /** Calls [tell] with each event about this actor and whether it is the last. */
-    fun watchedBy(tell: (Any?, Boolean) -> Unit): Unit = locked {
-        if (closed) tell(sys.down(reason), true) else watchers += tell
+    fun watchedBy(tell: (Any?, Boolean) -> Unit): Watcher = locked {
+        Watcher(tell).also { if (closed) tell(sys.down(reason), true) else watchers += it }
     }
 
-    fun onClose(run: () -> Unit): Unit = locked {
-        if (closed) run() else closing += run
+    /** Sends the events about this actor to [by] for as long as both are there. Neither keeps the other in memory. */
+    fun watchedBy(by: ActorCell, toMessage: Any?): Unit = locked {
+        if (by.closed) return
+        var end: OnClose? = null
+        val w = watchedBy { event, last ->
+            by.send(Event(event, toMessage))
+            if (last) end?.cancel()
+        }
+        if (!closed) end = by.onClose(w::cancel)
+    }
+
+    fun onClose(run: () -> Unit): OnClose = locked {
+        OnClose(run).also { if (closed) run() else closing += it }
     }
 
     fun start(body: (CancelToken) -> Unit) {
@@ -421,7 +444,7 @@ class ActorCell(
             token = t
             running = true
             halting = false
-            if (++incarnation > 1) watchers.forEach { it(sys.restarted, false) }
+            if (++incarnation > 1) watchers.toList().forEach { it.tell(sys.restarted, false) }
             else if (node != null) node.running++
         }
         launch(name, node) {
@@ -480,10 +503,11 @@ class ActorCell(
             mailbox.clear()
             waiting.forEach { it.done() }
             waiting.clear()
-            watchers.forEach { it(sys.down(why), true) }
+            val (told, last) = watchers.toList() to closing.toList()
             watchers.clear()
-            closing.forEach { it() }
             closing.clear()
+            told.forEach { it.tell(sys.down(why), true) }
+            last.forEach { it.run() }
         }
         owner?.remove(this)
     }
