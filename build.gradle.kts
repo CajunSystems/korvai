@@ -75,6 +75,8 @@ fun Exec.nativeImage(name: String, main: String, classes: FileCollection, option
     argumentProviders.add(CommandLineArgumentProvider {
         listOf(
             "--no-fallback", continuations, "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
+            // As in the jars that weft makes, see Build.kt.
+            "--initialize-at-run-time=sun.net.InetAddressCachePolicy",
             "-cp", classes.asPath, main, "-o", out.get().asFile.path,
         ) + options
     })

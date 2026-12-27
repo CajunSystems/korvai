@@ -14,6 +14,12 @@ import java.util.zip.ZipEntry
 /** Where a native `weft`, which has no class path, keeps a jar of the classes that a program needs to run. */
 private const val RUNTIME = "/weft/runtime.jar"
 
+/**
+ * What native-image has to be told besides. It would otherwise settle for how long to remember the addresses of hosts
+ * while it builds, and a node that looks for others sets that when it starts.
+ */
+private const val NATIVE_ARGS = "--initialize-at-run-time=sun.net.InetAddressCachePolicy"
+
 /** Whether this is a native executable, which cannot load classes that were compiled after it was built. */
 val isNative = System.getProperty("org.graalvm.nativeimage.imagecode") != null
 
@@ -82,6 +88,7 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     entries[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
     entries[Standalone.NAME] = name.toByteArray()
     entries["META-INF/native-image/weft/app/reachability-metadata.json"] = metadata(modules).toByteArray()
+    entries["META-INF/native-image/weft/app/native-image.properties"] = "Args = $NATIVE_ARGS\n".toByteArray()
 
     val manifest = Manifest()
     manifest.mainAttributes.apply {

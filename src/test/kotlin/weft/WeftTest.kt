@@ -450,6 +450,9 @@ class CompilerTest : WeftTest() {
         val jar = File(dir, "app.jar")
         buildJar(good, Weft.prelude, jar, "app")
         assertEquals(0 to "82\nno", java(jar).let { it.first to it.second })
+        // Or a native node would go on using old addresses.
+        val settings = java.util.jar.JarFile(jar).use { j -> j.getInputStream(j.getEntry("META-INF/native-image/weft/app/native-image.properties")).readBytes().decodeToString() }
+        assertContains(settings, "--initialize-at-run-time=sun.net.InetAddressCachePolicy")
         val again = File(dir, "again.jar")
         buildJar(good, Weft.prelude, again, "app")
         assertTrue(jar.readBytes().contentEquals(again.readBytes()))
