@@ -204,7 +204,7 @@ class LiveClusterTest : WeftTest() {
     fun `a name is for one node`() {
         val home = folder()
         val a = start(service("Clock.sleep(2500.millis)\nprintln(nodes().map({ n -> n.name }).toString)"), config("a", home))
-        Thread.sleep(500)
+        while ("listens on" !in a.err.toString()) Thread.sleep(5)
         val began = System.nanoTime()
         assertEquals("the cluster already has a node named 'a'", assertFailsWith<Panic> { start(alone, config("a", home)).output() }.msg)
         assertTrue(System.nanoTime() - began < 2_000_000_000, "it need not wait for a node that answers")
