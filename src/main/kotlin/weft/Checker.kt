@@ -48,6 +48,9 @@ class Checker {
         return errors.distinctBy { it.pos to it.msg }.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
     }
 
+    /** The types of the fields of [c], in terms of the parameters of its type. */
+    fun fields(c: CtorDecl): List<Ty> = ctors.getValue(c).type.params
+
     private fun error(pos: Pos, msg: String, fix: String? = null) {
         errors += WeftError(pos, msg, fix)
     }
@@ -228,13 +231,26 @@ class Checker {
         } else value(d as ValDecl)
         finish()
 
-        for (d in group) if (d is FunDecl) funs[d] = generalize(d, funs.getValue(d), own.getValue(d)) else {
+        for (d in group) if (d is ValDecl) {
             if (any(vals.getValue(d)) { it is Var && !it.isRow }) error(d.pos, "the type of '${d.name}' is not known; write it, as in 'val ${d.name}: Type = ...'")
+            // From here on nobody checks whether these get more effects.
+            any(vals.getValue(d)) { v -> if (v is Var && v.isRow && v.open) v.link = REmpty; false }
         }
+        generalize(own)
     }
 
-    private fun generalize(d: FunDecl, s: Scheme, scope: List<Rigid>): Scheme {
-        val vars = ArrayList(scope)
+    /** Turns what is not known about these functions into type parameters. [own] has those that each of them writes. */
+    private fun generalize(own: Map<Decl, List<Rigid>>) {
+        val vars = own.values.flatten().toMutableList()
+        val types = own.keys.associateWith { funs.getValue(it) }
+        types.values.forEach { close(it.type, vars) }
+        // One can also have a parameter of another that it calls and that calls it.
+        for ((d, s) in types) funs[d] = Scheme(
+            own.getValue(d) + vars.filter { v -> v !in own.getValue(d) && any(s.type) { it === v || it is RExt && it.key === v } }, s.type, s.params,
+        )
+    }
+
+    private fun close(type: TFun, vars: MutableList<Rigid>) {
         fun close(t: Ty) {
             any(t) { v ->
                 if (v is Var) {
@@ -245,14 +261,13 @@ class Checker {
                 false
             }
         }
-        s.type.params.forEach(::close)
-        close(s.type.result)
+        type.params.forEach(::close)
+        close(type.result)
         // A tail that no parameter mentions stands for effects that nothing performs.
-        labels(s.type.row).let { (ls, tail) ->
+        labels(type.row).let { (ls, tail) ->
             if (tail is Var) tail.link = REmpty
             ls.forEach { l -> l.args.forEach(::close) }
         }
-        return Scheme(vars, s.type, d.params)
     }
 
     /** Groups declarations that depend on each other, dependencies first (Tarjan). */
@@ -311,17 +326,40 @@ class Checker {
 
     private fun limit(v: Rigid, l: Limit): Boolean {
         fun print(x: Limit) = x.args.map { TypePrinter().show(it) }
-        val known = limits.getOrPut(v) { ArrayList() }
-        if (known.any { it.effect === l.effect && print(it) == print(l) }) return false
-        return known.add(l)
+        val known = limits.getOrPut(v.declared ?: v) { ArrayList() }
+        val limit = Limit(l.effect, l.args.map(::asDeclared))
+        if (known.any { it.effect === l.effect && print(it) == print(limit) }) return false
+        return known.add(limit)
     }
+
+    /** [t] with the parameters of an operation in place of those that one clause has for them. */
+    private fun asDeclared(t: Ty): Ty {
+        val map = HashMap<Rigid, Ty>()
+        any(t) { p -> ((p as? RExt)?.key ?: p).let { if (it is Rigid && it.declared != null) map[it] = it.declared.asType() }; false }
+        return if (map.isEmpty()) t else subst(t, map)
+    }
+
+    /** Type parameters that messages have. */
+    private val sent = HashSet<Rigid>()
+    private val messages = ArrayList<Pair<Ty, Pos>>()
 
     /** Checks each use of a generic function against its limits, passing them on where one generic function uses another. */
     private fun checkLimits() {
+        for ((t, pos) in messages) unsendable(t)?.let { error(pos, it) }
+        messages.clear()
         do {
             var changed = false
+            for (u in uses) for ((v, t) in u.vars) if (v in sent) {
+                val before = sent.size
+                unsendable(t)?.let { error(u.pos, "${u.name} sends messages of this type, but $it") }
+                changed = changed || sent.size > before
+            }
             for (u in uses) for ((v, row) in u.vars) for (l in limits[v]?.toList().orEmpty()) {
                 val wanted = l.args.map { subst(it, u.vars) }
+                if (limits.getValue(v).size > MAX_LIMITS || wanted.sumOf(::size) > MAX_SIZE) {
+                    error(u.pos, "${u.name} is used with ever larger types, so there is no telling which ${l.effect.name} the functions passed to it may perform", "call it with the same types that it was called with")
+                    return uses.clear()
+                }
                 val found = labels(row).first
                 for (f in found) {
                     if (f.key is Rigid && found.none { it.key === l.effect }) changed = limit(f.key, Limit(l.effect, wanted)) || changed
@@ -344,25 +382,40 @@ class Checker {
     private val later = ArrayList<() -> Unit>()
 
     private fun finish() {
+        settle()
         val run = later.toList()
         later.clear()
         run.forEach { it() }
+        settle()
+        ignored.clear()
+    }
+
+    private fun size(t: Ty): Int {
+        var n = 0
+        any(t) { ++n > MAX_SIZE }
+        return n
     }
 
     private fun checkSendable(t: Ty, pos: Pos) {
+        messages += t to pos
+    }
+
+    /** Why values of type [t] cannot be messages, or null if they can. Of type parameters it notes that they have to. */
+    private fun unsendable(t: Ty): String? {
         val seen = HashSet<TypeDecl>()
-        fun problem(t: Ty): String? = when (val p = prune(t)) {
+        fun problem(t: Ty, inField: Boolean = false): String? = when (val p = prune(t)) {
             is TFun -> "a function, which could capture mutable state"
-            is TTuple -> p.items.firstNotNullOfOrNull(::problem)
+            is TTuple -> p.items.firstNotNullOfOrNull { problem(it, inField) }
+            is Rigid -> null.also { if (!inField) sent += p.declared ?: p }
             is TCon -> when {
                 isCon(p, "Task") -> "a Task, which belongs to its scope"
-                else -> p.args.firstNotNullOfOrNull(::problem) ?: if (!seen.add(p.decl)) null else p.decl.ctors.firstNotNullOfOrNull { c ->
-                    ctors.getValue(c).type.params.zip(c.params).firstNotNullOfOrNull { (ft, f) -> problem(ft)?.let { "$it (in ${c.name}.${f.name})" } }
+                else -> p.args.firstNotNullOfOrNull { problem(it, inField) } ?: if (!seen.add(p.decl)) null else p.decl.ctors.firstNotNullOfOrNull { c ->
+                    ctors.getValue(c).type.params.zip(c.params).firstNotNullOfOrNull { (ft, f) -> problem(ft, true)?.let { "$it (in ${c.name}.${f.name})" } }
                 }
             }
             else -> null
         }
-        problem(t)?.let { error(pos, "${TypePrinter().show(t)} cannot be a message type: it contains $it") }
+        return problem(t)?.let { "${TypePrinter().show(t)} cannot be a message type: it contains $it" }
     }
 
     /**
@@ -406,7 +459,7 @@ class Checker {
         f.entryName = if (module.name.isEmpty()) d.name else module.name + "." + d.name
         val before = errors.size
         later += {
-            t.args.forEach { checkSendable(it, f.pos) }
+            t.args.forEach { a -> unsendable(a)?.let { error(f.pos, it) } }
             val (hash, known) = structure(TTuple(t.args))
             // If something else is wrong, that is likely to be why.
             if (!known && errors.size == before) error(f.pos, "entry needs to know the types of its argument and messages", "write val ${d.name}: Entry[Argument, Message] = entry(...)")
@@ -431,6 +484,7 @@ class Checker {
             names[name] = Local(t, mutable, fiber)
         }
         fun find(name: String): Local? = names[name] ?: parent?.find(name)
+        fun types(): Sequence<Ty> = generateSequence(this) { it.parent }.flatMap { e -> e.names.values.asSequence().map { it.type } }
     }
 
     /** The row allowed at some place, and [owner], whose row it is. */
@@ -499,6 +553,28 @@ class Checker {
     private class NotAllowed(val effect: String) : Problem
     private class Clash(val effect: String, val found: Ty, val allowed: Ty) : Problem
 
+    /**
+     * The [tail] of a row that was performed where [into] is allowed, and that stood for no effects then. If it gets some
+     * later, as when a function in a val is given one that has them, they have to be allowed there too.
+     */
+    private class Ignored(val tail: Var, val into: Ty, val report: (Problem) -> Unit)
+
+    private val ignored = ArrayList<Ignored>()
+
+    /** Reports what is wrong with an effect that [include] could not know of yet. */
+    private lateinit var reporting: (Problem) -> Unit
+
+    private fun settle() {
+        do {
+            val now = ignored.filter { i -> labels(i.tail).let { (ls, end) -> ls.isNotEmpty() || end is Var && !end.open } }
+            ignored -= now.toSet()
+            for (i in now) {
+                reporting = i.report
+                include(i.tail, i.into)?.let(i.report)
+            }
+        } while (now.isNotEmpty())
+    }
+
     private fun include(row: Ty, into: Ty): Problem? {
         val (ls, tail) = labels(row)
         for (l in ls) {
@@ -517,7 +593,8 @@ class Checker {
             if (l.key is EffectDecl && l.args.isNotEmpty() && ls.none { it.key === l.key }) limit(v.key, Limit(l.key, l.args))
         val end = labels(into).second
         when {
-            tail === REmpty || tail === end || tail is Var && tail.open -> Unit
+            tail === REmpty || tail === end -> Unit
+            tail is Var && tail.open -> ignored += Ignored(tail, into, reporting)
             tail is Var -> {
                 // The effects of a function we know nothing about yet: anything allowed here is fine.
                 if (end is Var) end.open = false
@@ -543,13 +620,13 @@ class Checker {
     private fun expect(found: Ty, wanted: Ty, pos: Pos) {
         val p = TypePrinter()
         val (w, f) = p.show(wanted) to p.show(found)
+        reporting = { error(pos, "expected ${TypePrinter().show(wanted)} but found ${TypePrinter().show(found)}") }
         if (!fits(found, wanted)) error(pos, "expected $w but found $f")
     }
 
     private fun perform(row: Ty, at: Allowed, pos: Pos, what: String) {
         val declared = TypePrinter().row(at.row)
-        when (val problem = include(row, at.row)) {
-            null -> Unit
+        fun report(problem: Problem) = when (problem) {
             is NotAllowed -> error(
                 pos, "$what performs ${problem.effect}, but ${at.owner} ${if (declared == "{}") "must be pure" else "allows only $declared"}",
                 "add ${problem.effect} to the row of ${at.owner}, or handle it here",
@@ -562,6 +639,8 @@ class Checker {
                 )
             }
         }
+        reporting = ::report
+        include(row, at.row)?.let(::report)
     }
 
     private fun instantiate(vars: List<Rigid>, type: TFun): Pair<TFun, Map<Rigid, Ty>> {
@@ -767,7 +846,7 @@ class Checker {
     private fun callee(target: Target, name: String, typeArgs: List<TypeExpr>?, env: Env, pos: Pos): Pair<Ty?, Callee?> {
         fun known(vars: List<Rigid>, type: TFun, params: List<Param>?, decl: Any): Callee {
             val (t, map) = instantiate(vars, type)
-            if (vars.any { it.isRow }) uses += Use(name, map, pos)
+            if (vars.isNotEmpty()) uses += Use(name, map, pos)
             if (typeArgs != null) {
                 val wanted = vars.filter { !it.isRow }
                 if (typeArgs.size != wanted.size) error(pos, "$name takes ${wanted.size} type argument(s) but got ${typeArgs.size}")
@@ -917,7 +996,15 @@ class Checker {
         val result: Ty = if (e.returnClause == null) bodyType else Var(false)
         for (c in e.clauses) {
             val sig = ops.getValue(d.op(c.op)!!)
-            val type = subst(sig.type, sig.effectVars.zip(effectArgs).toMap()) as TFun
+            // Each call has types of its own for the operation's parameters, so nothing of such a type can be kept for another.
+            val vars = sig.vars.associateWith { Rigid(it.name, it.isRow, it) }
+            val type = subst(sig.type, sig.effectVars.zip(effectArgs).toMap() + vars.mapValues { it.value.asType() }) as TFun
+            if (vars.isNotEmpty()) later += {
+                val left = (env.types() + result + effectArgs + at.row).firstNotNullOfOrNull { t ->
+                    vars.values.firstOrNull { v -> any(t) { it === v || it is RExt && it.key === v } }
+                }
+                if (left != null) error(c.pos, "a value of type ${left.name} cannot leave the clause for '${c.op}': each call of ${c.op} can have another type for it")
+            }
             val inner = Env(env)
             c.params.zip(type.params) { p, t -> inner.bind(p, t, false) }
             inner.bind("resume", TFun(listOf(type.result), result, at.row), false)
@@ -932,6 +1019,10 @@ class Checker {
     }
 
     private companion object {
+        /** Types that grow with every call of a function would never come to an end. */
+        const val MAX_LIMITS = 100
+        const val MAX_SIZE = 1_000
+
         /** Only a cluster has handlers for these. */
         val NO_DEFAULT = setOf("Cluster", "Network")
     }

@@ -6,8 +6,11 @@ class TCon(val decl: TypeDecl, val args: List<Ty>) : Ty()
 class TTuple(val items: List<Ty>) : Ty()
 class TFun(val params: List<Ty>, val result: Ty, val row: Ty) : Ty()
 
-/** A type or row parameter, seen from inside the declaration that has it. */
-class Rigid(val name: String, val isRow: Boolean) : Ty() {
+/**
+ * A type or row parameter, seen from inside the declaration that has it. A handler clause has its own for each parameter
+ * of its operation, whose [declared] one is then set.
+ */
+class Rigid(val name: String, val isRow: Boolean, val declared: Rigid? = null) : Ty() {
     fun asType(): Ty = if (isRow) RExt(this, emptyList(), REmpty) else this
 }
 
