@@ -18,7 +18,7 @@ class Undecodable(message: String) : Exception(message)
  */
 private const val MAX_DEPTH = 1_000
 
-private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME }
+private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY }
 
 /**
  * Writes values for another node to read. Every value says what it is, and data names its constructor, so this needs no
@@ -66,6 +66,11 @@ class Encoder(private val node: ClusterNode) {
         string(n.type)
     }
 
+    fun entry(e: EntryV) {
+        string(e.name)
+        string(e.type)
+    }
+
     private fun tag(t: Tag) = byte(t.ordinal)
 
     /** Throws a [Panic] if [v] holds something that means nothing on another node. */
@@ -103,6 +108,7 @@ class Encoder(private val node: ClusterNode) {
             is ActorCell -> { tag(Tag.REF); ref(node.address(v)) }
             is RemoteRef -> { tag(Tag.REF); ref(v) }
             is ActorNameV -> { tag(Tag.ACTOR_NAME); name(v) }
+            is EntryV -> { tag(Tag.ENTRY); entry(v) }
             else -> throw Panic("${typeName(v)} cannot be sent to another node", null)
         }
     }
@@ -164,6 +170,14 @@ class Decoder(bytes: ByteArray, private val node: ClusterNode) {
     fun ref() = RemoteRef(NodeId(string(), fixed()), long(), string())
     fun name() = ActorNameV(string(), string())
 
+    fun entry(): EntryV {
+        val name = string()
+        val type = string()
+        val e = node.entry(name)
+        if (e == null || e.type != type) throw Undecodable("the entry '$name' is ${if (e == null) "unknown" else "declared differently"} here")
+        return e
+    }
+
     fun value(depth: Int = 0): Any? {
         if (depth > MAX_DEPTH) throw Undecodable("a value is nested too deeply")
         val tag = tag()
@@ -208,6 +222,7 @@ class Decoder(bytes: ByteArray, private val node: ClusterNode) {
         Tag.DATA -> data(depth)
         Tag.REF -> node.actorAt(ref())
         Tag.ACTOR_NAME -> name()
+        Tag.ENTRY -> entry()
     }
 
     /** Grows as items arrive, since the count is only a claim. */

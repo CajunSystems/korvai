@@ -40,6 +40,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     private val byType = all.associateBy { it.type to it.name }
     private val random = SecureRandom()
 
+    /** Complete once the program's top-level vals have their values. */
+    private val entries = HashMap<String, EntryV>()
+
+    fun entry(body: Any?, name: String, type: String) = EntryV(name, type, body).also { entries[name] = it }
+
     // ---- System messages ----
 
     private fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
@@ -52,6 +57,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     override val stopped get() = data("Stopped")
     override fun crashed(text: String) = data("Crashed", text)
     override fun constructor(type: String, name: String) = byType[type to name]
+    override fun entry(name: String) = entries[name]
     override fun failed(exit: Exit) = if (exit is Failure) data("Failed", exit.error) else data("Crashed", (exit as Panic).text())
     override fun report(name: String, exit: Exit) = report("actor '$name' crashed: ${describe(exit)}")
     override fun report(problem: String) = host.err.println(problem)
@@ -86,11 +92,13 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         // Without this the node would leave its file behind when it is interrupted.
         val hook = Thread(cluster::stop)
         Runtime.getRuntime().addShutdownHook(hook)
+        val visitors = visitors(cluster.node, null, pos)
         cluster.start()
         report("node ${cluster.node.name} of cluster ${host.cluster.cluster} listens on ${cluster.address}")
         try {
             root(cluster.node) { ctx -> call(body, ctx, pos) }
         } finally {
+            visitors.close()
             cluster.stop()
             try {
                 Runtime.getRuntime().removeShutdownHook(hook)
@@ -98,6 +106,21 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
                 // It is running already.
             }
         }
+    }
+
+    /** The actors that other nodes start on [node], which run with the [handlers]. Until this is closed they can. */
+    private fun visitors(node: ClusterNode, handlers: HandlerNode?, pos: Pos): Group {
+        val group = Group(CancelToken(null), isScope = false)
+        node.starter = { e, arg ->
+            val cell = ActorCell(e.name.substringAfterLast('.'), group, null, this, node)
+            val ctx = Ctx(handlers, group.token, group, cell, true, false, node, Worker.current, this)
+            // In one step, or closing the group could come in between.
+            locked {
+                if (!group.tryAdd(cell)) null
+                else cell.also { startActor(it, ctx, pos) { inner -> call(e.body, arg, inner, pos) } }
+            }
+        }
+        return group
     }
 
     private fun runtime(handlers: HandlerNode?, parent: CancelToken, masked: Boolean, node: ClusterNode? = null, body: (Ctx) -> Any?): Any? {
@@ -132,12 +155,14 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         throw first
     }
 
-    private fun startActor(cell: ActorCell, body: Any?, ctx: Ctx, pos: Pos) {
+    private fun startActor(cell: ActorCell, body: Any?, ctx: Ctx, pos: Pos) = startActor(cell, ctx, pos) { call(body, it, pos) }
+
+    private fun startActor(cell: ActorCell, ctx: Ctx, pos: Pos, run: (Ctx) -> Any?) {
         val boundary = FiberBoundary(ctx.handlers)
         cell.start { token ->
             val group = Group(token, isScope = false)
             try {
-                call(body, Ctx(boundary, token, group, cell, true, false, ctx.node, Worker.current, this), pos)
+                run(Ctx(boundary, token, group, cell, true, false, ctx.node, Worker.current, this))
             } finally {
                 group.close()
             }
@@ -262,6 +287,15 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         op("Cluster.members") { ctx, a, pos -> node(ctx, pos).members(a[0] as ActorNameV).toPersistentList() }
         op("Cluster.register") { ctx, a, pos -> node(ctx, pos).register(a[0] as ActorNameV, ctx.actor, a[1], pos) }
         op("Cluster.joinGroup") { ctx, a, pos -> node(ctx, pos).join(a[0] as ActorNameV, ctx.actor) }
+        op("Cluster.spawnOn") { ctx, a, pos ->
+            val name = string((a[0] as DataV).fields[0], pos)
+            val answer = try {
+                node(ctx, pos).spawnOn(name, a[1] as EntryV, a[2], ctx.token)
+            } catch (e: Panic) {
+                throw Panic(e.msg, e.pos ?: pos)
+            }
+            if (answer is SpawnProblem) perform(failOp, arrayOf(data(answer.ctor)), ctx, pos) else answer
+        }
 
         op("Network.partition") { _, a, pos -> network(pos).partition(peer(a[0], pos), peer(a[1], pos)) }
         op("Network.heal") { _, a, pos -> network(pos).heal(peer(a[0], pos), peer(a[1], pos)) }
@@ -366,6 +400,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         },
 
         "actorName" to Native { _, _, pos -> throw Panic("actorName must be called directly", pos) },
+        "entry" to Native { _, a, pos ->
+            if (a.size == 1) throw Panic("entry must be called directly", pos)
+            entry(a[0], a[1] as String, a[2] as String)
+        },
         "childKey" to Native { _, a, pos -> ChildKeyV(string(a[0], pos)) },
         "ChildKey.name" to Native { _, a, _ -> (a[0] as ChildKeyV).name },
         // These two only change the static type.
@@ -416,6 +454,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             change()
             run.changed.signalAll()
         }
+        // All of them first, since a node can be asked before its own body starts.
+        val visitors = nodes.associateWith { visitors(it, ctx.handlers, pos) }
         for (n in nodes) sim.launch("main", n) {
             try {
                 runtime(ctx.handlers, CancelToken(null), false, n) {
@@ -428,6 +468,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
                 if (exit is Killed) throw exit
                 update { if (run.failure == null) run.failure = exit }
             }
+            visitors.getValue(n).close()
             update { run.closed += n }
         }
         CancelToken(null).await(run.changed) {

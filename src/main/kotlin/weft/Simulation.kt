@@ -241,6 +241,12 @@ fun launch(name: String?, body: () -> Unit) {
     if (sim == null) Thread.startVirtualThread(body) else sim.launch(name, body = body)
 }
 
+/** The same, on a [node] of a cluster, which need not be the one that is running. */
+fun launch(name: String?, node: ClusterNode?, body: () -> Unit) {
+    val sim = Simulation.current
+    if (sim == null) Thread.startVirtualThread(body) else sim.launch(name, node, body)
+}
+
 /** Starts a thread that works for the calling fiber, as the body of a handler does. */
 fun launchPart(body: () -> Unit) {
     val sim = Simulation.current

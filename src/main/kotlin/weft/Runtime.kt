@@ -253,10 +253,11 @@ class Group(val token: CancelToken, val isScope: Boolean) {
         token.close()
     }
 
-    internal fun add(a: ActorCell) = locked {
-        if (closed) throw Unwind()
-        actors += a
+    internal fun add(a: ActorCell) {
+        if (!tryAdd(a)) throw Unwind()
     }
+
+    internal fun tryAdd(a: ActorCell): Boolean = locked { !closed && actors.add(a) }
 
     internal fun remove(a: ActorCell) = locked { actors -= a }
 }
@@ -278,6 +279,9 @@ interface SystemMessages {
 
     /** The program's constructor of that name and type, if it has one. */
     fun constructor(type: String, name: String): Ctor?
+
+    /** The program's entry of that name, if it has one. */
+    fun entry(name: String): EntryV?
 }
 
 /**
@@ -342,7 +346,7 @@ class ActorCell(
             halting = false
             if (++incarnation > 1) watchers.forEach { it(sys.restarted, false) }
         }
-        launch(name) {
+        launch(name, node) {
             val exit = try {
                 body(t)
                 null

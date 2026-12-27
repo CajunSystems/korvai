@@ -111,8 +111,11 @@ class Name(val name: String, override val pos: Pos) : Expr() {
     var typeArgs: List<TypeExpr>? = null
     var target: Target? = null
 
-    /** For a call of `actorName[M]`, identifies the structure of `M`. */
+    /** For a call of `actorName[M]`, identifies the structure of `M`, and for `entry`, of its argument and messages. */
     var typeTag: String? = null
+
+    /** For a call of `entry`, what nodes call it: the val that it is the value of, with its module. */
+    var entryName: String? = null
 }
 
 class Arg(val name: String?, val value: Expr)

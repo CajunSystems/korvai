@@ -1335,6 +1335,115 @@ class ClusterTest : WeftTest() {
         "different message type",
     )
 
+    private val workers = """
+        record Job(from: Int, tags: List[String])
+        val worker: Entry[Job, P] = entry { job -> { println(node().name + " " + self().toString); work(job.from) } }
+        fun work(n: Int): Unit / {Actor[P], Actors, Fail[String]} = match receive() {
+          Ping(k, r) -> { send(r, n + k); work(n) }
+          Die -> fail("boom")
+          Won -> ()
+          Lost -> work(n)
+        }
+        fun start(n: Node): Result / {Cluster} = recover({ Started(spawnOn(n, worker, Job(40, ["x"]))) }) { e -> Not(e) }
+        fun begin(n: Node, k: Int): Ref[P] / {Cluster, Fail[Timeout]} = mapFail({ spawnOn(n, worker, Job(k, [])) }) { _ -> Timeout }
+        type Result = Started(r: Ref[P]) | Not(e: SpawnError)
+    """
+
+    @Test
+    fun `an actor can be started on another node`() = assertEquals(
+        "b Ref(b/worker)\nb Ref(b/worker)\n[Some([\"42\", \"Down(Failed(\\\"boom\\\"))\", \"42\"]), Some([])]",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == b { [] } else {
+              val r = begin(b, 40)
+              val x = ask(r, { to -> Ping(2, to) }, 1.second)
+              watch(r) { d -> d.toString }
+              send(r, Die)
+              val why = receive()
+              [x.toString, why, ask(begin(b, 1), { to -> Ping(41, to) }, 1.second).toString]
+            }
+            """,
+            workers,
+        ),
+    )
+
+    @Test
+    fun `a node can start an entry on itself`() = assertEquals(
+        "a Ref(a/worker)\n[Some(42)]",
+        cluster("""["a"]""", "ask(begin(me, 2), { r -> Ping(40, r) }, 1.second)", workers),
+    )
+
+    @Test
+    fun `an actor on another node outlives its spawner`() = assertEquals(
+        "[Some(2), Some(0)]",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a {
+              spawn("short") { spawnOn(b, keeper, ()) }
+              Clock.sleep(5.seconds)
+              match lookup(name) { Some(r) -> ask(r, { to -> Ping(1, to) }, 1.second); None -> 0 }
+            } else { 0 }
+            """,
+            "val keeper: Entry[Unit, P] = entry { _ -> { register(name, { _ -> Lost }); server() } }",
+        ),
+    )
+
+    @Test
+    fun `spawnOn says when it cannot`() = assertEquals(
+        "b Ref(b/worker)\n[Some([\"Not(Unreachable)\", \"Not(Unreachable)\", \"Started(Ref(b/worker))\"]), Some([])]",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == b { [] } else {
+              val unknown = start(c).toString
+              partition(a, b)
+              val lost = start(b).toString
+              heal(a, b)
+              [unknown, lost, start(b).toString]
+            }
+            """,
+            workers,
+        ),
+    )
+
+    @Test
+    fun `spawnOn always answers whatever happens to the node`() {
+        main(
+            """
+            forAllSeeds(300) { seed -> {
+              val r = Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me ->
+                if me == a {
+                  match start(b) {
+                    Started(r) -> { watch(r) { d -> d }; receive().toString }
+                    Not(e) -> e.toString
+                  }
+                } else {
+                  if me == c { Clock.sleep(5.millis); crash(b) }
+                  Clock.sleep(10.seconds)
+                  ""
+                }
+              }
+              assert(r.first == Some(Some("Down(NodeLost)")) || r.first == Some(Some("Unreachable")), r.toString)
+            } }
+            """,
+            lib + workers.replace("""println(node().name + " " + self().toString); """, ""),
+        )
+    }
+
+    @Test
+    fun `an entry is a top-level val with known types`() {
+        val body = "{ n -> { println((n + 1).toString); () } }"
+        assertContains(errors("fun main() = { val e: Entry[Int, Int] = entry $body; () }").single(), "an entry has to be the value of a top-level val")
+        assertContains(errors("val e: List[Entry[Int, Int]] = [entry $body]\nfun main() = ()").single(), "an entry has to be the value of a top-level val")
+        assertContains(errors("val e: Entry[(Int) -> Int, Int] = entry { _ -> () }\nfun main() = ()").single(), "a function")
+        assertContains(errors("val e = entry { n -> () }\nfun main() = ()").last(), "needs to know the types")
+        assertContains(errors("val e: Int = entry { n -> () }\nfun main() = ()").single(), "expected Int")
+        assertContains(errors("effect S { s(): Int }\nval e: Entry[Int, Int] = entry { _ -> { s(); () } }\nfun main() = ()").single(), "performs S")
+        assertContains(errors("val e: Entry[Int, Int] = entry { n -> () }\nfun main() = { spawnOn(Node(\"a\"), e, \"x\"); () }").first(), "expected Int but found String")
+    }
+
     @Test
     fun `cluster effects need a cluster`() {
         assertContains(errors("fun main() = crash(Node(\"a\"))")[0], "Network")

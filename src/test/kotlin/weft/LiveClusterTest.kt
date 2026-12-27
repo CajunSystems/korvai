@@ -270,6 +270,49 @@ class LiveClusterTest : WeftTest() {
         a.output()
     }
 
+    private val spawning = "$service\n" + """
+        val remote: Entry[Item, Msg] = entry { item -> { println("started with " + item.n.toString); serve(item.n) } }
+        fun main() = {
+          await(2)
+          if node() == Node("a") { await(1) } else {
+            val r = recover({ Some(spawnOn(Node("a"), remote, Item(7, emptyMap(), None))) }) { e -> { println(e.toString); None } }
+            match r { Some(s) -> println(recover({ ask(s, { to -> Total(to) }, 5.seconds) }, { _ -> 0 - 1 }).toString); None -> () }
+          }
+        }
+    """
+
+    @Test
+    fun `an actor can be started on another node`() {
+        val home = folder()
+        val a = start(spawning, config("a", home))
+        assertEquals("7", start(spawning, config("b", home)).output())
+        assertEquals("started with 7", a.output())
+    }
+
+    @Test
+    fun `another version of the program does not start it`() {
+        for ((old, new) in listOf("next: Option[Item]" to "next: List[Item]", "val remote" to "val other")) {
+            val home = folder()
+            val changed = spawning.replace(old, new).replace("spawnOn(Node(\"a\"), remote", "spawnOn(Node(\"a\"), " + new.substringAfter("val ", "remote"))
+                .replace("emptyMap(), None)", if ("List" in new) "emptyMap(), [])" else "emptyMap(), None)").replace("Some(item)", if ("List" in new) "[item]" else "Some(item)")
+            val a = start(changed, config("a", home))
+            assertEquals("NoEntry", start(spawning, config("b", home)).output())
+            assertEquals("", a.output())
+        }
+    }
+
+    @Test
+    fun `a node that stops takes along what others started on it`() {
+        val home = folder()
+        val a = start(spawning.replace("await(1) }", "Clock.sleep(1.second) }"), config("a", home))
+        val b = start(
+            spawning.replaceAfter("match r { ", "Some(s) -> { spawn(\"w\") { watch(s) { d -> Add(if d == Down(Stopped) { 1 } else { 2 }) }; println(receive().toString) }; Clock.sleep(2.seconds) }; None -> () }\n} }"),
+            config("b", home),
+        )
+        assertEquals("Add(1)", b.output())
+        assertEquals("started with 7", a.output())
+    }
+
     @Test
     fun `only main can be a node`() {
         assertContains(panic("println(nodes().toString)"), "start it with --node")

@@ -141,6 +141,7 @@ fun show(v: Any?, nested: Boolean = false): String = when (v) {
         else -> "${v.nanos}ns"
     }
     is ActorCell -> "Ref(${v.node?.let { it.name + "/" } ?: ""}${v.name})"
+    is EntryV -> "Entry(${v.name})"
     is RemoteRef -> "Ref(${v.node.name}/${v.name})"
     is TaskV -> "Task"
     is Fn -> "<function>"
@@ -159,6 +160,7 @@ fun typeName(v: Any?): String = when (v) {
     is PersistentList<*> -> "List"
     is PersistentMap<*, *> -> "Map"
     is ActorCell, is RemoteRef -> "Ref"
+    is EntryV -> "Entry"
     is TaskV -> "Task"
     is Fn -> "a function"
     else -> v?.javaClass?.simpleName ?: "null"

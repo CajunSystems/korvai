@@ -28,6 +28,12 @@ private data class Claim(val name: ActorNameV, val ref: RemoteRef, val since: Lo
 /** The actor behind a claim of this node's own. If another claim beats it, it is sent [lost] applied to the winner. */
 private class Holder(val actor: ActorCell, val lost: Any?)
 
+/** A [body] that other nodes can start by its [name]. [type] identifies the types of its argument and messages. */
+class EntryV(val name: String, val type: String, val body: Any?)
+
+/** Why an actor was not started on another node, by the name of the constructor of `SpawnError`. */
+enum class SpawnProblem(val ctor: String) { UNREACHABLE("Unreachable"), NO_ENTRY("NoEntry") }
+
 /** How a node reaches the others. Messages between two nodes arrive in order or not at all. */
 interface Transport {
     fun send(from: ClusterNode, to: NodeId, message: ByteArray)
@@ -82,6 +88,53 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     fun actorAt(r: RemoteRef): Any = if (r.node != id) r else locked { actors[r.id] ?: ended[r.id] ?: r }
 
     fun constructor(type: String, name: String) = sys.constructor(type, name)
+    fun entry(name: String) = sys.entry(name)
+
+    // ---- Starting actors elsewhere ----
+
+    /** Starts an actor on this node, or gives null if the node is stopping. Set while the node takes requests. */
+    @Volatile
+    var starter: ((EntryV, Any?) -> ActorCell?)? = null
+
+    private class Request(val to: NodeId, val answer: ActorCell)
+
+    private val requests = HashMap<Long, Request>()
+    private var requestCount = 0L
+
+    /** Starts [e] on the node called [name] and waits for its `Ref`, or a [SpawnProblem]. */
+    fun spawnOn(name: String, e: EntryV, arg: Any?, by: CancelToken): Any {
+        if (name == this.name) return starter?.invoke(e, arg) ?: SpawnProblem.UNREACHABLE
+        val slot = ActorCell("spawnOn", null, null, sys)
+        val n = locked { ++requestCount }
+        val m = message(Kind.SPAWN) { long(n); entry(e); value(arg) }
+        locked {
+            val to = peers.firstOrNull { it.name == name } ?: return SpawnProblem.UNREACHABLE
+            transport.send(this, to, m)
+            requests[n] = Request(to, slot)
+        }
+        try {
+            return slot.receive(by, null, { null }) { it }!!
+        } finally {
+            locked { requests -= n }
+        }
+    }
+
+    private fun spawnAsked(from: NodeId, d: Decoder) {
+        val n = d.long()
+        fun answer(a: Any) = locked {
+            if (from in peers) transport.send(this, from, message(Kind.SPAWNED) {
+                long(n)
+                bool(a is ActorCell)
+                if (a is ActorCell) ref(address(a)) else byte((a as SpawnProblem).ordinal)
+            })
+        }
+        try {
+            val e = d.entry()
+            answer(starter?.invoke(e, d.value()) ?: SpawnProblem.UNREACHABLE)
+        } catch (e: Undecodable) {
+            answer(SpawnProblem.NO_ENTRY)
+        }
+    }
 
     // ---- Names and groups ----
 
@@ -193,7 +246,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     // ---- What nodes say to each other ----
 
-    private enum class Kind { DELIVER, WATCH, WATCH_EVENT, CLAIMED, RELEASED, JOINED, LEFT }
+    private enum class Kind { DELIVER, WATCH, WATCH_EVENT, CLAIMED, RELEASED, JOINED, LEFT, SPAWN, SPAWNED }
 
     private inline fun message(kind: Kind, write: Encoder.() -> Unit) = Encoder(this).also { it.byte(kind.ordinal); it.write() }.toByteArray()
     private fun tellAll(m: ByteArray) = peers.forEach { transport.send(this, it, m) }
@@ -228,6 +281,12 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
                 Kind.RELEASED -> locked { claims -= d.claim() }
                 Kind.JOINED -> locked { groups.getOrPut(d.name()) { LinkedHashSet() } += d.ref() }
                 Kind.LEFT -> locked { left(d.name(), d.ref()) }
+                Kind.SPAWN -> spawnAsked(from, d)
+                Kind.SPAWNED -> {
+                    val n = d.long()
+                    val a = if (d.bool()) d.ref() else SpawnProblem.entries.getOrNull(d.byte()) ?: throw Undecodable("an unknown answer")
+                    locked { requests[n]?.takeIf { it.to == from }?.answer?.send(a) }
+                }
             }
         } catch (e: Undecodable) {
             sys.report("$name dropped a message from ${from.name}, which may run another version of the program: ${e.message}")
@@ -248,6 +307,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
         claims.removeIf { it.ref.node == p }
         groups.values.forEach { ms -> ms.removeIf { it.node == p } }
         groups.values.removeIf { it.isEmpty() }
+        requests.values.forEach { if (it.to == p) it.answer.send(SpawnProblem.UNREACHABLE) }
         watches.filter { it.value.target.node == p }.keys.sorted().forEach { tell(it, sys.down(sys.nodeLost), last = true) }
     }
 

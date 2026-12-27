@@ -170,13 +170,22 @@ class Checker {
 
     private fun checkKnown(d: Decl) {
         if (d is ValDecl) {
-            if (d.value != null) check(d.value, vals.getValue(d), Env(null), Allowed(REmpty, "top-level val '${d.name}'"))
+            if (d.value != null) value(d)
         } else if (d is FunDecl) {
             val s = funs.getValue(d)
             checkParamDefaults(d.params, s.type.params, scopeOf(s.vars))
             if (d.body != null) body(d, d.body, s.type, scopeOf(s.vars))
         }
         finish()
+    }
+
+    /** The top-level val whose value is being checked. */
+    private var valBeingChecked: ValDecl? = null
+
+    private fun value(d: ValDecl) {
+        valBeingChecked = d
+        check(d.value!!, vals.getValue(d), Env(null), Allowed(REmpty, "top-level val '${d.name}'"))
+        valBeingChecked = null
     }
 
     private fun body(d: FunDecl, body: Expr, type: TFun, vars: Map<String, Ty>) {
@@ -216,7 +225,7 @@ class Checker {
             val s = funs.getValue(d)
             checkParamDefaults(d.params, s.type.params, scopes.getValue(d))
             body(d, d.body!!, s.type, scopes.getValue(d))
-        } else check((d as ValDecl).value!!, vals.getValue(d), Env(null), Allowed(REmpty, "top-level val '${d.name}'"))
+        } else value(d as ValDecl)
         finish()
 
         for (d in group) if (d is FunDecl) funs[d] = generalize(d, funs.getValue(d), own.getValue(d)) else {
@@ -388,6 +397,21 @@ class Checker {
         visit(t)
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(out.toString().toByteArray())
         return hash.take(8).joinToString("") { "%02x".format(it) } to known
+    }
+
+    /** For a [call] of `entry` that gives [t], an `Entry[A, M]`. */
+    private fun entry(call: Call, f: Name, t: TCon) {
+        val d = valBeingChecked
+        if (d?.value !== call) return error(f.pos, "an entry has to be the value of a top-level val, so that other nodes have it too", "write val name: Entry[Argument, Message] = entry(...)")
+        f.entryName = if (module.name.isEmpty()) d.name else module.name + "." + d.name
+        val before = errors.size
+        later += {
+            t.args.forEach { checkSendable(it, f.pos) }
+            val (hash, known) = structure(TTuple(t.args))
+            // If something else is wrong, that is likely to be why.
+            if (!known && errors.size == before) error(f.pos, "entry needs to know the types of its argument and messages", "write val ${d.name}: Entry[Argument, Message] = entry(...)")
+            f.typeTag = hash
+        }
     }
 
     private fun messageStructure(t: Ty, pos: Pos): String {
@@ -821,12 +845,15 @@ class Checker {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
         }
+        // The type that the val is given says what the parameter of the body is.
+        if (c.decl === prelude.values["entry"]) valBeingChecked?.takeIf { it.value === e }?.let { unify(c.type.result, vals.getValue(it)) }
         val result = finishCall(c, e.args, env, at, e.pos) { slots ->
             val offset = if (c.selfType != null) 1 else 0
             val total = c.type.params.size - offset
             if (slots.size != total || slots.withIndex().any { (i, s) -> i != s.second - offset }) e.slots = IntArray(slots.size) { slots[it].second - offset }
         }
         if (f is Name && c.decl === prelude.values["actorName"]) later += { f.typeTag = messageStructure((prune(result) as TCon).args[0], f.pos) }
+        if (f is Name && c.decl === prelude.values["entry"]) (prune(result) as? TCon)?.let { entry(e, f, it) }
         return result
     }
 

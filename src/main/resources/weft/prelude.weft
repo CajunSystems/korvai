@@ -140,6 +140,17 @@ pub record Node(name: String)
 pub extern type ActorName[M]
 pub extern fun actorName[M](name: String): ActorName[M]
 
+// A body that other nodes can start: A is the type of its argument and M of its messages. Its value has to be that of a
+// top-level val, so that every node with the same program has it too. Only the effects with default handlers are there.
+pub extern type Entry[A, M]
+pub extern fun entry[A, M, T, E](
+  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random}
+): Entry[A, M]
+
+pub type SpawnError =
+  | Unreachable   // the node is not there or was lost; in that case the actor may have started
+  | NoEntry       // it runs another version of the program, without this entry or with other types
+
 // Refs work across nodes: a message arrives at most once, and in order between two actors. If messages may have been
 // lost, both sides see each other as lost for a moment, and watchers of actors over there get Down(NodeLost).
 pub effect Cluster {
@@ -151,6 +162,8 @@ pub effect Cluster {
   // wins and the other actor gets the message `lost(winner)`.
   register[M](name: ActorName[M], lost: (Ref[M]) -> M): Boolean / {Actor[M]}
   joinGroup[M](group: ActorName[M]): Unit / {Actor[M]}
+  // Starts an actor that belongs to the node and not to the spawner: it runs until it ends or main returns over there.
+  spawnOn[A, M](node: Node, entry: Entry[A, M], arg: A): Ref[M] / {Fail[SpawnError]}
 }
 
 // Breaks a simulated cluster.

@@ -468,7 +468,7 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
         val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "weft-timer").apply { isDaemon = true } }
         const val LOOPBACK = "127.0.0.1"
         const val MAX_COMPLAINTS = 100
-        const val PROTOCOL = 0x57454654_00000001 // "WEFT", version 1
+        const val PROTOCOL = 0x57454654_00000002 // "WEFT", version 2
         const val HANDSHAKE_MILLIS = 5_000
         const val HEARTBEAT_MILLIS = 1_000L
 

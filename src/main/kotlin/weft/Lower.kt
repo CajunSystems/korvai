@@ -226,6 +226,7 @@ class Lower(private val module: Module) {
         val args = e.args.map { expr(it.value) }
         if (f is Name) {
             if (f.target == LocalTarget && fn.find(f.name) === RETURN) return args[0]
+            f.entryName?.let { return ICallNative("entry", listOf(args[0], IConst(it), IConst(f.typeTag!!)), e.pos) }
             f.typeTag?.let { return IActorName(args[0], it) }
         }
         val target = if (f is Name) f.target else if (f is Select && f.target == null) f.resolved else null
