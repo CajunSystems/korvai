@@ -1,0 +1,295 @@
+# Language tour
+
+The whole language, in the order you will meet it. Every example here is compiled when this site is tested.
+
+## Values and functions
+
+```weft run
+val greeting = "hi, "
+
+fun square(n: Int): Int = n * n
+
+fun describe(n: Int, unit: String = "m"): String =
+  greeting + square(n).toString + " " + unit
+
+fun main() = {
+  val short = describe(3)
+  val long = describe(n = 4, unit = "km")
+  println(short + "; " + long)
+}
+```
+
+```output
+hi, 9 m; hi, 16 km
+```
+
+- A function's body follows `=`. After `=`, braces hold a block, and the block's last expression is its value. There is no `return`.
+- `val` names a value. `var` names a local variable that can be assigned again; there are no top-level `var`s.
+- A line break ends a statement, except inside `( )` and `[ ]`. An operator that continues a line goes at its end.
+- `x.f(a)` is a field, a built-in method, or the function call `f(x, a)`. A method without arguments needs no parentheses: `n.toString`.
+- Nothing is converted for you. `"n = " + 1` is an error; write `1.toString`.
+- `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`.
+- Comments start with `//`. There is no other kind.
+
+## Types and matching
+
+```weft run
+type Shape =
+  | Circle(radius: Double)
+  | Rect(w: Double, h: Double)
+  | Dot
+
+record Placed(shape: Shape, x: Int, y: Int)
+
+fun area(s: Shape): Double = match s {
+  Circle(r) -> 3.14159 * r * r
+  Rect(w, h) if w == h -> w * w
+  Rect(w, h) -> w * h
+  Dot -> 0.0
+}
+
+fun main() = {
+  val p = Placed(Rect(3.0, 4.0), x = 1, y = 2)
+  println(area(p.shape).toString)
+  val (a, b) = (p.x, p.y)
+  println((b, a).toString)
+}
+```
+
+```output
+12.0
+(2, 1)
+```
+
+- A `type` has one or more constructors. A `record` has one, and its fields can be read with a dot. Fields of a `type` are only reached by matching.
+- `match` has to cover every case, and the error names the missing one. Guards don't count towards that.
+- Patterns are constructors, tuples, literals, names and `_`.
+- `==` compares by value. Lists, maps and records never change.
+- There is no null. What may be missing is an `Option`: `Some(x)` or `None`.
+
+## Functions as values
+
+```weft run
+fun twice[A](f: (A) -> A, x: A): A = f(f(x))
+
+fun main() = {
+  val evens = [1, 2, 3, 4].filter { n -> n % 2 == 0 }
+  val sum = evens.fold(0) { acc, n -> acc + n }
+  println(evens.toString + " " + sum.toString)
+  println(twice({ n -> n * 10 }, 7).toString)
+}
+```
+
+```output
+[2, 4] 6
+700
+```
+
+A function value is written in braces with an arrow, and one that takes no arguments is just `{ ... }`. A function value that comes last can follow the parentheses. That is not possible in the head of an `if` or `match`; put parentheses around the call there: `match (xs.find { x -> x > 1 }) { ... }`.
+
+There are no loops in the syntax. Use `map`, `fold` and `forEach`, or recursion: tail calls take no stack.
+
+## Effects
+
+An effect declares operations. A function that uses them says so in its row, after `/`:
+
+```weft
+effect Ask {
+  question(text: String): String
+}
+
+fun introduce(): String / {Ask} =
+  "I am " + question("What is your name?")
+
+fun shout(): Unit / {Ask, Console} =
+  println(introduce() + "!")
+```
+
+- No row means pure. Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
+- An operation is called by its name, `question(...)`, or with its effect, `Ask.question(...)`. The second is needed when two effects share a name.
+- A row holds each effect once. For two kinds of errors, make one type of them and wrap with `mapFail`.
+
+## Handlers
+
+A handler gives operations their meaning. `resume` continues where the operation was performed, with its result:
+
+```weft run
+effect State[S] {
+  get(): S
+  put(s: S): Unit
+}
+
+fun runState[S, A, e](init: S, body: () -> A / {State[S] | e}): (A, S) / e = {
+  var s = init
+  handle body() with State[S] {
+    get()    -> resume(s)
+    put(n)   -> { s = n; resume(()) }
+    return a -> (a, s)
+  }
+}
+
+fun countTo(n: Int): Unit / {State[Int]} =
+  if State.get() < n {
+    State.put(State.get() + 1)
+    countTo(n)
+  }
+
+fun main() = {
+  val (_, total) = runState(0) { countTo(1000) }
+  println("counted to " + total.toString)
+}
+```
+
+```output
+counted to 1000
+```
+
+- The `e` stands for whatever else `body` performs. `{State[S] | e}` is "State, and the rest"; the result's row is only the rest, because `State` has been handled.
+- A clause that doesn't resume abandons the computation, and its value becomes that of the whole `handle`. `finally` blocks still run.
+- `resume` can be called once at most.
+- `return a -> ...` transforms the result when the body finishes. It's optional.
+- A handler has to cover every operation of its effect.
+
+## Errors
+
+Failure is an effect too, and `recover` is a handler for it that comes with Weft:
+
+```weft run
+type LoadError = NotFound(id: Int) | Forbidden
+
+fun load(id: Int): String / {Fail[LoadError]} =
+  if id == 0 { fail(Forbidden) } else {
+    if id > 9 { fail(NotFound(id)) } else { "item " + id.toString }
+  }
+
+fun show(id: Int): String =
+  recover({ load(id) }) { err -> match err {
+    NotFound(n) -> "no item " + n.toString
+    Forbidden -> "not allowed"
+  } }
+
+fun main() = [1, 0, 12].forEach { id -> println(show(id)) }
+```
+
+```output
+item 1
+not allowed
+no item 12
+```
+
+There are no exceptions, and no `catch`. A bug, such as division by zero, is a panic. `recover` doesn't see it; it ends the program or the actor. `try { ... } finally { ... }` runs its second block in every case.
+
+## Fibers
+
+```weft run
+fun slowly(n: Int): Int / {Clock} = {
+  Clock.sleep((n * 10).millis)
+  n * n
+}
+
+fun main() = {
+  println(par([3, 1, 2]) { n -> slowly(n) }.toString)
+  scope {
+    val t = fork { slowly(2) }
+    println("waiting")
+    println(join(t).toString)
+  }
+}
+```
+
+```output
+[9, 1, 4]
+waiting
+4
+```
+
+- `scope` waits for every fiber forked in it. If one fails, the others are cancelled and the scope fails with its error.
+- A `Task` can't leave its scope, so nothing leaks. End the scope with `()` if you don't need the result.
+- Fibers never share a `var`. The checker rejects it, so there are no locks.
+
+## Actors
+
+An actor is a function that receives messages. Its state is its arguments:
+
+```weft run
+type CounterMsg =
+  | Inc(by: Int)
+  | Get(replyTo: Ref[Int])
+
+fun counter(n: Int): Unit / {Actor[CounterMsg], Actors} =
+  match receive() {
+    Inc(k) -> counter(n + k)
+    Get(r) -> { send(r, n); counter(n) }
+  }
+
+fun main() = {
+  val c = spawn("counter") { counter(0) }
+  send(c, Inc(2))
+  send(c, Inc(3))
+  println(ask(c, { r -> Get(r) }, 1.second).toString)
+}
+```
+
+```output
+5
+```
+
+- `Actor[M]` is what only the actor can do: `receive`, `self`, `watch`. `Actors` is what anybody can: `send` and `spawn`.
+- `ask` sends a message that carries a `Ref` for the answer, and fails with `Timeout` if none comes in time.
+- `watch(ref) { event -> message }` turns the end of another actor into a message of your own type.
+- `spawn("store", mailbox = Bounded(1000)) { ... }` bounds the mailbox, and then `send` waits for room.
+
+## Supervision
+
+```weft test
+type CounterMsg =
+  | Inc(by: Int)
+  | Get(replyTo: Ref[Int])
+
+fun counter(n: Int): Unit / {Actor[CounterMsg], Actors, Fail[String]} =
+  match receive() {
+    Inc(k) if k < 0 -> fail("negative increment")
+    Inc(k)          -> counter(n + k)
+    Get(r)          -> { send(r, n); counter(n) }
+  }
+
+val counterKey: ChildKey[CounterMsg] = childKey("counter")
+
+fun supervisor(): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp]} =
+  supervise(OneForOne(maxRestarts = 3, within = 10.seconds), [
+    child(counterKey, { counter(0) })
+  ])
+
+test "counter survives a crash" {
+  val c = findChild(spawn("sup") { supervisor() }, counterKey, 1.second)
+  send(c, Inc(-1))
+  send(c, Inc(2))
+  assert(ask(c, { r -> Get(r) }, 1.second) == 2)
+}
+```
+
+```output
+ok    counter survives a crash
+1 passed, 0 failed
+```
+
+Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle.
+
+## Modules
+
+One file is one module. What is marked `pub` can be imported, and paths start from the folder of the file you run:
+
+```weft part
+// geo/shapes.weft
+pub record Point(x: Int, y: Int)
+pub fun origin(): Point = Point(0, 0)
+```
+
+```weft part
+// main.weft
+import geo.shapes.{Point, origin}
+
+fun main() = println((origin() == Point(0, 0)).toString)
+```
+
+Imports come first in a file. The [standard library](library.md) needs none.

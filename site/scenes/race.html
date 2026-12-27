@@ -1,0 +1,4 @@
+<!-- Two fibers both read 0 from a cell, and both write back 1. Two increments, and the cell says 1: one was lost. -->
+<div class="actor" data-id="f1" style="--x:17;--y:24"><b>fiber 1</b><span data-v>had 0</span></div>
+<div class="actor" data-id="f2" style="--x:17;--y:76"><b>fiber 2</b><span data-v>had 0</span></div>
+<div class="actor big bad" data-id="cell" style="--x:78;--y:50"><b>cell</b><span data-v>1, not 2</span></div>

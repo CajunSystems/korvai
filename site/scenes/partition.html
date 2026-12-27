@@ -1,0 +1,5 @@
+<!-- Node a leads three nodes. When its links are cut, b and c elect b, and there are two leaders. Once the links heal, a's older claim wins and b steps down. -->
+<svg aria-hidden="true"><line data-id="ab" x1="50%" y1="20%" x2="18%" y2="78%"/><line data-id="ac" x1="50%" y1="20%" x2="82%" y2="78%"/><line data-id="bc" x1="18%" y1="78%" x2="82%" y2="78%"/></svg>
+<div class="actor lead" data-id="a" style="--x:50;--y:20"><b>a</b><span data-v>leads</span></div>
+<div class="actor" data-id="b" style="--x:18;--y:78"><b>b</b><span data-v>follows a</span></div>
+<div class="actor" data-id="c" style="--x:82;--y:78"><b>c</b><span data-v>follows a</span></div>

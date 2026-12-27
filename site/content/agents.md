@@ -1,0 +1,137 @@
+# Weft for AI agents
+
+Weft is a new language, so it is probably not in your training data. It resembles Kotlin, Koka and Elixir, and copying any of them produces errors. Follow this page instead. Each rule was checked against the compiler.
+
+## Work in this loop
+
+1. Write or change the `.weft` file.
+2. Run `weft check --json <file>`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
+3. Apply each `fix`. It is written for the exact error. Repeat from 2 until the list is empty.
+4. Run `weft test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
+5. If a seed fails, reproduce it with `weft test --seed <n> <file>`, fix it, then run all seeds again.
+
+Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. `weft` is built with JDK 25 or later by `./gradlew installDist`, and is then `build/install/weft/bin/weft`.
+
+## A program to start from
+
+This passes `weft check` and `weft test`. It has a sum type, a match, a row, a handler and a test.
+
+```weft test
+type Order = Tea | Coffee(shots: Int)
+
+effect Stock {
+  take(item: String): Boolean
+}
+
+fun name(o: Order): String = match o {
+  Tea -> "tea"
+  Coffee(n) if n > 1 -> "strong coffee"
+  Coffee(_) -> "coffee"
+}
+
+fun serve(o: Order): String / {Stock, Fail[String]} =
+  if take(name(o)) { "one " + name(o) } else { fail("out of " + name(o)) }
+
+fun onlyTea[A, e](body: () -> A / {Stock | e}): A / e =
+  handle body() with Stock { take(item) -> resume(item == "tea") }
+
+fun main() = println(onlyTea { serve(Tea) })
+
+test "runs out of coffee" {
+  val said = recover({ onlyTea { serve(Coffee(2)) } }) { err -> err }
+  assert(said == "out of strong coffee", said)
+}
+```
+
+```output
+ok    runs out of coffee
+1 passed, 0 failed
+```
+
+## Mistakes to avoid
+
+| Do not write | Write | Why |
+| --- | --- | --- |
+| `fun f(x: Int): Int { x }` | `fun f(x: Int): Int = x` | A body always follows `=` |
+| `return x` | `x` | A block's last expression is its value |
+| `"n = " + 1`, `"n = ${n}"` | `"n = " + n.toString` | No conversion, no interpolation |
+| `println(1 + 2)` | `println((1 + 2).toString)` | `println` takes a `String` |
+| `xs[0]` | `xs.first`, which is an `Option` | `[ ]` is for types and list literals |
+| `for`, `while` | `xs.forEach { x -> ... }`, `fold`, or tail recursion | There are no loops |
+| `try { } catch { }` | `recover({ ... }) { err -> ... }` | Failure is the effect `Fail` |
+| `null` | `Option`: `Some(x)`, `None` | There is no null |
+| `if xs.map { x -> x }.isEmpty { }` | `if (xs.map { x -> x }).isEmpty { }` | No trailing function in the head of `if` or `match` |
+| `(x) => x + 1`, `fn`, `lambda` | `{ x -> x + 1 }` | One syntax for function values |
+| `class`, `interface`, `object` | `record`, `type`, `effect` | There are no classes |
+| `/* ... */` | `// ...` | One kind of comment |
+| `1 + 2.0` | `1.toDouble + 2.0` | No conversion of numbers |
+| `Int?`, `List<Int>` | `Option[Int]`, `List[Int]` | Types take square brackets |
+
+## Rows
+
+- A function with a result type and no row is pure: `fun f(): Int = ...` can't print, fail or send.
+- Write the row after the result type: `: Int / {Fail[String], Clock}`. Order doesn't matter.
+- Leave out the result type and the row together to have both inferred. Never do that on a `pub` function.
+- A row holds one `Fail`. Combine errors in a `type`, and convert with `mapFail(body, { e -> Wrapped(e) })`.
+- A function that takes a function is usually generic in its effects: `fun f[A, e](body: () -> A / e): A / e`.
+- Handling an effect removes it from the row. `main`, `test` and `property` handle the built-in effects. Only `main` handles `Cluster`, and `Network` exists only inside `Runtime.deterministic(seed).cluster(...)`.
+
+## Handlers
+
+- Handle every operation of the effect, or the checker rejects it.
+- Call `resume(value)` once to go on, or not at all to give up. For a `Unit` operation it is `resume(())`.
+- When a clause does more than one thing, use a block: `put(n) -> { s = n; resume(()) }`.
+- Two effects with an operation of the same name need the effect's name in front: `State.get()`.
+
+## Concurrency
+
+- `fork` only works inside `scope { }`, which must not end with the `Task`: join it, or end with `()`.
+- A `var` can't be used in the body of `fork` or `spawn`. Copy it to a `val` first, or keep the state in an actor's arguments.
+- An actor loops by calling itself with its new state: `Inc(k) -> counter(n + k)`.
+- Durations are methods of `Int`: `100.millis`, `1.second`, `30.minutes`.
+- `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[Timeout]` in the row.
+- `recover` doesn't catch panics, such as division by zero. Check before dividing.
+- Don't `sleep` in tests to wait for something. Use `Runtime.deterministic(seed).run { }`, where time is virtual.
+
+```weft test
+type Msg = Add(n: Int) | Total(replyTo: Ref[Int])
+
+fun sum(n: Int): Unit / {Actor[Msg], Actors} = match receive() {
+  Add(k) -> sum(n + k)
+  Total(r) -> { send(r, n); sum(n) }
+}
+
+property "every message counts" {
+  forAllSeeds(200) { seed ->
+    Runtime.deterministic(seed).run {
+      val s = spawn("sum") { sum(0) }
+      par([1, 2, 3]) { k -> send(s, Add(k)) }
+      assert(ask(s, { r -> Total(r) }, 1.second) == 6)
+    }
+  }
+}
+```
+
+```output
+ok    every message counts
+1 passed, 0 failed
+```
+
+## Do not use what is not there
+
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.weft` declares its own), generated inputs for `property`, `weft why`, `weft fmt`, a package manager, and a REPL. Strings only have `+`, `==`, comparison, `size` and `isEmpty`. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+
+## Where to look
+
+- [tour.md]({{site}}/tour.md): the whole language, with examples that compile
+- [library.md]({{site}}/library.md): every built-in signature
+- [examples.md]({{site}}/examples.md): complete programs
+- [cli.md]({{site}}/cli.md): commands, options, exit codes
+- [cluster.md]({{site}}/cluster.md): guarantees between nodes
+- [llms-full.txt]({{site}}/llms-full.txt): everything in one file
+
+To keep these rules in a project, save this page as its `AGENTS.md`:
+
+```console skip
+$ curl -o AGENTS.md {{site}}/agents.md
+```
