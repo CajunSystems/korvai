@@ -1,6 +1,7 @@
 package korvai
 
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -348,6 +349,14 @@ class JavaTest : KorvaiTest() {
         assertFalse(instant("java.lang.Thread", "sleep", "(J)V"))
         assertFalse(instant("java.util.concurrent.atomic.AtomicLong", "updateAndGet", "(Ljava/util/function/LongUnaryOperator;)J", JavaKind.METHOD))
         assertFalse(instant("java.util.concurrent.atomic.AtomicReference", "toString", "()Ljava/lang/String;", JavaKind.METHOD))
+    }
+
+    @Test
+    fun `an object of a class that extends an instant one still needs a helper thread`() {
+        val get = JavaCall("f\nMETHOD\njava.util.concurrent.atomic.AtomicBoolean\nget\n()Z\n\n=")
+        assertTrue(get.isInstantOn(arrayOf(AtomicBoolean())))
+        assertFalse(get.isInstantOn(arrayOf(object : AtomicBoolean() {})))
+        assertFalse(get.isInstantOn(arrayOf(null)))
     }
 
     @Test
