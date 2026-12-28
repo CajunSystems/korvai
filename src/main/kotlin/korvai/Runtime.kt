@@ -242,6 +242,9 @@ class Group(val token: CancelToken, val isScope: Boolean) {
         return task.exit
     }
 
+    /** Whether all of its tasks have ended. */
+    fun isIdle() = locked { live == 0 }
+
     fun joinAll() {
         token.await(changed) { if (live == 0) Unit else null }
     }

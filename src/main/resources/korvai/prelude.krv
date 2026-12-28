@@ -228,6 +228,17 @@ pub fun loop[A, e](body: () -> A / e): Nothing / e = {
 pub fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
   scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } }
 
+// Runs the functions at the same time. The first one to end decides, with its result or its failure. The others are
+// cancelled, and have ended when race returns.
+pub extern fun race[A, e](bodies: List[() -> A / e]): A / {Fiber | e}
+
+// Runs the body in this same fiber, as a scope that is cancelled if it has not ended in time. That gives None, once the
+// `finally` blocks have run.
+pub fun timeout[A, e](limit: Duration, body: () -> A / {Fiber | e}): Option[A] / {Fiber, Clock | e} =
+  timeLimit({ Clock.sleep(limit) }, body)
+
+extern fun timeLimit[A, B, e](timer: () -> B / {Clock | e}, body: () -> A / {Fiber | e}): Option[A] / {Fiber, Clock | e}
+
 // The one-message mailbox behind `ask`.
 extern type ReplySlot[M]
 extern fun replySlot[M](): ReplySlot[M]

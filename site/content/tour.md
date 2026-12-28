@@ -208,6 +208,7 @@ waiting
 - `scope` waits for every fiber forked in it. If one fails, the others are cancelled and the scope fails with its error.
 - A `Task` can't leave its scope, so nothing leaks. End the scope with `()` if you don't need the result.
 - Fibers never share a `var`. The checker rejects it, so there are no locks.
+- `race([{ a() }, { b() }])` gives the result of the first function to end and cancels the others. `timeout(1.second) { a() }` gives `Some(result)`, or `None` if `a` takes longer. [What is guaranteed](semantics.md#race-and-timeout) has the details.
 
 ## Actors
 

@@ -91,7 +91,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         fun op(effect: String, name: String) = prelude.effects.getValue(effect).op(name)!!
         source(op("Fiber", "fork"), 0).shared = true
         source(op("Actors", "spawn"), 1).shared = true
-        for (f in listOf("entry", "boot")) source(prelude.values.getValue(f), 0).shared = true
+        for (f in listOf("entry", "boot", "race", "timeLimit")) source(prelude.values.getValue(f), 0).shared = true
         do {
             changed = false
             modules.forEach { m -> m.decls.forEach(::decl) }
