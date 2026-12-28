@@ -17,6 +17,32 @@ is tested, on the deterministic runtime, so the times they print are exact. For 
 - **A `fail` in a `finally` block** goes to the handlers around it like any other. If one of them is what is ending the
   block's body already, its clause runs again, and what it gives then is dropped.
 
+## What a row leaves out
+
+No row means that a function performs no effects. Two things are not effects, so no row tells of them:
+
+- **A panic**, since it is a bug.
+- **A `var` that a function value has captured.** The function can remember something from one call to the next, so the same argument
+  can give another result:
+
+```korvai run
+fun counter(): (Int) -> Int = {
+  var n = 0
+  { x -> { n = n + x; n } }
+}
+
+fun main() = {
+  val add = counter()
+  println("${add(1)} ${add(1)}")
+}
+```
+
+```output
+1 2
+```
+
+Such a function cannot reach another fiber or actor: see [who can use a `var`](compiler.md#who-can-use-a-var).
+
 ## Handlers
 
 - **Which handler:** the innermost one around the place where the operation is *performed*, at that time. Fibers and actors
