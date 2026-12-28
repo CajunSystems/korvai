@@ -1,0 +1,72 @@
+// The same four workloads as in src/main.rs and Bench.java. All three must print the same results.
+
+type Tree = Leaf | Node(l: Tree, v: Int, r: Tree)
+type L = Nil | Cons(h: Int, t: L)
+type Versions = None1 | Version(t: Tree, rest: Versions)
+
+fun next(x: Int): Int = (x * 1103515245 + 12345) % 2147483648
+
+fun insert(t: Tree, v: Int): Tree = match t {
+  Leaf -> Node(Leaf, v, Leaf)
+  Node(l, x, r) -> if v < x { Node(insert(l, v), x, r) } else { if v > x { Node(l, x, insert(r, v)) } else { t } }
+}
+
+fun sum(t: Tree): Int = match t {
+  Leaf -> 0
+  Node(l, x, r) -> sum(l) + x + sum(r)
+}
+
+fun fill(t: Tree, x: Int, n: Int): Tree = if n == 0 { t } else { fill(insert(t, x), next(x), n - 1) }
+
+fun versions(t: Tree, x: Int, n: Int, acc: Versions): Versions =
+  if n == 0 { acc } else {
+    val u = insert(t, x)
+    versions(u, next(x), n - 1, Version(u, acc))
+  }
+
+fun roots(v: Versions, acc: Int): Int = match v {
+  None1 -> acc
+  Version(Node(_, x, _), rest) -> roots(rest, acc + x)
+  Version(Leaf, rest) -> roots(rest, acc)
+}
+
+fun range(n: Int, acc: L): L = if n == 0 { acc } else { range(n - 1, Cons(n, acc)) }
+fun mapRev(xs: L, f: (Int) -> Int, acc: L): L = match xs {
+  Nil -> acc
+  Cons(h, t) -> mapRev(t, f, Cons(f(h), acc))
+}
+fun keepRev(xs: L, p: (Int) -> Boolean, acc: L): L = match xs {
+  Nil -> acc
+  Cons(h, t) -> if p(h) { keepRev(t, p, Cons(h, acc)) } else { keepRev(t, p, acc) }
+}
+fun total(xs: L, acc: Int): Int = match xs {
+  Nil -> acc
+  Cons(h, t) -> total(t, acc + h)
+}
+fun lists(k: Int, acc: Int): Int = if k == 0 { acc } else {
+  val xs = mapRev(range(100_000, Nil), { x -> x * 3 + k }, Nil)
+  lists(k - 1, acc + total(keepRev(xs, { x -> x % 2 == 0 }, Nil), 0))
+}
+
+fun compose(f: (Int) -> Int, k: Int): (Int) -> Int = { x -> f(x) + k }
+fun chain(n: Int, f: (Int) -> Int): (Int) -> Int = if n == 0 { f } else { chain(n - 1, compose(f, n)) }
+fun closures(k: Int, acc: Int): Int = if k == 0 { acc } else {
+  val f = chain(100, { x -> x })
+  closures(k - 1, acc + f(k))
+}
+
+fun timed(name: String, body: () -> Int): Unit / {Console, Clock} = {
+  val t = Clock.now()
+  val r = body()
+  Console.println("${name} ${r} ${Clock.now() - t}")
+}
+
+fun rounds(n: Int): Unit / {Console, Clock} = if n > 0 {
+  timed("tree") { sum(fill(Leaf, 42, 200_000)) }
+  timed("versions") { roots(versions(Leaf, 42, 20_000, None1), 0) }
+  timed("lists") { lists(20, 0) }
+  timed("closures") { closures(20_000, 0) }
+  rounds(n - 1)
+}
+
+fun main(): Unit / {Console, Clock} = rounds(10)
