@@ -162,8 +162,8 @@ class CancelToken(private val parent: CancelToken?) {
         ensureRoom(REGION_ROOM)
         check()
         val f = Foreign()
-        // Nobody else can want something from this thread. In a simulation the others have to wait anyway.
-        if (w.handlers == null || w.sim != null) {
+        // In a simulation the others have to wait anyway.
+        if (!w.isShared || w.sim != null) {
             runtimeLock.withLock {
                 check()
                 foreign += f
