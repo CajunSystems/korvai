@@ -179,4 +179,4 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 ## Not implemented yet
 
 `Channel`, `race`, `timeout`, generated inputs for `property`, the `Java` effect, `use`, a real `Net`,
-`Ref.contramap`, `korvai why` and `korvai check --deny`.
+`Ref.contramap` and `korvai why`.

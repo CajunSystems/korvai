@@ -7,8 +7,9 @@ Korvai is a new language, so it is probably not in your training data. It resemb
 1. Write or change the `.krv` file.
 2. Run `korvai check --json <file>`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
 3. Apply each `fix`. It is written for the exact error. Repeat from 2 until the list is empty.
-4. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
-5. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
+4. If the program must not do something, such as reach other machines, run `korvai check --deny Cluster <file>` with the effect for it.
+5. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
+6. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
 
 Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. `korvai` is built with JDK 25 or later by `./gradlew installDist`, and is then `build/install/korvai/bin/korvai`.
 

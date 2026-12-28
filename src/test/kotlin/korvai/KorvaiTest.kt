@@ -1141,6 +1141,61 @@ class ActorTest : KorvaiTest() {
 class CheckerTest : KorvaiTest() {
     private val applies = "fun apply[e](f: () -> Int / e): Int / e = f()\n"
 
+    /** What is wrong with a program that must not have the effects in [deny]. */
+    private fun denied(source: String, vararg deny: String, modules: Map<String, String> = emptyMap()): List<String> = try {
+        Korvai.load("test.krv", source, deny.toSet()) { path -> modules[path.joinToString(".")]?.let { path.joinToString("/") + ".krv" to it } }
+        emptyList()
+    } catch (e: CompileErrors) {
+        e.errors.map { "${it.pos.file.removeSuffix(".krv")} ${it.pos.line}:${it.pos.col} ${it.msg.removeSuffix(", which --deny rules out")}" }
+    }
+
+    @Test
+    fun `a denied effect is an error where main or a test performs it`() {
+        val source = "fun log() = println(\"x\")\nfun main() = {\n  log()\n  [1].forEach { n -> spawn(\"w\") { log() } }\n}\ntest \"t\" { nextInt(2) }"
+        assertEquals(emptyList(), denied(source))
+        assertEquals(emptyList(), denied(source, "Cluster", "Clock"))
+        assertEquals(listOf("test 3:3 log performs Console", "test 4:7 forEach performs Console"), denied(source, "Console"))
+        assertEquals(listOf("test 6:12 Random.nextInt performs Random"), denied(source, "Random"))
+        assertEquals(3, denied(source, "Random", "Console").size)
+        // Nothing stays denied for the next program.
+        assertEquals(emptyList(), denied(source))
+    }
+
+    @Test
+    fun `a denied effect can be handled`() {
+        val fixed = "fun fixed(body) = handle body() with Clock { now() -> resume(1.second); sleep(d) -> resume(()) }\n"
+        assertEquals(emptyList(), denied(fixed + "fun late() = Clock.now()\nfun main() = fixed({ println(late().toString) })", "Clock"))
+        assertEquals(emptyList(), denied("fun main() = handle Clock.sleep(1.second) with Clock { now() -> resume(1.second); sleep(d) -> resume(()) }", "Clock"))
+        assertEquals(
+            listOf("test 3:23 Clock.sleep performs Clock"),
+            denied("fun main(): Unit / {Clock} = handle Clock.sleep(1.second) with Clock {\n  now() -> resume(1.second)\n  sleep(d) -> { Clock.sleep(d); resume(()) }\n}", "Clock"),
+        )
+    }
+
+    @Test
+    fun `a denied effect may not be in a row or an entry either`() {
+        assertEquals(listOf("test 1:1 'main' has Clock in its row"), denied("fun main(): Unit / {Console, Clock} = println(\"x\")", "Clock"))
+        val entry = "val e: Entry[Int, Int] = entry { n -> println(n.toString) }\n"
+        assertEquals(listOf("test 1:39 Console.println performs Console"), denied(entry + "fun main() = ()", "Console"))
+        assertEquals(emptyList(), denied(entry + "fun main() = ()", "Clock"))
+        val named = "fun work(n: Int) = println(n.toString)\nval e: Entry[Int, Int] = entry(work)\nfun main() = ()"
+        assertEquals(emptyList(), denied(named, "Clock"))
+        assertContains(denied(named, "Console").single(), "test 2:32 expected (Int) -> ")
+    }
+
+    @Test
+    fun `denied effects are found through imports, and in every function of a file without main`() {
+        val lib = "pub fun peers(): Int / {Cluster} = nodes().size\npub fun one(): Int = 1"
+        fun main(name: String) = "import lib.{$name}\nfun main() = println($name().toString)"
+        assertEquals(listOf("test 2:22 peers performs Cluster"), denied(main("peers"), "Cluster", modules = mapOf("lib" to lib)))
+        assertEquals(emptyList(), denied(main("one"), "Cluster", modules = mapOf("lib" to lib)))
+        assertEquals(listOf("test 1:36 Cluster.nodes performs Cluster"), denied(lib, "Cluster"))
+        val entry = "pub val e: Entry[Int, Int] = entry { n -> println(n.toString) }\npub fun one(): Int = 1"
+        assertEquals(listOf("lib 1:43 Console.println performs Console"), denied(main("one"), "Console", modules = mapOf("lib" to entry)))
+        // The effects that a program declares can be denied too.
+        assertEquals(listOf("test 2:24 Net.get performs Net"), denied("effect Net { get(): Int }\nfun f(): Int / {Net} = get()", "Net"))
+    }
+
     @Test
     fun `effects that a function gets later count where it was called`() {
         rejects("h performs Console, but 'f' must be pure", applies + "fun f(): Int = { val h = { g -> apply(g) }; h({ println(\"x\"); 1 }) }")

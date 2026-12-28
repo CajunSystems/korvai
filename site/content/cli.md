@@ -30,6 +30,24 @@ $ korvai check --json load.krv
 
 A syntax error is reported alone, because nothing after it can be trusted. Errors in names, and then in types and effects, are reported all at once.
 
+## Denying effects
+
+`korvai check --deny <Effect> <file>` also rejects a program that has that effect where nothing in the program handles it. Give `--deny` several times for several effects.
+
+```console
+$ korvai check --deny Clock examples/counter.krv
+examples/counter.krv:35:21: error: Actors.spawn performs Clock, which --deny rules out
+ 35 |   val c = findChild(spawn("sup") { supervisor() }, counterKey, 1.second)
+    |                     ^
+    = fix: handle Clock here, or do without it
+```
+
+- It looks at `main`, the tests of the file and each `entry` that other nodes can start, along with all that they call, in imported modules too.
+- A file without `main` is there for others to call, so none of its functions may have the effect.
+- An effect that the program handles itself is allowed, such as a `Clock` that stands still.
+- What counts is the row: a `main` that declares an effect without performing it is rejected as well.
+- If there is no effect of that name, the exit code is 2, so that a misspelt name is noticed.
+
 ## Environment
 
 | Variable | Meaning |
