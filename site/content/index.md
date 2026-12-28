@@ -91,7 +91,7 @@ A supervisor is ordinary Korvai code. When a child fails it starts a fresh body 
 
 ```korvai part
 send(c, Inc(5))
-send(c, Inc(-1))          // crash -> restart with n = 0
+send(c, Inc(-1))   // crash -> restart with n = 0
 send(c, Inc(2))
 println(ask(c, { r -> Get(r) }, 1.second).toString)   // prints 2
 ```

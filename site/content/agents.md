@@ -10,6 +10,7 @@ Korvai is a new language, so it is probably not in your training data. It resemb
 4. If the program must not do something, such as reach other machines, run `korvai check --deny Cluster <file>` with the effect for it. `korvai why Cluster <file>` shows the calls that lead to an effect.
 5. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
 6. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
+7. Run `korvai fmt <file>` at the end. It does not change what the program does.
 
 Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. `korvai` is built with JDK 25 or later by `./gradlew installDist`, and is then `build/install/korvai/bin/korvai`.
 
@@ -121,7 +122,7 @@ ok    every message counts
 
 ## Do not use what is not there
 
-These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), generated inputs for `property`, `korvai fmt`, a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), generated inputs for `property`, a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
 
 ## Where to look
 
