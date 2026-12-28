@@ -26,7 +26,7 @@ hi, 9 m; hi, 16 km
 - A function's body follows `=`. After `=`, braces hold a block, and the block's last expression is its value. There is no `return`.
 - `val` names a value. `var` names a local variable that can be assigned again; there are no top-level `var`s.
 - A line break ends a statement, except inside `( )` and `[ ]`. An operator that continues a line goes at its end.
-- `x.f(a)` is a field, a built-in method, or the function call `f(x, a)`. A method without arguments needs no parentheses: `n.toString`.
+- `x.f(a)` is a field, a built-in method, or the function call `f(x, a)`. A built-in method without arguments needs no parentheses: `n.toString`. A function of your own does: `n.half()`.
 - `"n = ${n + 1}"` puts the value of any expression in a string, the way `toString` prints it. The expression ends on the same line. A `$` without a brace is just that, and `\${` stands for `${`.
 - Nothing else is converted for you: `"n = " + 1` is an error.
 - Strings have methods such as `split`, `trim` and `contains`. Text becomes a number as an `Option`: `"42".toInt` is `Some(42)`, and `"4x".toInt` is `None`.
@@ -107,7 +107,7 @@ fun shout(): Unit / {Ask, Console} =
   println(introduce() + "!")
 ```
 
-- No row means pure. Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
+- No row means pure: no effects. A function value can still change a `var` that it has captured, and [no row says so](semantics.md#what-a-row-leaves-out). Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
 - An operation is called by its name, `question(...)`, or with its effect, `Ask.question(...)`. The second is needed when two effects share a name.
 - A row holds each effect once. For two kinds of errors, make one type of them and wrap with `mapFail`. [Layering errors](errors.md) shows how.
 
