@@ -123,15 +123,15 @@ fun evening(bad: Boolean): Evening / {Actors, Fiber, Clock, Random, Supervision,
 
 fun main() = {
   val e = evening(bad = false)
-  e.outcomes.forEach { o -> { val (who, outcome) = o; println(who + ": " + outcome.toString) } }
-  println("sold: " + e.sold.toString)
+  e.outcomes.forEach { o -> { val (who, outcome) = o; println("${who}: ${outcome}") } }
+  println("sold: ${e.sold}")
 }
 
 property "no seat is sold twice, held for ever or paid for in vain" {
   forAllSeeds(2_000) { seed -> {
     val e = Runtime.deterministic(seed).run { evening(bad = true) }
     val winners = e.outcomes.filter { o -> { val (_, outcome) = o; outcome == Some(Booked) } }.map { o -> { val (who, _) = o; who } }
-    val all = " in " + e.toString
+    val all = " in ${e}"
     assert(e.sold.values.filter { w -> winners.find { x -> x == w } == None }.isEmpty, "somebody has a seat and does not know" + all)
     // A seat has one owner in the ledger, so two winners of one seat would show here.
     assert(e.sold.size == winners.size, "a seat was sold twice" + all)

@@ -54,8 +54,8 @@ fun countPrimes(to: Int, size: Int): Int / {Actor[Msg], Cluster} = {
 }
 
 fun main() = if node() == Node("lead") {
-  println("asking " + nodes().map({ n -> n.name }).toString)
-  println(countPrimes(3000000, 100000).toString + " primes below 3000000")
+  println("asking ${nodes().map { n -> n.name }}")
+  println("${countPrimes(3000000, 100000)} primes below 3000000")
 } else {
   println("ready to work; press enter to stop")
   Console.readLine()

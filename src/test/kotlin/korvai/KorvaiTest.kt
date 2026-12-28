@@ -140,6 +140,62 @@ class SyntaxTest : KorvaiTest() {
         assertEquals("1\n[2]", main("if ([1].map { x -> x }.isEmpty) { println(\"0\") }\nprintln(\"1\")\nprintln((match 1 { x -> [x] }.map { x -> x + 1 }).toString)"))
     }
 
+    /** In a program, as Kotlin would take it for its own. */
+    private val d = "${'$'}{"
+
+    @Test
+    fun `strings can have values in them`() = assertEquals(
+        """
+        n = 3, 4
+        P(1, "a") a ["a"] 1.5 true () 1s
+        abc}d
+        [2, 4] big }
+        ${d}n} ${'$'}n ${'$'} ${'$'}${'$'} {n} ${'$'}3 \3
+        s1
+        3
+        ("a", "x3")
+        """.trimIndent(),
+        main(
+            """
+            val n = 3
+            val p = P(1, "a")
+            println("n = ${d}n}, ${d}n + 1}")
+            println("${d}p} ${d}p.name} ${d}[p.name]} ${d}1.5} ${d}true} ${d}()} ${d}1.second}")
+            println("a${d}"b${d}"c" + "}"}"}d")
+            println("${d}[1, 2].map { x -> x * 2 }} ${d}if n > 2 { "big" } else { "small" }} ${d}match n { 3 -> "}"; _ -> "{" }}")
+            println("\${d}n} ${'$'}n ${'$'} ${'$'}${'$'} {n} ${'$'}${d}n} \\${d}n}")
+            println(show("s") + show(1))
+            println("€${d}n}€".size.toString)
+            println(("a", "x${d}n}").toString)
+            """,
+            "record P(x: Int, name: String)\nfun show(x) = \"${d}x}\"",
+        ),
+    )
+
+    @Test
+    fun `values in strings are evaluated in order, with their effects`() {
+        val f = "fun f(n: Int): String / {Console} = { println(\"f${d}n}\"); \"<${d}n}>\" }"
+        assertEquals("f1\nf2\nf3\n<1>, <2><3>", main("println(\"${d}f(1)}, ${d}f(2)}\" + \"${d}f(3)}\")", f))
+        assertEquals(listOf("1:26 Console.println performs Console, but 'f' must be pure"), errors("fun f(): String = \"ab ${d} println(\"x\") }\""))
+    }
+
+    @Test
+    fun `mistakes in a string with values are reported where they are`() {
+        val open = "this '${d}' has no '}' on the same line"
+        for ((text, error) in listOf(
+            "a ${d}} b" to "1:27 expected an expression between '${d}' and '}'",
+            "a ${d}1 2} b" to "1:29 expected '}' but found '2'",
+            "a ${d}b} c" to "1:27 unknown name 'b'",
+            "a ${d}1 b" to "1:25 $open",
+            "a ${d}\"b} c" to "1:25 $open",
+            "a ${d}1 // x} c" to "1:25 $open",
+            "a ${d}(1,\n2)} c" to "1:25 $open",
+            "a \\q" to "1:22 unknown escape '\\q'",
+        )) assertEquals(listOf(error), errors("fun main() = println(\"$text\")"), text)
+        assertEquals(listOf("1:26 a pattern is fixed, so it cannot have '${d}' in it"), errors("fun main() = match \"a\" { \"${d}1}\" -> 1; _ -> 2 }"))
+        assertEquals(listOf("1:6 the name of a test is fixed, so it cannot have '${d}' in it"), errors("test \"${d}1}\" { () }"))
+    }
+
     @Test
     fun `the parser rejects try without finally`() = assertContains(errors("fun main() = try { 1 }")[0], "Fail handler")
 }

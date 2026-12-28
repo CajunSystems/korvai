@@ -68,7 +68,7 @@ fun main() = Runtime.deterministic(1).run {
     val busy = fork { count(1_000_000, 0) }
     cancel(busy)
     // Its result if it was too late to cancel it, or else None.
-    println("busy: " + joinOption(busy).toString)
+    println("busy: ${joinOption(busy)}")
   }
   val start = Clock.now()
   scope {
@@ -76,7 +76,7 @@ fun main() = Runtime.deterministic(1).run {
     Clock.sleep(1.second)
     cancel(slow)
   }
-  println("the scope took " + (Clock.now() - start).toString)
+  println("the scope took ${Clock.now() - start}")
 }
 ```
 
