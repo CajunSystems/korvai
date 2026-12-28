@@ -192,8 +192,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     /** Goes on in [ctx] with how a [region] ended. */
     private fun leave(end: Pair<Any?, Exit?>, ctx: Ctx, pos: Pos): Any? {
-        ctx.token.check()
         val (result, exit) = end
+        // A bug counts even if nobody waits for the result any more.
+        if (exit is Panic) throw exit
+        ctx.token.check()
         // A task's failure becomes the scope's own, so handlers around the scope get to see it.
         if (exit is Failure) return perform(failOp, arrayOf(exit.error), ctx, pos)
         return if (exit == null) result else throw exit
@@ -208,14 +210,21 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         return ctx.group.fork { token -> body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current)) }
     }
 
-    /** The first of [bodies] to end decides, however it ends. */
+    /** The first of [bodies] to end decides, however it ends. Each is a scope. */
     private fun race(ctx: Ctx, bodies: List<*>, pos: Pos): Any? {
         if (bodies.isEmpty()) throw Panic("race needs at least one function", pos)
         var won = false
         var result: Any? = null
         val (_, exit) = region(ctx, pos) { c ->
             for (b in bodies) fork(c, pos) { inner ->
-                val v = call(b, inner, pos)
+                val v = try {
+                    scope(inner, b, pos)
+                } catch (t: Throwable) {
+                    val exit = toExit(t, pos)
+                    if (exit !is Panic || !locked { won }) throw exit
+                    // It does not count, but nobody else would hear of it.
+                    return@fork report("a function that lost a race crashed: ${describe(exit)}")
+                }
                 locked {
                     if (!won && c.group.failure == null) {
                         won = true
@@ -232,44 +241,25 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     /** Runs [body] like a scope in this same fiber, unless [timer], in a fiber of its own, returns before it has ended. */
     private fun timeLimit(ctx: Ctx, timer: Any?, body: Any?, pos: Pos): Any? {
-        var over = false
-        var late = false
         // The outer region is for the timer, and only the inner one is cancelled when the time is up.
         val (inside, broken) = region(ctx, pos) { outer ->
             val limited = CancelToken(outer.token)
-            var group: Group? = null
             fork(outer, pos) { c ->
                 call(timer, c, pos)
-                locked {
-                    // A failure came first even if `finally` blocks still run.
-                    if (!over && group?.failure == null) {
-                        late = true
-                        limited.cancel()
-                    }
-                }
+                limited.cancel()
             }
             val end = region(outer.copy(token = limited), pos) { c ->
-                locked { group = c.group }
-                try {
-                    val v = call(body, c, pos)
-                    // If it is done after all, a result is not thrown away: it may be a message that nobody else gets.
-                    if (!c.group.isIdle()) c.group.joinAll()
-                    locked { over = true }
-                    v
-                } catch (t: Throwable) {
-                    if (t !is Unwind) locked { over = true }
-                    throw t
-                }
+                // If it is done after all, a result is not thrown away: it may be a message that nobody else gets.
+                call(body, c, pos).also { if (!c.group.isIdle()) c.group.joinAll() }
             }
             limited.close()
             outer.group.token.cancel()
             end
         }
         if (broken != null) return leave(null to broken, ctx, pos)
-        ctx.token.check()
         val (result, exit) = inside as Pair<*, *>
-        if (late && exit != null) return none
-        return some(leave(result to exit as Exit?, ctx, pos))
+        // Only the timer cancels the body and nothing around it. Any other exit is the body's own, whenever it came.
+        return if (exit is Unwind) leave(none to null, ctx, pos) else some(leave(result to exit as Exit?, ctx, pos))
     }
 
     private fun startActor(cell: ActorCell, body: Any?, ctx: Ctx, pos: Pos) = startActor(cell, ctx, pos) { call(body, it, pos) }

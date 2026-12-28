@@ -185,7 +185,8 @@ data class Ctx(
     /** Set inside `forAllSeeds`, for the simulations in its body to use. */
     val exploring: Exploration? = null,
 ) {
-    fun masked() = if (masked) this else copy(token = CancelToken(null), masked = true)
+    /** A new token each time: inside a `finally` block, a `scope` or a `timeout` has one that can be cancelled. */
+    fun masked() = copy(token = CancelToken(null), masked = true)
 }
 
 // ---- Fibers ----

@@ -904,6 +904,51 @@ class RaceTest : KorvaiTest() {
     }
 
     @Test
+    fun `a timeout hides no failure, whenever cleanup ends`() {
+        val slow = "finally { Clock.sleep(10.seconds) }"
+        assertContains(panic("Runtime.deterministic(1).run { timeout(1.second) { try { assert(false, \"bug\") } $slow } }"), "bug")
+        // Here the time was up first, so the crash is only printed, as for any `finally` block that runs because of a cancel.
+        run("fun main() = Runtime.deterministic(1).run { println(timeout(1.second) { try { Clock.sleep(1.minute) } finally { assert(false, \"bug\") } }.toString) }", emptyList()) { o, e ->
+            assertEquals("None", o.trimEnd())
+            assertContains(e, "a 'finally' block crashed: bug")
+        }
+        assertContains(panic("Runtime.deterministic(1).run { timeout(1.second) { timeout(1.minute) { try { assert(false, \"bug\") } $slow } } }"), "bug")
+        // The failure ends a fiber here, as no handler is in between.
+        always("caught x", "println(recover({ scope { join(fork { timeout(1.second) { try { fail(\"x\") } $slow }.toString }) } }) { e -> \"caught \" + e })")
+        always("caught x", "println(recover({ timeout(1.second) { fork { try { fail(\"x\") } $slow }; 1 }.toString }) { e -> \"caught \" + e })")
+        // This failure is still the inner scope's own when the time is up.
+        always("None", "println(recover({ timeout(1.second) { scope { fork { try { Clock.sleep(1.minute) } $slow }; fork { fail(\"x\") }; Clock.sleep(1.minute) } }.toString }) { e -> \"caught \" + e })")
+    }
+
+    @Test
+    fun `a finally block inside a finally block is not interrupted either`() {
+        val cleanup = "try { Clock.sleep(1.minute) } finally { Clock.sleep(1.millis); println(\"closed\") }"
+        always("closed\nNone", "try { () } finally { println(timeout(1.second) { $cleanup }.toString) }")
+        always("closed\ncaught x", "println(recover({ try { () } finally { scope { fork { fail(\"x\") }; $cleanup } }; \"\" }) { e -> \"caught \" + e })")
+    }
+
+    @Test
+    fun `a panic in a function that lost a race is reported`() {
+        val late = "try { \"b\" } finally { Clock.sleep(10.millis); assert(false, \"bug\") }"
+        run("fun main() = Runtime.deterministic(1).run { println(race([{ Clock.sleep(5.millis); \"a\" }, { $late }])) }", emptyList()) { o, e ->
+            assertEquals("a", o.trimEnd())
+            assertContains(e, "a function that lost a race crashed: bug")
+        }
+    }
+
+    @Test
+    fun `each function of a race is a scope`() {
+        always("saved\n1", "println(race([{ fork { Clock.sleep(10.millis); println(\"saved\") }; 1 }, { Clock.sleep(1.second); 2 }]).toString)")
+        always("2", "println(race([{ fork { Clock.sleep(1.minute) }; 1 }, { Clock.sleep(1.second); 2 }]).toString)")
+    }
+
+    @Test
+    fun `a timeout stops the actors spawned in it`() = always(
+        "stopped\nSome(1)",
+        "println(timeout(1.second) { spawn(\"a\") { try { Clock.sleep(1.minute) } finally { println(\"stopped\") } }; Clock.sleep(1.millis); 1 }.toString)",
+    )
+
+    @Test
     fun `the body of a timeout can use a var and the mailbox`() {
         assertEquals("3 Some(3)", main("var n = 0; val r = timeout(1.second) { n = n + 3; n }; println(n.toString + \" \" + r.toString)"))
         always("Some(\"hi\") None", """
@@ -1470,6 +1515,8 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `race and timeout keep tasks and vars in`() {
+        rejects("the functions of a race cannot use the actor's mailbox", "fun f(): Int / {Actor[Int], Fiber} = race([{ receive() }, { 1 }])")
+        ok("fun f(): Option[Int] / {Actor[Int], Fiber, Clock} = timeout(1.second) { receive() }")
         rejects("a Task cannot leave the scope", "fun main() = { timeout(1.second) { fork { 1 } }; () }")
         rejects("a Task cannot leave the scope", "fun main() = scope { race([{ fork { 1 } }]); () }")
         rejects("cannot be shared", "fun main() = { var n = 0; race([{ n = 1 }, { () }]) }")

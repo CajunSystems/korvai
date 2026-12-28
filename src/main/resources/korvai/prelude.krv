@@ -229,11 +229,11 @@ pub fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
   scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } }
 
 // Runs the functions at the same time. The first one to end decides, with its result or its failure. The others are
-// cancelled, and have ended when race returns.
+// cancelled, and have ended when race returns. Each function is a scope.
 pub extern fun race[A, e](bodies: List[() -> A / e]): A / {Fiber | e}
 
 // Runs the body in this same fiber, as a scope that is cancelled if it has not ended in time. That gives None, once the
-// `finally` blocks have run.
+// `finally` blocks have run. If the body fails, so does timeout.
 pub fun timeout[A, e](limit: Duration, body: () -> A / {Fiber | e}): Option[A] / {Fiber, Clock | e} =
   timeLimit({ Clock.sleep(limit) }, body)
 
