@@ -98,6 +98,28 @@ The exit code is 0 if all is well, and 1 if no node was found, one does not answ
 twice. A node that the others have given up is not shown, since nobody remembers it: compare the number of nodes with what
 you expect.
 
+`--json` prints the same for programs, such as a health check, on one line:
+
+```json
+{
+  "ok": true,
+  "unreachable": [],
+  "clusters": [{
+    "name": "cluster-chat",
+    "nodes": [{"name": "pod-1", "address": "10.9.0.1:7410", "upMillis": 125310, "actors": 2, "connectedTo": ["pod-2"]}, ...],
+    "names": [],
+    "groups": [{"name": "room", "node": "pod-1", "actors": 1}, ...],
+    "problems": [],
+    "notes": []
+  }]
+}
+```
+
+- `ok` says the same as the exit code.
+- `unreachable` has the `address` of each node that was asked and did not answer, and the `problem`.
+- `names` has the `name`, `actor` and `node` of each name that is held.
+- `address`, `upMillis`, `actors` and `connectedTo` are `null` if they are not known, for a node that only others speak of.
+
 ## The API is an effect
 
 ```korvai part
