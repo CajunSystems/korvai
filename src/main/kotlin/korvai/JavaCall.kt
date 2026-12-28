@@ -140,7 +140,7 @@ class JavaCall(val encoded: String) : Native {
         'F' -> Conversion { v, _, _ -> (v as Double).toFloat() }
         'T' -> Conversion { v, _, _ -> Duration.ofNanos((v as DurationV).nanos) }
         'X' -> Conversion { v, _, _ -> (v as JavaV).value }
-        'O' -> toJava(plan, param).let { some -> Conversion { v, ctx, at -> (v as DataV).fields.let { if (it.isEmpty()) null else some.convert(it[0], ctx, at) } } }
+        'O' -> toJava(plan, param).let { some -> Conversion { v, ctx, at -> (v as DataV).let { if (it.size == 0) null else some.convert(it[0], ctx, at) } } }
         'L' -> toJava(plan, param).let { item -> Conversion { v, ctx, at -> (v as PersistentList<*>).mapTo(ArrayList(v.size)) { item.convert(it, ctx, at) } } }
         'A' -> {
             val type = load(plan.name())

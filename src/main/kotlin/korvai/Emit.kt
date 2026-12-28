@@ -9,6 +9,7 @@ import java.lang.classfile.CodeBuilder
 import java.lang.classfile.Label
 import java.lang.classfile.TypeKind
 import java.lang.classfile.attribute.SourceFileAttribute
+import java.lang.classfile.instruction.SwitchCase
 import java.lang.constant.ClassDesc
 import java.lang.constant.ConstantDesc
 import java.lang.constant.ConstantDescs
@@ -24,6 +25,12 @@ class CompiledModule(private val module: Module) {
     val lower = Lower(module)
     val bytes: ByteArray
 
+    /** The classes of the module's constructors, by name. */
+    val data: Map<String, ByteArray>
+
+    /** All of its classes, by name. */
+    val classes get() = data + (className to bytes)
+
     init {
         lower.lower()
         val emit = Emit(module, lower)
@@ -32,6 +39,7 @@ class CompiledModule(private val module: Module) {
         } catch (e: IllegalArgumentException) {
             throw CompileErrors(listOf(KorvaiError(emit.at ?: throw e, "this is too large to compile: ${e.message}", "split it into smaller functions, or the file into modules")))
         }
+        data = emit.data()
     }
 
     companion object {
@@ -62,6 +70,8 @@ private val FN = type("korvai.Fn")
 private val CELL = type("korvai.Cell")
 private val CTOR = type("korvai.Ctor")
 private val DATA = type("korvai.DataV")
+private val NO_FIELD = type("java.lang.IndexOutOfBoundsException")
+private val MAKER = type("korvai.Maker")
 private val TUPLE = type("korvai.TupleV")
 private val EFFECT = type("korvai.EffectTag")
 private val OP = type("korvai.Op")
@@ -80,8 +90,11 @@ private val OPERATORS = type("korvai.Operators")
  * executable has none.
  */
 private val HIERARCHY = ClassHierarchyResolver.of(
-    listOf(FN, NATIVE), listOf(UNIT, CTX, POS, CELL, CTOR, DATA, TUPLE, EFFECT, OP, CLAUSE, HANDLER, NATIVES, TAIL_CALL).associateWith { OBJECT },
-).orElse(ClassHierarchyResolver.defaultResolver())
+    listOf(FN, NATIVE, MAKER), listOf(UNIT, CTX, POS, CELL, CTOR, DATA, TUPLE, EFFECT, OP, CLAUSE, HANDLER, NATIVES, TAIL_CALL).associateWith { OBJECT },
+).orElse { c ->
+    // On the stack, whatever is in the package of the program is data.
+    if (c.descriptorString().startsWith("Lkorvai/app/")) ClassHierarchyResolver.ClassHierarchyInfo.ofClass(DATA) else null
+}.orElse(ClassHierarchyResolver.defaultResolver())
 
 private val Kind.desc get() = when (this) {
     Kind.INT -> LONG
@@ -109,6 +122,8 @@ private val IrFun.desc get() = MethodTypeDesc.of(
     if (bounces) OBJECT else result.desc, captureDescs + CTX + if (takesArray) listOf(OBJECTS) else params.map { it.desc },
 )
 
+private val CtorDecl.kinds get() = paramTypes.map(::kind)
+
 private class Emit(private val module: Module, private val lower: Lower) {
     private val self = type(CompiledModule.className(module.name))
     private val lambdaFactory: DirectMethodHandleDesc = ConstantDescs.ofCallsiteBootstrap(
@@ -120,6 +135,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
     private val nativeConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
 
     private fun owner(module: String) = type(CompiledModule.className(module))
+    private fun dataClass(module: String, c: CtorDecl) = type(CompiledModule.className(module) + "$" + c.name)
     private fun handlerField(h: IHandle) = "handler\$${lower.handlers.indexOf(h)}"
 
     /** What is being emitted. */
@@ -131,7 +147,10 @@ private class Emit(private val module: Module, private val lower: Lower) {
         module.decls.firstOrNull()?.let { cb.with(SourceFileAttribute.of(it.pos.file.substringAfterLast('/'))) }
         val constant = ACC_PUBLIC or ACC_STATIC or ACC_FINAL
         for (d in module.decls) when (d) {
-            is TypeDecl -> d.ctors.forEach { cb.withField(field(it), CTOR, constant) }
+            is TypeDecl -> d.ctors.forEach {
+                cb.withField(field(it), CTOR, constant)
+                if (it.params.isEmpty()) cb.withField(only(it), DATA, constant)
+            }
             is EffectDecl -> {
                 cb.withField(field(d), EFFECT, constant)
                 d.ops.forEach { cb.withField(field(it), OP, constant) }
@@ -160,6 +179,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
             Body(b, null).array(CTOR, ctors.size) { b.getstatic(self, field(ctors[it]), CTOR) }
             b.areturn()
         }
+        cb.withMethodBody("\$make", method(DATA, INT, OBJECTS), ACC_PUBLIC or ACC_STATIC) { make(it) }
         // Emitting a function can add bridges, so this goes on until there are no new ones.
         var i = 0
         while (i < lower.functions.size) lower.functions[i++].let { f ->
@@ -170,16 +190,78 @@ private class Emit(private val module: Module, private val lower: Lower) {
 
     // `$` cannot occur in a Korvai name, so these cannot clash.
     private fun field(c: CtorDecl) = "ctor$" + c.name
+    /** Holds the value of a constructor without parameters, as one is enough. */
+    private fun only(c: CtorDecl) = "only$" + c.name
     private fun field(e: EffectDecl) = "effect$" + e.name
     private fun field(o: OpDecl) = "op$" + o.effect.name + "$" + o.name
     private fun field(v: ValDecl) = "val$" + v.name
 
+    private val ctors = module.decls.filterIsInstance<TypeDecl>().flatMap { it.ctors }
+
+    /** See [Maker]. */
+    private fun make(b: CodeBuilder) {
+        val none = b.newLabel()
+        val cases = ctors.mapIndexed { i, c -> SwitchCase.of(i, b.newLabel()) to c }
+        b.iload(b.parameterSlot(0)).lookupswitch(none, cases.map { it.first })
+        for ((case, c) in cases) {
+            b.labelBinding(case.target())
+            if (c.params.isEmpty()) b.getstatic(self, only(c), DATA) else {
+                val type = dataClass(module.name, c)
+                b.new_(type).dup()
+                c.kinds.forEachIndexed { i, k ->
+                    b.aload(b.parameterSlot(1)).loadConstant(i).aaload()
+                    Body(b, null).convert(Kind.REF, k)
+                }
+                b.invokespecial(type, "<init>", MethodTypeDesc.of(VOID, c.kinds.map { it.desc }))
+            }
+            b.areturn()
+        }
+        b.labelBinding(none)
+        b.aconst_null().areturn()
+    }
+
+    fun data(): Map<String, ByteArray> = ctors.associate { c ->
+        val type = dataClass(module.name, c)
+        type.descriptorString().removeSurrounding("L", ";").replace('/', '.') to ClassFile.of().build(type) { cb ->
+            cb.withFlags(ACC_PUBLIC or ACC_FINAL).withSuperclass(DATA)
+            val kinds = c.kinds
+            kinds.forEachIndexed { i, k -> cb.withField("f$i", k.desc, ACC_PUBLIC or ACC_FINAL) }
+            cb.withMethodBody("<init>", MethodTypeDesc.of(VOID, kinds.map { it.desc }), ACC_PUBLIC) { b ->
+                b.aload(0).invokespecial(DATA, "<init>", method(VOID))
+                kinds.forEachIndexed { i, k -> b.aload(0).loadLocal(k.jvm, b.parameterSlot(i)).putfield(type, "f$i", k.desc) }
+                b.return_()
+            }
+            cb.withMethodBody("getCtor", method(CTOR), ACC_PUBLIC) { it.getstatic(self, field(c), CTOR).areturn() }
+            cb.withMethodBody("get", method(OBJECT, INT), ACC_PUBLIC) { b ->
+                val none = b.newLabel()
+                val cases = kinds.indices.map { SwitchCase.of(it, b.newLabel()) }
+                b.iload(1).lookupswitch(none, cases)
+                kinds.forEachIndexed { i, k ->
+                    b.labelBinding(cases[i].target()).aload(0).getfield(type, "f$i", k.desc)
+                    Body(b, null).convert(k, Kind.REF)
+                    b.areturn()
+                }
+                b.labelBinding(none)
+                b.new_(NO_FIELD).dup().iload(1).invokespecial(NO_FIELD, "<init>", method(VOID, INT)).athrow()
+            }
+        }
+    }
+
     private fun constants(b: CodeBuilder) {
         val body = Body(b, null)
+        val made = ctors.withIndex().associate { it.value to it.index }
+        val maker = b.allocateLocal(TypeKind.REFERENCE)
+        b.invokedynamic(
+            DynamicCallSiteDesc.of(
+                lambdaFactory, "make", method(MAKER), method(DATA, INT, OBJECTS),
+                MethodHandleDesc.ofMethod(DirectMethodHandleDesc.Kind.STATIC, self, "\$make", method(DATA, INT, OBJECTS)), method(DATA, INT, OBJECTS),
+            ),
+        ).astore(maker)
         for (d in module.decls) when (d) {
             is TypeDecl -> for (c in d.ctors) {
-                b.new_(CTOR).dup().string(c.name).loadConstant(c.params.size).string(d.id).string(d.shape)
-                b.invokespecial(CTOR, "<init>", method(VOID, STRING, INT, STRING, STRING)).putstatic(self, field(c), CTOR)
+                b.new_(CTOR).dup().string(c.name).loadConstant(c.params.size).string(d.id).string(d.shape).aload(maker).loadConstant(made.getValue(c))
+                b.invokespecial(CTOR, "<init>", method(VOID, STRING, INT, STRING, STRING, MAKER, INT)).putstatic(self, field(c), CTOR)
+                if (c.params.isEmpty()) dataClass(module.name, c).let { b.new_(it).dup().invokespecial(it, "<init>", method(VOID)).putstatic(self, only(c), DATA) }
             }
             is EffectDecl -> {
                 b.new_(EFFECT).dup().string(d.name).loadConstant(if (d.tag.builtin) 1 else 0)
@@ -264,7 +346,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
         private fun unit() = b.getstatic(UNIT, "INSTANCE", UNIT)
 
         /** Turns the value on the stack, held as [from], into one held as [to], or drops it if that is null. */
-        private fun convert(from: Kind, to: Kind?) {
+        fun convert(from: Kind, to: Kind?) {
             if (from == to) return
             when (to) {
                 null -> if (from == Kind.INT || from == Kind.DOUBLE) b.pop2() else b.pop()
@@ -453,15 +535,19 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 is ICallNative -> native(DynamicConstantDesc.ofNamed(nativeConstant, e.name.replace('.', '-'), NATIVE), e.args, e.pos, want)
                 is ICallJava -> native(DynamicConstantDesc.ofNamed(javaConstant, "java", NATIVE, e.call.encoded.constant), e.args, e.pos, want)
                 is INew -> {
-                    b.new_(DATA).dup().getstatic(owner(e.owner), field(e.ctor), CTOR)
-                    objects(e.args)
-                    b.invokespecial(DATA, "<init>", method(VOID, CTOR, OBJECTS))
+                    if (e.args.isEmpty()) b.getstatic(owner(e.owner), only(e.ctor), DATA)
+                    else {
+                        val type = dataClass(e.owner, e.ctor)
+                        val kinds = e.ctor.kinds
+                        b.new_(type).dup()
+                        e.args.forEachIndexed { i, a -> emit(a, kinds[i]) }
+                        b.invokespecial(type, "<init>", MethodTypeDesc.of(VOID, kinds.map { it.desc }))
+                    }
                     convert(Kind.REF, want)
                 }
                 is IField -> {
                     emit(e.value, Kind.REF)
-                    b.checkcast(DATA).getfield(DATA, "fields", OBJECTS).loadConstant(e.index).aaload()
-                    convert(Kind.REF, want)
+                    field(e.ctor, e.owner, e.index, want)
                 }
                 is IActorName -> {
                     emit(e.name, Kind.REF)
@@ -520,6 +606,14 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     }
                 }
             }
+        }
+
+        /** Replaces a value of [c] on the stack with its field number [i]. */
+        private fun field(c: CtorDecl, owner: String, i: Int, want: Kind?) {
+            val kind = kind(c.paramTypes[i])
+            val type = dataClass(owner, c)
+            b.checkcast(type).getfield(type, "f$i", kind.desc)
+            convert(kind, want)
         }
 
         private fun native(f: DynamicConstantDesc<Any>, args: List<Ir>, at: Pos, want: Kind?) {
@@ -612,17 +706,16 @@ private class Emit(private val module: Module, private val lower: Lower) {
             for (s in steps) when (s) {
                 is TestCtor -> {
                     load(s.value, Kind.REF)
-                    b.getstatic(owner(s.owner), field(s.ctor), CTOR)
-                    b.invokestatic(VALUES, "isA", method(BOOLEAN, OBJECT, CTOR)).ifeq(fail)
+                    b.instanceOf(dataClass(s.owner, s.ctor)).ifeq(fail)
                 }
                 is TestLit -> equal(s.value.kind, { load(s.value, it) }, { constant(s.literal, it) }, fail)
                 is Rename -> define(s.into) { load(s.from, it) }
                 is Take -> define(s.into) { want ->
                     load(s.from, Kind.REF)
-                    if (s.ofTuple) b.checkcast(TUPLE).getfield(TUPLE, "items", OBJECTS)
-                    else b.checkcast(DATA).getfield(DATA, "fields", OBJECTS)
-                    b.loadConstant(s.index).aaload()
-                    convert(Kind.REF, want)
+                    if (s.ctor == null) {
+                        b.checkcast(TUPLE).getfield(TUPLE, "items", OBJECTS).loadConstant(s.index).aaload()
+                        convert(Kind.REF, want)
+                    } else field(s.ctor, s.owner, s.index, want)
                 }
             }
         }

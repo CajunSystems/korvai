@@ -12,7 +12,19 @@ import kotlinx.collections.immutable.persistentListOf
  * [type] is the type with its module, and [shape] identifies the structure of that type, for nodes to tell whether they
  * mean the same.
  */
-class Ctor(val name: String, val arity: Int, val type: String, val shape: String)
+class Ctor(
+    val name: String, val arity: Int, val type: String, val shape: String,
+    /** Makes its values in a compiled program, where it is number [index] of its module. */
+    private val maker: Maker? = null, private val index: Int = 0,
+) {
+    /** The only way to get the class that compiled code expects of its values. */
+    fun make(args: Array<Any?>): DataV = maker?.make(index, args) ?: DataN(this, args)
+}
+
+/** Implemented by each compiled module. */
+fun interface Maker {
+    fun make(index: Int, args: Array<Any?>): DataV
+}
 
 /** [builtin] effects are those of the prelude, which may have default handlers. */
 class EffectTag(val name: String, val builtin: Boolean)
@@ -33,11 +45,38 @@ class TupleV(@JvmField val items: Array<Any?>) {
 
 data class DurationV(val nanos: Long)
 
-/** A value of an algebraic data type or record. */
-class DataV(@JvmField val ctor: Ctor, @JvmField val fields: Array<Any?>) {
-    override fun equals(other: Any?) = other is DataV && ctor === other.ctor && fields.contentEquals(other.fields)
-    override fun hashCode() = 31 * ctor.name.hashCode() + fields.contentHashCode()
+/**
+ * A value of an algebraic data type or record. The compiler makes a class for each constructor, with a field for each
+ * parameter. The interpreter uses [DataN].
+ */
+abstract class DataV {
+    abstract val ctor: Ctor
+    abstract operator fun get(i: Int): Any?
+    val size get() = ctor.arity
+
+    /** All of them, maybe as a copy. */
+    open val fields: Array<Any?> get() = Array(size, ::get)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is DataV || ctor !== other.ctor) return false
+        for (i in 0 until size) if (this[i] != other[i]) return false
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var h = 1
+        for (i in 0 until size) h = 31 * h + this[i].hashCode()
+        return 31 * ctor.name.hashCode() + h
+    }
 }
+
+/** One with its fields in an array, whatever its constructor. */
+class DataN(override val ctor: Ctor, override val fields: Array<Any?>) : DataV() {
+    override fun get(i: Int) = fields[i]
+}
+
+fun DataV(ctor: Ctor, fields: Array<Any?>) = ctor.make(fields)
 
 /** An object of Java, which has the `extern` type of the class [type]. */
 class JavaV(@JvmField val value: Any, val type: String) {
@@ -115,7 +154,6 @@ fun tailCall(fn: Fn, args: Array<Any?>, pos: Pos) = TailCall(fn, args, pos)
 fun listOf(items: Array<Any?>): Any = persistentListOf(*items)
 fun concat(parts: Array<Fn>, ctx: Ctx, pos: Pos): Any =
     persistentListOf<Any?>().builder().also { all -> parts.forEach { all.addAll(call(it, ctx, pos) as PersistentList<*>) } }.build()
-fun isA(v: Any?, ctor: Ctor): Boolean = v is DataV && v.ctor === ctor
 
 fun call(fn: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter0(ctx, pos), ctx)
 fun call(fn: Any?, a: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter1(ctx, a, pos), ctx)

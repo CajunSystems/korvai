@@ -85,10 +85,10 @@ class Encoder(private val node: ClusterNode) : Output() {
         while (last is DataV) {
             tag(Tag.DATA)
             ctor(last.ctor)
-            val fields = last.fields
-            if (fields.isEmpty()) return
-            for (i in 0 until fields.size - 1) value(fields[i], depth + 1)
-            last = fields.last()
+            val size = last.size
+            if (size == 0) return
+            for (i in 0 until size - 1) value(last[i], depth + 1)
+            last = last[size - 1]
         }
         plain(last, depth)
     }
@@ -197,21 +197,29 @@ class Decoder(bytes: ByteArray, private val node: ClusterNode) : Input(bytes) {
     private fun tag() = Tag.entries.getOrNull(byte()) ?: throw Undecodable("a value of an unknown kind")
 
     private fun data(depth: Int): DataV {
-        fun start(): DataV = ctor().let { DataV(it, arrayOfNulls(it.arity)) }
-        val whole = start()
-        var last = whole
-        while (last.fields.isNotEmpty()) {
-            val fields = last.fields
+        // Those of which each is the last field of the one before, as a long list has them. They are made from the inside out.
+        val open = ArrayList<Pair<Ctor, Array<Any?>>>()
+        while (true) {
+            val c = ctor()
+            val fields = arrayOfNulls<Any?>(c.arity)
+            open += c to fields
+            if (fields.isEmpty()) break
             for (i in 0 until fields.size - 1) fields[i] = value(depth + 1)
             val tag = tag()
             if (tag != Tag.DATA) {
                 fields[fields.size - 1] = plain(tag, depth)
                 break
             }
-            last = start()
-            fields[fields.size - 1] = last
         }
-        return whole
+        var made = make(open.removeLast())
+        while (open.isNotEmpty()) made = make(open.removeLast().also { it.second[it.second.size - 1] = made })
+        return made
+    }
+
+    private fun make(data: Pair<Ctor, Array<Any?>>) = try {
+        data.first.make(data.second)
+    } catch (_: ClassCastException) {
+        throw Undecodable("a field of ${data.first.name} has a value of the wrong type")
     }
 
     private fun plain(tag: Tag, depth: Int): Any? = when (tag) {

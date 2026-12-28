@@ -20,14 +20,17 @@ const val NATIVE_KORVAI = "build/native/korvai"
  * Tests that load bytecode, which no executable can. [NativeBuild] compares the engines in its own way, and a jar is the
  * same whether a JVM or an executable made it.
  */
-private val NEED_A_JVM = setOf("both engines run the same schedules", "all that the classes in a jar refer to is there")
+private val NEED_A_JVM = setOf(
+    "both engines run the same schedules", "all that the classes in a jar refer to is there",
+    "data of a compiled program survives the trip, and a field of the wrong type is noticed",
+)
 
 /** The test classes that [main] runs, as an executable cannot look for them. [NativeListTest] notices one that is not here. */
 private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
-    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, NativeBuild::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, NativeBuild::class,
 )
 
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */
