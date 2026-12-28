@@ -57,7 +57,7 @@ class Checker {
         val (known, inferred) = m.decls.filter { it is FunDecl || it is ValDecl }.partition(::declareSignature)
         for (group in components(inferred)) inferGroup(group)
         for (d in known) checkKnown(d)
-        for (d in m.decls) if (d is TypeDecl) checkDefaults(d)
+        for (d in m.decls) if (d is TypeDecl) checkDefaults(d) else if (d is EffectDecl) checkDefaults(d)
         for (t in m.tests) {
             val not = if (m.name.isEmpty()) denied else emptySet()
             infer(t.body, Env(null), Allowed(without(not, defaults()), "a test", not, place(t, "the test")))
@@ -227,6 +227,12 @@ class Checker {
         finish()
     }
 
+    private fun checkDefaults(d: EffectDecl) = d.ops.forEach { op ->
+        val s = ops.getValue(op)
+        checkParamDefaults(op.params, s.type.params, scopeOf(s.effectVars + s.vars))
+        finish()
+    }
+
     private fun checkParamDefaults(ps: List<Param>, types: List<Ty>, vars: Map<String, Ty>) {
         val env = Env(null, types = vars)
         ps.zip(types) { p, t ->
@@ -253,7 +259,7 @@ class Checker {
             checkParamDefaults(d.params, s.type.params, scopes.getValue(d))
             body(d, d.body!!, s.type, scopes.getValue(d))
         } else value(d as ValDecl)
-        finish()
+        finish(inferring = true)
 
         for (d in group) if (d is ValDecl) {
             if (any(vals.getValue(d)) { it is Var && !it.isRow }) error(d.pos, "the type of '${d.name}' is not known; write it, as in 'val ${d.name}: Type = ...'")
@@ -261,6 +267,9 @@ class Checker {
             any(vals.getValue(d)) { v -> if (v is Var && v.isRow && v.open) v.link = REmpty; false }
         }
         generalize(own)
+        // What was not known of these rows is a type parameter now.
+        settleShadowed()
+        shadowed.clear()
     }
 
     /** Turns what is not known about these functions into type parameters. [own] has those that each of them writes. */
@@ -364,6 +373,16 @@ class Checker {
     private val limits = HashMap<Rigid, ArrayList<Limit>>()
     private val uses = ArrayList<Use>()
 
+    /** [t], in which each type that nothing has settled is a new one. */
+    private fun fresh(t: Ty, vars: HashMap<Var, Ty>): Ty = when (val p = prune(t)) {
+        is Var -> vars.getOrPut(p) { Var(p.isRow, p.open) }
+        is Rigid, REmpty -> p
+        is TCon -> TCon(p.decl, p.args.map { fresh(it, vars) })
+        is TTuple -> TTuple(p.items.map { fresh(it, vars) })
+        is TFun -> TFun(p.params.map { fresh(it, vars) }, fresh(p.result, vars), fresh(p.row, vars))
+        is RExt -> RExt(p.key, p.args.map { fresh(it, vars) }, fresh(p.tail, vars))
+    }
+
     private fun limit(v: Rigid, l: Limit): Boolean {
         fun print(x: Limit) = x.args.map { TypePrinter().show(it) }
         val known = limits.getOrPut(v.declared ?: v) { ArrayList() }
@@ -395,7 +414,9 @@ class Checker {
                 changed = changed || sent.size > before
             }
             for (u in uses) for ((v, row) in u.vars) for (l in limits[v]?.toList().orEmpty()) {
-                val wanted = l.args.map { subst(it, u.vars) }
+                // If the handler does not care what the type is, it can be another one for each use.
+                val free = HashMap<Var, Ty>()
+                val wanted = l.args.map { subst(fresh(it, free), u.vars) }
                 if (limits.getValue(v).size > MAX_LIMITS || wanted.sumOf(::size) > MAX_SIZE) {
                     error(u.pos, "${u.name} is used with ever larger types, so there is no telling which ${l.effect.name} the functions passed to it may perform", "call it with the same types that it was called with")
                     return uses.clear()
@@ -421,13 +442,15 @@ class Checker {
 
     private val later = ArrayList<() -> Unit>()
 
-    private fun finish() {
+    /** [inferring] says that type parameters are still to come, which [shadowed] rows may turn into. */
+    private fun finish(inferring: Boolean = false) {
         settle()
         val run = later.toList()
         later.clear()
         run.forEach { it() }
         settle()
         ignored.clear()
+        if (!inferring) shadowed.clear()
     }
 
     private fun size(t: Ty): Int {
@@ -531,10 +554,17 @@ class Checker {
     /**
      * The row allowed at some place, and [owner], whose row it is. Those of [denied] are not in it, and may not get there.
      * While tracing, [place] is what the row belongs to, and [handled] are the effects that do not get out of it.
+     *
+     * [catches] says that there is a handler for `Fail` between here and the scope that forked fibers belong to, as far
+     * as that can be seen; what cannot be is a panic at run time. [passedOn] is the same for the lambda that comes next.
      */
     private class Allowed(
         val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet(), val place: Trace.Place? = null, val handled: Set<EffectDecl> = emptySet(),
+        val catches: Boolean = false, val passedOn: Boolean = false,
     ) {
+        /** For an argument. [catches] is what holds in it if it is a lambda. */
+        fun passing(catches: Boolean) = Allowed(row, owner, denied, place, handled, this.catches, catches)
+
         /** For the lambda that comes next. */
         fun inner() = place?.let { p -> Trace.Place("the function").also { p.items += Trace.Inner(it) } }
         val traced get() = place?.items?.size ?: 0
@@ -580,6 +610,8 @@ class Checker {
         }
         if (onlyA.isEmpty() && restB.isEmpty()) return unifyTails(ta, tb)
         if (ta === tb) return false
+        limitAll(onlyA, restB)
+        limitAll(restB, onlyA)
         val shared = when {
             onlyA.isEmpty() -> ta
             restB.isEmpty() -> tb
@@ -623,10 +655,39 @@ class Checker {
                 include(i.tail, i.into)?.let(i.report)
             }
         } while (now.isNotEmpty())
+        settleShadowed()
+    }
+
+    /**
+     * The [tail] of a row that was performed inside handlers for the effects in [by], and that is also what is allowed
+     * outside of them. If it gets one of these effects later, that has to be the same one, or a handler would get the
+     * values of another.
+     */
+    private class Shadowed(val tail: Var, val by: List<RExt>, val report: (Problem) -> Unit)
+
+    private val shadowed = ArrayList<Shadowed>()
+
+    private fun settleShadowed() {
+        shadowed.removeIf { s ->
+            val found = labels(s.tail).first
+            s.by.any { h ->
+                val same = found.firstOrNull { it.key === h.key }
+                if (same == null) for (f in found) if (f.key is Rigid) limit(f.key, Limit(h.key as EffectDecl, h.args))
+                val clash = same?.args?.zip(h.args)?.firstOrNull { (a, b) -> !unify(a, b) }
+                if (clash != null) s.report(Clash(h.name, clash.first, clash.second))
+                clash != null
+            }
+        }
+    }
+
+    /** Limits the row variables in [variables] to the [effects] that have come into the same row from elsewhere. */
+    private fun limitAll(variables: List<RExt>, effects: List<RExt>) {
+        for (v in variables) if (v.key is Rigid) for (l in effects) if (l.key is EffectDecl && l.args.isNotEmpty()) limit(v.key, Limit(l.key, l.args))
     }
 
     private fun include(row: Ty, into: Ty): Problem? {
         val (ls, tail) = labels(row)
+        val before = labels(into).first
         for (l in ls) {
             val (have, end) = labels(into)
             val m = have.firstOrNull { it.key === l.key }
@@ -635,15 +696,17 @@ class Checker {
                 end is Var -> {
                     if (l.args.any { a -> any(a) { it === end } }) return NotAllowed(l.key, l.name)
                     end.link = RExt(l.key, l.args, Var(true, end.open))
+                    limitAll(before, listOf(l))
                 }
                 else -> return NotAllowed(l.key, l.name + if (l.args.isEmpty()) "" else l.args.joinToString(", ", "[", "]") { TypePrinter().show(it) })
             }
         }
-        for (v in ls) if (v.key is Rigid) for (l in labels(into).first)
-            if (l.key is EffectDecl && l.args.isNotEmpty() && ls.none { it.key === l.key }) limit(v.key, Limit(l.key, l.args))
-        val end = labels(into).second
+        val (have, end) = labels(into)
+        val others = have.filter { l -> ls.none { it.key === l.key } }
+        limitAll(ls, others)
         when {
-            tail === REmpty || tail === end -> Unit
+            tail === REmpty -> Unit
+            tail === end -> others.filter { it.key is EffectDecl && it.args.isNotEmpty() }.let { if (it.isNotEmpty()) shadowed += Shadowed(tail as Var, it, reporting) }
             tail is Var && tail.open -> ignored += Ignored(tail, into, reporting)
             tail is Var -> {
                 // The effects of a function we know nothing about yet: anything allowed here is fine.
@@ -719,7 +782,7 @@ class Checker {
                     inner.bind(p.name, t, false)
                     p.ty = t
                 }
-                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) denied else emptySet(), at.inner()))
+                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) denied else emptySet(), at.inner(), catches = at.passedOn))
             }
             e is Block -> block(e, w, env, at)
             e is If -> ifExpr(e, w, env, at)
@@ -734,8 +797,8 @@ class Checker {
 
     private fun typeOf(e: Expr, env: Env, at: Allowed): Ty = when (e) {
         is Lit -> literal(e.value)
-        is Name -> callee(e, env).let { it.first ?: it.second!!.type }.let(::reopen).also { used(e, e.target, env, at) }
-        is Select -> if (e.target == null) reopen(callee(e, env).second!!.type).also { used(e, e.resolved, env, at) } else {
+        is Name -> callee(e, env).let { it.first ?: it.second!!.type }.let(::reopen).also { used(e, e.target, env, at); mailbox(e.target, it, e.pos) }
+        is Select -> if (e.target == null) reopen(callee(e, env).second!!.type).also { used(e, e.resolved, env, at); mailbox(e.resolved, it, e.pos) } else {
             val start = at.traced
             val self = infer(e.target!!, env, at)
             field(e, self) ?: method(e, self, env, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start) } ?: Var(false)
@@ -770,6 +833,15 @@ class Checker {
         }
         is Handle -> handle(e, env, at)
     }
+
+    /** The same as for a call of `spawn` or `self`, if it is used as a value of type [t]. */
+    private fun mailbox(target: Target?, t: Ty, pos: Pos) {
+        val op = (target as? OpTarget)?.op ?: return
+        if (op === self || op === prelude.effects["Actors"]?.op("spawn")) later += { checkSendable((prune((t as TFun).result) as TCon).args[0], pos) }
+    }
+
+    /** Whoever has the `Ref` of a mailbox can send to it, also that of `main`, which nobody spawned. */
+    private val self get() = prelude.effects["Actor"]?.op("self")
 
     /** Notes that the value of a name is used. */
     private fun used(e: Expr, target: Target?, env: Env, at: Allowed) {
@@ -1027,7 +1099,10 @@ class Checker {
         val startsFiber = op != null && (op === prelude.effects["Fiber"]?.op("fork") || op === prelude.effects["Actors"]?.op("spawn"))
         val inner = if (startsFiber) Env(env, fiber = env.fiber + 1) else env
         // Lambdas go last, when the other arguments have settled the types of their parameters.
-        for ((arg, i) in slots.sortedBy { it.first is Lambda }) check(arg, c.type.params[i], if (arg is Lambda) inner else env, at)
+        for ((arg, i) in slots.sortedBy { it.first is Lambda }) {
+            if (arg is Lambda) check(arg, c.type.params[i], inner, at.passing(catches(c.decl, i, at)))
+            else check(arg, c.type.params[i], env, at)
+        }
 
         val what = op?.let { "${it.effect.name}.${it.name}" } ?: c.name
         perform(c.type.row, at, pos, what)
@@ -1037,15 +1112,33 @@ class Checker {
             val body = prune(c.type.params[0]) as TFun
             if (labels(body.row).first.any { it.key === prelude.effects["Actor"] })
                 error(pos, "a forked fiber cannot use the actor's mailbox", "receive in the actor's own body and pass the message on")
+            if (at.catches && labels(body.row).first.any { it.key === fail })
+                error(pos, "a failure of this fiber goes to its scope, past the handler for Fail that is around the fork", "handle the error inside the fork, or put a scope inside the handler")
         }
         if (c.decl === prelude.values["race"] && labels(c.type.row).first.any { it.key === prelude.effects["Actor"] })
             error(pos, "the functions of a race cannot use the actor's mailbox", "use timeout, whose body can receive, or receive in the actor's own body")
         val result = prune(c.type.result)
-        if (op != null && op.name == "spawn" && startsFiber || c.decl === prelude.values["replySlot"] || c.decl === prelude.values["childKey"])
+        if (op != null && (op.name == "spawn" && startsFiber || op === self) || c.decl === prelude.values["replySlot"] || c.decl === prelude.values["childKey"])
             later += { checkSendable((result as TCon).args[0], pos) }
         if (c.decl === prelude.values["scope"] || c.decl === prelude.values["race"] || c.decl === prelude.values["timeout"])
             later += { if (any(result) { isCon(it, "Task") }) error(pos, "a Task cannot leave the scope that created it", "join it inside the scope, or end the scope with () if the result is not needed") }
         return if (isCon(result, "Nothing")) Var(false) else result
+    }
+
+    private val fail get() = prelude.effects["Fail"]
+
+    /** Whether a function that is passed to [d] as its parameter number [i] runs in a handler for `Fail` that is inside the scope of its fibers. */
+    private fun catches(d: Any?, i: Int, at: Allowed): Boolean {
+        val type = if (d is FunDecl) funs.getValue(d).type else return if (d is OpDecl) false else at.catches
+        val inside = labels((prune(type.params[i]) as? TFun ?: return at.catches).row).first
+        val error = inside.firstOrNull { it.key === fail }
+        return when {
+            // Such as scope: the fibers are its own.
+            inside.any { it.key === prelude.effects["Fiber"] || it.key === prelude.effects["Actor"] } -> false
+            error == null -> at.catches
+            d.body == null -> false
+            else -> at.catches || labels(type.row).first.none { it.key === fail && prune(it.args[0]) === prune(error.args[0]) }
+        }
     }
 
     /** Pairs each argument with the parameter it is for, or reports why it cannot. */
@@ -1076,7 +1169,7 @@ class Checker {
     private fun handle(e: Handle, env: Env, at: Allowed): Ty {
         val d = e.decl
         val effectArgs = if (e.effectArgs.isEmpty()) d.typeParams.map { Var(isRowName(it)) } else args(d.name, d.typeParams, e.effectArgs, env.types, e.pos, true)
-        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d))
+        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d, at.catches || d === fail))
         val result: Ty = if (e.returnClause == null) bodyType else Var(false)
         for (c in e.clauses) {
             val sig = ops.getValue(d.op(c.op)!!)

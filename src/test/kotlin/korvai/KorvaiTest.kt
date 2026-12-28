@@ -1625,6 +1625,99 @@ class CheckerTest : KorvaiTest() {
         rejects("'get' is ambiguous: write Cache.get or Db.get", effects + "fun f(n: Int) = n.get()")
     }
 
+    @Test
+    fun `a var does not get to another fiber through a handler`() {
+        val box = "effect Slot { put(f: () -> Unit): Unit; take(): () -> Unit }\n" +
+            "fun slot[A, e](body: () -> A / {Slot | e}): A / e = {\n  var f = ({ () })\n" +
+            "  handle body() with Slot { put(g) -> { f = g; resume(()) }; take() -> resume(f) }\n}\n"
+        val rejected = "cannot be shared with another fiber or actor"
+        fun all(body: String) = rejects(rejected, sharing + "\n" + box + "fun main() = { var x = 0; $body }")
+        fun none(body: String) = ok(sharing + "\n" + box + "fun main() = { var x = 0; $body }")
+        // What an operation gives to whoever performs it.
+        shares("handle { par([1, 2]) { _ -> val f = src(); f() }; () } with Src { src() -> resume({ x = x + 1 }) }")
+        shares("handle { par([1, 2]) { _ -> val f = src(); f() }; () } with Src { src() -> { val r = resume; r({ x = x + 1 }) } }")
+        shares("handle { val s = src; par([1, 2]) { _ -> val f = s(); f() }; () } with Src { src() -> resume({ x = x + 1 }) }")
+        // What a clause keeps, from either side.
+        all("slot { put({ x = x + 1 }); scope { fork { val f = take(); f() }; () } }")
+        all("slot { scope { fork { var y = 0; put({ y = y + 1 }); y = 2 }; () }; val f = take(); f() }")
+        all("slot { val p = put; scope { fork { var y = 0; p({ y = y + 1 }); y = 2 }; () }; val f = take(); f() }")
+        assertContains(
+            whyVar("x", sharing + "\n" + box + "fun main() = { var x = 0; slot { put({ x = x + 1 }); scope { fork { val f = take(); f() }; () } } }"),
+            "'main' passes a function that performs Slot.take to Fiber.fork, which hands it to another fiber or actor",
+        )
+        // These stay in one fiber, or use no var.
+        none("slot { put({ x = x + 1 }); val f = take(); f() }")
+        none("scope { fork { slot { var y = 0; put({ y = y + 1 }); val f = take(); f() } }; x = 1 }")
+        none("slot { put({ () }); scope { fork { val f = take(); f() }; () } }")
+        fine("scope { fork { var y = 0; handle { val f = src(); f() } with Src { src() -> resume({ y = y + 1 }) } }; x = 1 }")
+        fine("scope { handle { fork { var y = 0; reg({ y = y + 1 }) }; () } with Reg { reg(f) -> { f(); resume(()) } } }; x = 1")
+    }
+
+    @Test
+    fun `a type is not an address because of its name`() {
+        for (name in listOf("Ref", "ActorName", "ChildKey", "ReplySlot"))
+            rejects("cannot be shared", "record $name[A](value: A)\nfun main() = { var n = 0; val r = $name({ n = n + 1 }); par([1, 2]) { _ -> val f = r.value; f() }; () }")
+    }
+
+    @Test
+    fun `no mailbox takes functions`() {
+        val use = "fun use(me: Ref[() -> Unit]): Unit / {Actors} = { var n = 0; send(me, { n = n + 1 }) }\n"
+        rejects("cannot be a message type", use + "fun main() = { val me = self(); use(me); val f = receive(); f() }")
+        rejects("cannot be a message type", use + "fun main() = { val s = self; use(s()); val f = receive(); f() }")
+        rejects("cannot be a message type", use + "test \"t\" { use(self()) }")
+        ok("fun main() = { val me = self(); send(me, 1); println(\"${'$'}{receive() + 1}\") }")
+    }
+
+    @Test
+    fun `a failure in a fiber does not get to a handler inside its scope`() {
+        val rejected = "a failure of this fiber goes to its scope, past the handler for Fail that is around the fork"
+        rejects(rejected, "fun main() = scope { recover({ fork { fail(\"a\") }; () }) { _ -> () } }")
+        rejects(rejected, "fun main() = scope { recover({ [1].forEach { n -> fork { fail(n) }; () } }) { _ -> () } }")
+        rejects(rejected, "fun main() = recover({ scope { mapFail({ fork { fail(1) }; () }) { n -> \"b\" } } }) { _ -> () }")
+        rejects(rejected, "fun main() = scope { handle { fork { fail(\"a\") }; () } with Fail { fail(_) -> () } }")
+        val bg = "fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork { f() }; () }"
+        // Not seen before it happens. The Int that the outer handler expects must not be a String.
+        val hidden = "recover({ scope { recover({ bg { fail(\"a\") } }) { s -> println(s) }; if 1 > 2 { fail(1) } } }) { n -> println(\"${'$'}{n + 1}\") }"
+        assertEquals("a forked fiber failed inside a handler for Fail that is inside its scope: uncaught failure: \"a\"", panic(hidden, bg))
+        assertEquals("a", main("recover({ scope { bg { fail(\"a\") } } }) { s -> println(s) }", bg))
+        assertEquals("a", main("scope { recover({ scope { fork { fail(\"a\") }; () } }) { s -> println(s) } }"))
+        assertEquals("a", main("scope { recover({ par([1]) { _ -> fail(\"a\") }; () }) { s -> println(s) } }"))
+        assertEquals("a", main("scope { fork { recover({ fail(\"a\") }) { s -> println(s) } }; () }"))
+    }
+
+    @Test
+    fun `a handler gets errors of its own type only, in functions with inferred rows too`() {
+        val call = "\nfun main() = { val r = recover({ a({ fail(\"boom\") }) }) { s: String -> s.size }; println(\"${'$'}{r}\") }"
+        val passed = "the function passed to a performs Fail[String], but a runs it where Fail is Fail[Int]"
+        rejects(passed, "fun a(g) = { val x = g(); x + (handle g() + fail(1) with Fail { fail(n) -> n + 1 }) }$call")
+        rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() + fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
+        rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() }, { fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
+        rejects(
+            "a performs Fail[String], but the Fail here is Fail[Int]",
+            "fun a(k: Int) = {\n  if k > 0 { handle { a(k - 1); fail(1) } with Fail { fail(n) -> println(\"${'$'}{n + 1}\") } }\n  if k == 0 { fail(\"s\") }\n}\nfun main() = recover({ a(1) }) { s -> println(s) }",
+        )
+        val state = "effect State[S] { get(): S }\nfun a(g) = { g(); handle { g(); println(\"${'$'}{get() + 1}\") } with State { get() -> resume(1) } }\n"
+        rejects("performs State[String], but a runs it where State is State[Int]", state + "fun main() = handle a({ println(get() + \"!\") }) with State { get() -> resume(\"s\") }")
+        // The same types, or errors that the handler never sees.
+        assertEquals("8", run("fun a(g) = { val x = g(); x + (handle g() + fail(1) with Fail { fail(n) -> n + 1 }) }\nfun main() = println(\"${'$'}{recover({ a({ if 1 > 0 { 6 } else { fail(3) } }) }) { n -> n }}\")"))
+        assertEquals("s", run("fun h[A, e](body: () -> A / {Fail[Int] | e}, or: () -> A / e): A / e = recover(body) { _ -> or() }\nfun main() = recover({ h({ fail(1) }, { fail(\"s\") }) }) { s -> println(s) }"))
+    }
+
+    @Test
+    fun `a handler that does not look at the error takes any`() {
+        val ignoring = "fun quiet[e](g: () -> Unit / e): Unit / e = recover({ g() }) { _ -> () }\nfun outer[e](g: () -> Unit / e): Unit / e = quiet(g)\n"
+        assertEquals("ok", run(ignoring + "fun main() = {\n  recover({ quiet({ fail(1) }) }) { n -> println(\"${'$'}{n + 1}\") }\n  recover({ outer({ fail(\"s\") }) }) { s -> println(s + \"!\") }\n  recover({ outer({ fail(1) }) }) { n -> println(\"${'$'}{n + 1}\") }\n  println(\"ok\")\n}"))
+    }
+
+    @Test
+    fun `defaults of operations are checked`() {
+        rejects("1:30 expected String but found Int", "effect Log { log(s: String = 5): Unit }")
+        rejects("must be pure", "effect Log { log(s: String = stamp()): Unit }\nfun stamp(): String / {Console} = { println(\"a\"); \"b\" }")
+        rejects("must be pure", "effect Log { log(n: Int = fail(\"x\")): Unit }")
+        assertEquals("12 1", run("effect Eff { op(a: Int, b: String = \"${'$'}{a}\" + (a + 1).toString, c: Int = [a].size): String }\nfun main() = println(handle op(1) with Eff { op(a, b, c) -> resume(\"${'$'}{b} ${'$'}{c}\") })"))
+        ok("effect Get[S] { get[T](s: S, all: List[T] = [], or: Option[S] = Some(s)): Unit }")
+    }
+
     private fun ok(source: String) {
         Korvai.load("test.krv", source)
     }

@@ -58,6 +58,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
         /** Where that happens, if [Step.to] is null, or else what it is passed to as a function that does it. */
         var givenBy: Step? = null
+
+        /** A clause keeps it in a variable outside of itself, where later operations find it. */
+        var stored = false
     }
 
     /** What is known of a top-level function or val: [uses] is what its code touches, and [gives] what its result holds. */
@@ -66,8 +69,11 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         val gives = HashSet<Atom>()
     }
 
-    /** A function or clause that is being looked at, and what it uses from outside itself. */
-    private class Frame(val clauseOf: Handle? = null, val lambda: Lambda? = null) {
+    /**
+     * A function or clause that is being looked at, and what it uses from outside itself. If it is only here because
+     * something [handles] effects, what performs these inside is of no interest outside.
+     */
+    private class Frame(val clauseOf: Handle? = null, val lambda: Lambda? = null, val handles: Set<EffectDecl> = emptySet()) {
         val uses = HashSet<Atom>()
     }
 
@@ -95,6 +101,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         do {
             changed = false
             modules.forEach { m -> m.decls.forEach(::decl) }
+            crossHandlers()
         } while (changed)
         return errors.values.sortedWith(compareBy({ it.pos.file }, { it.pos.line }, { it.pos.col }))
     }
@@ -113,9 +120,11 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         is TFun -> true
         is Rigid -> true
         is TTuple -> p.items.any(::canHold)
-        is TCon -> p.decl.name !in NO_FUNCTIONS && p.args.any(::canHold) || hasFunction(p.decl)
+        is TCon -> !isAddress(p.decl) && p.args.any(::canHold) || hasFunction(p.decl)
         else -> false
     }
+
+    private fun isAddress(d: TypeDecl) = d.name in NO_FUNCTIONS && d.pos.file == Natives.PRELUDE
 
     /** Whether values of [d] hold functions whatever its parameters are. */
     private fun hasFunction(d: TypeDecl): Boolean = holders[d] ?: run {
@@ -123,7 +132,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         fun inside(t: Ty): Boolean = when (val p = prune(t)) {
             is TFun -> true
             is TTuple -> p.items.any(::inside)
-            is TCon -> p.decl.name !in NO_FUNCTIONS && p.args.any(::inside) || hasFunction(p.decl)
+            is TCon -> !isAddress(p.decl) && p.args.any(::inside) || hasFunction(p.decl)
             else -> false
         }
         (d.name == "Boot" && d.pos.file == Natives.PRELUDE || d.ctors.any { c -> fields(c).any(::inside) }).also { holders[d] = it }
@@ -183,7 +192,34 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
     /** All the functions around this place that are further in than [level] use [atoms]. */
     private fun use(atoms: Collection<Atom>, level: Int = 0) {
-        for (i in level until frames.size) frames[i].uses += atoms
+        val (performs, others) = atoms.partition { it is From && it.s.index == PERFORMED }
+        for (i in level until frames.size) frames[i].uses += others
+        for (a in performs) for (i in frames.indices.reversed()) {
+            if (i < level || ((a as From).s.of as OpDecl).effect in frames[i].handles) break
+            frames[i].uses += a
+        }
+    }
+
+    /**
+     * An operation carries functions between the fiber that performs it and the handler. So if code that performs it gets
+     * to another fiber, then so does what the operation gives back, and what it is given if a clause keeps that.
+     */
+    private fun crossHandlers() {
+        for (p in sources.values.toList()) if (p.index == PERFORMED && p.shared) {
+            val op = p.of as OpDecl
+            for (s in listOf(source(op, RESULT)) + op.params.indices.map { source(op, it) }.filter { it.stored }) if (!s.shared) {
+                s.shared = true
+                s.sharedBy = p.sharedBy
+                changed = true
+            }
+        }
+    }
+
+    private fun store(atoms: Set<Atom>) {
+        for (a in atoms) if (a is From && !a.s.stored) {
+            a.s.stored = true
+            changed = true
+        }
     }
 
     private fun use(l: Local, pos: Pos): Set<Atom> {
@@ -232,6 +268,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     /** A value is passed to [s]. */
     private fun pass(atoms: Set<Atom>, s: Source, pos: Pos) {
         if (s.shared) cross(atoms, pos, s)
+        if (s.stored) store(atoms)
         s.given?.let { give(it, atoms, pos, s) }
         if (s.touches == null) touched(atoms)?.let {
             s.touches = it
@@ -291,12 +328,12 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         is OpDecl -> "${of.effect.name}.${of.name}"
         is FunDecl -> "'${of.fullName}'"
         else -> "a function"
-    } + if (s.index == RESULT) ", which gives it to whoever performs that" else ""
+    } + if (s.index == PERFORMED) " in a function" else if (s.index == RESULT) ", which gives it to whoever performs that" else ""
 
     private fun name(s: Source) = when (val of = s.of) {
         is FunDecl -> "'${of.params[s.index].name}'"
         is Lambda -> "'${of.params[s.index].name}'"
-        is OpDecl -> if (s.index == RESULT) "what ${of.effect.name}.${of.name} gives" else "'${of.params[s.index].name}'"
+        is OpDecl -> if (s.index == PERFORMED) "a function that performs ${of.effect.name}.${of.name}" else if (s.index == RESULT) "what ${of.effect.name}.${of.name} gives" else "'${of.params[s.index].name}'"
         else -> "it"
     }
 
@@ -394,7 +431,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
     private fun value(t: Target, name: String, s: Scope, pos: Pos): Set<Atom> = when (t) {
         LocalTarget -> use(s.find(name), pos)
-        is OpTarget -> function(emptySet(), t.op.params.indices.map { source(t.op, it) }, emptySet())
+        is OpTarget -> function(setOf(From(source(t.op, RESULT)), From(source(t.op, PERFORMED))), t.op.params.indices.map { source(t.op, it) }, emptySet())
         is DeclTarget -> {
             val d = t.decl
             val known = summary(d)
@@ -412,8 +449,11 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         val self = (f as? Select)?.target
         val member = (f as? Select)?.member as? FunMember
         val offset = if (member != null) 1 else 0
-        val args = e.args.mapIndexed { i, a -> Triple(expr(a.value, s), (e.slots?.get(i) ?: i) + offset, a.value.pos) }
         val target = if (member != null) member.target else if (f is Name) f.target else if (self == null) (f as? Select)?.resolved else null
+        val args = e.args.mapIndexed { i, a ->
+            val at = (e.slots?.get(i) ?: i) + offset
+            Triple(handledBy(target, at) { expr(a.value, s) }, at, a.value.pos)
+        }
         if (target is OpTarget || (target as? DeclTarget)?.decl.let { it is FunDecl || it is CtorDecl })
             return known(target!!, if (member != null) listOf(Triple(expr(self!!, s), 0, self.pos)) + args else args, e, "", s)
         val fn = if (member != null) value(member.target, f.name, s, f.pos) else expr(f, s)
@@ -423,12 +463,23 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         return result(parts, e)
     }
 
+    /** Looks at what is passed to [t] as its parameter number [i], for which it may handle effects. */
+    private fun handledBy(t: Target?, i: Int, look: () -> Set<Atom>): Set<Atom> {
+        val type = ((t as? DeclTarget)?.decl as? FunDecl)?.signature
+        val inside = (type?.params?.getOrNull(i)?.let(::prune) as? TFun)?.row?.let { labels(it).first }.orEmpty()
+        val outside = labels(type?.row ?: REmpty).first
+        val f = Frame(handles = inside.mapNotNullTo(HashSet()) { l -> (l.key as? EffectDecl)?.takeIf { d -> outside.none { it.key === d } } })
+        frames += f
+        return look().also { frames.removeLast() }
+    }
+
     /** A call of something declared. [args] are what each holds, which parameter it is for and where it is. */
     private fun known(t: Target, args: List<Triple<Set<Atom>, Int, Pos>>, e: Expr, name: String, s: Scope): Set<Atom> {
         val parts = args.map { it.first to it.third }
         if (t is OpTarget) {
             args.forEach { (a, i, pos) -> pass(a, source(t.op, i), pos) }
             meet(parts)
+            if (canHold(e.ty) || args.any { it.first.isNotEmpty() }) use(setOf(From(source(t.op, PERFORMED))))
             return result(parts, e, setOf(From(source(t.op, RESULT))))
         }
         val d = (t as? DeclTarget)?.decl
@@ -454,7 +505,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
                 is ExprStmt -> last = expr(st.expr, s)
                 is Let -> pattern(st.pattern, expr(st.value, s), s, st.mutable)
                 is Assign -> s.find(st.name).let { l ->
-                    l.holds.grow(expr(st.value, s))
+                    val v = expr(st.value, s)
+                    l.holds.grow(v)
+                    if (frames.withIndex().any { (i, f) -> f.clauseOf != null && l.level <= i }) store(v)
                     use(l, st.pos)
                 }
             }
@@ -472,7 +525,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     }
 
     private fun handle(e: Handle, s: Scope): Set<Atom> {
-        val inBody = Frame()
+        val inBody = Frame(handles = setOf(e.decl))
         frames += inBody
         val body = expr(e.body, s)
         frames.removeLast()
@@ -485,7 +538,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
             frames += f
             val inner = Scope(s)
             c.params.forEachIndexed { i, p -> bind(c to i, p, inner, setOf(From(source(op, i)))) }
-            bind(c to RESULT, "resume", inner, resumes, resumes = op)
+            // It can be called by another name.
+            val given = source(op, RESULT)
+            bind(c to RESULT, "resume", inner, if (given.shared) resumes + Shares(given) else resumes, resumes = op)
             out += expr(c.body, inner)
             frames.removeLast()
         }
@@ -498,6 +553,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private companion object {
         /** In place of the number of a parameter: what an operation gives back. */
         const val RESULT = -1
+
+        /** The same for an operation as such: whatever holds this performs it. */
+        const val PERFORMED = -2
 
         /** Their parameters are types of messages, which cannot hold functions. */
         val NO_FUNCTIONS = setOf("Ref", "ActorName", "ChildKey", "ReplySlot")
