@@ -2062,6 +2062,13 @@ class ExamplesTest : WeftTest() {
     }
 
     @Test
+    fun booking() {
+        val m = Weft.load("booking", example("booking"))
+        m.tests.forEach(program(m)::runTest)
+        assertEquals(6, run(example("booking")).lines().size)
+    }
+
+    @Test
     fun race() {
         val m = Weft.load("race", example("race"))
         val message = assertFailsWith<Panic> { program(m).runTest(m.tests[0]) }.msg

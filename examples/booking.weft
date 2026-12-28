@@ -1,0 +1,141 @@
+// Customers race for seats. Payments get declined, customers give up halfway and the seat keeper crashes, and still no
+// seat is sold twice, no reservation stays behind, and only those who got a seat have paid.
+
+type SeatMsg =
+  | Hold(seat: Int, who: String, replyTo: Ref[Boolean])
+  | Confirm(seat: Int, who: String, replyTo: Ref[Boolean])
+  | Release(seat: Int, who: String)
+  | CountHeld(replyTo: Ref[Int])
+  | Break
+
+// What has to outlive a crash. An actor's own state does not: a restart begins with the arguments in its ChildSpec.
+effect Ledger {
+  sold(): Map[Int, String]
+  sell(seat: Int, who: String): Unit
+  takeBack(seat: Int): Unit
+}
+
+effect Payments {
+  charge(who: String): Boolean
+  refund(who: String): Unit
+}
+
+// Keeps who holds which seat. After a crash nobody holds one, and whoever did is told so by `Confirm`.
+fun seats(held: Map[Int, String]): Unit / {Actor[SeatMsg], Actors, Ledger, Fail[String]} =
+  match receive() {
+    Hold(seat, who, r) -> {
+      val free = !held.contains(seat) && !sold().contains(seat)
+      send(r, free)
+      seats(if free { held.put(seat, who) } else { held })
+    }
+    Confirm(seat, who, r) -> {
+      val holds = held.get(seat) == Some(who)
+      if holds { sell(seat, who) }
+      send(r, holds)
+      seats(if holds { held.remove(seat) } else { held })
+    }
+    Release(seat, who) -> {
+      if sold().get(seat) == Some(who) { takeBack(seat) }
+      seats(if held.get(seat) == Some(who) { held.remove(seat) } else { held })
+    }
+    CountHeld(r) -> { send(r, held.size); seats(held) }
+    Break -> fail("the seat keeper broke")
+  }
+
+type Outcome = Booked | Taken | Declined | TryAgain
+
+// However this ends, by an answer, a timeout or a cancellation, the `finally` block leaves nothing behind. If the answer
+// to `Confirm` never came, the seat may be sold already. `Release` arrives after it and undoes that too.
+fun book(keeper: Ref[SeatMsg], seat: Int, who: String): Outcome / {Actors, Payments} = {
+  var paid = false
+  var booked = false
+  try {
+    recover({
+      if !ask(keeper, { r -> Hold(seat, who, r) }, 1.second) { Taken } else {
+        paid = charge(who)
+        if !paid { Declined } else {
+          booked = ask(keeper, { r -> Confirm(seat, who, r) }, 1.second)
+          if booked { Booked } else { TryAgain }
+        }
+      }
+    }) { _ -> TryAgain }
+  } finally {
+    if !booked {
+      send(keeper, Release(seat, who))
+      if paid { refund(who) }
+    }
+  }
+}
+
+val keeperKey: ChildKey[SeatMsg] = childKey("seats")
+
+fun boxOffice(): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Ledger, Fail[SupervisorGaveUp]} =
+  supervise(OneForOne(3, 10.seconds), [child(keeperKey, { seats(emptyMap()) })], backoff = Backoff(10.millis, 1.second))
+
+// Handlers that a real program would replace with a database and a payment service.
+fun inMemory[A, e](body: () -> A / {Ledger | e}): (A, Map[Int, String]) / e = {
+  var all: Map[Int, String] = emptyMap()
+  handle body() with Ledger {
+    sold()          -> resume(all)
+    sell(seat, who) -> { all = all.put(seat, who); resume(()) }
+    takeBack(seat)  -> { all = all.remove(seat); resume(()) }
+    return a        -> (a, all)
+  }
+}
+
+// Gives who has paid in the end. "broke" cannot pay.
+fun testBank[A, e](body: () -> A / {Payments | e}): (A, List[String]) / {Clock | e} = {
+  var paid: List[String] = []
+  handle body() with Payments {
+    charge(who) -> {
+      Clock.sleep(5.millis)
+      if who != "broke" { paid = paid.append(who) }
+      resume(who != "broke")
+    }
+    refund(who) -> { paid = paid.filter { p -> p != who }; resume(()) }
+    return a    -> (a, paid)
+  }
+}
+
+record Evening(outcomes: List[(String, Option[Outcome])], held: Int, paid: List[String], sold: Map[Int, String])
+
+// One evening: everybody wants seat 1 or 2. If it is a `bad` one, "fickle" gives up at some point and the keeper breaks
+// at another.
+fun evening(bad: Boolean): Evening / {Actors, Fiber, Clock, Random, Supervision, Fail[AskError]} = {
+  val (((outcomes, held), paid), sold) = inMemory { testBank {
+    val keeper = findChild(spawn("box office") { boxOffice() }, keeperKey, 1.second)
+    val outcomes = scope {
+      val tasks = [("ann", 1), ("bob", 1), ("broke", 1), ("cem", 2), ("fickle", 2)].map { c -> {
+        val (who, seat) = c
+        (who, fork { book(keeper, seat, who) })
+      } }
+      if bad {
+        fork { Clock.sleep(Random.nextInt(15).millis); send(keeper, Break) }
+        Clock.sleep(Random.nextInt(15).millis)
+        tasks.forEach { t -> { val (who, task) = t; if who == "fickle" { cancel(task) } } }
+      }
+      tasks.map { t -> { val (who, task) = t; (who, joinOption(task)) } }
+    }
+    (outcomes, ask(keeper, { r -> CountHeld(r) }, 1.second))
+  } }
+  Evening(outcomes, held, paid, sold)
+}
+
+fun main() = {
+  val e = evening(bad = false)
+  e.outcomes.forEach { o -> { val (who, outcome) = o; println(who + ": " + outcome.toString) } }
+  println("sold: " + e.sold.toString)
+}
+
+property "no seat is sold twice, held for ever or paid for in vain" {
+  forAllSeeds(2_000) { seed -> {
+    val e = Runtime.deterministic(seed).run { evening(bad = true) }
+    val winners = e.outcomes.filter { o -> { val (_, outcome) = o; outcome == Some(Booked) } }.map { o -> { val (who, _) = o; who } }
+    val all = " in " + e.toString
+    assert(e.sold.values.filter { w -> winners.find { x -> x == w } == None }.isEmpty, "somebody has a seat and does not know" + all)
+    // A seat has one owner in the ledger, so two winners of one seat would show here.
+    assert(e.sold.size == winners.size, "a seat was sold twice" + all)
+    assert(e.held == 0, "a reservation stayed behind" + all)
+    assert(e.paid.size == winners.size && e.paid.filter { w -> (winners.find { x -> x == w }) == None }.isEmpty, "the wrong people paid" + all)
+  } }
+}
