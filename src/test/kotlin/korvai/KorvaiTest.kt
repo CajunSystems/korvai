@@ -928,12 +928,17 @@ class RaceTest : KorvaiTest() {
     }
 
     @Test
-    fun `a panic in a function that lost a race is reported`() {
-        val late = "try { \"b\" } finally { Clock.sleep(10.millis); assert(false, \"bug\") }"
-        run("fun main() = Runtime.deterministic(1).run { println(race([{ Clock.sleep(5.millis); \"a\" }, { $late }])) }", emptyList()) { o, e ->
-            assertEquals("a", o.trimEnd())
-            assertContains(e, "a function that lost a race crashed: bug")
+    fun `a panic that comes too late to count is reported`() {
+        fun prints(expected: String, body: String) = run("fun main() = Runtime.deterministic(1).run { println(recover({ $body }) { e -> \"caught \" + e }) }", emptyList()) { o, e ->
+            assertEquals(expected, o.trimEnd())
+            assertEquals("a fiber crashed, but its scope already had another result: bug", e.trim().replace(Regex(" \\(at .*"), ""))
         }
+        val late = "try { () } finally { Clock.sleep(10.millis); assert(false, \"bug\") }"
+        val fails = "Clock.sleep(5.millis); fail(\"x\")"
+        prints("a", "race([{ Clock.sleep(5.millis); \"a\" }, { $late; \"b\" }])")
+        prints("caught x", "race([{ $fails }, { $late; \"b\" }])")
+        prints("caught x", "scope { fork { $fails }; fork { $late }; \"\" }")
+        prints("caught x", "scope { fork { $fails }; $late; \"\" }")
     }
 
     @Test

@@ -67,7 +67,8 @@ Down(Crashed("the handler for Log has already returned"))
   does `timeout`, even if `finally` blocks go on until after the limit. A failure in a `scope` inside the body is that scope's own
   until it has ended, so if the time is up while it still cleans up, that gives `None`. If a `finally` block crashes because of being
   cut off, that is printed.
-- **A function that lost a `race` cannot fail it.** If it panics after that, the panic is printed, as it is a bug.
+- **A function that lost a `race` cannot fail it.** If it panics after that, the panic is printed, as it is a bug. The same goes for
+  a fiber that panics when its `scope` has already failed.
 - **A result is not thrown away.** If the time is up just as the body ends, `timeout` gives `Some(result)`: it may be a message that
   was received. A body that has more to do after `receive` can still lose the message when it is cancelled there.
 - **A `timeout` is a scope, and so is each function of a `race`.** It ends when the fibers forked in it have, and then stops the actors

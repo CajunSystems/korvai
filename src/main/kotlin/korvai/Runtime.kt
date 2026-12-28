@@ -207,7 +207,8 @@ class Group(val token: CancelToken, val isScope: Boolean) {
     var failure: Exit? = null
         private set
 
-    fun fork(run: (CancelToken) -> Any?): TaskV {
+    /** Runs [run] in a new fiber. Its panic goes to [unheard] if another failure came first, as only that one counts. */
+    fun fork(unheard: (Panic) -> Unit, run: (CancelToken) -> Any?): TaskV {
         ensureRoom(REGION_ROOM)
         val task = TaskV(this, CancelToken(token))
         locked { live++ }
@@ -221,20 +222,26 @@ class Group(val token: CancelToken, val isScope: Boolean) {
             }
             if (exit is Killed) return@launch
             task.token.close()
+            // Before the task is done, as nobody waits for this fiber after that.
+            if (exit != null && exit !is Unwind && !locked { fail(exit) } && exit is Panic) unheard(exit)
             locked {
                 task.done = true
                 task.value = value
                 task.exit = exit
-                if (exit != null && exit !is Unwind && failure == null) {
-                    failure = exit
-                    token.cancel()
-                }
                 live--
                 changed.signalAll()
                 task.waiters.signalAll()
             }
         }
         return task
+    }
+
+    /** Whether [exit] is the first failure, which cancels the others. */
+    private fun fail(exit: Exit): Boolean {
+        if (failure != null) return false
+        failure = exit
+        token.cancel()
+        return true
     }
 
     fun join(task: TaskV, by: CancelToken, pos: Pos): Exit? {

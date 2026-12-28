@@ -187,8 +187,13 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             group.token.cancel()
         }
         group.close()
-        return result to (group.failure ?: exit)
+        val first = group.failure ?: exit
+        if (exit is Panic && exit !== first) unheard(exit)
+        return result to first
     }
+
+    /** The first failure is the one that counts, but a crash is a bug, and nobody else would hear of this one. */
+    private fun unheard(exit: Panic) = report("a fiber crashed, but its scope already had another result: ${describe(exit)}")
 
     /** Goes on in [ctx] with how a [region] ended. */
     private fun leave(end: Pair<Any?, Exit?>, ctx: Ctx, pos: Pos): Any? {
@@ -207,7 +212,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     private fun fork(ctx: Ctx, pos: Pos, body: (Ctx) -> Any?): TaskV {
         val boundary = Boundary(ctx.handlers, ends = true, mailbox = false)
-        return ctx.group.fork { token -> body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current)) }
+        return ctx.group.fork(::unheard) { token -> body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current)) }
     }
 
     /** The first of [bodies] to end decides, however it ends. Each is a scope. */
@@ -222,8 +227,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
                 } catch (t: Throwable) {
                     val exit = toExit(t, pos)
                     if (exit !is Panic || !locked { won }) throw exit
-                    // It does not count, but nobody else would hear of it.
-                    return@fork report("a function that lost a race crashed: ${describe(exit)}")
+                    return@fork unheard(exit)
                 }
                 locked {
                     if (!won && c.group.failure == null) {
