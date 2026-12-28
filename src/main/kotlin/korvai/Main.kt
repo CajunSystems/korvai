@@ -42,7 +42,8 @@ object Korvai {
     /** Parses and checks [source] and what it imports, or throws [CompileErrors]. For [deny], see [Checker.check]. */
     fun load(file: String, source: String, deny: Set<String> = emptySet(), sources: Sources = { null }): Module =
         loadTyped(file, source, deny, sources).also {
-            val errors = sharing(it).check()
+            val errors = (sharing(it).check() + Lifetimes(inOrder(it, prelude)).check())
+                .sortedWith(compareBy({ e -> e.pos.file }, { e -> e.pos.line }, { e -> e.pos.col }))
             if (errors.isNotEmpty()) throw CompileErrors(errors)
         }
 

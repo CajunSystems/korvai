@@ -1098,7 +1098,7 @@ class ActorTest : KorvaiTest() {
                 spawn("bank") { try { () } finally { Clock.sleep(2.seconds); assert(false, "in the bank") } }
                 Clock.sleep(1.second)
               }
-              Runtime.deterministic(1).run { println(handle work() with Halt { halt() -> "abandoned" }) }
+              Runtime.deterministic(1).run { println(handle scope { work() } with Halt { halt() -> "abandoned" }) }
             }
             """, emptyList(),
         ) { _, err ->
@@ -1821,7 +1821,7 @@ class CheckerTest : KorvaiTest() {
         none("scope { fork { slot { var y = 0; put({ y = y + 1 }); val f = take(); f() } }; x = 1 }")
         none("slot { put({ () }); scope { fork { val f = take(); f() }; () } }")
         fine("scope { fork { var y = 0; handle { val f = src(); f() } with Src { src() -> resume({ y = y + 1 }) } }; x = 1 }")
-        fine("scope { handle { fork { var y = 0; reg({ y = y + 1 }) }; () } with Reg { reg(f) -> { f(); resume(()) } } }; x = 1")
+        fine("scope { handle scope { fork { var y = 0; reg({ y = y + 1 }) }; () } with Reg { reg(f) -> { f(); resume(()) } } }; x = 1")
     }
 
     @Test
@@ -2285,6 +2285,98 @@ class SimulationTest : KorvaiTest() {
         """
         run(source)
     }
+}
+
+class LifetimeTest : KorvaiTest() {
+    private val decls = """
+        effect Log { log(line: String): Unit }
+        effect Other { other(): Unit }
+        fun silent[A, e](body: () -> A / {Log | e}): A / e = handle body() with Log { log(_) -> resume(()) }
+        fun silentScoped[A, e](body: () -> A / {Log, Fiber | e}): A / {Fiber | e} = handle scope { body() } with Log { log(_) -> resume(()) }
+        fun logger(): Unit / {Actor[String], Log} = { log(receive()); logger() }
+        fun quiet(): Unit / {Actor[String]} = { receive(); quiet() }
+        fun start(): Ref[String] / {Actors, Log} = spawn("logger") { logger() }
+        fun starting[e](f: () -> Unit / e): Ref[String] / {Actors | e} = spawn("x") { f() }
+        fun twice[A, e](body: () -> A / {Log | e}): A / e = silent { body() }
+    """
+
+    private fun problems(source: String) = try {
+        Korvai.load("test.krv", decls + source + "\nfun main() = ()")
+        emptyList()
+    } catch (e: CompileErrors) {
+        e.errors.map { it.msg }
+    }
+
+    @Test
+    fun `what is started inside a handler that it uses has to end first`() {
+        for ((what, source) in listOf(
+            "this actor" to """fun direct() = handle { spawn("a") { logger() } } with Log { log(_) -> resume(()) }""",
+            "this actor" to """fun named() = handle { spawn("a", logger) } with Log { log(_) -> resume(()) }""",
+            "what 'start' starts here" to """fun viaFun() = silent { start() }""",
+            "what 'start' starts here" to """fun viaValue() = silent(start)""",
+            "what 'starting' starts here" to """fun viaRow() = silent { starting { log("x") } }""",
+            "what 'start' starts here" to """fun viaTwice() = twice { start() }""",
+            "what 'f' starts here" to """fun viaLocal() = { val f = { n: Int -> start() }; silent { f(1) } }""",
+            "this fiber" to """fun forked() = scope { silent { fork { log("x") } }; () }""",
+            "this actor" to """fun parent() = silent { val s = [childKey[String]("k")].map { k -> child(k, { logger() }) }; spawn("sup") { supervise(OneForOne(1, 1.seconds), s) } }""",
+        )) assertEquals(listOf("$what can outlive the handler for Log, which it uses"), problems(source), source)
+    }
+
+    @Test
+    fun `a scope inside the handler is enough, and other handlers do not matter`() {
+        for (source in listOf(
+            """fun unused() = silent { log("a"); spawn("a") { quiet() } }""",
+            """fun inScope() = silent { scope { spawn("a") { logger() } } }""",
+            """fun viaScoped() = silentScoped { start() }""",
+            """fun logger2(): Unit / {Actor[String], Fail[String]} = { receive(); fail("x") }
+               fun failing(): Ref[String] / {Actors} = recover({ spawn("a") { logger2() } }) { _: String -> spawn("b") { quiet() } }""",
+            """fun own() = silent { spawn("a") { silent { logger() } } }""",
+            """fun outer(): Unit / {Log, Fiber, Actors} = { start(); scope { silent { log("x") }; fork { log("y") }; () } }""",
+            """fun other() = silent { log("x"); starting { () } }""",
+            """fun parred() = silent { par([1, 2]) { x -> log(x.toString) } }""",
+            """fun raced() = silent { race([{ log("a") }, { log("b") }]) }""",
+            """fun run() = silent { Runtime.deterministic(1).run { start(); log("x") } }""",
+            """fun inClause() = handle { Other.other() } with Other { other() -> { spawn("a") { quiet() }; resume(()) } }""",
+        )) assertEquals(emptyList(), problems(source), source)
+    }
+
+    @Test
+    fun `other names for functions and parameters are followed`() {
+        val f = "fun f[e](body: () -> Unit / {Log | e}): Unit"
+        for ((what, source) in listOf(
+            "start" to "$f / e = { val g = { n: Int -> body() }; silent { g(1) } }\nfun t() = f { start(); () }",
+            "start" to "$f / e = { val g = body; silent { g() } }\nfun t() = f { start(); () }",
+            "start" to "$f / e = { val g = body; val h = { n: Int -> g() }; val i = h; silent { i(1) } }\nfun t() = f { start(); () }",
+            "g" to "fun t() = { val g = start; silent { g(); () } }",
+            "start" to "fun t() = { val s = silent; s({ start(); () }) }",
+            "start" to "fun t() = { val h = { b: () -> Unit / {Log, Actors} -> silent { b() } }; h({ start(); () }) }",
+            "start" to "fun t() = { val h = { n: Int, b: () -> Unit / {Log, Actors} -> silent { b() } }; 1.h({ start(); () }) }",
+        )) assertEquals(listOf("what '$what' starts here can outlive the handler for Log, which it uses"), problems(source), source)
+        for (source in listOf(
+            "$f / {Fiber | e} = { val g = { n: Int -> body() }; silent { scope { g(1) } } }\nfun t() = scope { f { start(); () } }",
+            "$f / {Fiber | e} = { val g = { n: Int -> scope { body() } }; silent { g(1) } }\nfun t() = scope { f { start(); () } }",
+            "fun t(): Unit / {Log, Actors} = { val g = start; g(); silent { log(\"x\") } }",
+            "fun t() = { val g = start; { val g = { n: Int -> n }; silent { log(\"x\"); g(1) } } }",
+            "fun t() = { val h = { n: Int, b: () -> Unit / {Log, Actors, Fiber} -> silent { scope { b() } } }; scope { 1.h({ start(); () }) } }",
+        )) assertEquals(emptyList(), problems(source), source)
+    }
+
+    @Test
+    fun `a function out of a record is not followed, so there it is a panic`() = assertEquals(
+        "Down(Crashed(\"the handler for Log has already returned\"))",
+        run(
+            decls + """
+            record Starter[e](go: () -> Ref[String] / e)
+            fun main() = Runtime.deterministic(1).run {
+              val s = Starter({ spawn("logger") { logger() } })
+              val a = silent { val go = s.go; go() }
+              watch(a) { event -> event.toString }
+              send(a, "too late")
+              println(receive())
+            }
+            """,
+        ),
+    )
 }
 
 class LiveWaitTest {

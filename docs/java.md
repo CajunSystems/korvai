@@ -196,7 +196,8 @@ The last two must become short. So a Java call works like this:
 ## Not in the first version
 
 - **Callbacks.** A Korvai function needs its handlers, and Java may call it later, on another thread or not at all. That is the question of
-  actors that outlive a handler again (v0.4, item 3). With virtual threads the blocking calls cover files, HTTP clients, sockets and JDBC.
+  actors that outlive a handler again. Those are rejected now, so a callback would need a group too, such as a `scope` that it is not
+  called after. With virtual threads the blocking calls cover files, HTTP clients, sockets and JDBC.
   They do not cover servers that call a handler, such as servlets. Small Java adapters are the way until then.
 - **Type parameters on `extern` types**, so a `ConcurrentHashMap` cannot hold Korvai values.
 - **Extending Java classes** and implementing interfaces.
@@ -206,7 +207,7 @@ The last two must become short. So a Java call works like this:
 | Item | Change |
 | --- | --- |
 | v0.4, `race` and `timeout` | The loser's Java call may ignore the interrupt, and then the result waits for it. The documentation of both has to say so |
-| v0.4, actors that outlive a handler | Callbacks need its answer |
+| v0.4, actors that outlive a handler | Done. Callbacks need the same rule |
 | v0.5, the manifest | Has to name jars as well as Korvai packages, also pinned by hash |
 | Smaller jars (done) | Libraries stay whole, and so does Kotlin's library if one of them needs it |
 | New: `Bytes` in the prelude | Files and sockets need it. An opaque `byte[]` can only be passed on |
