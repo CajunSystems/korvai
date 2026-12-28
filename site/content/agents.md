@@ -81,6 +81,7 @@ ok    runs out of coffee
 ## Handlers
 
 - Handle every operation of the effect, or the checker rejects it.
+- If the body of a handler starts an actor or fiber that uses the effect, put `scope { ... }` inside the handler: `handle scope { ... } with Log { ... }`. It has to end before the handler does.
 - Call `resume(value)` once to go on, or not at all to give up. For a `Unit` operation it is `resume(())`.
 - When a clause does more than one thing, use a block: `put(n) -> { s = n; resume(()) }`.
 - Two effects with an operation of the same name need the effect's name in front: `State.get()`.

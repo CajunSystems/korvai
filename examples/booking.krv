@@ -102,7 +102,7 @@ record Evening(outcomes: List[(String, Option[Outcome])], held: Int, paid: List[
 // One evening: everybody wants seat 1 or 2. If it is a `bad` one, "fickle" gives up at some point and the keeper breaks
 // at another.
 fun evening(bad: Boolean): Evening / {Actors, Fiber, Clock, Random, Supervision, Fail[AskError]} = {
-  val (((outcomes, held), paid), sold) = inMemory { testBank {
+  val (((outcomes, held), paid), sold) = inMemory { testBank { scope {
     val keeper = findChild(spawn("box office") { boxOffice() }, keeperKey, 1.second)
     val outcomes = scope {
       val tasks = [("ann", 1), ("bob", 1), ("broke", 1), ("cem", 2), ("fickle", 2)].map { c -> {
@@ -117,7 +117,7 @@ fun evening(bad: Boolean): Evening / {Actors, Fiber, Clock, Random, Supervision,
       tasks.map { t -> { val (who, task) = t; (who, joinOption(task)) } }
     }
     (outcomes, ask(keeper, { r -> CountHeld(r) }, 1.second))
-  } }
+  } } }
   Evening(outcomes, held, paid, sold)
 }
 

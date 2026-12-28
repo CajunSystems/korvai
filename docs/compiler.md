@@ -39,6 +39,18 @@ clauses take turns, in the table above.
 It does not tell the calls of a function apart, or the parts of a value. So it rejects a few programs that would be
 fine, such as forking the functions in the result of a `map` whose own lambda changes a `var`.
 
+## Who can use a handler
+
+A fiber or actor belongs to the nearest group around its start: a `scope`, the body of an actor, or a runtime. It may not
+use a handler inside that group, which could return first (`Lifetimes.kt`). What it uses is the row of its body, which the
+checker has inferred, so this only has to know where things are started: for each function, what it starts for its caller's
+group, and inside which handlers and groups it calls its parameters. A lambda counts for the place where it stands, or
+where a name for it is used. A function out of a data structure, a call or an `if` is not followed. The runtime checks
+too, so that is a panic.
+
+This looks at places and not at time. So it rejects a program that joins its fiber or stops its actor before the
+handler returns, until a `scope` says so.
+
 ## Two engines
 
 `--interpret` runs the tree-walking interpreter instead. Both use the same runtime, so a seed gives the same schedule on
