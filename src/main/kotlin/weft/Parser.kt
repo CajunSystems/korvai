@@ -241,9 +241,9 @@ class Parser(private val toks: List<Token>) {
 
     // ---- Expressions ----
 
-    private fun atLambda(): Boolean {
-        if (!at("{")) return false
-        var q = p + 1
+    private fun atLambda(start: Int = p): Boolean {
+        if (!toks[start].isText("{")) return false
+        var q = start + 1
         while (toks[q].type == T.LOWER) {
             q++
             if (toks[q].isText(":")) { // skip a type annotation up to ',' or '->' at this depth
@@ -326,7 +326,7 @@ class Parser(private val toks: List<Token>) {
             if (op == "-" && e is Lit && e.value is Double) return Lit(-e.value, pos)
             return Unary(op, e, pos)
         }
-        return postfix(primary())
+        return if (at("if") || at("match")) headed { postfix(primary()) } else postfix(primary())
     }
 
     private fun postfix(start: Expr): Expr {
@@ -415,7 +415,9 @@ class Parser(private val toks: List<Token>) {
             accept("if") -> {
                 val cond = nested(false) { expr() }
                 val then = block()
-                val otherwise = if (accept("else")) (if (at("if")) primary() else block()) else null
+                val otherwise = if (accept("else")) (if (at("if")) headed { primary() } else block()) else null
+                // Without an 'else' there is no value that could be called.
+                if (otherwise == null && at("{") && !tok.newlineBefore) fail("expected a line break or ';' before '{'")
                 If(cond, then, otherwise, t.pos)
             }
             accept("match") -> match(t.pos)
@@ -430,6 +432,70 @@ class Parser(private val toks: List<Token>) {
         }
     }
 
+    /** Parses the `if` or `match` that comes next. If that fails since its head has a trailing lambda, the error says so. */
+    private fun headed(parse: () -> Expr): Expr {
+        val start = p
+        try {
+            return parse()
+        } catch (e: WeftError) {
+            val brace = if (e.fix == null) trailingLambdaInHead(start) else null
+            throw when {
+                brace == null -> e
+                toks[start].text == "if" -> lambdaInHead(brace, "'{' opens the body of the 'if'", "the condition")
+                else -> lambdaInHead(brace, "'{' opens the arms of the 'match'", "what is matched")
+            }
+        }
+    }
+
+    private fun lambdaInHead(brace: Token, why: String, what: String) =
+        WeftError(brace.pos, "a function in braces cannot be passed here: $why", "put $what in parentheses, as in (f { x -> x })")
+
+    /**
+     * The `{` that was taken for the body of the `if` or `match` at [start], but most likely opens a trailing lambda: it
+     * follows a name or arguments, looks like a lambda, and on the line where it ends another `{` follows.
+     */
+    private fun trailingLambdaInHead(start: Int): Token? {
+        var i = start + 1
+        while (!toks[i].isText("{")) {
+            if (toks[i].type == T.KEYWORD && toks[i].text !in setOf("true", "false") || toks[i].type == T.EOF) return null
+            i = afterGroup(i)
+        }
+        val brace = i
+        val before = toks[brace - 1]
+        if (before.type != T.LOWER && before.type != T.UPPER && !before.isText(")") && !before.isText("]")) return null
+
+        val close = afterGroup(brace) - 1
+        val arrows = ArrayList<Int>()
+        i = brace + 1
+        while (i < close) {
+            if (toks[i].isText("->")) arrows += i
+            i = afterGroup(i)
+        }
+        if (arrows.size > 1 || arrows.size == 1 && !atLambda(brace)) return null // the arms of a match
+
+        i = close + 1
+        while (toks[i].type != T.EOF && !toks[i].newlineBefore && toks[i].type != T.KEYWORD && toks[i].text !in setOf("}", ")", "]", ";", ",", "->")) {
+            if (toks[i].isText("{")) return toks[brace]
+            i = afterGroup(i)
+        }
+        return null
+    }
+
+    /** The index after the token at [i], or after all that it encloses if it opens a group. */
+    private fun afterGroup(i: Int): Int {
+        var depth = 0
+        var at = i
+        while (toks[at].type != T.EOF) {
+            val t = toks[at++]
+            if (t.type == T.SYMBOL) when (t.text) {
+                "(", "[", "{" -> depth++
+                ")", "]", "}" -> depth--
+            }
+            if (depth <= 0) break
+        }
+        return at
+    }
+
     private fun match(pos: Pos): Expr {
         val subject = nested(false) { expr() }
         expect("{")
@@ -437,6 +503,7 @@ class Parser(private val toks: List<Token>) {
         while (!accept("}")) {
             val pat = pattern()
             val guard = if (accept("if")) nested(false) { expr() } else null
+            if (guard != null && at("{") && !tok.newlineBefore) throw lambdaInHead(tok, "'->' has to follow the condition", "the condition")
             expect("->")
             arms += Arm(pat, guard, bodyExpr())
             endOfItem(allowComma = true)
