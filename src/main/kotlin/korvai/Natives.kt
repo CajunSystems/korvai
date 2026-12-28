@@ -171,24 +171,105 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         }
     }
 
-    private fun scope(ctx: Ctx, body: Any?, pos: Pos): Any? {
+    /**
+     * Runs [body] with a [Group] of its own in [ctx], and ends that before it returns: with what the body gives, or with
+     * the exit that came first.
+     */
+    private fun region(ctx: Ctx, pos: Pos, body: (Ctx) -> Any?): Pair<Any?, Exit?> {
         ensureRoom(REGION_ROOM)
         val group = Group(CancelToken(ctx.token), isScope = true)
         var result: Any? = null
         var exit: Exit? = null
         try {
-            result = call(body, ctx.copy(token = group.token, group = group), pos)
-            group.joinAll()
+            result = body(ctx.copy(token = group.token, group = group))
         } catch (t: Throwable) {
             exit = toExit(t, pos)
             group.token.cancel()
         }
         group.close()
+        return result to (group.failure ?: exit)
+    }
+
+    /** Goes on in [ctx] with how a [region] ended. */
+    private fun leave(end: Pair<Any?, Exit?>, ctx: Ctx, pos: Pos): Any? {
         ctx.token.check()
-        val first = group.failure ?: exit ?: return result
+        val (result, exit) = end
         // A task's failure becomes the scope's own, so handlers around the scope get to see it.
-        if (first is Failure) return perform(failOp, arrayOf(first.error), ctx, pos)
-        throw first
+        if (exit is Failure) return perform(failOp, arrayOf(exit.error), ctx, pos)
+        return if (exit == null) result else throw exit
+    }
+
+    private fun scope(ctx: Ctx, body: Any?, pos: Pos) = leave(
+        region(ctx, pos) { c -> call(body, c, pos).also { c.group.joinAll() } }, ctx, pos,
+    )
+
+    private fun fork(ctx: Ctx, pos: Pos, body: (Ctx) -> Any?): TaskV {
+        val boundary = Boundary(ctx.handlers, ends = true, mailbox = false)
+        return ctx.group.fork { token -> body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current)) }
+    }
+
+    /** The first of [bodies] to end decides, however it ends. */
+    private fun race(ctx: Ctx, bodies: List<*>, pos: Pos): Any? {
+        if (bodies.isEmpty()) throw Panic("race needs at least one function", pos)
+        var won = false
+        var result: Any? = null
+        val (_, exit) = region(ctx, pos) { c ->
+            for (b in bodies) fork(c, pos) { inner ->
+                val v = call(b, inner, pos)
+                locked {
+                    if (!won && c.group.failure == null) {
+                        won = true
+                        result = v
+                        c.group.token.cancel()
+                    }
+                }
+            }
+            c.group.joinAll()
+        }
+        // What the others came to after that does not count.
+        return leave(result to if (won) null else exit, ctx, pos)
+    }
+
+    /** Runs [body] like a scope in this same fiber, unless [timer], in a fiber of its own, returns before it has ended. */
+    private fun timeLimit(ctx: Ctx, timer: Any?, body: Any?, pos: Pos): Any? {
+        var over = false
+        var late = false
+        // The outer region is for the timer, and only the inner one is cancelled when the time is up.
+        val (inside, broken) = region(ctx, pos) { outer ->
+            val limited = CancelToken(outer.token)
+            var group: Group? = null
+            fork(outer, pos) { c ->
+                call(timer, c, pos)
+                locked {
+                    // A failure came first even if `finally` blocks still run.
+                    if (!over && group?.failure == null) {
+                        late = true
+                        limited.cancel()
+                    }
+                }
+            }
+            val end = region(outer.copy(token = limited), pos) { c ->
+                locked { group = c.group }
+                try {
+                    val v = call(body, c, pos)
+                    // If it is done after all, a result is not thrown away: it may be a message that nobody else gets.
+                    if (!c.group.isIdle()) c.group.joinAll()
+                    locked { over = true }
+                    v
+                } catch (t: Throwable) {
+                    if (t !is Unwind) locked { over = true }
+                    throw t
+                }
+            }
+            limited.close()
+            outer.group.token.cancel()
+            end
+        }
+        if (broken != null) return leave(null to broken, ctx, pos)
+        ctx.token.check()
+        val (result, exit) = inside as Pair<*, *>
+        if (late && exit != null) return none
+        return some(leave(result to exit as Exit?, ctx, pos))
     }
 
     private fun startActor(cell: ActorCell, body: Any?, ctx: Ctx, pos: Pos) = startActor(cell, ctx, pos) { call(body, it, pos) }
@@ -304,10 +385,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
         op("Fiber.fork") { ctx, a, pos ->
             if (!ctx.group.isScope) throw Panic("fork can only be used inside a scope", pos)
-            val boundary = Boundary(ctx.handlers, ends = true, mailbox = false)
-            ctx.group.fork { token ->
-                call(a[0], ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current), pos)
-            }
+            fork(ctx, pos) { call(a[0], it, pos) }
         }
         op("Fiber.join") { ctx, a, pos ->
             join(ctx, a[0], pos) { throw Panic("joined a task that was cancelled; use joinOption", pos) }
@@ -478,6 +556,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             runtime(ctx.handlers, ctx.token, ctx.masked, ctx.node, ctx.exploring) { call(a[1], it, pos) }
         },
         "scope" to Native { ctx, a, pos -> scope(ctx, a[0], pos) },
+        "race" to Native { ctx, a, pos -> race(ctx, a[0] as List<*>, pos) },
+        "timeLimit" to Native { ctx, a, pos -> timeLimit(ctx, a[0], a[1], pos) },
 
         "replySlot" to Native { ctx, _, _ -> ReplySlot(ActorCell("reply", null, null, this, ctx.node)) },
         "ReplySlot.ref" to Native { _, a, _ -> (a[0] as ReplySlot).ref },

@@ -1041,7 +1041,7 @@ class Checker {
         val result = prune(c.type.result)
         if (op != null && op.name == "spawn" && startsFiber || c.decl === prelude.values["replySlot"] || c.decl === prelude.values["childKey"])
             later += { checkSendable((result as TCon).args[0], pos) }
-        if (c.decl === prelude.values["scope"])
+        if (c.decl === prelude.values["scope"] || c.decl === prelude.values["race"] || c.decl === prelude.values["timeout"])
             later += { if (any(result) { isCon(it, "Task") }) error(pos, "a Task cannot leave the scope that created it", "join it inside the scope, or end the scope with () if the result is not needed") }
         return if (isCon(result, "Nothing")) Var(false) else result
     }

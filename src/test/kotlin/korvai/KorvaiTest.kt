@@ -852,6 +852,107 @@ class FiberTest : KorvaiTest() {
     )
 }
 
+class RaceTest : KorvaiTest() {
+    /** What [body] prints in a deterministic run, which has to be the same for every seed. */
+    private fun always(expected: String, body: String, decls: String = "") {
+        val out = main("[" + (0 until 60).joinToString() + "].forEach { s -> println(\"#\"); Runtime.deterministic(s).run { $body } }", decls)
+        assertEquals(setOf(expected), out.split("#\n").drop(1).map { it.trim() }.toSet())
+    }
+
+    private val slow = "fun slow(name: String, ms: Int): String / {Clock, Console} = try { Clock.sleep(ms.millis); name } finally { Clock.sleep(5.millis); println(\"end \" + name) }"
+
+    @Test
+    fun `the first to end wins, and the others have ended by then`() {
+        // Each takes 5 ms to clean up after itself, which the race waits for.
+        val run = "val t = Clock.now(); val w = race([{ slow(\"a\", 30) }, { slow(\"b\", 10) }, { slow(\"c\", 20) }]); println(w + \" \" + (Clock.now() - t).toString)"
+        always("b 20ms", run, slow.replace("println(\"end \" + name)", "()"))
+        val lines = main("Runtime.deterministic(1).run { $run }", slow).lines()
+        assertEquals(setOf("end a", "end b", "end c"), lines.dropLast(1).toSet())
+    }
+
+    @Test
+    fun `a race goes to the first failure too`() {
+        always("caught x", "println(recover({ race([{ Clock.sleep(20.millis); \"a\" }, { Clock.sleep(10.millis); fail(\"x\") }]) }) { e -> \"caught \" + e })")
+        always("a", "println(recover({ race([{ Clock.sleep(5.millis); \"a\" }, { Clock.sleep(10.millis); fail(\"x\") }]) }) { e -> \"caught \" + e })")
+        // A failure in the `finally` block of a loser is too late.
+        always("a", "println(recover({ race([{ Clock.sleep(5.millis); \"a\" }, { try { Clock.sleep(1.minute); \"b\" } finally { fail(\"x\") } }]) }) { e -> \"caught \" + e })")
+        assertContains(panic("race([{ Clock.sleep(1.minute) }, { assert(false, \"bug\") }])"), "bug")
+        assertEquals("race needs at least one function", panic("val none: List[() -> Int] = []; race(none)"))
+    }
+
+    @Test
+    fun `a timeout gives what its body does, or None`() {
+        always("Some(1) 10ms", "val t = Clock.now(); val r = timeout(1.second) { Clock.sleep(10.millis); 1 }; println(r.toString + \" \" + (Clock.now() - t).toString)")
+        always("cleanup\nNone 1s", "val t = Clock.now(); val r = timeout(1.second) { try { Clock.sleep(1.minute) } finally { println(\"cleanup\") } }; println(r.toString + \" \" + (Clock.now() - t).toString)")
+        assertEquals("None", main("println(timeout(20.millis) { Clock.sleep(1.minute) }.toString)"))
+    }
+
+    @Test
+    fun `a timeout is a scope`() {
+        always("cleanup\nNone", "println(timeout(1.second) { fork { try { Clock.sleep(1.minute) } finally { println(\"cleanup\") } }; 1 }.toString)")
+        always("Some(1) 20ms", "val t = Clock.now(); val r = timeout(1.second) { fork { Clock.sleep(20.millis) }; 1 }; println(r.toString + \" \" + (Clock.now() - t).toString)")
+    }
+
+    @Test
+    fun `what comes first counts, not what is noticed first`() {
+        // The body fails in time, and its cleanup goes on until after the limit.
+        val late = "fork { try { Clock.sleep(1.minute) } finally { Clock.sleep(10.seconds) } }; Clock.sleep(1.millis)"
+        always("caught x", "println(recover({ timeout(1.second) { $late; fail(\"x\") }.toString }) { e -> \"caught \" + e })")
+        always("caught x", "println(recover({ timeout(1.second) { $late; fork { fail(\"x\") }; Clock.sleep(1.minute) }.toString }) { e -> \"caught \" + e })")
+        // The time is up first here, but this is the caller's own fiber, so a `finally` block can still fail as in any scope.
+        always("caught x", "println(recover({ timeout(1.second) { try { Clock.sleep(1.minute) } finally { fail(\"x\") } }.toString }) { e -> \"caught \" + e })")
+    }
+
+    @Test
+    fun `the body of a timeout can use a var and the mailbox`() {
+        assertEquals("3 Some(3)", main("var n = 0; val r = timeout(1.second) { n = n + 3; n }; println(n.toString + \" \" + r.toString)"))
+        always("Some(\"hi\") None", """
+            val me: Ref[String] = self()
+            send(me, "hi")
+            val a = timeout(1.second) { receive() }
+            println(a.toString + " " + timeout(1.second) { receive() }.toString)
+        """)
+    }
+
+    /** Only real threads get in between the end of the body and that of the `timeout`. About one in 15 was lost there. */
+    @Test
+    fun `a message that comes just as the time is up is not lost`() = assertEquals(
+        "1000",
+        main(
+            "val me: Ref[Int] = self(); scope { fork { sendAll(me, 1000) }; println(drain(0, 0).toString) }",
+            """
+            fun sendAll(to: Ref[Int], n: Int): Unit / {Actors, Clock} = if n > 0 { send(to, n); Clock.sleep(1.millis); sendAll(to, n - 1) } else { () }
+            fun drain(got: Int, misses: Int): Int / {Actor[Int], Fiber, Clock} = if got == 1000 || misses > 5000 { got } else {
+              match (timeout(1.millis) { receive() }) {
+                Some(_) -> drain(got + 1, 0)
+                None -> drain(got, misses + 1)
+              }
+            }
+            """,
+        ),
+    )
+
+    @Test
+    fun `timeouts in each other, and cancelled from outside`() {
+        always("Some(None) 1s", "val t = Clock.now(); val r = timeout(5.seconds) { timeout(1.second) { Clock.sleep(1.minute) } }; println(r.toString + \" \" + (Clock.now() - t).toString)")
+        always("None 1s", "val t = Clock.now(); val r = timeout(1.second) { timeout(5.seconds) { Clock.sleep(1.minute) } }; println(r.toString + \" \" + (Clock.now() - t).toString)")
+        always("None", "println(scope { val t = fork { timeout(1.minute) { Clock.sleep(2.minutes) } }; Clock.sleep(1.second); cancel(t); joinOption(t) }.toString)")
+    }
+
+    @Test
+    fun `a handler around a timeout can drop it, even if the time is up meanwhile`() {
+        val ask = "effect Quit { quit(): Unit }"
+        always("quit", """println(handle timeout(1.second) { quit(); "went on" }.toString with Quit { quit() -> { Clock.sleep(5.seconds); "quit" } })""", ask)
+        always("None", """println(handle timeout(1.second) { quit(); Clock.sleep(1.millis); "went on" }.toString with Quit { quit() -> { val r = resume(Clock.sleep(5.seconds)); r } })""", ask)
+    }
+
+    @Test
+    fun `the clock of a timeout is the one around it`() = assertEquals(
+        "None",
+        main("println(handle timeout(1.minute) { stuck() }.toString with Clock { now() -> resume(0.seconds); sleep(d) -> resume(()) })", "fun stuck(): Unit / {Fiber} = { yield(); stuck() }"),
+    )
+}
+
 class ActorTest : KorvaiTest() {
     @Test
     fun `a handler for Actor outside an actor or runtime is not for its mailbox`() = assertEquals(
@@ -1366,6 +1467,14 @@ class CheckerTest : KorvaiTest() {
         effect Src { src(): () -> Unit }
         effect Tick { tick(): Unit }
     """
+
+    @Test
+    fun `race and timeout keep tasks and vars in`() {
+        rejects("a Task cannot leave the scope", "fun main() = { timeout(1.second) { fork { 1 } }; () }")
+        rejects("a Task cannot leave the scope", "fun main() = scope { race([{ fork { 1 } }]); () }")
+        rejects("cannot be shared", "fun main() = { var n = 0; race([{ n = 1 }, { () }]) }")
+        ok("fun main() = { var n = 0; timeout(1.second) { n = 1 }; () }")
+    }
 
     private fun whyVar(name: String, source: String) = Korvai.whyVar("test.krv", source, name).joinToString("\n")
 
