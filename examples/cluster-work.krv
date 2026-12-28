@@ -1,0 +1,75 @@
+// Counts primes on every node of a cluster. If a node goes away, others do its share again. Start some workers first,
+// each in its own terminal, and then the one that hands out the work:
+//
+//   korvai run --node w1 examples/cluster-work.krv
+//   korvai run --node w2 examples/cluster-work.krv
+//   korvai run --node lead examples/cluster-work.krv
+
+record Range(from: Int, to: Int)
+record Job(range: Range, replyTo: Ref[Msg])
+
+type Msg =
+  | Counted(range: Range, primes: Int)
+  | Ended(range: Range)
+
+// What nodes can be asked to do. Every node runs this program, so each of them knows it.
+val count: Entry[Job, Unit] = entry { job -> send(job.replyTo, Counted(job.range, primes(job.range.from, job.range.to, 0))) }
+
+fun primes(n: Int, to: Int, found: Int): Int =
+  if n >= to { found } else { primes(n + 1, to, if isPrime(n, 2) { found + 1 } else { found }) }
+
+fun isPrime(n: Int, d: Int): Boolean =
+  if n < 2 { false } else { if d * d > n { true } else { if n % d == 0 { false } else { isPrime(n, d + 1) } } }
+
+// Gives the range to one of the nodes, going round.
+fun assign(range: Range, turn: Int): Unit / {Actor[Msg], Cluster} = {
+  val all = nodes()
+  val job = Job(range, self())
+  val on = match all.drop(turn % all.size).first { Some(n) -> n; None -> node() }
+  match recover({ Some(spawnOn(on, count, job)) }, { _ -> None }) {
+    Some(worker) -> watch(worker) { _ -> Ended(range) }
+    None -> assign(range, turn + 1)
+  }
+}
+
+fun collect(open: Map[Range, Int], total: Int): Int / {Actor[Msg], Cluster} =
+  if open.size == 0 { total } else {
+    match receive() {
+      Counted(range, n) -> collect(open.remove(range), if open.contains(range) { total + n } else { total })
+      Ended(range) -> {
+        // Its answer would have come first, so there is none.
+        if open.contains(range) { assign(range, range.from) }
+        collect(open, total)
+      }
+    }
+  }
+
+fun split(from: Int, to: Int, size: Int): List[Range] =
+  if from >= to { [] } else { split(from + size, to, size).append(Range(from, if from + size < to { from + size } else { to })) }
+
+fun countPrimes(to: Int, size: Int): Int / {Actor[Msg], Cluster} = {
+  val ranges = split(0, to, size)
+  ranges.forEach { r -> assign(r, r.from / size) }
+  collect(ranges.fold(emptyMap()) { m, r -> m.put(r, 0) }, 0)
+}
+
+fun main() = if node() == Node("lead") {
+  println("asking " + nodes().map({ n -> n.name }).toString)
+  println(countPrimes(3000000, 100000).toString + " primes below 3000000")
+} else {
+  println("ready to work; press enter to stop")
+  Console.readLine()
+  ()
+}
+
+property "the count is right even if a node crashes" {
+  forAllSeeds(200) { seed -> {
+    val r = Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me ->
+      if me == Node("a") { countPrimes(100, 10) } else {
+        if me == Node("b") { Clock.sleep(Random.nextInt(60).millis); crash(me) }
+        0
+      }
+    }
+    assert(r.first == Some(Some(25)), r.toString)
+  } }
+}

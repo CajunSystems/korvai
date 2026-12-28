@@ -1,0 +1,238 @@
+package korvai
+
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import kotlin.system.exitProcess
+
+/** Finds the source of a module from its path, or null if there is none. */
+typealias Sources = (List<String>) -> Pair<String, String>?
+
+class CompileErrors(val errors: List<KorvaiError>) : Exception(errors.joinToString("\n") { it.message!! })
+
+object Korvai {
+    private val checker = Checker()
+
+    private fun load(name: String, file: String, source: String, parent: Module?, import: (Import) -> Module): Module {
+        val module = try {
+            val parser = Parser(Lexer(file, source).lex())
+            val imports = parser.imports()
+            val decls = parser.program()
+            Module(name, decls, parent, imports.map { it to import(it) })
+        } catch (e: KorvaiError) {
+            throw CompileErrors(listOf(e))
+        }
+        val errors = Resolver(module).resolve()
+        if (errors.isNotEmpty()) throw CompileErrors(errors)
+        val typeErrors = checker.check(module)
+        if (typeErrors.isNotEmpty()) throw CompileErrors(typeErrors)
+        return module
+    }
+
+    val prelude: Module by lazy {
+        val source = Korvai::class.java.getResource("/korvai/prelude.krv")!!.readText()
+        load("prelude", Natives.PRELUDE, source, null) { throw KorvaiError(it.pos, "the prelude cannot import") }
+    }
+
+    /** Parses and checks [source] and what it imports, or throws [CompileErrors]. */
+    fun load(file: String, source: String, sources: Sources = { null }): Module {
+        val loaded = HashMap<List<String>, Module>()
+        val loading = ArrayList<List<String>>()
+        fun import(i: Import): Module {
+            loaded[i.path]?.let { return it }
+            val name = i.path.joinToString(".")
+            // Its names are visible everywhere, so nobody imports it, and a second one would replace it.
+            if (name == "prelude") throw KorvaiError(i.pos, "a module cannot be called prelude, which is Korvai's own", "rename the file")
+            if (i.path in loading) throw KorvaiError(i.pos, "$name imports itself, directly or through other modules")
+            val (path, text) = sources(i.path) ?: throw KorvaiError(i.pos, "there is no module $name (looked for ${i.path.joinToString("/")}.krv)")
+            loading += i.path
+            return load(name, path, text, prelude, ::import).also {
+                loading -= i.path
+                loaded[i.path] = it
+            }
+        }
+        return load("", file, source, prelude, ::import).also {
+            val errors = Sharing(inOrder(it, prelude), checker::fields).check()
+            if (errors.isNotEmpty()) throw CompileErrors(errors)
+        }
+    }
+
+    /** Gets [module] ready to run, with its top-level `val`s evaluated. Only a JVM can run bytecode that is new. */
+    fun program(module: Module, host: Host = Host(), interpret: Boolean = isNative): Program =
+        if (interpret) Interpreter(module, prelude, host) else Compiled(module, prelude, host)
+}
+
+private const val USAGE = """usage: korvai <command> <file>
+
+  run <file>              run the file's main function
+  run --node <n> <file>   the same, as node <n> of a cluster with the other nodes that run this file
+  test <file>             run the file's test and property blocks
+  test --seed <n> <file>  the same, but every forAllSeeds tries only seed n
+  run --interpret <file>  the same for run and test, without compiling to bytecode
+  build <file>            compile the file to a jar in the current folder, for java -jar
+  build -o <out> <file>   the same, naming what to make
+  build --native <file>   compile the file to an executable that needs no Java; needs GraalVM to build it
+  check <file>            check names, types and effects
+  check --json <file>     the same, printing the errors as JSON
+  cluster status          show the nodes on this machine and those they are connected to; or, with --join or
+                          --discover, those found that way
+
+for clusters, with run and with jars:
+  --node <name>           what to call this node
+  --join <host[:port]>    a node on another machine to find the cluster by; can be given several times
+  --discover dns:<name[:port]>  find nodes at the addresses that a DNS name stands for, all at that port
+  --listen <host[:port]>  where other machines can join; port 7410 if not given
+  --cluster <name>        which cluster to be in, if not that of the file's name
+Nodes on several machines need the same KORVAI_SECRET in the environment, or the same ~/.korvai/secret."""
+
+private class Options(val command: String, val file: String, val json: Boolean, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val cluster: ClusterOptions)
+
+private fun options(args: Array<String>): Options? {
+    val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check") } ?: return null
+    var json = false
+    var interpret = isNative
+    var out: String? = null
+    var native = false
+    var seed: Long? = null
+    val cluster = ClusterOptions()
+    val files = ArrayList<String>()
+    var i = 1
+    while (i < args.size) {
+        when {
+            args[i] == "--json" && command == "check" -> json = true
+            args[i] == "--interpret" && command in setOf("run", "test") -> interpret = true
+            args[i] == "-o" && command == "build" -> out = args.getOrNull(++i) ?: return null
+            args[i] == "--native" && command == "build" -> native = true
+            args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
+            command == "run" && cluster.take(args[i], args.getOrNull(i + 1)) -> i++
+            args[i].startsWith("-") -> return null
+            else -> files += args[i]
+        }
+        i++
+    }
+    return files.singleOrNull()?.let { Options(command, it, json, seed, interpret, out, native, cluster) }
+}
+
+private fun printErrors(errors: List<KorvaiError>) {
+    for (e in errors) {
+        System.err.println(e.message)
+        val line = File(e.pos.file).takeIf { it.isFile }?.readLines()?.getOrNull(e.pos.line - 1) ?: continue
+        val n = e.pos.line.toString()
+        val indent = line.take(e.pos.col - 1).map { if (it == '\t') '\t' else ' ' }.joinToString("")
+        System.err.println(" $n | $line\n ${" ".repeat(n.length)} | $indent^")
+        e.fix?.let { System.err.println(" ${" ".repeat(n.length)} = fix: $it") }
+    }
+}
+
+private fun json(s: String) = buildString {
+    append('"')
+    for (c in s) when {
+        c == '"' || c == '\\' -> append('\\').append(c)
+        c < ' ' -> append("\\u%04x".format(c.code))
+        else -> append(c)
+    }
+    append('"')
+}
+
+private fun printJson(errors: List<KorvaiError>) = println(
+    errors.joinToString(",\n  ", "[", "]") { e ->
+        "{\"file\": ${json(e.pos.file)}, \"line\": ${e.pos.line}, \"column\": ${e.pos.col}, " +
+            "\"message\": ${json(e.msg)}, \"fix\": ${e.fix?.let(::json)}}"
+    },
+)
+
+private fun runTests(module: Module, options: Options): Boolean {
+    val program = Korvai.program(module, Host(seed = options.seed), options.interpret)
+    var failed = 0
+    for (t in module.tests) try {
+        program.runTest(t)
+        println("ok    ${t.name}")
+    } catch (e: Exit) {
+        failed++
+        println("FAIL  ${t.name}\n      ${Natives.describe(e).replace("\n", "\n      ")}")
+    }
+    println("${module.tests.size - failed} passed, $failed failed")
+    return failed == 0
+}
+
+/** Why a program cannot be built to [out], as far as that can be told before the long wait. */
+internal fun unwritable(source: File, out: File): String? = when {
+    // Such as the folder of the program's modules.
+    out.isDirectory -> "it is a folder"
+    out.exists() && Files.isSameFile(source.toPath(), out.toPath()) -> "it is the program's source"
+    else -> null
+}
+
+private fun build(module: Module, options: Options): Boolean {
+    if ("main" !in module.values) {
+        System.err.println("korvai: ${options.file} has no 'main' function to run")
+        return false
+    }
+    val name = File(options.file).nameWithoutExtension
+    val extension = if (!options.native) ".jar" else if (File.separatorChar == '\\') ".exe" else ""
+    val out = File(options.out ?: (name + extension))
+    unwritable(File(options.file), out)?.let {
+        System.err.println("korvai: cannot write $out: $it; name another file with -o")
+        return false
+    }
+    return try {
+        val problem = if (options.native) buildNative(module, Korvai.prelude, out, name) else null.also { buildJar(module, Korvai.prelude, out, name) }
+        if (problem == null) println("built $out") else System.err.println("korvai: $problem")
+        problem == null
+    } catch (e: IOException) {
+        System.err.println("korvai: cannot write $out: ${e.message}")
+        false
+    }
+}
+
+fun main(args: Array<String>) {
+    if (args.take(2) == listOf("cluster", "status")) {
+        var well = false
+        reportingExit { well = ClusterStatus.main(args.drop(2)) }
+        exitProcess(if (well) 0 else 1)
+    }
+    val options = try {
+        options(args)
+    } catch (e: Panic) {
+        System.err.println("korvai: ${e.msg}")
+        exitProcess(2)
+    } ?: run {
+        System.err.println(USAGE)
+        exitProcess(2)
+    }
+    val file = File(options.file)
+    if (!file.isFile) {
+        System.err.println("korvai: no such file: ${options.file}")
+        exitProcess(2)
+    }
+    val source = file.readText()
+    val ok = try {
+        val module = Korvai.load(options.file, source) { path ->
+            // Module paths start from the folder of the file being run.
+            val f = File(file.parentFile ?: File("."), path.joinToString("/") + ".krv")
+            if (f.isFile) f.path to f.readText() else null
+        }
+        when (options.command) {
+            "run" -> reportingExit {
+                val host = Host(cluster = options.cluster.config(file.nameWithoutExtension))
+                Korvai.program(module, host, options.interpret).runMain()
+            }
+            // What is left to find is code that is too large for the JVM.
+            "check" -> {
+                inOrder(module, Korvai.prelude).forEach { it.compiled }
+                if (options.json) printJson(emptyList())
+                true
+            }
+            "build" -> build(module, options)
+            else -> {
+                var passed = false
+                reportingExit { passed = runTests(module, options) } && passed
+            }
+        }
+    } catch (e: CompileErrors) {
+        if (options.json) printJson(e.errors) else printErrors(e.errors)
+        false
+    }
+    System.out.flush()
+    exitProcess(if (ok) 0 else 1)
+}

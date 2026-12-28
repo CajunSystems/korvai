@@ -1,2 +1,2 @@
-# GitHub has no grammar for Weft. Koka's is the closest it has; keep it out of the language statistics.
-*.weft linguist-language=Koka -linguist-detectable
+# GitHub has no grammar for Korvai. Koka's is the closest it has; keep it out of the language statistics.
+*.krv linguist-language=Koka -linguist-detectable

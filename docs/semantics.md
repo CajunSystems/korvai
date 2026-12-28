@@ -1,6 +1,6 @@
 # What is guaranteed
 
-What a program can count on when things fail, are cancelled or happen at once. The programs on this page run whenever Weft
+What a program can count on when things fail, are cancelled or happen at once. The programs on this page run whenever Korvai
 is tested, on the deterministic runtime, so the times they print are exact. For what holds between nodes, see
 [Clusters](cluster.md).
 
@@ -31,7 +31,7 @@ is tested, on the deterministic runtime, so the times they print are exact. For 
 - **`resume`** works once. A second call is a panic.
 - **After the end:** an actor can outlive a handler that was around its `spawn`. If it then performs the effect, it crashes:
 
-```weft run
+```korvai run
 effect Log { log(line: String): Unit }
 
 fun silent[A, e](body: () -> A / {Log | e}): A / e = handle body() with Log { log(_) -> resume(()) }
@@ -60,7 +60,7 @@ Down(Crashed("the handler for Log has already returned"))
 That has two limits. A computation without effects goes on to its end, and its scope waits for it. And a `finally` block is
 not interrupted, however long it takes:
 
-```weft run
+```korvai run
 fun count(n: Int, acc: Int): Int = if n == 0 { acc } else { count(n - 1, acc + 1) }
 
 fun main() = Runtime.deterministic(1).run {
@@ -102,7 +102,7 @@ Call `yield()` now and then in a long computation that should be possible to can
 | Its `Ref` | Stays the same. Whoever has it need not do anything |
 | The message it was working on | Lost. It is not given to the new run, since it may be what broke the old one |
 | Messages in its mailbox | Kept, in order. More can be sent in the meantime |
-| Its state | Lost: the new run starts from the function in the `ChildSpec`. What has to survive belongs behind an effect, as in [`booking.weft`](../examples/booking.weft) |
+| Its state | Lost: the new run starts from the function in the `ChildSpec`. What has to survive belongs behind an effect, as in [`booking.krv`](../examples/booking.krv) |
 | Actors it had spawned | Stopped before the new run starts |
 | Those who `watch` it | Get `Restarted`, and `Down` only once it is not restarted any more |
 
@@ -123,7 +123,7 @@ Call `yield()` now and then in a long computation that should be possible to can
 An actor that is restarted is not gone, so an `ask` that it failed on ends with `TimedOut`, and one still in its mailbox gets
 its answer:
 
-```weft run
+```korvai run
 type Msg = Square(n: Int, replyTo: Ref[Int]) | Bad(replyTo: Ref[Int])
 
 fun squares(): Unit / {Actor[Msg], Actors, Fail[String]} = match receive() {
@@ -153,11 +153,11 @@ fun main() = Runtime.deterministic(1).run {
 ```
 
 So neither error says that nothing was done. Make requests safe to repeat, or undo them, as `book` in
-[`booking.weft`](../examples/booking.weft) does.
+[`booking.krv`](../examples/booking.krv) does.
 
 ## Deterministic runs
 
-- **A run depends only on the program and its seed.** The same seed on the same version of Weft gives the same run on every machine
+- **A run depends only on the program and its seed.** The same seed on the same version of Korvai gives the same run on every machine
   and both engines.
 - **Fibers switch only at effect operations.** That is enough, because they share nothing else.
 - **`forAllSeeds` is a sample, not a proof.** It says that none of those schedules failed.

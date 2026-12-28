@@ -22,15 +22,15 @@ kotlin {
 tasks.compileJava { options.compilerArgs.add(continuations) }
 
 application {
-    mainClass = "weft.MainKt"
-    applicationName = "weft"
+    mainClass = "korvai.MainKt"
+    applicationName = "korvai"
     applicationDefaultJvmArgs = listOf(continuations, "-Xss16m")
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // Needs GraalVM; `nativeTest` runs it.
-    exclude("weft/NativeBuild*")
+    exclude("korvai/NativeBuild*")
     jvmArgs(continuations)
     // The test classes share nothing, so each gets its own JVM when there are cores to spare.
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
@@ -48,23 +48,23 @@ fun testVariant(name: String, about: String, configure: Test.() -> Unit) = tasks
 }
 
 val interpreterTest = testVariant("interpreterTest", "Runs the tests on the interpreter instead of the compiler.") {
-    systemProperty("weft.interpret", "true")
+    systemProperty("korvai.interpret", "true")
 }
 
 // The JDK may change or drop its continuations in any release, so what replaces them has to keep working.
 val fallbackTest = testVariant("fallbackTest", "Runs the tests without the JDK's internal continuations.") {
     setJvmArgs(jvmArgs.orEmpty() - continuations)
-    systemProperty("weft.fallback", "true")
+    systemProperty("korvai.fallback", "true")
 }
 tasks.check { dependsOn(interpreterTest, fallbackTest) }
 
-// ---- weft itself as a native executable, in build/native ----
+// ---- korvai itself as a native executable, in build/native ----
 
 val nativeResources = layout.buildDirectory.dir("native/resources")
 
-/** The jar that `weft build` takes the runtime from, as an executable has no class path. */
+/** The jar that `korvai build` takes the runtime from, as an executable has no class path. */
 val runtimeJar = tasks.register<Jar>("runtimeJar") {
-    destinationDirectory = nativeResources.map { it.dir("weft") }
+    destinationDirectory = nativeResources.map { it.dir("korvai") }
     archiveFileName = "runtime.jar"
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
@@ -85,31 +85,31 @@ fun Exec.nativeImage(name: String, main: String, classes: FileCollection, option
     argumentProviders.add(CommandLineArgumentProvider {
         listOf(
             "--no-fallback", continuations, "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
-            // As in the jars that weft makes, see Build.kt.
+            // As in the jars that korvai makes, see Build.kt.
             "--initialize-at-run-time=sun.net.InetAddressCachePolicy",
             "-cp", classes.asPath, main, "-o", out.get().asFile.path,
         ) + options
     })
 }
 
-val nativeWeft = tasks.register<Exec>("nativeWeft") {
-    description = "Builds weft as a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+val nativeKorvai = tasks.register<Exec>("nativeKorvai") {
+    description = "Builds korvai as a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
     group = "build"
-    nativeImage("weft", "weft.MainKt", files(nativeResources, tasks.jar, configurations.runtimeClasspath))
+    nativeImage("korvai", "korvai.MainKt", files(nativeResources, tasks.jar, configurations.runtimeClasspath))
 }
 
 val nativeTests = tasks.register<Exec>("nativeTests") {
     // Tests are found by reflection, and the time that optimising them takes does not pay.
     nativeImage(
-        "tests", "weft.NativeTestsKt", files(nativeResources, sourceSets.test.get().runtimeClasspath),
-        listOf("-H:+UnlockExperimentalVMOptions", "-H:Preserve=package=weft", "-Ob"),
+        "tests", "korvai.NativeTestsKt", files(nativeResources, sourceSets.test.get().runtimeClasspath),
+        listOf("-H:+UnlockExperimentalVMOptions", "-H:Preserve=package=korvai", "-Ob"),
     )
-    mustRunAfter(nativeWeft)
+    mustRunAfter(nativeKorvai)
 }
 
 tasks.register<Exec>("nativeTest") {
     description = "Runs the tests in a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
     group = "verification"
-    dependsOn(nativeWeft, nativeTests)
+    dependsOn(nativeKorvai, nativeTests)
     commandLine(layout.buildDirectory.file("native/tests").get().asFile.path)
 }

@@ -6,13 +6,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTENT = ROOT / "site" / "content"
-SITE_URL = os.environ.get("SITE_URL", "https://cajunsystems.github.io/weft").rstrip("/")
-REPO_URL = "https://github.com/CajunSystems/weft"
+SITE_URL = os.environ.get("SITE_URL", "https://cajunsystems.github.io/korvai").rstrip("/")
+REPO_URL = "https://github.com/CajunSystems/korvai"
 
 # slug, title in menus, source, one line that says when to read it
 GROUPS = [
     ("Learn", [
-        ("start", "Get started", CONTENT / "start.md", "Install Weft, then run, test and build a first program."),
+        ("start", "Get started", CONTENT / "start.md", "Install Korvai, then run, test and build a first program."),
         ("tour", "Language tour", CONTENT / "tour.md", "The whole language: values, types, effects, handlers, concurrency, actors and modules."),
         ("testing", "Testing concurrency", CONTENT / "testing.md", "Find races and deadlocks with seeded runs, and break simulated clusters."),
         ("examples", "Examples", CONTENT / "examples.md", "The complete source of every example program."),
@@ -20,7 +20,7 @@ GROUPS = [
     ("Look up", [
         ("library", "Standard library", CONTENT / "library.md", "Signatures of every built-in type, method, effect and function."),
         ("cli", "Command line", CONTENT / "cli.md", "Every command and option, exit codes, and the JSON format of errors."),
-        ("agents", "For AI agents", CONTENT / "agents.md", "Rules for writing Weft that checks the first time, and mistakes to avoid. Read this before writing any Weft."),
+        ("agents", "For AI agents", CONTENT / "agents.md", "Rules for writing Korvai that checks the first time, and mistakes to avoid. Read this before writing any Korvai."),
     ]),
     ("In depth", [
         ("semantics", "What is guaranteed", ROOT / "docs" / "semantics.md", "Failure, cancellation, restarts and what `ask` can say: what a program can count on."),
@@ -47,7 +47,7 @@ def signature(code: str) -> str:
 
 def library() -> str:
     """What the prelude lets programs use, as signatures, under the prelude's own headings."""
-    text = (ROOT / "src/main/resources/weft/prelude.weft").read_text()
+    text = (ROOT / "src/main/resources/korvai/prelude.krv").read_text()
     out = []
     for part in re.split(r"^// ---- ", text, flags=re.M)[1:]:
         heading, body = part.split("\n", 1)
@@ -69,12 +69,12 @@ def library() -> str:
         for d in decls:
             code += ("\n" if code and ("\n" in d or multi) else "") + d + "\n"
             multi = "\n" in d
-        out.append(f"## {heading}\n\n```weft part\n{code}```\n")
+        out.append(f"## {heading}\n\n```korvai part\n{code}```\n")
     return "\n".join(out)
 
 
 def usage() -> str:
-    text = (ROOT / "src/main/kotlin/weft/Main.kt").read_text()
+    text = (ROOT / "src/main/kotlin/korvai/Main.kt").read_text()
     return re.search(r'USAGE = """(.*?)"""', text, re.S)[1]
 
 

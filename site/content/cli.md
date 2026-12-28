@@ -14,11 +14,11 @@
 
 ## Errors as JSON
 
-`weft check --json <file>` prints a list to standard output, which is empty when there are no errors:
+`korvai check --json <file>` prints a list to standard output, which is empty when there are no errors:
 
 ```console skip
-$ weft check --json load.weft
-[{"file": "load.weft", "line": 3, "column": 36, "message": "query performs Fail[String], but 'load' allows only {Clock}", "fix": "add Fail[String] to the row of 'load', or handle it here"}]
+$ korvai check --json load.krv
+[{"file": "load.krv", "line": 3, "column": 36, "message": "query performs Fail[String], but 'load' allows only {Clock}", "fix": "add Fail[String] to the row of 'load', or handle it here"}]
 ```
 
 | Field | Type | Meaning |
@@ -34,8 +34,8 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 
 | Variable | Meaning |
 | --- | --- |
-| `WEFT_SECRET` | The secret that the nodes of a cluster share, at least 32 characters |
-| `WEFT_HOME` | Used in place of `~/.weft` |
-| `GRAALVM_HOME` | Where GraalVM 25 or later is, for `weft build --native` |
+| `KORVAI_SECRET` | The secret that the nodes of a cluster share, at least 32 characters |
+| `KORVAI_HOME` | Used in place of `~/.korvai` |
+| `GRAALVM_HOME` | Where GraalVM 25 or later is, for `korvai build --native` |
 
 [Clusters](cluster.md) explains the cluster options.

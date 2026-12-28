@@ -1,0 +1,42 @@
+// A chat between terminals, or between machines. Run it several times, each with another name:
+//
+//   korvai run --node ann examples/cluster-chat.krv
+//   korvai run --node bob examples/cluster-chat.krv
+//
+// An empty line leaves. The nodes on one machine find each other. For another machine see docs/cluster.md.
+
+type Msg = Said(by: Node, text: String)
+
+val room: ActorName[Msg] = actorName("room")
+
+fun show(): Unit / {Actor[Msg], Cluster, Console} = {
+  joinGroup(room)
+  loop {
+    match receive() {
+      Said(by, text) -> if by != node() { println(by.name + ": " + text) }
+    }
+  }
+}
+
+// Tells of nodes that come and go.
+fun follow(known: List[Node]): Unit / {Cluster, Clock, Console} = {
+  val now = nodes()
+  now.filter { n -> known.find({ k -> k == n }) == None }.forEach { n -> println("* " + n.name + " is here") }
+  known.filter { n -> now.find({ k -> k == n }) == None }.forEach { n -> println("* " + n.name + " is gone") }
+  Clock.sleep(100.millis)
+  follow(now)
+}
+
+fun talk(): Unit / {Actors, Cluster, Console} = {
+  val text = Console.readLine()
+  if text != "" {
+    members(room).forEach { m -> send(m, Said(node(), text)) }
+    talk()
+  }
+}
+
+fun main() = {
+  spawn("show") { show() }
+  spawn("follow") { follow([]) }
+  talk()
+}

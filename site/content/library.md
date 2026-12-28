@@ -1,6 +1,6 @@
 # Standard library
 
-Everything here is visible in every file, without an import. These are the signatures; the source, much of it written in Weft, is [`prelude.weft`](https://github.com/CajunSystems/weft/blob/main/src/main/resources/weft/prelude.weft).
+Everything here is visible in every file, without an import. These are the signatures; the source, much of it written in Korvai, is [`prelude.krv`](https://github.com/CajunSystems/korvai/blob/main/src/main/resources/korvai/prelude.krv).
 
 How to read them:
 

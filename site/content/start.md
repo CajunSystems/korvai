@@ -1,32 +1,32 @@
 # Get started
 
-You need JDK 25 or later, and Git. There are no releases yet, so you build Weft from source.
+You need JDK 25 or later, and Git. There are no releases yet, so you build Korvai from source.
 
 ## Install
 
 ```console skip
-$ git clone https://github.com/CajunSystems/weft.git
-$ cd weft
+$ git clone https://github.com/CajunSystems/korvai.git
+$ cd korvai
 $ ./gradlew installDist
-$ export PATH="$PWD/build/install/weft/bin:$PATH"
+$ export PATH="$PWD/build/install/korvai/bin:$PATH"
 ```
 
-The last line lets you type `weft` in this terminal. Add it to your shell's profile, with the full path, to keep it.
+The last line lets you type `korvai` in this terminal. Add it to your shell's profile, with the full path, to keep it.
 
 ## Run a program
 
-Save this as `hello.weft`:
+Save this as `hello.krv`:
 
-```weft run hello.weft
+```korvai run hello.krv
 fun greet(name: String): Unit / {Console} =
   println("hello, " + name)
 
-fun main() = greet("weft")
+fun main() = greet("korvai")
 ```
 
 ```console skip
-$ weft run hello.weft
-hello, weft
+$ korvai run hello.krv
+hello, korvai
 ```
 
 `/ {Console}` is the function's row: the effects it may perform. A function that writes its result type but no row is pure. `main` writes neither, so both are inferred.
@@ -35,27 +35,27 @@ hello, weft
 
 Take the row away, so that `greet` claims to be pure:
 
-```weft error hello.weft
+```korvai error hello.krv
 fun greet(name: String): Unit =
   println("hello, " + name)
 
-fun main() = greet("weft")
+fun main() = greet("korvai")
 ```
 
 ```output
-hello.weft:2:3: error: Console.println performs Console, but 'greet' must be pure
+hello.krv:2:3: error: Console.println performs Console, but 'greet' must be pure
  2 |   println("hello, " + name)
    |   ^
    = fix: add Console to the row of 'greet', or handle it here
 ```
 
-`weft check hello.weft` checks without running, and `weft check --json hello.weft` prints the same errors for tools.
+`korvai check hello.krv` checks without running, and `korvai check --json hello.krv` prints the same errors for tools.
 
 ## Test it
 
 `test` blocks live next to the code. This one handles `Console` itself, to see what was printed:
 
-```weft test hello.weft
+```korvai test hello.krv
 fun greet(name: String): Unit / {Console} =
   println("hello, " + name)
 
@@ -77,13 +77,13 @@ ok    greets by name
 ## Ship it
 
 ```console skip
-$ weft build hello.weft
+$ korvai build hello.krv
 built hello.jar
 $ java -jar hello.jar
-hello, weft
+hello, korvai
 ```
 
-With GraalVM 25 or later in `GRAALVM_HOME`, `weft build --native hello.weft` makes an executable that needs no Java. [The compiler](compiler.md#native-executables) says when that is the better choice.
+With GraalVM 25 or later in `GRAALVM_HOME`, `korvai build --native hello.krv` makes an executable that needs no Java. [The compiler](compiler.md#native-executables) says when that is the better choice.
 
 ## Next
 

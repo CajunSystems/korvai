@@ -1,1 +1,1 @@
-rootProject.name = "weft"
+rootProject.name = "korvai"

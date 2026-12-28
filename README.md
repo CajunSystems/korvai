@@ -1,12 +1,15 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/weft-logo-dark.svg">
-    <img src="assets/logo/weft-logo.svg" alt="Weft" width="320">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/korvai-logo-dark.svg">
+    <img src="assets/logo/korvai-logo.svg" alt="Korvai" width="320">
   </picture>
 </h1>
 
 A statically typed, effect-native language for the JVM, in which concurrency, actors and supervision are
 ordinary effects with swappable handlers.
+
+Korvai (கோர்வை) is how the silk weavers of Kanchipuram interlock a sari's border with its body: woven apart, joined so that
+they hold as one cloth.
 
 **Status: phases 1 to 5 of the draft spec.** Programs are type- and effect-checked, then compiled to JVM bytecode
 or to a native executable.
@@ -25,11 +28,11 @@ fun load(id: Int): Int / {Clock} = query(id)
 ```
 
 ```bash
-build/install/weft/bin/weft run examples/counter.weft
+build/install/korvai/bin/korvai run examples/counter.krv
 ```
 
-`weft test <file>` runs a file's `test` and `property` blocks. `weft check <file>` only checks, and with `--json` prints the errors
-for tools. `weft build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.weft`, next to the file being run.
+`korvai test <file>` runs a file's `test` and `property` blocks. `korvai check <file>` only checks, and with `--json` prints the errors
+for tools. `korvai build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.krv`, next to the file being run.
 Needs JDK 25 or later.
 
 ## Native executables
@@ -37,14 +40,14 @@ Needs JDK 25 or later.
 With GraalVM 25 or later in `GRAALVM_HOME`, `--native` makes an executable that needs no Java and starts in milliseconds:
 
 ```bash
-build/install/weft/bin/weft build --native examples/cluster-work.weft
+build/install/korvai/bin/korvai build --native examples/cluster-work.krv
 ```
 
 ```bash
 ./cluster-work --node w1
 ```
 
-`./gradlew nativeWeft` does the same for `weft` itself, in `build/native/weft`. [`docs/compiler.md`](docs/compiler.md) says
+`./gradlew nativeKorvai` does the same for `korvai` itself, in `build/native/korvai`. [`docs/compiler.md`](docs/compiler.md) says
 when a jar is the better choice.
 
 ## Clusters
@@ -52,16 +55,16 @@ when a jar is the better choice.
 Run these in two terminals and type. The nodes find each other, and more can join:
 
 ```bash
-build/install/weft/bin/weft run --node ann examples/cluster-chat.weft
+build/install/korvai/bin/korvai run --node ann examples/cluster-chat.krv
 ```
 
 ```bash
-build/install/weft/bin/weft run --node bob examples/cluster-chat.weft
+build/install/korvai/bin/korvai run --node bob examples/cluster-chat.krv
 ```
 
 `send`, `ask` and `watch` work between nodes as they do within one, and `spawnOn` starts an actor on another node:
-`examples/cluster-work.weft` shares work that way. See [`docs/cluster.md`](docs/cluster.md) for several
-machines or Kubernetes, and for what is guaranteed. `weft cluster status` shows who is connected and who holds which name.
+`examples/cluster-work.krv` shares work that way. See [`docs/cluster.md`](docs/cluster.md) for several
+machines or Kubernetes, and for what is guaranteed. `korvai cluster status` shows who is connected and who holds which name.
 
 ## Actors that cannot keep up
 
@@ -89,19 +92,19 @@ property "no lost increments" {
 
 ```
 FAIL  no lost increments
-      seed 0 failed: an increment was lost (at examples/race.weft:21:3)
+      seed 0 failed: an increment was lost (at examples/race.krv:21:3)
       simplest schedule found, with 1 forced choice(s): ...
 ```
 
-`weft test --seed <n> <file>` replays one seed, and `replay("...") { seed -> ... }`, which the failure prints, keeps the schedule as a test. `Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> ... }`
-runs several nodes at once, and `partition`, `heal` and `crash` break them: see `examples/leader.weft`.
+`korvai test --seed <n> <file>` replays one seed, and `replay("...") { seed -> ... }`, which the failure prints, keeps the schedule as a test. `Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> ... }`
+runs several nodes at once, and `partition`, `heal` and `crash` break them: see `examples/leader.krv`.
 
 | Path | What it is |
 | --- | --- |
 | `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, a ticket office that survives crashes, a chat between nodes, and work shared between nodes |
-| `src/main/resources/weft/prelude.weft` | The standard library, including supervision, written in Weft |
+| `src/main/resources/korvai/prelude.krv` | The standard library, including supervision, written in Korvai |
 | [`site/`](site/README.md) | The website, with a guide for AI agents in [`site/content/agents.md`](site/content/agents.md) |
-| `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
+| `src/main/kotlin/korvai/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
 | [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
 | [`docs/semantics.md`](docs/semantics.md) | What is guaranteed when things fail, are cancelled or are restarted |

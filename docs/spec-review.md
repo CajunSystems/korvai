@@ -1,7 +1,7 @@
 # Review of the draft spec
 
 The core idea holds up: the counter and chat examples run on handlers, and supervision could be written in
-Weft itself. The problems below are mostly places where the types in the spec cannot be checked as written.
+Korvai itself. The problems below are mostly places where the types in the spec cannot be checked as written.
 They had to be settled before phase 2, because the checker turns each one into a rule.
 
 "Now" says what the phase 1 interpreter did. "Proposed" was the recommendation at the time.
@@ -124,7 +124,7 @@ If cancellation arrives as `Fail[Cancelled]`, any generic `recover` swallows it 
 Restarting under the same `Ref` means running a new body on an old mailbox, which `spawn` cannot do. So
 strategies are "ordinary code" only if something like `restartChild` is public.
 
-- **Now:** a small `Supervision` effect (start, halt, restart, release, incarnation); `supervise` is Weft code in
+- **Now:** a small `Supervision` effect (start, halt, restart, release, incarnation); `supervise` is Korvai code in
   the prelude. Incarnation numbers stop a stale crash report from restarting a child twice.
 - `Resume` is dropped: a failed child's continuation is gone, so there is nothing to resume.
 - A child that returns normally is not restarted. The spec does not say.
@@ -179,4 +179,4 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 ## Not implemented yet
 
 `Channel`, `race`, `timeout`, generated inputs for `property`, the `Java` effect, `use`, a real `Net`,
-`Ref.contramap`, `weft why` and `weft check --deny`.
+`Ref.contramap`, `korvai why` and `korvai check --deny`.
