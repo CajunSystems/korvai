@@ -1,0 +1,168 @@
+# What is guaranteed
+
+What a program can count on when things fail, are cancelled or happen at once. The programs on this page run whenever Weft
+is tested, on the deterministic runtime, so the times they print are exact. For what holds between nodes, see
+[Clusters](cluster.md).
+
+## Three ways to end
+
+| | Comes from | Who sees it |
+| --- | --- | --- |
+| **A failure** | `fail(error)` | The nearest handler of `Fail`, such as `recover`. Without one it ends the fiber or actor. It is in the row |
+| **A panic** | A bug: division by zero, a failed `assert`, a full stack | No handler. It ends the actor, or the program if there is none. Supervisors and watchers see `Crashed(message)` |
+| **Cancellation** | `cancel`, a failing sibling, an actor's owner, a handler that does not resume | Nobody. Only `finally` blocks run |
+
+- **The first problem counts.** If a `finally` block crashes while something else is ending its fiber, the first reason stays, and
+  the crash is printed on standard error.
+- **A `fail` in a `finally` block** goes to the handlers around it like any other. If one of them is what is ending the
+  block's body already, its clause runs again, and what it gives then is dropped.
+
+## Handlers
+
+- **Which handler:** the innermost one around the place where the operation is *performed*, at that time. Fibers and actors
+  also use the handlers around the place where they were started, except that a failure ends them and goes no further.
+- **At the same time:** clauses of one handler can run at once for different fibers, unless one of them changes a `var` or calls a
+  function that may. Then all of them take turns, so handler state needs no lock.
+- **Blocking:** a clause that waits holds up the fiber that performed the operation. It also holds up others that use the
+  handler if its clauses take turns.
+- **Cancelling:** a clause is cancelled with the fiber that performed the operation. Where clauses take turns it
+  runs to its end first.
+- **Failing:** a failure in a clause is one of the whole `handle` expression, whichever fiber performed the operation.
+- **`resume`** works once. A second call is a panic.
+- **After the end:** an actor can outlive a handler that was around its `spawn`. If it then performs the effect, it crashes:
+
+```weft run
+effect Log { log(line: String): Unit }
+
+fun silent[A, e](body: () -> A / {Log | e}): A / e = handle body() with Log { log(_) -> resume(()) }
+
+fun logger(): Unit / {Actor[String], Log} = { log(receive()); logger() }
+
+fun main() = Runtime.deterministic(1).run {
+  val a = silent { spawn("logger") { logger() } }
+  watch(a) { event -> event.toString }
+  send(a, "too late")
+  println(receive())
+}
+```
+
+```output
+Down(Crashed("the handler for Log has already returned"))
+```
+
+## Fibers
+
+- **A scope ends when all of its fibers have.** None is left behind, whether the scope succeeds, fails or is cancelled.
+- **One failure cancels the rest.** The scope then fails with the first one. If two fibers fail at the same time, the other failure is lost.
+- **Cancelling is cooperative.** A fiber notices at its next effect operation, or at once if it is waiting in one. `recover`
+  does not catch it.
+
+That has two limits. A computation without effects goes on to its end, and its scope waits for it. And a `finally` block is
+not interrupted, however long it takes:
+
+```weft run
+fun count(n: Int, acc: Int): Int = if n == 0 { acc } else { count(n - 1, acc + 1) }
+
+fun main() = Runtime.deterministic(1).run {
+  scope {
+    val busy = fork { count(1_000_000, 0) }
+    cancel(busy)
+    // Its result if it was too late to cancel it, or else None.
+    println("busy: " + joinOption(busy).toString)
+  }
+  val start = Clock.now()
+  scope {
+    val slow = fork { try { Clock.sleep(1.minute) } finally { Clock.sleep(5.seconds) } }
+    Clock.sleep(1.second)
+    cancel(slow)
+  }
+  println("the scope took " + (Clock.now() - start).toString)
+}
+```
+
+```output
+busy: Some(1000000)
+the scope took 6s
+```
+
+Call `yield()` now and then in a long computation that should be possible to cancel, and put a limit on what a `finally` block waits for.
+
+## Actors
+
+- **One message at a time**, and those from one sender in the order in which it sent them.
+- **An actor belongs to whoever spawned it:** it is stopped when the actor, scope or `main` around the `spawn` ends, the last one
+  started first. Its `finally` blocks run.
+- **After it has ended**, messages to it are dropped without a word. `watch` tells how it ended, even if that was before.
+- **A failure that nobody watches** is printed on standard error.
+
+### When a supervised actor fails
+
+| | What happens to it |
+| --- | --- |
+| Its `Ref` | Stays the same. Whoever has it need not do anything |
+| The message it was working on | Lost. It is not given to the new run, since it may be what broke the old one |
+| Messages in its mailbox | Kept, in order. More can be sent in the meantime |
+| Its state | Lost: the new run starts from the function in the `ChildSpec`. What has to survive belongs behind an effect, as in [`booking.weft`](../examples/booking.weft) |
+| Actors it had spawned | Stopped before the new run starts |
+| Those who `watch` it | Get `Restarted`, and `Down` only once it is not restarted any more |
+
+- `decide` chooses for failures. A crash always restarts, and an actor that returns is not restarted.
+- After more than `maxRestarts` within the given time the supervisor stops its children and fails with `SupervisorGaveUp`.
+- `supervise(..., backoff = Backoff(first, max))` waits before a restart, twice as long each time. The supervisor goes on
+  looking after the others.
+- Mailboxes have no limit unless they get one, so a child that keeps failing can fall behind. Use `Bounded`.
+
+### What `ask` can say
+
+| | Meaning |
+| --- | --- |
+| A result | The actor answered |
+| `Gone(reason)` | It ended without an answer, or its node was lost. This comes at once. The request may have been handled |
+| `TimedOut` | No answer in time. The request may be handled still |
+
+An actor that is restarted is not gone, so an `ask` that it failed on ends with `TimedOut`, and one still in its mailbox gets
+its answer:
+
+```weft run
+type Msg = Square(n: Int, replyTo: Ref[Int]) | Bad(replyTo: Ref[Int])
+
+fun squares(): Unit / {Actor[Msg], Actors, Fail[String]} = match receive() {
+  Square(n, r) -> { send(r, n * n); squares() }
+  Bad(_) -> fail("bad")
+}
+
+val key: ChildKey[Msg] = childKey("squares")
+
+fun try3(s: Ref[Msg]): Unit / {Actors, Fiber, Console} = {
+  val asks = [{ r -> Bad(r) }, { r -> Square(3, r) }]
+  println(par(asks) { mk -> recover({ ask(s, mk, 2.seconds).toString }) { e -> e.toString } }.toString)
+}
+
+fun main() = Runtime.deterministic(1).run {
+  val sup = spawn("sup") {
+    supervise(OneForOne(3, 10.seconds), [child(key, { squares() })], backoff = Backoff(1.second, 1.minute))
+  }
+  try3(findChild(sup, key, 1.second))
+  try3(spawn("alone") { squares() })
+}
+```
+
+```output
+["TimedOut", "9"]
+["Gone(Failed(\"bad\"))", "Gone(Failed(\"bad\"))"]
+```
+
+So neither error says that nothing was done. Make requests safe to repeat, or undo them, as `book` in
+[`booking.weft`](../examples/booking.weft) does.
+
+## Deterministic runs
+
+- **A run depends only on the program and its seed.** The same seed on the same version of Weft gives the same run on every machine
+  and both engines.
+- **Fibers switch only at effect operations.** That is enough, because they share nothing else.
+- **`forAllSeeds` is a sample, not a proof.** It says that none of those schedules failed.
+- **A seed does not survive changes to the program.** `replay` keeps a schedule for as long as the program comes to the same
+  decisions, and a note says when it does not any more.
+- **Not covered:** handlers around the run that reach the outside world, and `readLine`, which is refused.
+- **Two kinds of failure end the whole run** where on the live runtime only a fiber or actor would end: a stack that is too full to
+  suspend a fiber, and a run of over a million steps.

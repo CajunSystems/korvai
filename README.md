@@ -93,15 +93,17 @@ FAIL  no lost increments
       simplest schedule found, with 1 forced choice(s): ...
 ```
 
-`weft test --seed <n> <file>` replays one seed. `Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> ... }`
+`weft test --seed <n> <file>` replays one seed, and `replay("...") { seed -> ... }`, which the failure prints, keeps the schedule as a test. `Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> ... }`
 runs several nodes at once, and `partition`, `heal` and `crash` break them: see `examples/leader.weft`.
 
 | Path | What it is |
 | --- | --- |
-| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, a chat between nodes, and work shared between nodes |
+| `examples/` | The spec's counter, chat room and state handler, a planted race (its property fails on purpose), a leader election, a ticket office that survives crashes, a chat between nodes, and work shared between nodes |
 | `src/main/resources/weft/prelude.weft` | The standard library, including supervision, written in Weft |
 | [`site/`](site/README.md) | The website, with a guide for AI agents in [`site/content/agents.md`](site/content/agents.md) |
 | `src/main/kotlin/weft/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
 | [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
+| [`docs/semantics.md`](docs/semantics.md) | What is guaranteed when things fail, are cancelled or are restarted |
 | [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |
+| [`docs/roadmap.md`](docs/roadmap.md) | What comes next, and what does not |

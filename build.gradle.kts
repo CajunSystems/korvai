@@ -39,14 +39,24 @@ tasks.withType<Test>().configureEach {
     workingDir = projectDir
 }
 
-val interpreterTest = tasks.register<Test>("interpreterTest") {
-    description = "Runs the tests on the interpreter instead of the compiler."
+fun testVariant(name: String, about: String, configure: Test.() -> Unit) = tasks.register<Test>(name) {
+    description = about
     group = "verification"
     testClassesDirs = sourceSets.test.get().output.classesDirs
     classpath = sourceSets.test.get().runtimeClasspath
+    configure()
+}
+
+val interpreterTest = testVariant("interpreterTest", "Runs the tests on the interpreter instead of the compiler.") {
     systemProperty("weft.interpret", "true")
 }
-tasks.check { dependsOn(interpreterTest) }
+
+// The JDK may change or drop its continuations in any release, so what replaces them has to keep working.
+val fallbackTest = testVariant("fallbackTest", "Runs the tests without the JDK's internal continuations.") {
+    setJvmArgs(jvmArgs.orEmpty() - continuations)
+    systemProperty("weft.fallback", "true")
+}
+tasks.check { dependsOn(interpreterTest, fallbackTest) }
 
 // ---- weft itself as a native executable, in build/native ----
 

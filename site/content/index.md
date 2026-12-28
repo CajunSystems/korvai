@@ -12,7 +12,7 @@ Weft is a statically typed language for the JVM. Concurrency, actors and supervi
 | `Actors` | performs | performs | performs | handles |
 | `Supervision` | | performs | performs | handles |
 | `Clock` | | performs | performs | handles |
-| `Fail[Timeout]` | | | performs | performs |
+| `Fail[AskError]` | | | performs | performs |
 | `Console` | | | performs | performs |
 
 The functions of a small program, `examples/counter.weft`, and the effects in their types. An orange thread crosses every function that performs the effect, and is tied off where something handles it. What `main` still performs, the runtime handles.

@@ -342,9 +342,15 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
         op("Cluster.node") { ctx, _, pos -> nodeData(node(ctx, pos).name) }
         op("Cluster.nodes") { ctx, _, pos -> node(ctx, pos).reachable().map(::nodeData).toPersistentList() }
-        op("Cluster.lookup") { ctx, a, pos -> node(ctx, pos).lookup(a[0] as ActorNameV, pos)?.let(::some) ?: none }
+        op("Cluster.lookup") { ctx, a, pos -> 
+            when (val found = node(ctx, pos).lookup(a[0] as ActorNameV)) {
+                null -> data("NotFound")
+                is NodeId -> data("OtherType", nodeData(found.name))
+                else -> data("Found", found)
+            }
+        }
         op("Cluster.members") { ctx, a, pos -> node(ctx, pos).members(a[0] as ActorNameV).toPersistentList() }
-        op("Cluster.register") { ctx, a, pos -> node(ctx, pos).register(a[0] as ActorNameV, ctx.actor, a[1], pos) }
+        op("Cluster.register") { ctx, a, pos -> node(ctx, pos).register(a[0] as ActorNameV, ctx.actor, a[1]) }
         op("Cluster.joinGroup") { ctx, a, pos -> node(ctx, pos).join(a[0] as ActorNameV, ctx.actor) }
         op("Cluster.spawnOn") { ctx, a, pos ->
             val name = string((a[0] as DataV).fields[0], pos)
@@ -444,6 +450,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             simulate(a[0] as SeedV, ctx, pos) { cluster(list(a[1]).map { string(it, pos) }, a[2], ctx, pos) }
         },
         "forAllSeeds" to Native { ctx, a, pos -> forAllSeeds(int(a[0], pos), a[1], ctx, pos) },
+        "replay" to Native { ctx, a, pos -> replay(string(a[0], pos), a[1], ctx, pos) },
         "RuntimeStack.run" to Native { ctx, a, pos ->
             runtime(ctx.handlers, ctx.token, ctx.masked, ctx.node, ctx.exploring) { call(a[1], it, pos) }
         },
@@ -453,8 +460,20 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "ReplySlot.ref" to Native { _, a, _ -> (a[0] as ReplySlot).ref },
         "ReplySlot.await" to Native { ctx, a, pos ->
             val slot = a[0] as ReplySlot
-            val answer = slot.ref.receive(ctx.token, slot.left(duration(a[1], pos).nanos), { null }) { some(it) }
-            if (answer == null) perform(failOp, arrayOf(data("Timeout")), ctx, pos) else (answer as DataV).fields[0]
+            val within = duration(a[2], pos).nanos
+            // Whatever an actor sent before it ended is in the slot before the news of its end.
+            val far = remote(a[1], ctx, pos)
+            if (far != null) node(ctx, pos).watch(far, slot.ref, null, quiet = true)
+            else (a[1] as ActorCell).watchedBy(slot.ref, null, quiet = true)
+            var error: Any? = null
+            var answer: Any? = null
+            do {
+                // It may have been restarted with the request still in its mailbox.
+                answer = slot.ref.receive(ctx.token, slot.left(within), { error = data("TimedOut"); null }) { it }
+                val end = (answer as? ActorCell.Event)?.event as DataV?
+                if (end?.ctor?.name == "Down") error = data("Gone", end.fields[0])
+            } while (error == null && end != null)
+            if (error == null) answer else perform(failOp, arrayOf(error), ctx, pos)
         },
 
         "ReplySlot.close" to Native { _, a, _ -> (a[0] as ReplySlot).ref.close(normal) },
@@ -539,17 +558,32 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         }
     }
 
+    /** How [body] fails with [seed], or null if it does not. */
+    private fun attempt(body: Any?, seed: Long, x: Exploration, ctx: Ctx, pos: Pos): Exit? {
+        try {
+            call(body, seed, ctx.copy(handlers = Boundary(ctx.handlers, ends = true, mailbox = false), exploring = x), pos)
+            return null
+        } catch (t: Throwable) {
+            return toExit(t, pos).also { if (it is Unwind || it is Killed) throw it }
+        }
+    }
+
+    /** Runs [body] with the schedule that [text] stands for, which a failure of [forAllSeeds] printed. */
+    private fun replay(text: String, body: Any?, ctx: Ctx, pos: Pos) {
+        val saved = SavedSchedule.of(text) ?: throw Panic("this is not a schedule that forAllSeeds has printed: ${show(text)}", pos)
+        val x = Exploration(saved.decisions(), true)
+        val exit = attempt(body, saved.seed, x, ctx, pos)
+        val fits = x.decisions.fits(saved)
+        if (exit != null) throw Panic(
+            "the saved schedule failed: ${describe(exit)}\n${schedule(x.events, if (fits) "the schedule:" else "the program has changed since it was saved, so this is another schedule:")}", null,
+        )
+        // Not a failure, because whoever fixes the bug may well change what there is to decide.
+        if (!fits) report("note: the program has changed since the schedule at $pos was saved, so it no longer tests the same one")
+    }
+
     /** Runs [body] for each seed until one fails, then looks for a simpler schedule with the same failure. */
     private fun forAllSeeds(count: Long, body: Any?, ctx: Ctx, pos: Pos) {
-        val inner = ctx.copy(handlers = Boundary(ctx.handlers, ends = true, mailbox = false))
-        fun attempt(seed: Long, x: Exploration): Exit? {
-            try {
-                call(body, seed, inner.copy(exploring = x), pos)
-                return null
-            } catch (t: Throwable) {
-                return toExit(t, pos).also { if (it is Unwind || it is Killed) throw it }
-            }
-        }
+        fun attempt(seed: Long, x: Exploration) = attempt(body, seed, x, ctx, pos)
 
         for (seed in if (host.seed != null) listOf(host.seed) else 0 until count) {
             val decisions = Decisions()
@@ -557,7 +591,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             val simplest = shrink(decisions.list) { attempt(seed, Exploration(Decisions(it), false))?.let(::describe) == problem }
             val x = Exploration(Decisions(simplest), true)
             attempt(seed, x)
-            throw Panic("seed $seed failed: $problem\n${schedule(x.events, simplest.count { it != 0 })}", null)
+            val saved = x.decisions.saved(seed)
+            val title = "simplest schedule found, with ${saved.choices.size} forced choice(s):"
+            throw Panic("seed $seed failed: $problem\n${schedule(x.events, title)}\nto keep it as a test: replay(\"$saved\") { seed -> ... }", null)
         }
     }
 
@@ -584,7 +620,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         return best
     }
 
-    private fun schedule(events: List<Simulation.Event>, choices: Int): String {
+    private fun schedule(events: List<Simulation.Event>, title: String): String {
         val turns = ArrayList<Pair<String, ArrayList<String>>>()
         for (e in events) {
             if (turns.lastOrNull()?.first != e.strand) turns += e.strand to ArrayList()
@@ -595,7 +631,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             "  ${name.padEnd(width)}  " + if (ops.size <= 8) ops.joinToString(", ") else ops.take(4).joinToString(", ") + ", ... " + ops.takeLast(3).joinToString(", ")
         }
         val shown = if (lines.size <= 40) lines else lines.take(10) + "  ... ${lines.size - 40} more ..." + lines.takeLast(30)
-        return "simplest schedule found, with $choices forced choice(s):\n" + shown.joinToString("\n")
+        return "$title\n" + shown.joinToString("\n")
     }
 
     // ---- Checked casts, which only fail if the type checker has let something wrong through ----

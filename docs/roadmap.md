@@ -1,0 +1,87 @@
+# Roadmap
+
+Written 28 Dec 2026 from two outside reviews, after checking their claims against the code. Sizes are S, M and L.
+Nothing after v0.2 is a promise: each version ends with a look at this list.
+
+**Direction:** a JVM language for concurrent and fault-tolerant programs, not a general replacement for Java or Kotlin.
+When two items compete, the one that makes a guarantee clearer or easier to test goes first.
+
+| Version | Goal | Done when |
+| --- | --- | --- |
+| v0.2 | Trust the core | Every rule about failure and cancellation is written down and has a test, and the booking example passes |
+| v0.3 | Pleasant every day | A command line tool that parses text can be written without helper functions, and `weft fmt` leaves the examples alone |
+| v0.4 | Complete concurrency | Nothing in the spec's concurrency chapter is missing without a reason |
+| v0.5 | Part of the JVM | A program uses an ordinary Java library, and a Java program calls Weft |
+| v0.6 | Clusters in production | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
+
+## v0.2: Trust the core
+
+**Done.** Changes that break programs came here, while there are few of them.
+
+| | Item | Size | Why |
+| --- | --- | --- | --- |
+| 1 | [`docs/semantics.md`](semantics.md): handlers, fibers, cancellation, actor failure and restart | M | The rules exist, but are spread over the code, the tests and three documents. Includes the limits: a loop without effects cannot be cancelled, and a `finally` block can hold up its scope for as long as it likes |
+| 2 | Report a crash in the `finally` block of something that is ending anyway | S | It was lost without a word |
+| 3 | `ask` fails at once with `AskError = TimedOut \| Gone(reason)` when the actor has ended. **Breaking** | M | It waited for the whole timeout. After a restart it still does, since the request may be in the queue |
+| 4 | `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`. **Breaking** | S | A name with another message type was a panic, which a program cannot handle during a rolling deploy. A result and not a `Fail`, so that it combines with `ask` in one row |
+| 5 | Optional backoff for restarts, which does not block the supervisor | M | A few bad messages used up `maxRestarts` in no time |
+| 6 | Replay a saved schedule as a permanent test | M | A seed stops meaning the same schedule once the program changes. If the schedule no longer fits, say so |
+| 7 | Run the tests without the JDK's `Continuation` in CI | S | It is internal to the JDK. All tests pass without it today, but nothing kept it so |
+| 8 | `examples/booking.weft`: seats, payments, cancellation and crashes | M | Tests the items above together. No seat is sold twice, and no reservation leaks |
+
+## v0.3: Pleasant every day
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | More `String` methods: `split`, `trim`, `contains`, `startsWith`, `endsWith`, `substring`, `replace`, `toInt`, `toDouble` | S | The last two give an `Option`. The most useful item for its size |
+| 2 | Interpolation: `"n = ${n}"` | M | Calls `toString`; nothing else is converted. Changes what `"${"` means today, so there has to be an escape |
+| 3 | A `fix` for a trailing lambda in the head of `if` or `match` | S | Today: "expected a line break or ';' before '->'", with no `fix`. Allowing it would make `{` ambiguous |
+| 4 | `weft check --deny <Effect>` | S | The rows already hold the answer. Shows off what effects are for |
+| 5 | `weft why` | M | Says where an effect, or a shared `var`, comes from, call by call. Errors now name only the nearest function |
+| 6 | `weft fmt` | L | The lexer drops comments, so that comes first |
+| 7 | A guide to layering errors with `mapFail` | S | One `Fail` per row stays: it is a decision with reasons, see [`spec-review.md`](spec-review.md). Look again if the booking example hurts |
+| 8 | `weft cluster status --json` | S | |
+| 9 | Smaller jars | M | Kotlin's library is about 1.7 of the 2.9 MB, all of Weft 0.7. So drop unused library classes before splitting off the compiler |
+
+The design of Java interop (v0.5) is written during this version, because it can change the others.
+
+## v0.4: Complete concurrency
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | `race` and `timeout` | M | The loser is cancelled and its `finally` blocks run before the result is given |
+| 2 | Generated inputs for `property` | L | Shrinks inputs together with schedules |
+| 3 | Reject actors that outlive a handler they use | L | A panic now. Needs research; if it rejects too many good programs, it stays a panic |
+| 4 | Tell calls apart in `Sharing.kt` | L | Collect programs that are wrongly rejected first, so there is something to measure by |
+| 5 | Decide on `Channel` | S | A bounded actor does much of the same. Build it only if a real program needs it |
+
+## v0.5: Part of the JVM
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | Call Java through a `Java` effect | L | In the row, so `--deny Java` works. Not allowed in deterministic runs unless a handler replaces it. Exceptions and `null` become explicit |
+| 2 | Call Weft from Java | M | Only `pub` functions whose effects have default handlers |
+| 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry |
+| 4 | A version policy for the language and the JDK | S | |
+
+## v0.6: Clusters in production
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | The first tests "the older claim wins"; the last tests that an old `Ref` never reaches a new node |
+| 2 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
+| 3 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
+
+## At any time
+
+- **Actor round trips.** 50,000 `ask`s take over a second on the development container today. Profile before choosing a cure: `ask` also
+  makes a reply slot and a timer, so the mailbox may not be to blame.
+- **The JDK's `Continuation`.** Try each early build of a new JDK.
+
+## Not planned
+
+- **A REPL or a language server** before v0.5. `weft check --json` serves agents and simple editor support.
+- **A full stack in a deterministic run ending only its fiber.** By then the next fiber is running, see [`compiler.md`](compiler.md).
+  Documented, and open to a good idea.
+- **Consensus, durable mailboxes and sharding.** Weft says what it guarantees; stronger guarantees come from outside.
+- **Separate outer handlers and captured variables for simulated nodes.** They are the test's way to look into all nodes at once.

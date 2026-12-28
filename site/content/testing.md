@@ -36,7 +36,7 @@ FAIL  no lost increments
 ...
 ```
 
-Fix the bug, run the same seed, then all of them again. Many passing seeds are strong evidence, not a proof.
+Fix the bug, run the same seed, then all of them again. A seed means another schedule once the program does something else, so to keep testing this one, copy the line that the failure ends with into a test: `replay("...") { seed -> ... }`, with the same body. If the program has changed too much for the schedule to fit, a note says so. Many passing seeds are strong evidence, not a proof.
 
 ## Skip the waiting
 

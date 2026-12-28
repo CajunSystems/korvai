@@ -235,7 +235,7 @@ fun main() = {
 ```
 
 - `Actor[M]` is what only the actor can do: `receive`, `self`, `watch`. `Actors` is what anybody can: `send` and `spawn`.
-- `ask` sends a message that carries a `Ref` for the answer, and fails with `Timeout` if none comes in time.
+- `ask` sends a message that carries a `Ref` for the answer, and fails with `TimedOut` if none comes in time, or `Gone(reason)` as soon as the actor has ended.
 - `watch(ref) { event -> message }` turns the end of another actor into a message of your own type.
 - `spawn("store", mailbox = Bounded(1000)) { ... }` bounds the mailbox, and then `send` waits for room.
 
@@ -273,7 +273,7 @@ ok    counter survives a crash
 1 passed, 0 failed
 ```
 
-Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle.
+Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
 
 ## Modules
 

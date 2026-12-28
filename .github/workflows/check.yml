@@ -40,6 +40,8 @@ jobs:
             task: test
           - engine: interpreter
             task: interpreterTest
+          - engine: compiler without continuations
+            task: fallbackTest
     steps:
       - uses: actions/checkout@v7
         with:

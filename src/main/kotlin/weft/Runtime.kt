@@ -324,8 +324,8 @@ class ActorCell(
 
     private class Box(val msg: Any?)
 
-    /** Hears of what happens to an actor until [cancel] is called. */
-    inner class Watcher(val tell: (event: Any?, last: Boolean) -> Unit) {
+    /** Hears of what happens to an actor until [cancel] is called. A crash that only [quiet] ones see is still reported. */
+    inner class Watcher(val quiet: Boolean, val tell: (event: Any?, last: Boolean) -> Unit) {
         fun cancel(): Unit = locked { watchers -= this }
     }
 
@@ -418,15 +418,15 @@ class ActorCell(
     }
 
     /** Calls [tell] with each event about this actor and whether it is the last. */
-    fun watchedBy(tell: (Any?, Boolean) -> Unit): Watcher = locked {
-        Watcher(tell).also { if (closed) tell(sys.down(reason), true) else watchers += it }
+    fun watchedBy(quiet: Boolean = false, tell: (Any?, Boolean) -> Unit): Watcher = locked {
+        Watcher(quiet, tell).also { if (closed) tell(sys.down(reason), true) else watchers += it }
     }
 
     /** Sends the events about this actor to [by] for as long as both are there. Neither keeps the other in memory. */
-    fun watchedBy(by: ActorCell, toMessage: Any?): Unit = locked {
+    fun watchedBy(by: ActorCell, toMessage: Any?, quiet: Boolean = false): Unit = locked {
         if (by.closed) return
         var end: OnClose? = null
-        val w = watchedBy { event, last ->
+        val w = watchedBy(quiet) { event, last ->
             by.send(Event(event, toMessage))
             if (last) end?.cancel()
         }
@@ -474,7 +474,7 @@ class ActorCell(
                     supervisor.send(sys.childDown(this, incarnation, why))
                     false
                 }
-                else -> watchers.isEmpty().also { close(why) }
+                else -> watchers.all { it.quiet }.also { close(why) }
             }
         }
         if (unseen && exit != null && exit !is Unwind) sys.report(name, exit)

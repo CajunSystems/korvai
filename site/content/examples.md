@@ -18,6 +18,14 @@ State and error recovery as library code.
 {{examples/state.weft}}
 ```
 
+## booking.weft
+
+Customers race for seats while payments fail, people give up and the seat keeper crashes. Its property finds no seat sold twice.
+
+```weft
+{{examples/booking.weft}}
+```
+
 ## race.weft
 
 A planted race. Its property fails on purpose.

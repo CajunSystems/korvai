@@ -1,6 +1,7 @@
 package weft
 
 import java.lang.classfile.ClassFile
+import java.lang.classfile.ClassHierarchyResolver
 import java.lang.classfile.ClassFile.ACC_FINAL
 import java.lang.classfile.ClassFile.ACC_PUBLIC
 import java.lang.classfile.ClassFile.ACC_STATIC
@@ -74,6 +75,14 @@ private val VALUES = type("weft.ValuesKt")
 private val EFFECTS = type("weft.EffectsKt")
 private val OPERATORS = type("weft.Operators")
 
+/**
+ * What the values that can meet where branches join are. The JDK would read their class files to find out, and a native
+ * executable has none.
+ */
+private val HIERARCHY = ClassHierarchyResolver.of(
+    listOf(FN, NATIVE), listOf(UNIT, CTX, POS, CELL, CTOR, DATA, TUPLE, EFFECT, OP, CLAUSE, HANDLER, NATIVES, TAIL_CALL).associateWith { OBJECT },
+).orElse(ClassHierarchyResolver.defaultResolver())
+
 private val Kind.desc get() = when (this) {
     Kind.INT -> LONG
     Kind.DOUBLE -> DOUBLE
@@ -111,7 +120,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
     var at = module.decls.firstOrNull()?.pos
         private set
 
-    fun emit(): ByteArray = ClassFile.of().build(self) { cb ->
+    fun emit(): ByteArray = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(HIERARCHY)).build(self) { cb ->
         cb.withFlags(ACC_PUBLIC or ACC_FINAL)
         module.decls.firstOrNull()?.let { cb.with(SourceFileAttribute.of(it.pos.file.substringAfterLast('/'))) }
         val constant = ACC_PUBLIC or ACC_STATIC or ACC_FINAL

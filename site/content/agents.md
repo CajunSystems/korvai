@@ -89,7 +89,8 @@ ok    runs out of coffee
 - A `var` can't be used in the body of `fork` or `spawn`. Copy it to a `val` first, or keep the state in an actor's arguments.
 - An actor loops by calling itself with its new state: `Inc(k) -> counter(n + k)`.
 - Durations are methods of `Int`: `100.millis`, `1.second`, `30.minutes`.
-- `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[Timeout]` in the row.
+- `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[AskError]` in the row.
+- `ask` fails with `TimedOut` or `Gone(reason)`; `sendWithin` fails with `Timeout`. `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`.
 - `recover` doesn't catch panics, such as division by zero. Check before dividing.
 - Don't `sleep` in tests to wait for something. Use `Runtime.deterministic(seed).run { }`, where time is virtual.
 
@@ -127,6 +128,7 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 - [library.md]({{site}}/library.md): every built-in signature
 - [examples.md]({{site}}/examples.md): complete programs
 - [cli.md]({{site}}/cli.md): commands, options, exit codes
+- [semantics.md]({{site}}/semantics.md): what is guaranteed on failure, cancellation and restart
 - [cluster.md]({{site}}/cluster.md): guarantees between nodes
 - [llms-full.txt]({{site}}/llms-full.txt): everything in one file
 

@@ -117,6 +117,11 @@ class SyntaxTest : WeftTest() {
 }
 
 class HandlerTest : WeftTest() {
+    /** So that `fallbackTest` does test the fallback, and nothing else does. */
+    @Test
+    fun `continuations are used unless a run is meant to do without`() =
+        assertEquals(System.getProperty("weft.fallback") == null, Coroutine.AVAILABLE)
+
     private val state = """
         effect State[S] { get(): S; put(s: S): Unit }
         fun runState[S, A, e](init: S, body: () -> A / {State[S] | e}): (A, S) / e = {
@@ -669,6 +674,23 @@ class FiberTest : WeftTest() {
     )
 
     @Test
+    fun `a crash in a finally block does not replace what came first, and is reported`() {
+        fun prints(body: String, out: String) = run("fun crash(s: String): Unit = assert(false, s)\nfun main() = {\n$body\n}", emptyList()) { o, e ->
+            assertEquals(out, o.trimEnd())
+            assertEquals("a 'finally' block crashed: cleanup", e.trim().replace(Regex(" \\(at .*"), ""))
+        }
+        val sibling = "fork { try { Clock.sleep(1.minute) } finally { crash(\"cleanup\") } }; Clock.sleep(20.millis)"
+        prints("println(recover({ scope { $sibling; fork { fail(\"first\") }; Clock.sleep(1.minute); \"\" } }) { e -> e })", "first")
+        prints("println(recover({ scope { $sibling; fail(\"body\") } }) { e -> e })", "body")
+        // The scope itself is cancelled.
+        prints("scope { val t = fork { scope { $sibling; Clock.sleep(1.minute) } }; Clock.sleep(50.millis); cancel(t) }\nprintln(\"end\")", "end")
+        // A handler discards its body.
+        prints("println(recover({ try { fail(\"x\") } finally { crash(\"cleanup\") } }) { e -> e })", "x")
+        // An actor is stopped.
+        prints("spawn(\"a\") { try { Clock.sleep(1.minute) } finally { crash(\"cleanup\") } }; Clock.sleep(20.millis); println(\"end\")", "end")
+    }
+
+    @Test
     fun `fork needs a scope`() = assertEquals("fork can only be used inside a scope", panic("fork { 1 }"))
 
     @Test
@@ -836,8 +858,45 @@ class ActorTest : WeftTest() {
 
     @Test
     fun `ask times out`() = assertEquals(
-        "Timeout", main("val c = spawn(\"c\") { receive() ; receive() }\nprintln(recover({ ask(c, { r -> Get(r) }, 20.millis).toString }) { e -> e.toString })", counter),
+        "TimedOut", main("val c = spawn(\"c\") { receive() ; receive() }\nprintln(recover({ ask(c, { r -> Get(r) }, 20.millis).toString }) { e -> e.toString })", counter),
     )
+
+    @Test
+    fun `ask fails as soon as the actor has ended without an answer`() = run(
+        """
+        type M = Answer(r: Ref[Int]) | Fail1(r: Ref[Int]) | Quit(r: Ref[Int]) | Bye(r: Ref[Int])
+        fun server(): Unit / {Actor[M], Actors, Fail[String]} = match receive() {
+          Answer(r) -> { send(r, 1); server() }
+          Fail1(_) -> fail("no")
+          Quit(_) -> ()
+          Bye(r) -> send(r, 2)
+        }
+        val key: ChildKey[M] = childKey("server")
+        fun attempt[T](to: Ref[T], mk: (Ref[Int]) -> T): Unit / {Actors, Clock, Console} = {
+          val start = Clock.now()
+          val said = recover({ ask(to, mk, 30.seconds).toString }) { e -> e.toString }
+          println(said + (if Clock.now() - start < 1.second { "" } else { " late" }))
+        }
+        fun main() = Runtime.deterministic(1).run {
+          val a = spawn("a") { server() }
+          attempt(a, { r -> Answer(r) })
+          attempt(a, { r -> Fail1(r) })
+          attempt(a, { r -> Answer(r) })
+          attempt(spawn("b") { server() }, { r -> Quit(r) })
+          // What it says before it ends still counts.
+          attempt(spawn("c") { server() }, { r -> Bye(r) })
+          // A supervised actor is not gone, only the request that it failed on.
+          val sup = spawn("sup") { supervise(OneForOne(3, 10.seconds), [child(key, { server() }, decide = { _ -> Restart })]) }
+          val s = findChild(sup, key, 1.second)
+          attempt(s, { r -> Fail1(r) })
+          attempt(s, { r -> Answer(r) })
+        }
+        """, emptyList(),
+    ) { out, err ->
+        assertEquals("1\nGone(Failed(\"no\"))\nGone(Failed(\"no\"))\nGone(Normal)\n2\nTimedOut late\n1\n", out)
+        // Somebody who asks is not somebody who watches.
+        assertEquals("actor 'a' crashed: uncaught failure: \"no\"\n", err)
+    }.let {}
 
     @Test
     fun `receiveWithin gives None on timeout`() = assertEquals("None", main("println(receiveWithin(10.millis).toString)"))
@@ -919,6 +978,63 @@ class ActorTest : WeftTest() {
             counter,
         ),
     )
+
+    @Test
+    fun `backoff doubles, keeps messages and does not hold up the other children`() = assertEquals(
+        "a: [100ms, 200ms, 300ms]\nb answered while a was down: true\nDown(Failed(SupervisorGaveUp(\"a\", Failed(\"negative\"))))",
+        main(
+            """
+            Runtime.deterministic(1).run {
+              val sup = spawn("sup") {
+                supervise(OneForOne(4, 1.minute), [child(a, { counter(0) }), child(b, { counter(0) })], backoff = Backoff(100.millis, 300.millis))
+              }
+              val x = find(sup, a)
+              val y = find(sup, b)
+              watch(sup) { e -> e }
+              println("a: " + [down(x), down(x), down(x)].toString)
+              send(x, Inc(-1))
+              val start = Clock.now()
+              get(y)
+              println("b answered while a was down: " + (Clock.now() == start).toString)
+              assert(get(x) == 0)
+              send(x, Inc(-1))
+              println(receive().toString)
+            }
+            """,
+            """
+            $counter
+            fun down(x: Ref[Msg]) = {
+              val start = Clock.now()
+              send(x, Inc(-1)); send(x, Inc(7))
+              assert(get(x) == 7)
+              Clock.now() - start
+            }
+            """,
+        ),
+    )
+
+    /** While `c` waits for its restart, `b` fails, and then `a`. */
+    @Test
+    fun `a sibling's failure starts the wait of halted children anew`() {
+        fun starts(strategy: String) = main(
+            """
+            Runtime.deterministic(1).run {
+              val sup = spawn("sup") {
+                supervise($strategy(9, 1.minute), [a, b, c].map { k -> child(k, { println(k.name + " " + Clock.now().toString); counter(0) }) }, Backoff(100.millis, 1.second))
+              }
+              val refs = [a, b, c].map { k -> find(sup, k) }
+              refs.forEach { r -> get(r) }
+              refs.drop(2).append(find(sup, b)).append(find(sup, a)).forEach { r -> { send(r, Inc(-1)); Clock.sleep(50.millis) } }
+              println(refs.map { r -> get(r) }.toString)
+            }
+            """,
+            counter,
+        ).lines().drop(3)
+        assertEquals(listOf("c 100ms", "b 250ms", "a 500ms", "[0, 0, 0]"), starts("OneForOne"))
+        assertEquals(listOf("[0, 0, 0]", "a 500ms", "b 500ms", "c 500ms"), starts("RestForOne").sorted())
+        // The others are halted with the first, so their messages wait, and fail them only after the restart.
+        assertEquals("[0, 0, 0]", starts("OneForAll").last())
+    }
 
     @Test
     fun `decide sees the child's own error type and can stop it`() = assertEquals(
@@ -1360,6 +1476,35 @@ class SimulationTest : WeftTest() {
     }
 
     @Test
+    fun `a schedule can be saved and replayed`() {
+        fun source(test: String, add: String = "val n = ask(c, { r -> Get(r) }, 1.second); send(c, Set(n + 1))") = """
+            type M = Set(n: Int) | Add(n: Int) | Get(r: Ref[Int])
+            fun cell(n: Int): Unit / {Actor[M], Actors} = match receive() { Set(x) -> cell(x); Add(x) -> cell(n + x); Get(r) -> { send(r, n); cell(n) } }
+            fun body(seed: Int) = Runtime.deterministic(seed).run {
+              val c = spawn("cell") { cell(0) }
+              par([1, 2, 3]) { _ -> { $add } }
+              assert(ask(c, { r -> Get(r) }, 1.second) == 3, "lost")
+            }
+            fun main() = $test { seed -> body(seed) }
+        """
+        val found = assertFailsWith<Panic> { run(source("forAllSeeds(100)")) }.msg
+        val saved = Regex("replay\\((\".*\")\\)").find(found)!!.groupValues[1]
+        val replay = "replay($saved)"
+        val again = assertFailsWith<Panic> { run(source(replay)) }.msg
+        assertContains(again, "the saved schedule failed: lost")
+        // It is the same one.
+        fun steps(s: String) = s.lines().filter { it.startsWith("  ") }
+        assertEquals(steps(found), steps(again))
+        run(source(replay, "send(c, Add(1))"))
+        // The program does not come to that many decisions.
+        run(source("replay(\"0:9999=1/2\")", "send(c, Add(1))"), emptyList()) { _, err ->
+            assertContains(err, "the program has changed since the schedule at test.weft:")
+        }
+        run(source("replay(\"3:\")", "send(c, Add(1))"), emptyList()) { _, err -> assertEquals("", err) }
+        for (bad in listOf("", "x", "1", "1:2", "1:2=1/2,", "1:2=1/2,x")) assertContains(panic("replay(\"$bad\") { _ -> () }"), "not a schedule")
+    }
+
+    @Test
     fun `the chat room works for every interleaving`() {
         val source = File("examples/chat.weft").readText().replace("fun main()", "fun live()") + """
             fun main() = forAllSeeds(300) { seed -> Runtime.deterministic(seed).run {
@@ -1499,7 +1644,7 @@ class ClusterTest : WeftTest() {
           _ -> server()
         }
         fun serve(): Unit / {Actor[P], Actors, Cluster, Fail[String]} = { register(name, { _ -> Lost }); server() }
-        fun find(): Ref[P] / {Cluster, Clock} = match lookup(name) { Some(r) -> r; None -> { Clock.sleep(10.millis); find() } }
+        fun find(): Ref[P] / {Cluster, Clock} = match lookup(name) { Found(r) -> r; _ -> { Clock.sleep(10.millis); find() } }
     """
 
     private fun cluster(nodes: String, body: String, decls: String = "", seed: Int = 1) =
@@ -1515,6 +1660,35 @@ class ClusterTest : WeftTest() {
     )
 
     @Test
+    fun `ask notices that an actor on another node has ended or was lost`() = assertEquals(
+        """[None, Some("Gone(Failed(\"boom\")) Gone(NodeLost) true")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a {
+              spawn("server") { serve() }
+              spawn("quiet") { register(other, { _ -> Lost }); loop { receive() } }
+              Clock.sleep(1.second)
+              crash(a)
+              ""
+            } else {
+              val start = Clock.now()
+              // The server gets this first, so it has ended by the time it could answer.
+              val s = find()
+              send(s, Die)
+              val one = recover({ ask(s, { r -> Ping(1, r) }, 1.minute).toString }) { e -> e.toString }
+              val two = match lookup(other) {
+                Found(q) -> recover({ ask(q, { r -> Ping(1, r) }, 1.minute).toString }) { e -> e.toString }
+                _ -> "not found"
+              }
+              one + " " + two + " " + (Clock.now() - start < 10.seconds).toString
+            }
+            """,
+            "val other: ActorName[P] = actorName(\"other\")",
+        ),
+    )
+
+    @Test
     fun `messages between two actors stay in order`() = main(
         """
         forAllSeeds(100) { seed -> {
@@ -1524,7 +1698,7 @@ class ClusterTest : WeftTest() {
               [receive(), receive(), receive(), receive()]
             } else {
               Clock.sleep(1.second)
-              match lookup(box) { Some(x) -> [1, 2, 3, 4].forEach { n -> send(x, n) }; None -> fail("not found") }
+              match lookup(box) { Found(x) -> [1, 2, 3, 4].forEach { n -> send(x, n) }; _ -> fail("not found") }
               []
             }
           }
@@ -1552,7 +1726,7 @@ class ClusterTest : WeftTest() {
 
     @Test
     fun `a crash runs no cleanup and is noticed as a lost node`() = assertEquals(
-        """[None, Some("Down(NodeLost) [Node(\"b\")] None")]""",
+        """[None, Some("Down(NodeLost) [Node(\"b\")] NotFound")]""",
         cluster(
             """["a", "b"]""",
             """
@@ -1647,7 +1821,7 @@ class ClusterTest : WeftTest() {
         ()
       }
       Clock.sleep(20.seconds)
-      lookup(n) != None
+      lookup(n) != NotFound
     } }
     assert(r == [Some(false), Some(true), Some(true)], r.toString)
   } }
@@ -1660,16 +1834,19 @@ class ClusterTest : WeftTest() {
     ).let { assertEquals("", it) }
 
     @Test
-    fun `one name cannot be used with two message types`() = assertContains(
-        panic(
+    fun `a name held with another message type is taken, and lookup says where`() = assertEquals(
+        "(false, OtherType(Node(\"a\")), NotFound)",
+        main(
             """
             Runtime.deterministic(1).cluster(["a", "b"]) { me ->
-              if me == a { spawn("server") { serve() }; None } else { Clock.sleep(1.second); lookup(wrong) }
+              if me == a { spawn("server") { serve() }; Clock.sleep(2.seconds) } else {
+                Clock.sleep(1.second)
+                println((register(wrong, { _ -> 0 }), lookup(wrong), lookup(missing)).toString)
+              }
             }
             """,
-            lib + "val wrong: ActorName[Int] = actorName(\"p\")",
+            lib + "val wrong: ActorName[Int] = actorName(\"p\")\nval missing: ActorName[Int] = actorName(\"q\")",
         ),
-        "different message type",
     )
 
     private val workers = """
@@ -1682,7 +1859,7 @@ class ClusterTest : WeftTest() {
           Lost -> work(n)
         }
         fun start(n: Node): Result / {Cluster} = recover({ Started(spawnOn(n, worker, Job(40, ["x"]))) }) { e -> Not(e) }
-        fun begin(n: Node, k: Int): Ref[P] / {Cluster, Fail[Timeout]} = mapFail({ spawnOn(n, worker, Job(k, [])) }) { _ -> Timeout }
+        fun begin(n: Node, k: Int): Ref[P] / {Cluster, Fail[AskError]} = mapFail({ spawnOn(n, worker, Job(k, [])) }) { _ -> TimedOut }
         type Result = Started(r: Ref[P]) | Not(e: SpawnError)
     """
 
@@ -1720,7 +1897,7 @@ class ClusterTest : WeftTest() {
             if me == a {
               spawn("short") { spawnOn(b, keeper, ()) }
               Clock.sleep(5.seconds)
-              match lookup(name) { Some(r) -> ask(r, { to -> Ping(1, to) }, 1.second); None -> 0 }
+              match lookup(name) { Found(r) -> ask(r, { to -> Ping(1, to) }, 1.second); _ -> 0 }
             } else { 0 }
             """,
             "val keeper: Entry[Unit, P] = entry { _ -> { register(name, { _ -> Lost }); server() } }",
@@ -1885,6 +2062,13 @@ class ExamplesTest : WeftTest() {
     }
 
     @Test
+    fun booking() {
+        val m = Weft.load("booking", example("booking"))
+        m.tests.forEach(program(m)::runTest)
+        assertEquals(6, run(example("booking")).lines().size)
+    }
+
+    @Test
     fun race() {
         val m = Weft.load("race", example("race"))
         val message = assertFailsWith<Panic> { program(m).runTest(m.tests[0]) }.msg
@@ -1943,7 +2127,7 @@ class MailboxTest : WeftTest() {
 
     @Test
     fun `the time limit of ask includes the wait for room`() = assertEquals(
-        "Timeout after 2 seconds: true",
+        "TimedOut after 2 seconds: true",
         det("""
             val a = spawn("a", mailbox = Bounded(1)) { Clock.sleep(1500.millis); val _ = receive(); Clock.sleep(60.seconds) }
             send(a, None)
@@ -2078,7 +2262,7 @@ class MailboxTest : WeftTest() {
               ""
             } else {
               Clock.sleep(1.second)
-              match lookup(box) { Some(x) -> { $body }; None -> fail("not found") }
+              match lookup(box) { Found(x) -> { $body }; _ -> fail("not found") }
             }
           }
           println(r.toString)
@@ -2150,7 +2334,7 @@ class MailboxTest : WeftTest() {
               } else {
                 Clock.sleep(1.second)
                 match (lookup(slow), lookup(quick)) {
-                  (Some(s), Some(q)) -> scope { val t = fork { [1, 2, 3, 4, 5, 6].forEach { n -> send(s, n) } }; Clock.sleep(1.second); send(q, 1); Clock.sleep(1.second); t.cancel() }
+                  (Found(s), Found(q)) -> scope { val t = fork { [1, 2, 3, 4, 5, 6].forEach { n -> send(s, n) } }; Clock.sleep(1.second); send(q, 1); Clock.sleep(1.second); t.cancel() }
                   _ -> fail("not found")
                 }
                 ""

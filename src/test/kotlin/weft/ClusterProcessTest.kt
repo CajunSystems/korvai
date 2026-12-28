@@ -58,7 +58,7 @@ class ClusterProcessTest {
                 println("leading")
                 match receive() { Beaten(w) -> { println("beaten by " + w.toString); follow(w) }; _ -> () }
               } else {
-                match lookup(name) { Some(l) -> follow(l); None -> candidate() }
+                match lookup(name) { Found(l) -> follow(l); _ -> candidate() }
               }
             fun follow(l: Ref[Msg]): Unit / {Actor[Msg], Actors, Cluster, Console, Clock} = {
               watch(l) { d -> Ended(d.toString) }
