@@ -15,7 +15,7 @@ sealed class Exit(message: String?) : RuntimeException(message, null, false, fal
 class Unwind : Exit(null)
 
 /** `fail(error)` that no handler in the fiber caught; it ends the fiber. */
-class Failure(val error: Any?) : Exit(null)
+class Failure(val error: Any?, val pos: Pos) : Exit(null)
 
 /** A bug in the program, such as a failed match. Handlers cannot catch it; supervisors see it. */
 class Panic(val msg: String, val pos: Pos?) : Exit(msg) {

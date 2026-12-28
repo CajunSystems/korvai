@@ -217,7 +217,7 @@ So neither error says that nothing was done. Make requests safe to repeat, or un
 - **Fibers switch only at effect operations.** That is enough, because they share nothing else.
 - **`forAllSeeds` is a sample, not a proof.** It says that none of those inputs and schedules failed.
 - **What it reports is simple, not always the simplest.** It looks for five seconds, for a failure in the same place of the program or with
-  the same constructor of the error. The message may then speak of other values.
+  the same constructor of an error that has one. The message may then speak of other values.
 - **A seed does not survive changes to the program.** `replay` keeps a schedule and its inputs for as long as the program comes to the same
   decisions, and a note says when it does not any more.
 - **Not covered:** handlers around the run that reach the outside world, and `readLine`, which is refused.

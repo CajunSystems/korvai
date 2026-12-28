@@ -431,7 +431,7 @@ fun perform(op: Op, args: Array<Any?>, ctx: Ctx, pos: Pos): Any? {
     while (n != null) {
         if (n is Handler && n.def.effect === op.effect) return n.perform(op, args, ctx)
         if (n is Boundary) {
-            if (n.ends && op.isFail) throw Failure(args[0])
+            if (n.ends && op.isFail) throw Failure(args[0], pos)
             if (n.mailbox && op.isActor || n.inputs && op.isGen) break
         }
         n = n.next

@@ -2393,6 +2393,18 @@ class GenTest : KorvaiTest() {
         val other = failure("val x = Gen.int(0, 100); assert(x < 50, \"a\" + x.toString); assert(x < 1 || x > 40, \"b\")")
         assertContains(setOf("50", "1"), inputs(other).single())
         assertEquals(if (" a50 " in other) "50" else "1", inputs(other).single())
+        // The same goes for errors that have no constructor.
+        for (seed in 0L..20) {
+            val m = Korvai.load("test.krv", "property \"p\" { forAllSeeds(1) { _ -> { val x = Gen.int(0, 100); if x > 40 { fail(\"a\") }; if x < 1 { fail(\"b\") } } } }")
+            val msg = try { program(m, Host(seed = seed)).runTest(m.tests[0]); continue } catch (e: Panic) { e.msg }
+            assertEquals(listOf(if ("\"a\"" in msg) "41" else "0"), inputs(msg))
+            if ("\"a\"" in msg) return
+        }
+        kotlin.test.fail("no seed gives a number over 40")
+    }
+
+    @Test
+    fun `an error with a constructor is told apart by it`() {
         assertContains(failure("type_error()", "type E = A(n: Int) | B\nfun type_error(): Unit / {Gen, Fail[E]} = { val x = Gen.int(0, 100); if x > 30 { fail(A(x)) } else if x > 20 { fail(B) } }"), Regex("A\\(31\\)|B"))
     }
 

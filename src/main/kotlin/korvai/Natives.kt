@@ -387,7 +387,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             val inbox = ActorCell("stdin", null, null, this)
             host.readLine({ inbox.send(it) }) { inbox.receive(ctx.token, null, { null }) { it ?: "" } }
         }
-        op("Fail.fail") { _, a, _ -> throw Failure(a[0]) }
+        op("Fail.fail") { _, a, pos -> throw Failure(a[0], pos) }
         op("Clock.now") { _, _, _ -> DurationV(Simulation.current?.now ?: (System.currentTimeMillis() * 1_000_000)) }
         op("Clock.sleep") { ctx, a, pos ->
             ctx.token.await(WaitQueue(), duration(a[0], pos).nanos) { null }
@@ -740,7 +740,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     private fun alike(a: Exit, b: Exit, inputs: Boolean) = when {
         !inputs -> describe(a) == describe(b)
         a is Panic && b is Panic -> if (a.pos == null) b.pos == null && a.msg == b.msg else a.pos == b.pos
-        a is Failure && b is Failure -> if (a.error is DataV && b.error is DataV) a.error.ctor === b.error.ctor else a.error?.javaClass == b.error?.javaClass
+        a is Failure && b is Failure -> if (a.error is DataV && b.error is DataV) a.error.ctor === b.error.ctor else a.pos == b.pos
         else -> false
     }
 
