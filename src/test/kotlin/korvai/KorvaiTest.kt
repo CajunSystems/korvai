@@ -1228,6 +1228,61 @@ class CheckerTest : KorvaiTest() {
         )
     }
 
+    private fun why(source: String, effect: String, from: String? = null, modules: Map<String, String> = emptyMap()) =
+        Korvai.why("test.krv", source, effect, from) { path -> modules[path.joinToString(".")]?.let { path.joinToString("/") + ".krv" to it } }.joinToString("\n")
+
+    @Test
+    fun `why follows an effect call by call`() {
+        val lib = "pub fun peers(): Int / {Cluster} = count()\nfun count(): Int / {Cluster} = nodes().size"
+        assertEquals(
+            "'main' performs Cluster:\n  test.krv:2:22: 'main' calls peers\n  lib.krv:1:36: 'peers' calls count\n  lib.krv:2:32: 'count' calls Cluster.nodes",
+            why("import lib.{peers}\nfun main() = println(peers().toString)", "Cluster", modules = mapOf("lib" to lib)),
+        )
+        val passed = "fun log(s: String) = println(s)\nfun main() = {\n  val f = { x -> log(x) }\n  spawn(\"w\") { [\"a\"].forEach(f) }\n}"
+        assertEquals(
+            "'main' performs Console:\n  test.krv:4:3: 'main' calls Actors.spawn with a function\n  test.krv:4:22: the function calls forEach with a function\n" +
+                "  test.krv:3:18: the function calls log\n  test.krv:1:22: 'log' calls Console.println",
+            why(passed, "Console"),
+        )
+    }
+
+    @Test
+    fun `why finds functions that are kept or made elsewhere`() {
+        val log = "\n  test.krv:1:22: 'log' calls Console.println"
+        fun last(source: String) = why("fun log(s: String) = println(s)\n$source", "Console", "f").also { assertTrue(it.endsWith(log), it) }
+        last("record Hook(run: (String) -> Unit / {Console})\nfun f() = { val h = Hook({ x -> log(x) }); val g = h.run; g(\"a\") }")
+        last("fun f() = { var g = { x -> () }; g = { x -> log(x) }; g(\"a\") }")
+        last("fun f() = { val g = match 1 { 1 -> log; _ -> { x -> () } }; g(\"a\") }")
+        last("fun maker() = { x -> log(x) }\nfun f() = maker()(\"a\")")
+        last("fun resume() = log(\"a\")\nfun f() = resume()")
+        last("fun f(): Unit / {Console} = if 1 == 2 { f() } else { g() }\nfun g(): Unit / {Console} = if 1 == 1 { f() } else { log(\"a\") }")
+    }
+
+    @Test
+    fun `why stops where an effect is handled`() {
+        val source = "fun fixed(body) = handle body() with Clock { now() -> resume(1.second); sleep(d) -> { println(\"x\"); resume(()) } }\n" +
+            "fun main() = fixed({ Clock.sleep(1.second) })"
+        assertEquals("nothing performs Clock, or the program handles it", why(source, "Clock"))
+        assertEquals("'fixed' does not perform Clock", why(source, "Clock", "fixed"))
+        assertEquals("'main' performs Console:\n  test.krv:2:14: 'main' calls fixed\n  test.krv:1:87: 'fixed' calls Console.println", why(source, "Console"))
+    }
+
+    @Test
+    fun `why says so if it cannot follow an effect further`() {
+        assertEquals("'f' performs Clock:\n  test.krv:1:50: 'f' calls g, which performs it by its type", why("fun f(g: () -> Unit / {Clock}): Unit / {Clock} = g()", "Clock"))
+        assertEquals("'f' has Clock in its row, but nothing in it performs it", why("fun f(): Unit / {Clock} = ()", "Clock"))
+        assertEquals("the file has no function 'g'", assertFailsWith<Panic> { why("fun f() = ()", "Clock", "g") }.msg)
+        assertEquals("neither the program nor the prelude has an effect named Clocks", assertFailsWith<Panic> { why("fun f() = ()", "Clocks") }.msg)
+    }
+
+    @Test
+    fun `why works for a row that is wrong`() {
+        assertEquals(
+            "'main' performs Console:\n  test.krv:1:27: 'main' calls Console.println\nthe program has errors, so this can be incomplete; korvai check shows them",
+            why("fun main(): Unit / {} = { println(\"x\") }", "Console"),
+        )
+    }
+
     @Test
     fun `a denied effect may not be in a row or an entry either`() {
         assertEquals(listOf("test 1:1 'main' has Clock in its row"), denied("fun main(): Unit / {Console, Clock} = println(\"x\")", "Clock"))

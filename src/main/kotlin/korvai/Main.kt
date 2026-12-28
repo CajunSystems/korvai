@@ -25,6 +25,7 @@ object Korvai {
         val errors = Resolver(module).resolve()
         if (errors.isNotEmpty()) throw CompileErrors(errors)
         val typeErrors = checker.check(module, deny)
+        if (name.isEmpty()) checker.trace?.main = module
         if (typeErrors.isNotEmpty()) throw CompileErrors(typeErrors)
         return module
     }
@@ -57,6 +58,29 @@ object Korvai {
         }
     }
 
+    /**
+     * Where the program in [source] performs [effect], in `main` and the like or in the function [from]. This also works if
+     * it has errors in its types, since those can be what the question is about. For more, see [Why].
+     */
+    fun why(file: String, source: String, effect: String, from: String? = null, sources: Sources = { null }): List<String> {
+        val trace = Trace()
+        prelude // which is not traced
+        var broken = false
+        checker.trace = trace
+        val main = try {
+            load(file, source, sources = sources)
+        } catch (e: CompileErrors) {
+            broken = true
+            trace.main ?: throw e
+        } finally {
+            checker.trace = null
+        }
+        val effects = inOrder(main, prelude).flatMap { it.effects.values }.filter { it.name == effect }.distinct()
+        if (effects.isEmpty()) throw Panic("neither the program nor the prelude has an effect named $effect", null)
+        return effects.flatMap { Why(trace, main, prelude, it).explain(from) } +
+            if (broken) listOf("the program has errors, so this can be incomplete; korvai check shows them") else emptyList()
+    }
+
     /** Gets [module] ready to run, with its top-level `val`s evaluated. Only a JVM can run bytecode that is new. */
     fun program(module: Module, host: Host = Host(), interpret: Boolean = isNative): Program =
         if (interpret) Interpreter(module, prelude, host) else Compiled(module, prelude, host)
@@ -75,6 +99,8 @@ private const val USAGE = """usage: korvai <command> <file>
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON
   check --deny <Effect> <file>  the same, but the program must not have that effect; can be given several times
+  why <Effect> <file>     show where the program performs an effect, call by call
+  why --in <fun> <Effect> <file>  the same for one function of the file
   cluster status          show the nodes on this machine and those they are connected to; or, with --join or
                           --discover, those found that way
 
@@ -86,12 +112,13 @@ for clusters, with run and with jars:
   --cluster <name>        which cluster to be in, if not that of the file's name
 Nodes on several machines need the same KORVAI_SECRET in the environment, or the same ~/.korvai/secret."""
 
-private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val cluster: ClusterOptions)
+private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val cluster: ClusterOptions)
 
 private fun options(args: Array<String>): Options? {
-    val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check") } ?: return null
+    val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check", "why") } ?: return null
     var json = false
     val deny = LinkedHashSet<String>()
+    var from: String? = null
     var interpret = isNative
     var out: String? = null
     var native = false
@@ -103,6 +130,7 @@ private fun options(args: Array<String>): Options? {
         when {
             args[i] == "--json" && command == "check" -> json = true
             args[i] == "--deny" && command == "check" -> deny += args.getOrNull(++i)?.takeIf { !it.startsWith("-") } ?: return null
+            args[i] == "--in" && command == "why" -> from = args.getOrNull(++i) ?: return null
             args[i] == "--interpret" && command in setOf("run", "test") -> interpret = true
             args[i] == "-o" && command == "build" -> out = args.getOrNull(++i) ?: return null
             args[i] == "--native" && command == "build" -> native = true
@@ -113,7 +141,8 @@ private fun options(args: Array<String>): Options? {
         }
         i++
     }
-    return files.singleOrNull()?.let { Options(command, it, json, deny, seed, interpret, out, native, cluster) }
+    val why = if (command == "why") files.removeFirstOrNull() else null
+    return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, cluster) }
 }
 
 private fun printErrors(errors: List<KorvaiError>) {
@@ -209,12 +238,23 @@ fun main(args: Array<String>) {
         exitProcess(2)
     }
     val source = file.readText()
+    val sources: Sources = { path ->
+        // Module paths start from the folder of the file being run.
+        val f = File(file.parentFile ?: File("."), path.joinToString("/") + ".krv")
+        if (f.isFile) f.path to f.readText() else null
+    }
     val ok = try {
-        val module = Korvai.load(options.file, source, options.deny) { path ->
-            // Module paths start from the folder of the file being run.
-            val f = File(file.parentFile ?: File("."), path.joinToString("/") + ".krv")
-            if (f.isFile) f.path to f.readText() else null
+        if (options.why != null) {
+            try {
+                println(Korvai.why(options.file, source, options.why, options.from, sources).joinToString("\n\n"))
+            } catch (e: Panic) {
+                System.err.println("korvai: ${e.msg}")
+                exitProcess(2)
+            }
+            System.out.flush()
+            exitProcess(0)
         }
+        val module = Korvai.load(options.file, source, options.deny, sources)
         when (options.command) {
             "run" -> reportingExit {
                 val host = Host(cluster = options.cluster.config(file.nameWithoutExtension))
