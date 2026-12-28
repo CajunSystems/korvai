@@ -74,7 +74,7 @@ Milliseconds for a warm run on the development container, one sample each, so on
 ## Calling Java
 
 `JavaBinder` reads the class file of the JDK that a declaration names, and picks the method (see [Java interop](java.md)). Nothing of
-that class runs. What it finds becomes a `JavaCall`: the class, the method with its type, and a plan of a few letters for how each value is
+that class runs. For libraries it reads the jars that `--class-path` names. What it finds becomes a `JavaCall`: the class, the method with its type, and a plan of a few letters for how each value is
 converted. Compiled code keeps that as a constant of text and calls it like the functions of the prelude that Kotlin
 implements, and so does the interpreter. The first call looks the method up as a method handle.
 
@@ -87,7 +87,8 @@ The program, the runtime and what those use of Kotlin's libraries, about 1.2 MB 
 program's classes and the one that runs them, and follows every instruction to the classes that it refers to
 (`Shrink.kt`). What it does not get to stays out: the compiler, the interpreter and most of the libraries. Kotlin keeps
 hundreds of static functions for arrays, lists and strings in a few large classes, so of the libraries' classes the
-static functions that nothing calls go too.
+static functions that nothing calls go too. Java libraries stay out of this: they go next to the jar as they are, see
+[Java interop](java.md#running-and-building).
 
 Whatever the runtime looks up by name has to be found in the same way: as a class that a string constant names, or as
 one of the classes that `buildJar` starts from. `ShrinkTest` checks that everything a jar refers to is in it.

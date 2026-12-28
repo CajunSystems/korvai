@@ -334,7 +334,7 @@ ok    greets who is there
 1 passed, 0 failed
 ```
 
-[Java interop](java.md) has the rest: which overload is meant, how values are converted, and what is not built yet.
+`--class-path` names the jars of [libraries](cli.md#java-libraries). [Java interop](java.md) has the rest: which overload is meant, how values are converted, and what is not built yet.
 
 ## Modules
 

@@ -61,7 +61,7 @@ The design of Java interop (v0.5) was written during this version, because it co
 
 ## v0.5: Part of the JVM
 
-**In progress.** Of 1, a program can call the JDK; [`java.md`](java.md#in-which-steps) has the steps.
+**In progress.** Of 1, a program can call the JDK and libraries; [`java.md`](java.md#in-which-steps) has the steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
