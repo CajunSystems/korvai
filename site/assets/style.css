@@ -103,19 +103,19 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .intro h1 { max-width: 11ch; }
 .intro p:not(.actions) { font-size: var(--text-md); line-height: 1.5; max-width: 34ch; min-width: min(100%, 20rem); }
 
-/* The weave: warp threads are functions, weft threads are effects. */
+/* The weave: upright threads are functions, the threads that cross them are effects. */
 .weave { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--text-sm); }
 .weave th { font-weight: 400; text-align: left; }
 .weave thead th { text-align: center; padding-bottom: var(--space-sm); }
 .weave thead code { font-weight: 700; }
 .weave thead > tr > :first-child { width: 9.5rem; }
-.weave tbody td { position: relative; height: 3.75rem; padding: 0; --warp: 1.375rem; --weft: 0.875rem; --gap: 0.25rem; }
+.weave tbody td { position: relative; height: 3.75rem; padding: 0; --warp: 1.375rem; --thread: 0.875rem; --gap: 0.25rem; }
 .weave td span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .weave tbody td::before { content: ""; position: absolute; inset: 0 calc(50% - var(--warp) / 2); background: var(--color-maroon); }
 .weave tbody tr:first-child td::before { border-radius: 1rem 1rem 0 0; }
 .weave tbody tr:last-child td::before { border-radius: 0 0 1rem 1rem; }
 .weave .performs::after, .weave .handles::after {
-  content: ""; position: absolute; top: calc(50% - var(--weft) / 2); height: var(--weft); left: -1px; right: -1px; z-index: 1;
+  content: ""; position: absolute; top: calc(50% - var(--thread) / 2); height: var(--thread); left: -1px; right: -1px; z-index: 1;
   background: var(--color-gold); box-shadow: 0 var(--gap) 0 var(--color-paper), 0 calc(-1 * var(--gap)) 0 var(--color-paper); transform-origin: left;
 }
 .weave .starts::after { left: calc(50% - 1.5rem); border-radius: 1rem 0 0 1rem; }
