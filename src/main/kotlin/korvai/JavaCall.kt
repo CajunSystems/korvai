@@ -60,27 +60,29 @@ class JavaCall(val encoded: String) : Native {
 
     private val ready by lazy { Ready(handle(), parts.drop(7).map { toJava(Plan(it.substringBefore(' ')), it.substringAfter(' ')) }, fromJava(Plan(parts[6]))) }
 
-    private fun handle(): MethodHandle {
-        val lookup = MethodHandles.lookup()
-        val c = load(owner)
-        val h = if (kind == JavaKind.FIELD) lookup.findStaticGetter(c, member, MethodType.fromMethodDescriptorString("()$descriptor", c.classLoader).returnType()) else {
-            val type = MethodType.fromMethodDescriptorString(descriptor, JavaCall::class.java.classLoader)
-            when (kind) {
-                JavaKind.NEW -> lookup.findConstructor(c, type)
-                JavaKind.STATIC -> lookup.findStatic(c, member, type)
-                else -> virtual(lookup, c, type)
-            }
-        }
-        // As a function of an array of all arguments.
-        val fixed = h.asFixedArity()
+    /** The member as a function of an array of all arguments. */
+    internal fun handle(): MethodHandle {
+        val fixed = find().asFixedArity()
         return fixed.asType(fixed.type().generic()).asSpreader(Array<Any?>::class.java, fixed.type().parameterCount())
     }
 
-    /** The method [member] of [c]. A native executable does not look for it in the interfaces of [c], so this does. */
-    private fun virtual(lookup: MethodHandles.Lookup, c: Class<*>, type: MethodType): MethodHandle = try {
-        lookup.findVirtual(c, member, type)
-    } catch (e: NoSuchMethodException) {
-        lookup.findVirtual(holders.map(::load).firstOrNull { it != c && it.isInterface } ?: throw e, member, type)
+    /** Java finds it in [owner]. A native executable does not look in the interfaces of a class, so this goes on to the other [holders]. */
+    private fun find(): MethodHandle {
+        val lookup = MethodHandles.lookup()
+        val type = MethodType.fromMethodDescriptorString(if (kind == JavaKind.FIELD) "()$descriptor" else descriptor, JavaCall::class.java.classLoader)
+        var first: ReflectiveOperationException? = null
+        for (holder in holders) try {
+            val c = load(holder)
+            return when (kind) {
+                JavaKind.FIELD -> lookup.findStaticGetter(c, member, type.returnType())
+                JavaKind.NEW -> lookup.findConstructor(c, type)
+                JavaKind.STATIC -> lookup.findStatic(c, member, type)
+                JavaKind.METHOD -> lookup.findVirtual(c, member, type)
+            }
+        } catch (e: ReflectiveOperationException) {
+            first = first ?: e
+        }
+        throw first!!
     }
 
     override fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {

@@ -180,7 +180,8 @@ The last two must become short. So a Java call works like this:
 ## Running and building
 
 **Built so far:** `run`, `test`, `check` and `build` with a `korvai` that runs on a JVM, for the JDK's classes. The programs can be built to
-native executables. A native `korvai` says that it cannot look at Java classes yet.
+native executables. A native `korvai` says that it cannot look at Java classes yet. A constant that a class gets from an
+interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native executable.
 
 - **Checking reads class files and runs nothing.** For the JDK's classes a native `korvai` uses `lib/ct.sym` of the JDK in `JAVA_HOME`,
   the file that `javac --release` uses. Measured: Java can read it as a zip file of class files, with types, generics and `throws`.

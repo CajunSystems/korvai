@@ -198,6 +198,18 @@ class JavaTest : KorvaiTest() {
         assertEquals(listOf("java.util.ArrayList"), holders("java.util.ArrayList", "fun list(): T / {Java} = \"new\""))
     }
 
+    @Test
+    fun `a member is looked up in all that may have it`() {
+        // As in a native executable, which does not find in the first class what an interface gives it. Object has neither.
+        fun call(kind: JavaKind, holder: String, member: String, descriptor: String, args: Array<out Any?>) =
+            JavaCall("f\n$kind\njava.lang.Object,$holder\n$member\n$descriptor\n\n=").handle().invokeWithArguments(args as Any)
+        assertEquals(1, call(JavaKind.METHOD, "java.util.Map", "getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", arrayOf(mapOf("a" to 1), "a", 2)))
+        assertEquals(2, call(JavaKind.FIELD, "java.util.Calendar", "MARCH", "I", arrayOf<Any?>()))
+        assertEquals(3, call(JavaKind.STATIC, "java.lang.Math", "abs", "(I)I", arrayOf<Any?>(-3)))
+        val e = assertFailsWith<NoSuchMethodException> { call(JavaKind.STATIC, "java.lang.Math", "nope", "(I)I", arrayOf<Any?>(-3)) }
+        assertContains(e.message!!, "java.lang.Object.nope")
+    }
+
     // ---- Which method ----
 
     @Test
