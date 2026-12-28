@@ -76,6 +76,8 @@ class JavaCall(val encoded: String) : Native {
     override fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
         if (ctx.simulated) throw Panic("a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that", pos)
         ctx.token.check()
+        // What Java does under its locks should not run out of stack halfway.
+        ensureRoom(LOCK_ROOM)
         val r = try {
             ready
         } catch (e: ReflectiveOperationException) {
