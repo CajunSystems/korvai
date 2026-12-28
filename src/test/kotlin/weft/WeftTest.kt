@@ -229,6 +229,51 @@ class HandlerTest : WeftTest() {
     )
 
     @Test
+    fun `strings can be searched and cut`() = assertEquals(
+        """
+        (true, false, true, true, false, true)
+        ["a", "", "b", ""]
+        [""]
+        ["a", "😀", "b"]
+        []
+        ["x.y"]
+        ("a b", "")
+        ("ell", "hello", "", "lo", "")
+        ("b.b.", "aXb", "-a-")
+        """.trimIndent(),
+        main(
+            """
+            println(("hello".contains("ell"), "hello".contains("L"), "hello".startsWith("he"), "hello".endsWith("lo"), "lo".endsWith("hello"), "".contains("")).toString)
+            println("a,,b,".split(",").toString)
+            println("".split(",").toString)
+            println("a😀b".split("").toString)
+            println("".split("").toString)
+            println("x.y".split("|").toString)
+            println((" \t a b\n".trim, "  ".trim).toString)
+            println(("hello".substring(1, 4), "hello".substring(-3, 99), "hello".substring(4, 2), "hello".substring(3, 9223372036854775807), "hello".substring(9, 12)).toString)
+            println(("aba.".replace("a", "").replace("b", "b.b"), "a.b".replace(".", "X"), "a".replace("", "-")).toString)
+            """,
+        ),
+    )
+
+    @Test
+    fun `strings become numbers`() = assertEquals(
+        """
+        [Some(42), Some(-7), Some(7), Some(9223372036854775807), None, None, None, None, None, None, None]
+        [Some(1.5), Some(3.0), Some(-200.0), Some(0.0), Some(Infinity), None, None, None, None, None, None, None]
+        true
+        """.trimIndent(),
+        main(
+            """
+            println(["42", "-7", "+7", "9223372036854775807", "9223372036854775808", "", "-", " 1", "1.0", "1_000", "٣"].map({ s -> s.toInt }).toString)
+            println(["1.5", "3", "-2e2", "-0.0", "1e999", "", ".5", "1.", " 1.0", "1.0f", "0x1p3", "٣"].map({ s -> s.toDouble }).toString)
+            val xs = [0.1, 1.0 / 3.0, -1.0 / 0.0, 1.0 / 0.0, 0.000000000123, 123456789012.125]
+            println((xs.map({ x -> x.toString.toDouble }) == xs.map({ x -> Some(x) })).toString)
+            """,
+        ),
+    )
+
+    @Test
     fun `standard input`() {
         assertEquals("a|b|", run("fun main() = println(readLine() + \"|\" + readLine() + \"|\" + readLine())", listOf("a", "b")))
     }

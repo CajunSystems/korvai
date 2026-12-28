@@ -389,6 +389,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     @Suppress("UNCHECKED_CAST")
     private fun list(v: Any?) = v as PersistentList<Any?>
 
+    /** An empty [separator] splits [s] into its characters, and leaves those whole that take two places. */
+    private fun split(s: String, separator: String): List<String> =
+        if (separator.isEmpty()) s.codePoints().toArray().map(Character::toString) else s.split(separator)
+
     @Suppress("UNCHECKED_CAST")
     private fun map(v: Any?) = v as PersistentMap<Any?, Any?>
 
@@ -412,6 +416,25 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "Double.toInt" to Native { _, a, _ -> (a[0] as Double).toLong() },
         "String.size" to Native { _, a, pos -> string(a[0], pos).length.toLong() },
         "String.isEmpty" to Native { _, a, pos -> string(a[0], pos).isEmpty() },
+        "String.contains" to Native { _, a, pos -> string(a[1], pos) in string(a[0], pos) },
+        "String.startsWith" to Native { _, a, pos -> string(a[0], pos).startsWith(string(a[1], pos)) },
+        "String.endsWith" to Native { _, a, pos -> string(a[0], pos).endsWith(string(a[1], pos)) },
+        "String.trim" to Native { _, a, pos -> string(a[0], pos).trim() },
+        "String.substring" to Native { _, a, pos ->
+            val s = string(a[0], pos)
+            val start = int(a[1], pos).coerceIn(0, s.length.toLong()).toInt()
+            s.substring(start, int(a[2], pos).coerceIn(start.toLong(), s.length.toLong()).toInt())
+        },
+        "String.replace" to Native { _, a, pos -> string(a[0], pos).replace(string(a[1], pos), string(a[2], pos)) },
+        "String.split" to Native { _, a, pos -> split(string(a[0], pos), string(a[1], pos)).toPersistentList() },
+        "String.toInt" to Native { _, a, pos ->
+            // Kotlin would take the digits of other scripts too.
+            string(a[0], pos).takeIf { s -> s.all { it in '0'..'9' || it == '-' || it == '+' } }?.toLongOrNull()?.let(::some) ?: none
+        },
+        "String.toDouble" to Native { _, a, pos ->
+            // The JVM would also take white space, hexadecimal digits and "1.0f".
+            string(a[0], pos).takeIf(DOUBLE::matches)?.let { some(oneZero(it.toDouble())) } ?: none
+        },
 
         "List.size" to Native { _, a, _ -> list(a[0]).size.toLong() },
         "List.isEmpty" to Native { _, a, _ -> list(a[0]).isEmpty() },
@@ -646,6 +669,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     companion object {
         const val PRELUDE = "prelude.weft"
+
+        /** What `String.toDouble` takes: decimal digits, and all that a Double is printed as. */
+        private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|Infinity)|NaN")
 
         fun describe(exit: Exit) = when (exit) {
             is Failure -> "uncaught failure: ${brief(exit.error, true, 10_000)}"
