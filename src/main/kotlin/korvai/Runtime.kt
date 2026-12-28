@@ -511,7 +511,11 @@ class ActorCell(
      */
     fun tell(msg: Any?, w: Worker): Boolean {
         if (open == null) return false
-        if (w.owed != null) w.settle()
+        // If there is no stack for that, there is none for this message either, and the other is still owed.
+        w.owed?.let {
+            it.wake()
+            w.owed = null
+        }
         w.owed = this
         put(open, msg)
         w.owed = null
@@ -583,7 +587,7 @@ class ActorCell(
      * Lets others run before this thread waits, as one of them may be about to send. Then it need not be woken, which
      * takes several times longer, most of all if it has to go through another thread of the operating system.
      */
-    private fun pollAgain(open: ConcurrentLinkedQueue<Any>): Any? {
+    private fun pollAgain(open: ConcurrentLinkedQueue<Any>, by: CancelToken): Any? {
         // In a simulation only the schedule decides who runs.
         if (Worker.current.sim != null) return null
         // Yielding suspends the thread as waiting does.
@@ -591,6 +595,7 @@ class ActorCell(
         // That took long enough for another processor to have sent something.
         open.poll()?.let { return it }
         Thread.yield()
+        by.check()
         return open.poll()
     }
 
@@ -598,7 +603,7 @@ class ActorCell(
     fun receive(by: CancelToken, timeoutNanos: Long?, onTimeout: () -> Any?, onMessage: (Any?) -> Any?): Any? {
         if (open != null) {
             by.check()
-            (open.poll() ?: pollAgain(open))?.let { return onMessage(unmask(it)) }
+            (open.poll() ?: pollAgain(open, by))?.let { return onMessage(unmask(it)) }
         }
         val box = by.await(arrived, timeoutNanos, poll = ::poll)
         return if (box == null) onTimeout() else onMessage(box.msg)

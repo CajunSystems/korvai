@@ -1148,6 +1148,31 @@ class ActorTest : KorvaiTest() {
     }
 
     @Test
+    fun `a wake-up that is owed is not forgotten for the next message`() {
+        val first = ActorCell("a", null, null, nobody)
+        val second = ActorCell("b", null, null, nobody)
+        var got: Any? = null
+        val receiver = Thread.startVirtualThread { first.receive(CancelToken(null), null, { null }) { got = it } }
+        var sent = false
+        val sender = Thread(null, {
+            while (receiver.state != Thread.State.WAITING) Thread.onSpinWait()
+            // As if the stack had overflowed between this message and the wake-up for it.
+            @Suppress("UNCHECKED_CAST")
+            (ActorCell::class.java.getDeclaredField("open").also { it.isAccessible = true }.get(first) as java.util.Queue<Any>).add(1)
+            val w = Worker.current
+            w.owed = first
+            // The first send that works, from the bottom of a full stack upwards.
+            fun dive(): Boolean = try { dive() } catch (_: StackOverflowError) { second.tell(2, w) }
+            sent = dive()
+        }, "sender", 256 * 1024)
+        sender.start()
+        sender.join()
+        assertTrue(sent)
+        assertTrue(receiver.join(Duration.ofSeconds(5)), "the first actor was never woken")
+        assertEquals(1, got)
+    }
+
+    @Test
     fun `nothing gets into a mailbox that is closed, and null is a message`() {
         val cell = ActorCell("a", null, null, nobody)
         cell.tell(null, Worker.current)
