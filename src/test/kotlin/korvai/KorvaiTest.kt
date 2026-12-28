@@ -1367,7 +1367,42 @@ class CheckerTest : KorvaiTest() {
         effect Tick { tick(): Unit }
     """
 
-    private fun shares(body: String) = rejects("cannot be shared with another fiber or actor", sharing + "\nfun main() = { var x = 0; $body }")
+    private fun whyVar(name: String, source: String) = Korvai.whyVar("test.krv", source, name).joinToString("\n")
+
+    @Test
+    fun `why follows a var to another fiber`() {
+        val bg = "fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork { f() }; () }\n"
+        assertEquals(
+            "var 'x' at test.krv:3:7 reaches another fiber or actor:\n  test.krv:4:16: a function uses 'x'\n  test.krv:4:14: 'main' passes it to 'bg'\n" +
+                "  test.krv:1:59: 'bg' passes 'f' to Fiber.fork, which hands it to another fiber or actor",
+            whyVar("x", bg + "fun main() = {\n  var x = 0\n  scope { bg { x = x + 1 } }\n}"),
+        )
+        // The other way round: what is passed on is the function that shares.
+        val count = bg + "fun count[e](each: (() -> Unit) -> Unit / e): Unit / e = {\n  var n = 0\n  each({ n = n + 1 })\n}\n" +
+            "fun twice[e](g: (() -> Unit) -> Unit / e): Unit / e = count(g)\nfun main() = { var m = 0; scope { twice(bg) }; m = 1 }"
+        assertEquals(
+            "var 'n' at test.krv:3:7 reaches another fiber or actor:\n  test.krv:4:10: a function uses 'n'\n  test.krv:4:8: 'count' gives it to 'each'\n" +
+                "  test.krv:6:61: 'twice' passes 'g' to 'count', as the one that gets it\n  test.krv:7:41: 'main' passes 'bg' to 'twice', as the one that gets it\n" +
+                "  test.krv:1:59: 'bg' passes 'f' to Fiber.fork, which hands it to another fiber or actor",
+            whyVar("n", count),
+        )
+        assertEquals("var 'm' at test.krv:7:20 does not reach another fiber or actor, as far as can be seen before the other errors are gone", whyVar("m", count))
+        assertEquals("var 'm' at test.krv:1:20 does not reach another fiber or actor", whyVar("m", "fun main() = { var m = 0; m = 1 }"))
+        assertFailsWith<Panic> { whyVar("k", count) }
+        // What the prelude does with it stays out.
+        assertContains(whyVar("x", "fun main() = { var x = 0; par([1]) { n -> x = n }; () }"), "passes it to 'par', which hands it to another fiber or actor")
+    }
+
+    private fun shares(body: String) {
+        val source = sharing + "\nfun main() = { var x = 0; $body }"
+        rejects("cannot be shared with another fiber or actor", source)
+        // If the function in the error is what uses the var, there is no way to show.
+        if (assertFailsWith<CompileErrors> { Korvai.load("test.krv", source) }.errors.any { "gets there from here" in it.msg }) {
+            val way = whyVar(if ("counter()" in body) "n" else "x", source)
+            assertContains(way, "hands it to another fiber or actor")
+            assertTrue(Natives.PRELUDE !in way, way)
+        }
+    }
     private fun fine(body: String) = ok(sharing + "\nfun main() = { var x = 0; $body }")
 
     @Test

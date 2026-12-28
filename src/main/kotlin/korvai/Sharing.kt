@@ -22,27 +22,42 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     /** Whatever [s] is given. */
     private data class From(val s: Source) : Atom
 
-    /** Passes what it is given on to another fiber. */
-    private data object Shares : Atom
+    /** Passes what it is given as [s] on to another fiber. */
+    private data class Shares(val s: Source) : Atom
 
-    /** Gives functions that use [v] to what it is given. */
-    private data class Gives(val v: Local) : Atom
+    /** Gives functions that use [v] to what it is given as [s]. */
+    private data class Gives(val v: Local, val s: Source) : Atom
 
     /** A variable. [level] is how many functions it is in. */
-    private class Local(val name: String, val level: Int, val mutable: Boolean, val resumes: OpDecl? = null) {
+    private class Local(val name: String, val pos: Pos?, val level: Int, val mutable: Boolean, val resumes: OpDecl? = null) {
         val holds = HashSet<Atom>()
+
+        /** Where each function first uses it that is further in than it is. */
+        val usedAt = LinkedHashMap<Lambda, Pos>()
     }
 
-    /** A parameter, or what an operation gives back. */
-    private class Source(val ofLambda: Boolean) {
+    /**
+     * One step on the way of a function to another fiber, for [why]: code in [owner] passes it at [pos]. [passed] is the
+     * parameter that has it there, or null if it is still the function itself, and [to] the one that gets it.
+     */
+    private class Step(val owner: String, val pos: Pos, val passed: Source?, val to: Source?)
+
+    /** Parameter number [index] of [of], or what an operation gives back. */
+    private class Source(val of: Any, val index: Int, val ofLambda: Boolean) {
         /** Reaches another fiber. */
         var shared = false
+
+        /** How, unless it is at once. The [Step.to] of this was shared before this was, so it always ends. */
+        var sharedBy: Step? = null
 
         /** Something that uses this `var` is passed here. */
         var touches: Local? = null
 
         /** If it is a function, it is called with one that uses this `var`. */
         var given: Local? = null
+
+        /** Where that happens, if [Step.to] is null, or else what it is passed to as a function that does it. */
+        var givenBy: Step? = null
     }
 
     /** What is known of a top-level function or val: [uses] is what its code touches, and [gives] what its result holds. */
@@ -52,7 +67,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     }
 
     /** A function or clause that is being looked at, and what it uses from outside itself. */
-    private class Frame(val clauseOf: Handle? = null) {
+    private class Frame(val clauseOf: Handle? = null, val lambda: Lambda? = null) {
         val uses = HashSet<Atom>()
     }
 
@@ -64,6 +79,12 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private val errors = LinkedHashMap<Pair<Pos, String>, KorvaiError>()
     private val fail = modules.first().effects.getValue("Fail")
     private var changed = false
+
+    /** The declaration that is being looked at. */
+    private var owner = ""
+
+    /** The ways to other fibers that were found, of each `var`. */
+    private val ways = LinkedHashMap<Local, LinkedHashMap<Pos, List<String>>>()
 
     fun check(): List<KorvaiError> {
         val prelude = modules.first()
@@ -78,7 +99,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         return errors.values.sortedWith(compareBy({ it.pos.file }, { it.pos.line }, { it.pos.col }))
     }
 
-    private fun source(of: Any, i: Int, ofLambda: Boolean = false) = sources.getOrPut(of to i) { Source(ofLambda) }
+    private fun source(of: Any, i: Int, ofLambda: Boolean = false) = sources.getOrPut(of to i) { Source(of, i, ofLambda) }
     private fun summary(d: Decl) = summaries.getOrPut(d) { Summary() }
 
     private fun <A> MutableSet<A>.grow(by: Collection<A>) {
@@ -132,6 +153,11 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private fun top(d: Decl, body: () -> Set<Atom>) {
         val f = Frame()
         frames += f
+        owner = when (d) {
+            is TestDecl -> "test \"${d.name}\""
+            is FunDecl -> "'${d.fullName}'"
+            else -> "'${d.name}'"
+        }
         val result = body()
         frames.removeLast()
         summary(d).uses.grow(f.uses)
@@ -147,8 +173,8 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         return s
     }
 
-    private fun bind(key: Any, name: String, s: Scope, holds: Set<Atom>, mutable: Boolean = false, resumes: OpDecl? = null) {
-        val l = locals.getOrPut(key) { Local(name, frames.size, mutable, resumes) }
+    private fun bind(key: Any, name: String, s: Scope, holds: Set<Atom>, mutable: Boolean = false, resumes: OpDecl? = null, pos: Pos? = null) {
+        val l = locals.getOrPut(key) { Local(name, pos, frames.size, mutable, resumes) }
         l.holds.grow(holds)
         s.names[name] = l
     }
@@ -160,23 +186,28 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         for (i in level until frames.size) frames[i].uses += atoms
     }
 
-    private fun use(l: Local): Set<Atom> {
+    private fun use(l: Local, pos: Pos): Set<Atom> {
         use(l.holds, l.level)
-        if (l.mutable) use(listOf(Touches(l)), l.level)
+        if (l.mutable) {
+            use(listOf(Touches(l)), l.level)
+            frames.drop(l.level).lastOrNull { it.lambda != null }?.let { f -> l.usedAt.merge(f.lambda!!, pos) { a, b -> minOf(a, b, compareBy({ it.line }, { it.col })) } }
+        }
         return l.holds.toSet()
     }
 
-    private fun cannotShare(v: Local, pos: Pos) {
+    private fun cannotShare(v: Local, pos: Pos, way: () -> List<String>) {
         val msg = "var '${v.name}' cannot be shared with another fiber or actor"
         errors.putIfAbsent(pos to msg, KorvaiError(pos, "$msg, and a function that uses it gets there from here", "copy it to a val first, or keep it in an actor or a handler"))
+        ways.getOrPut(v) { LinkedHashMap() }.getOrPut(pos, way)
     }
 
-    /** A value goes to another fiber. */
-    private fun cross(atoms: Set<Atom>, pos: Pos) {
+    /** A value goes to another fiber, as what [to] is given. */
+    private fun cross(atoms: Set<Atom>, pos: Pos, to: Source) {
         for (a in atoms) when (a) {
-            is Touches -> cannotShare(a.v, pos)
+            is Touches -> cannotShare(a.v, pos) { onwards(Step(owner, pos, null, to)) }
             is From -> if (!a.s.shared) {
                 a.s.shared = true
+                a.s.sharedBy = Step(owner, pos, a.s, to)
                 changed = true
             }
             else -> Unit
@@ -185,12 +216,13 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
     private fun touched(atoms: Set<Atom>): Local? = atoms.firstNotNullOfOrNull { (it as? Touches)?.v ?: (it as? From)?.s?.touches }
 
-    /** A function in [to] may be called with one that uses [v]. */
-    private fun give(v: Local, to: Set<Atom>, pos: Pos) {
+    /** A function in [to] may be called with one that uses [v]: right here, or by [by], which it is passed to. */
+    private fun give(v: Local, to: Set<Atom>, pos: Pos, by: Source?) {
         for (a in to) when (a) {
-            Shares -> cannotShare(v, pos)
+            is Shares -> cannotShare(v, pos) { met(Step(owner, pos, null, by), a.s) }
             is From -> if (a.s.given == null) {
                 a.s.given = v
+                a.s.givenBy = Step(owner, pos, a.s, by)
                 changed = true
             }
             else -> Unit
@@ -199,8 +231,8 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
     /** A value is passed to [s]. */
     private fun pass(atoms: Set<Atom>, s: Source, pos: Pos) {
-        if (s.shared) cross(atoms, pos)
-        s.given?.let { give(it, atoms, pos) }
+        if (s.shared) cross(atoms, pos, s)
+        s.given?.let { give(it, atoms, pos, s) }
         if (s.touches == null) touched(atoms)?.let {
             s.touches = it
             changed = true
@@ -210,13 +242,14 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     /** A function's parts, itself included if it is a value, meet in a call: each may be given any of the others. */
     private fun meet(parts: List<Pair<Set<Atom>, Pos>>) {
         parts.forEachIndexed { i, (a, pos) ->
-            val gives = a.firstNotNullOfOrNull { (it as? Gives)?.v }
+            val shares = a.firstNotNullOfOrNull { (it as? Shares)?.s }
+            val gives = a.firstNotNullOfOrNull { it as? Gives }
             val touches = a.firstNotNullOfOrNull { (it as? Touches)?.v }
-            if (Shares !in a && gives == null && touches == null) return@forEachIndexed
+            if (shares == null && gives == null && touches == null) return@forEachIndexed
             parts.forEachIndexed { j, (b, other) ->
                 if (i != j) {
-                    if (Shares in a) cross(b, other)
-                    (gives ?: touches)?.let { give(it, b, pos) }
+                    if (shares != null) cross(b, other, shares)
+                    (gives?.v ?: touches)?.let { give(it, b, pos, gives?.s) }
                 }
             }
         }
@@ -235,6 +268,55 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         else -> false
     }
 
+    // ---- For `korvai why` ----
+
+    /**
+     * How functions that use a `var` called [name] get to another fiber, or null if no module of the program has one of
+     * that name. Call [check] first.
+     */
+    fun why(name: String): List<String>? {
+        val vars = locals.values.filter { it.mutable && it.name == name && it.pos!!.file != Natives.PRELUDE }.sortedWith(compareBy({ it.pos!!.file }, { it.pos!!.line }, { it.pos!!.col }))
+        if (vars.isEmpty()) return null
+        return vars.flatMap { v ->
+            val found = ways[v]?.values ?: return@flatMap listOf(
+                "var '$name' at ${v.pos} does not reach another fiber or actor" + if (errors.isEmpty()) "" else ", as far as can be seen before the other errors are gone",
+            )
+            found.map { way ->
+                (listOf("var '$name' at ${v.pos} reaches another fiber or actor:") + v.usedAt.values.map { "$it: a function uses '$name'" } + way).joinToString("\n  ")
+            }
+        }
+    }
+
+    private fun describe(s: Source): String = when (val of = s.of) {
+        is OpDecl -> "${of.effect.name}.${of.name}"
+        is FunDecl -> "'${of.fullName}'"
+        else -> "a function"
+    } + if (s.index == RESULT) ", which gives it to whoever performs that" else ""
+
+    private fun name(s: Source) = when (val of = s.of) {
+        is FunDecl -> "'${of.params[s.index].name}'"
+        is Lambda -> "'${of.params[s.index].name}'"
+        is OpDecl -> if (s.index == RESULT) "what ${of.effect.name}.${of.name} gives" else "'${of.params[s.index].name}'"
+        else -> "it"
+    }
+
+    private fun line(at: Step) = "${at.pos}: ${at.owner} passes ${at.passed?.let(::name) ?: "it"} to ${describe(at.to!!)}"
+
+    /** From [first] to the other fiber. What the prelude does inside is of no interest. */
+    private fun onwards(first: Step): List<String> {
+        val way = generateSequence(first) { it.to?.sharedBy }.takeWhile { it.pos.file != Natives.PRELUDE }.toList()
+        return way.dropLast(1).map(::line) + (line(way.last()) + ", which hands it to another fiber or actor")
+    }
+
+    /** A function that shares its parameter [shares] gets to where it is given one that uses the `var`: [last] is its way there. */
+    private fun met(last: Step, shares: Source): List<String> {
+        val calls = generateSequence(last) { it.to?.givenBy }.toList().reversed().map { at ->
+            if (at.to == null) "${at.pos}: ${at.owner} gives it to ${at.passed?.let(::name) ?: "a function"}"
+            else "${at.pos}: ${at.owner} passes ${at.passed?.let(::name) ?: describe(shares)} to ${describe(at.to)}, as the one that gets it"
+        }
+        return calls + (shares.sharedBy?.takeIf { it.pos.file != Natives.PRELUDE }?.let(::onwards) ?: listOf("${last.pos}: that is ${describe(shares)}, which hands it to another fiber or actor"))
+    }
+
     /** What the result of a call can hold: anything that it was given or that it makes. */
     private fun result(parts: List<Pair<Set<Atom>, Pos>>, of: Expr, more: Set<Atom> = emptySet()): Set<Atom> {
         if (!canHold(of.ty)) return emptySet()
@@ -245,8 +327,10 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     /** What a function is, given what its code uses, its parameters and what its result holds. */
     private fun function(uses: Set<Atom>, params: List<Source>, result: Set<Atom>): Set<Atom> {
         val out = HashSet(uses)
-        if (params.any { it.shared }) out += Shares
-        params.forEach { p -> p.given?.let { out += Gives(it) } }
+        params.forEach { p ->
+            if (p.shared) out += Shares(p)
+            p.given?.let { out += Gives(it, p) }
+        }
         for (a in result) when (a) {
             is Touches -> if (a !in uses) out += Makes(a.v)
             is From -> Unit
@@ -266,17 +350,17 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
     private fun atoms(e: Expr, s: Scope): Set<Atom> = when (e) {
         is Lit -> emptySet()
-        is Name -> value(e.target!!, e.name, s)
+        is Name -> value(e.target!!, e.name, s, e.pos)
         is Call -> call(e, s)
         is Select -> {
             val self = e.target
             val m = e.member
-            if (self == null) value(e.resolved!!, e.name, s)
+            if (self == null) value(e.resolved!!, e.name, s, e.pos)
             else if (m is FunMember) known(m.target, listOf(Triple(expr(self, s), 0, self.pos)), e, e.name, s)
             else expr(self, s)
         }
         is Lambda -> {
-            val f = Frame()
+            val f = Frame(lambda = e)
             frames += f
             val inner = Scope(s)
             val ps = e.params.mapIndexed { i, p ->
@@ -308,8 +392,8 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         is Handle -> handle(e, s)
     }
 
-    private fun value(t: Target, name: String, s: Scope): Set<Atom> = when (t) {
-        LocalTarget -> use(s.find(name))
+    private fun value(t: Target, name: String, s: Scope, pos: Pos): Set<Atom> = when (t) {
+        LocalTarget -> use(s.find(name), pos)
         is OpTarget -> function(emptySet(), t.op.params.indices.map { source(t.op, it) }, emptySet())
         is DeclTarget -> {
             val d = t.decl
@@ -332,7 +416,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         val target = if (member != null) member.target else if (f is Name) f.target else if (self == null) (f as? Select)?.resolved else null
         if (target is OpTarget || (target as? DeclTarget)?.decl.let { it is FunDecl || it is CtorDecl })
             return known(target!!, if (member != null) listOf(Triple(expr(self!!, s), 0, self.pos)) + args else args, e, "", s)
-        val fn = if (member != null) value(member.target, f.name, s) else expr(f, s)
+        val fn = if (member != null) value(member.target, f.name, s, f.pos) else expr(f, s)
         (f as? Name)?.takeIf { it.target == LocalTarget }?.let { s.find(it.name).resumes }?.let { op -> args.forEach { (a, _, pos) -> pass(a, source(op, RESULT), pos) } }
         val parts = listOf(fn to f.pos) + (if (member != null) listOf(expr(self!!, s) to self.pos) else emptyList()) + args.map { it.first to it.third }
         meet(parts)
@@ -350,7 +434,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         val d = (t as? DeclTarget)?.decl
         if (d !is FunDecl) {
             if (d is CtorDecl) return parts.flatMapTo(HashSet()) { it.first }
-            val all = listOf(value(t, name, s) to e.pos) + parts
+            val all = listOf(value(t, name, s, e.pos) to e.pos) + parts
             meet(all)
             return result(all, e)
         }
@@ -371,7 +455,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
                 is Let -> pattern(st.pattern, expr(st.value, s), s, st.mutable)
                 is Assign -> s.find(st.name).let { l ->
                     l.holds.grow(expr(st.value, s))
-                    use(l)
+                    use(l, st.pos)
                 }
             }
         }
@@ -381,7 +465,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private fun pattern(p: Pattern, v: Set<Atom>, s: Scope, mutable: Boolean) {
         when (p) {
             is WildPat, is LitPat -> Unit
-            is VarPat -> bind(p, p.name, s, if (canHold(p.ty)) v else emptySet(), mutable)
+            is VarPat -> bind(p, p.name, s, if (canHold(p.ty)) v else emptySet(), mutable, pos = p.pos)
             is TuplePat -> p.items.forEach { pattern(it, v, s, mutable) }
             is CtorPat -> p.args.forEach { pattern(it, v, s, mutable) }
         }
