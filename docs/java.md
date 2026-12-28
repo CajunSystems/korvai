@@ -173,7 +173,8 @@ The last two have to be short. So a Java call works like this:
    Those are the handlers inside of which something was forked or spawned, and those around them. Measured: about 6 µs for each call.
    Everywhere else the call is direct, and takes about 0.5 µs.
 4. **Calls that are over at once are always direct.** They cannot keep anyone waiting: the clocks of `System`, `Math`, `StrictMath`, and
-   the numbers of `java.util.concurrent.atomic`. The list is short on purpose, as a call that blocks must not be on it.
+   from `java.util.concurrent.atomic` `AtomicBoolean`, `AtomicInteger`, `AtomicLong`, `AtomicIntegerArray`, `AtomicLongArray`, `LongAdder` and `DoubleAdder`.
+   An object of a class that extends one of these does not count. The list is short on purpose, as a call that blocks must not be on it.
    A fiber that makes such calls in a loop still serves its handlers in between.
 
 What a cancelled call returned is lost, so if it opened something, nothing closes that. Java closes a `Socket` or `FileChannel` that a fiber

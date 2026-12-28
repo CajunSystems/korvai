@@ -54,10 +54,13 @@ class JavaCall(val encoded: String) : Native {
 
     /**
      * It is over at once whatever it is given, and runs no code but the JDK's own. So there is nothing to interrupt, and
-     * nobody who could be kept waiting. An object can still be of a class that extends [owner], see [invoke].
+     * nobody who could be kept waiting. An object can still be of a class that extends [owner], see [isInstantOn].
      */
     internal val isInstant = (owner in INSTANT || owner == "java.lang.System" && member in CLOCKS) &&
         (kind == JavaKind.FIELD || MethodTypeDesc.ofDescriptor(descriptor).parameterList().all { it.isPrimitive || it.descriptorString() == "Ljava/lang/String;" })
+
+    /** Whether [isInstant] holds for a call with these arguments. A class that extends [owner] may do anything in its methods. */
+    internal fun isInstantOn(given: Array<Any?>) = isInstant && (kind != JavaKind.METHOD || given[0]?.javaClass?.name == owner)
 
     private fun interface Conversion {
         fun convert(v: Any?, ctx: Ctx, at: Pos): Any?
@@ -105,7 +108,7 @@ class JavaCall(val encoded: String) : Native {
         val given = Array(args.size) { r.params[it].convert(args[it], ctx, pos) }
         return try {
             // What is converted can be Java's own kind of list, so that is part of the call.
-            if (isInstant && (kind != JavaKind.METHOD || given[0]?.javaClass?.name == owner)) {
+            if (isInstantOn(given)) {
                 ctx.worker.serve()
                 ctx.token.check()
                 r.result.convert(r.handle.invokeExact(given), ctx, pos)
