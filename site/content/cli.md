@@ -30,6 +30,14 @@ $ korvai check --json load.krv
 
 A syntax error is reported alone, because nothing after it can be trusted. Errors in names, and then in types and effects, are reported all at once.
 
+## Formatting
+
+`korvai fmt <file>...` puts files in the standard layout and prints the names of those that it changed. With `--check` it changes nothing, prints the names of those that it would change, and exits with code 1 if there are any, which is meant for CI.
+
+- Where lines break is up to you: it never joins or splits them. It sets the indentation, the spaces in a line, blank lines, and the column of comments at the end of lines.
+- The arrows of cases on lines that follow each other are put in one column if you have moved one of them with more than one space.
+- It changes nothing in strings, `${ }` included, and nothing in a file with a syntax error.
+
 ## Denying effects
 
 `korvai check --deny <Effect> <file>` also rejects a program that has that effect where nothing in the program handles it. Give `--deny` several times for several effects.

@@ -19,6 +19,9 @@ class Token(val type: T, val text: String, val pos: Pos, val newlineBefore: Bool
     fun describe() = if (type == T.EOF) "end of file" else "'$text'"
 }
 
+/** A `//` comment, without white space at its end. */
+class Comment(val pos: Pos, val text: String)
+
 val KEYWORDS = setOf(
     "fun", "val", "var", "type", "record", "effect", "handle", "with", "match", "return",
     "if", "else", "true", "false", "test", "property", "try", "finally", "pub", "extern", "import",
@@ -35,6 +38,9 @@ class Lexer(private val file: String, private val src: String) {
     private var lineStart = 0
     private var out = ArrayList<Token>()
     private val brackets = ArrayDeque<Char>()
+
+    /** What [lex] left out, in order. */
+    val comments = ArrayList<Comment>()
 
     fun lex(): List<Token> = tokens(null)
 
@@ -96,7 +102,12 @@ class Lexer(private val file: String, private val src: String) {
                 line++
                 lineStart = i
             } else if (c.isWhitespace()) i++
-            else if (src.startsWith("//", i)) while (i < src.length && src[i] != '\n') i++
+            else if (src.startsWith("//", i)) {
+                val pos = here()
+                val s = i
+                while (i < src.length && src[i] != '\n') i++
+                comments += Comment(pos, src.substring(s, i).trimEnd())
+            }
             else break
         }
         return newline

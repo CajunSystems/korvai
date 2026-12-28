@@ -1,0 +1,189 @@
+package korvai
+
+import java.io.File
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class FormatTest {
+    private fun format(source: String) = Format.format("test.krv", source)
+
+    /** Checks what [messy] becomes, and that this stays as it is. */
+    private fun assertLayout(expected: String, messy: String) {
+        assertEquals(expected.trimIndent() + "\n", format(messy.trimIndent()))
+        assertEquals(expected.trimIndent() + "\n", format(expected.trimIndent()))
+    }
+
+    private val files = File("examples").listFiles()!!.filter { it.extension == "krv" } + File("src/main/resources/korvai/prelude.krv")
+
+    @Test
+    fun `the examples and the prelude are in the standard layout`() {
+        assertTrue(files.size > 5)
+        for (f in files) assertEquals(f.readText(), Format.format(f.path, f.readText()), "run korvai fmt ${f.path}")
+    }
+
+    @Test
+    fun `indentation and blank lines do not depend on what was there`() {
+        val random = Random(1)
+        for (f in files) {
+            val messy = f.readLines().joinToString("\r\n", "\n\n") { l ->
+                if (l.isEmpty()) "\n \t\n" else listOf("", "\t", "       ").random(random) + l.trim() + listOf("", "  ").random(random)
+            }
+            assertEquals(f.readText(), Format.format(f.path, messy), f.path)
+        }
+    }
+
+    @Test
+    fun `spaces are where they belong`() = assertLayout(
+        """
+        import a.{b, C}
+        type T = A | B(x: Int, y: (Int) -> Int / {Console | e})
+        effect Log[E] { put(s: String): Unit / {} }
+        fun f[A, e](x: Int = -1, g: () -> A / e): Unit / e = g()
+        fun h(b) = {
+          val a = -1 - (-2) - 3; c = !b && !(a < 2)
+          val t = (1, "x${'$'}{ a+1 }", [{ 1 }, { x: Int -> -x }], replySlot[Int]())
+          match a { -1 -> f(x = 2); Some(_) if b -> { } }
+          handle { 1 } with Fail[E] { fail(e) -> 0; return r -> r }
+        }
+        """,
+        """
+        import  a . { b ,C }
+        type T=A|B( x:Int ,y : (Int)->Int/{ Console|e } )
+        effect Log [E]{put ( s:String ) :Unit/{ }}
+        fun f [ A,e ]( x:Int=- 1,g:( )->A/e ):Unit/e=g ( )
+        fun h(b)={
+        val a=- 1-( - 2 )-3 ;c=! b&&! ( a<2 )
+        val t=( 1,"x${'$'}{ a+1 }",[ {1},{x:Int->- x} ],replySlot [Int] ( ) )
+        match a{- 1->f ( x=2 );Some( _ )if b->{}}
+        handle{1}with Fail [ E ]{fail( e )->0;return r->r}
+        }
+        """,
+    )
+
+    @Test
+    fun `lines that go on are further in`() = assertLayout(
+        """
+        fun f(a: Int)
+            : Int / {Console} =
+          a
+            .g
+        fun h() = {
+          val l = xs.map { x -> {
+            x
+          } }
+            .filter { x ->
+              val y = x
+              y
+            }
+          val m = 1 +
+            2 *
+            3
+          foo(l, { x ->
+            x
+          }, b =
+              m,
+            c
+          )
+          if m { 1 }
+          else { 2 }
+          -1
+        }
+        """,
+        """
+        fun f(a: Int)
+        : Int / {Console} =
+        a
+        .g
+        fun h() = {
+        val l = xs.map { x -> {
+        x
+        } }
+        .filter { x ->
+        val y = x
+        y
+        }
+        val m = 1 +
+        2 *
+        3
+        foo(l, { x ->
+        x
+        }, b =
+        m,
+        c
+        )
+        if m { 1 }
+        else { 2 }
+        -1
+        }
+        """,
+    )
+
+    @Test
+    fun `comments stay, and are in columns at the end of lines`() = assertLayout(
+        """
+        // top
+        type T =
+          | A     // one
+          | Bcd   // two
+
+        fun f() = {
+          // first
+          1   // alone
+
+          // last
+        }
+        // end
+        """,
+        """
+          // top
+        type T =
+         | A // one
+         | Bcd      // two
+
+
+        fun f() = {
+
+            // first
+          1 // alone
+
+        // last
+
+        }
+        // end
+        """,
+    )
+
+    @Test
+    fun `arrows are in a column if one of them was moved`() = assertLayout(
+        """
+        fun f(x) = match x {
+          1    -> 1
+          -100 -> {
+            2
+          }
+          20 -> 3
+          3 -> 4
+        }
+        """,
+        """
+        fun f(x) = match x {
+          1  -> 1
+          -100 -> {
+            2
+          }
+          20 -> 3
+          3 -> 4
+        }
+        """,
+    )
+
+    @Test
+    fun `what is not a program is not touched`() {
+        assertEquals("expected a parameter name but found '='", assertFailsWith<KorvaiError> { format("fun f( = 1") }.msg)
+        assertEquals("", format(""))
+        assertEquals("// only this\n", format("\n\n // only this  \n\n"))
+    }
+}

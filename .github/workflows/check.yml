@@ -51,6 +51,11 @@ jobs:
           distribution: temurin
           java-version: 25
           cache: gradle
+          # With this file in the key, it is not that of the site's cache, which has no test libraries in it.
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+            .github/workflows/check.yml
       - run: ./gradlew installDist ${{ matrix.task }}
       - if: failure()
         uses: actions/upload-artifact@v7

@@ -23,7 +23,7 @@ fun app(): Unit / {Actors, Supervision, Clock, Console, Fail[AskError]} = {
   val c = findChild(sup, counterKey, 1.second)
 
   send(c, Inc(5))
-  send(c, Inc(-1))          // crash -> restart with n = 0
+  send(c, Inc(-1))   // crash -> restart with n = 0
   send(c, Inc(2))
   Console.println(ask(c, { r -> Get(r) }, 1.second).toString())   // prints 2
 }
