@@ -1005,7 +1005,7 @@ class Checker {
     // ---- Calls ----
 
     /** Something callable. [params] is null when only its type is known, so names and defaults do not apply. */
-    private class Callee(val name: String, val type: TFun, val params: List<Param>?, val decl: Any?, val selfType: Ty? = null)
+    private class Callee(val name: String, val type: TFun, val params: List<Param>?, val decl: Any?, val selfType: Ty? = null, val vars: Map<Rigid, Ty>? = null)
 
     private fun callee(target: Target, name: String, typeArgs: List<TypeExpr>?, env: Env, pos: Pos): Pair<Ty?, Callee?> {
         fun known(vars: List<Rigid>, type: TFun, params: List<Param>?, decl: Any): Callee {
@@ -1016,7 +1016,7 @@ class Checker {
                 if (typeArgs.size != wanted.size) error(pos, "$name takes ${wanted.size} type argument(s) but got ${typeArgs.size}")
                 else wanted.zip(typeArgs) { v, a -> unify(map.getValue(v), convert(a, env.types, pos, true)) }
             }
-            return Callee(name, t, params, decl)
+            return Callee(name, t, params, decl, vars = map)
         }
         return when (target) {
             LocalTarget -> env.find(name)!!.let { captured(it, name, env, pos); it.type } to null
@@ -1032,8 +1032,8 @@ class Checker {
         }
     }
 
-    private fun callee(e: Name, env: Env) = callee(e.target!!, e.name, e.typeArgs, env, e.pos)
-    private fun callee(e: Select, env: Env) = callee(e.resolved!!, e.name, e.typeArgs, env, e.pos)
+    private fun callee(e: Name, env: Env) = callee(e.target!!, e.name, e.typeArgs, env, e.pos).also { e.vars = it.second?.vars }
+    private fun callee(e: Select, env: Env) = callee(e.resolved!!, e.name, e.typeArgs, env, e.pos).also { e.vars = it.second?.vars }
 
     /** The type of `value.name` if it is a record's field. */
     private fun field(e: Select, self: Ty): Ty? {
@@ -1060,6 +1060,7 @@ class Checker {
         if (target === e.resolved) e.ambiguity?.let { error(e.pos, it) }
         e.member = FunMember(target)
         val (type, c) = callee(target, e.name, e.typeArgs, env, e.pos)
+        e.vars = c?.vars
         if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)
         return (prune(type!!) as? TFun)?.let { Callee(e.name, it, null, null, self) }
             ?: null.also { error(e.pos, "'${e.name}' is not a function") }

@@ -111,6 +111,9 @@ class Name(val name: String, override val pos: Pos) : Expr() {
     var typeArgs: List<TypeExpr>? = null
     var target: Target? = null
 
+    /** What the type and row parameters of [target] stand for here; filled in by the [Checker]. */
+    var vars: Map<Rigid, Ty>? = null
+
     /** For a call of `actorName[M]`, identifies the structure of `M`, and for `entry`, of its argument and messages. */
     var typeTag: String? = null
 
@@ -135,6 +138,9 @@ class Select(var target: Expr?, val name: String, override val pos: Pos) : Expr(
 
     /** What to say if [resolved] is used, as the name could mean something else as well. */
     var ambiguity: String? = null
+
+    /** The same as for a [Name]. */
+    var vars: Map<Rigid, Ty>? = null
     var member: Member? = null
 }
 
