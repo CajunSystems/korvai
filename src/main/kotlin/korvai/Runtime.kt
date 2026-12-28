@@ -198,7 +198,7 @@ class TaskV(val group: Group, val token: CancelToken) {
 }
 
 /** Owns the tasks and actors started in a `scope`, an actor body or a runtime. None of them outlives it. */
-class Group(val token: CancelToken, val isScope: Boolean) {
+class Group(val token: CancelToken, val isScope: Boolean, /** Those around the scope. */ val handlers: HandlerNode? = null) {
     private var live = 0
     private val changed = WaitQueue()
     private val actors = ArrayList<ActorCell>()

@@ -177,7 +177,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
      */
     private fun region(ctx: Ctx, pos: Pos, body: (Ctx) -> Any?): Pair<Any?, Exit?> {
         ensureRoom(REGION_ROOM)
-        val group = Group(CancelToken(ctx.token), isScope = true)
+        val group = Group(CancelToken(ctx.token), isScope = true, ctx.handlers)
         var result: Any? = null
         var exit: Exit? = null
         try {
@@ -205,7 +205,25 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     private fun fork(ctx: Ctx, pos: Pos, body: (Ctx) -> Any?): TaskV {
         val boundary = Boundary(ctx.handlers, ends = true, mailbox = false)
-        return ctx.group.fork { token -> body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current)) }
+        val caught = ctx.group.isScope && failsInside(ctx.group, ctx.handlers)
+        return ctx.group.fork { token ->
+            try {
+                body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current))
+            } catch (e: Failure) {
+                // The scope would fail with an error that its row does not have, and that the handlers around it may not expect.
+                throw if (caught) Panic("a forked fiber failed inside a handler for Fail that is inside its scope: ${describe(e)}", pos) else e
+            }
+        }
+    }
+
+    /** Whether there is a handler for `Fail` between [from] and the scope of [group]. That is the one that the checker takes a failure to be for. */
+    private fun failsInside(group: Group, from: HandlerNode?): Boolean {
+        var h = from
+        while (h != null && h !== group.handlers) {
+            if (h is Handler && h.def.effect === failOp.effect) return true
+            h = h.next
+        }
+        return false
     }
 
     /** The first of [bodies] to end decides, however it ends. */
