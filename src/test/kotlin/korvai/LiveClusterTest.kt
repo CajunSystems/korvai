@@ -244,6 +244,16 @@ class LiveClusterTest : KorvaiTest() {
         }
         assertTrue(last.first && want.matches(last.second), last.second)
 
+        val json = Regex(
+            """\{"ok": true, "unreachable": \[], "clusters": \[\{"name": "test", "nodes": \[""" +
+                """\{"name": "a", "address": "127\.0\.0\.1:\d+", "upMillis": \d+, "actors": 1, "connectedTo": \["b"]}, """ +
+                """\{"name": "b", "address": "127\.0\.0\.1:\d+", "upMillis": \d+, "actors": 2, "connectedTo": \["a"]}], """ +
+                """"names": \[\{"name": "service", "actor": "server", "node": "a"}], """ +
+                """"groups": \[\{"name": "everyone", "node": "a", "actors": 1}, \{"name": "everyone", "node": "b", "actors": 2}], """ +
+                """"problems": \[], "notes": \[]}]}""",
+        )
+        status(home, "--json", "--cluster", "test").let { (well, text) -> assertTrue(well && json.matches(text), text) }
+
         // What a killed node leaves behind is no problem, but an address that was asked for is.
         val nobody = freePort()
         Files.writeString(folder.resolve("dead@1"), "$nobody 127.0.0.1")
@@ -252,11 +262,26 @@ class LiveClusterTest : KorvaiTest() {
         assertContains(status(home, "--join", "127.0.0.1:$nobody").second, "127.0.0.1:$nobody does not answer")
         val live = Files.list(folder).use { it.toList() }.first { it.fileName.toString().startsWith("a@") }.let(Files::readString).split(' ')[0]
         assertContains(status(home, "--join", "127.0.0.1:$live").second, "cluster test: 2 nodes")
+        assertEquals(false to """{"ok": false, "unreachable": [], "clusters": []}""", status(home, "--cluster", "x", "--json"))
+        assertContains(status(home, "--join", "127.0.0.1:$nobody", "--json").second, """{"ok": false, "unreachable": [{"address": "127.0.0.1:$nobody", "problem": """)
         assertFailsWith<Panic> { status(home, "--node", "a") }
         // Asking leaves no trace.
         assertTrue("turned away" !in a.err.toString() + b.err)
         b.output()
         a.output()
+    }
+
+    @Test
+    fun `status as JSON has null for what is not known`() {
+        val report = StatusReport(
+            emptyList(),
+            listOf(StatusReport.Cluster("c \"1\"", listOf(StatusReport.Node("a", null, null)), emptyList(), emptyList(), listOf("p"), listOf("n"))),
+        )
+        assertEquals(
+            """{"ok": false, "unreachable": [], "clusters": [{"name": "c \"1\"", "nodes": [{"name": "a", "address": null, "upMillis": null, """ +
+                """"actors": null, "connectedTo": null}], "names": [], "groups": [], "problems": ["p"], "notes": ["n"]}]}""",
+            report.json(),
+        )
     }
 
     @Test
