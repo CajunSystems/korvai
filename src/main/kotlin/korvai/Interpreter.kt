@@ -56,7 +56,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
     }
 
     private fun function(d: FunDecl): Fn =
-        if (d.body == null) NativeFn(natives.extern(d.fullName)) else Closure(d.params.map { it.name }, d.body, null)
+        if (d.java != null) NativeFn(d.java.call) else if (d.body == null) NativeFn(natives.extern(d.fullName)) else Closure(d.params.map { it.name }, d.body, null)
 
     private fun value(t: Target, name: String, env: Env?): Any? = when (t) {
         LocalTarget -> env.cell(name).value

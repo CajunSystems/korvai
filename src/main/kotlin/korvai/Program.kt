@@ -112,6 +112,10 @@ fun pos(lookup: MethodHandles.Lookup, name: String, type: Class<*>, file: String
 fun native(lookup: MethodHandles.Lookup, name: String, type: Class<*>): Native =
     ((lookup.lookupClass().classLoader as? ProgramLoader)?.natives ?: Standalone.natives).extern(name.replace('-', '.'))
 
+/** What calls the Java method that [call] describes. */
+@Suppress("UNUSED_PARAMETER")
+fun java(lookup: MethodHandles.Lookup, name: String, type: Class<*>, call: String): Native = JavaCall(call)
+
 /** A top-level `val`, which is null until it is evaluated. */
 fun defined(v: Any?, name: String, pos: Pos): Any = v ?: throw Panic("'$name' is used before it is defined", pos)
 fun actorName(name: Any?, type: String): Any = ActorNameV(name as String, type)

@@ -116,6 +116,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
         ConstantDescs.CD_MethodType, ConstantDescs.CD_MethodHandle, ConstantDescs.CD_MethodType,
     )
     private val posConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "pos", POS, STRING, INT, INT)
+    private val javaConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "java", NATIVE, STRING)
     private val nativeConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
 
     private fun owner(module: String) = type(CompiledModule.className(module))
@@ -449,13 +450,8 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     force()
                     convert(Kind.REF, want)
                 }
-                is ICallNative -> {
-                    b.loadConstant(DynamicConstantDesc.ofNamed<Any>(nativeConstant, e.name.replace('.', '-'), NATIVE)).aload(ctx)
-                    objects(e.args)
-                    pos(e.pos)
-                    b.invokeinterface(NATIVE, "invoke", method(OBJECT, CTX, OBJECTS, POS))
-                    convert(Kind.REF, want)
-                }
+                is ICallNative -> native(DynamicConstantDesc.ofNamed(nativeConstant, e.name.replace('.', '-'), NATIVE), e.args, e.pos, want)
+                is ICallJava -> native(DynamicConstantDesc.ofNamed(javaConstant, "java", NATIVE, e.call.encoded.constant), e.args, e.pos, want)
                 is INew -> {
                     b.new_(DATA).dup().getstatic(owner(e.owner), field(e.ctor), CTOR)
                     objects(e.args)
@@ -524,6 +520,14 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     }
                 }
             }
+        }
+
+        private fun native(f: DynamicConstantDesc<Any>, args: List<Ir>, at: Pos, want: Kind?) {
+            b.loadConstant(f).aload(ctx)
+            objects(args)
+            pos(at)
+            b.invokeinterface(NATIVE, "invoke", method(OBJECT, CTX, OBJECTS, POS))
+            convert(Kind.REF, want)
         }
 
         private fun constant(v: Any, want: Kind?) {

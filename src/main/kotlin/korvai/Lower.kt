@@ -115,7 +115,7 @@ class Lower(private val module: Module) {
     private fun declareDefaults(name: String, ps: List<Param>, types: List<Ty>?) = ps.forEachIndexed { i, p ->
         if (p.default != null) defaults[p] = IrFun(
             module.name, "$name\$default\$${p.name}", emptyList(),
-            ps.take(i).mapIndexed { j, q -> Local(q.name, kind(types?.get(j))) }, kind(p.default.ty), p.pos,
+            ps.take(i).mapIndexed { j, q -> Local(q.name, kind(types?.get(j))) }, kind(p.default!!.ty), p.pos,
         )
     }
 
@@ -185,6 +185,7 @@ class Lower(private val module: Module) {
     /** A top-level function as a value, also for tail calls between functions that call each other. */
     fun value(f: IrFun) = bridge(f, f.name, f.params.size, f.pos) { ICall(f, it, f.pos) }
 
+    private fun extern(d: FunDecl, args: List<Ir>, pos: Pos) = if (d.java == null) ICallNative(d.fullName, args, pos) else ICallJava(d.java.call, args, pos)
     private fun irFun(d: FunDecl) = funs[d] ?: home(d).compiled.lower.funs.getValue(d)
     private fun default(p: Param, home: Module) = defaults[p] ?: home.compiled.lower.defaults.getValue(p)
 
@@ -221,7 +222,7 @@ class Lower(private val module: Module) {
         LocalTarget -> IGet(fn.find(name)!!)
         is OpTarget -> bridge(t.op, t.op.name, t.op.params.size, pos) { IPerform(t.op, home(t.op.effect).name, it, pos) }
         is DeclTarget -> when (val d = t.decl) {
-            is FunDecl -> if (d.body == null) bridge(d, d.name, d.params.size, pos) { ICallNative(d.fullName, it, pos) } else value(irFun(d))
+            is FunDecl -> if (d.body == null) bridge(d, d.name, d.params.size, pos) { extern(d, it, pos) } else value(irFun(d))
             is CtorDecl -> if (d.params.isEmpty()) INew(d, home(d).name, emptyList())
             else bridge(d, d.name, d.params.size, pos) { INew(d, home(d).name, it) }
             else -> IGlobal(d as ValDecl, home(d).name)
@@ -254,7 +255,7 @@ class Lower(private val module: Module) {
             LocalTarget -> error("unreachable")
             is OpTarget -> IPerform(t.op, home(t.op.effect).name, args, pos)
             is DeclTarget -> when (val d = t.decl) {
-                is FunDecl -> if (d.body == null) ICallNative(d.fullName, args + extra, pos) else ICall(irFun(d), args, pos)
+                is FunDecl -> if (d.body == null) extern(d, args + extra, pos) else ICall(irFun(d), args, pos)
                 else -> INew(d as CtorDecl, home(d).name, args)
             }
         }

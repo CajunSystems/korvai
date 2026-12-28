@@ -53,7 +53,7 @@ class Trace {
 class Why(private val trace: Trace, private val main: Module, private val prelude: Module, private val effect: EffectDecl) {
     /** One call on the way. [passes] is what performs the effect if it is something passed to the call. */
     private class Hop(val owner: String, val step: Trace.Step, val passes: String?, val end: End?)
-    private enum class End { OPERATION, PRELUDE, TYPE }
+    private enum class End { OPERATION, PRELUDE, JAVA, TYPE }
 
     /** Where a call may lead: into a [place], or to an [end]. */
     private class Way(val place: Trace.Place?, val end: End?, val passes: String?)
@@ -94,6 +94,7 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
         val call = "  ${h.step.pos}: ${h.owner} calls ${h.step.what}" + h.passes?.let { " with $it" }.orEmpty()
         call + when (h.end) {
             End.PRELUDE -> ", which performs it in the prelude"
+            End.JAVA -> ", which is ${(h.step.target as? FunDecl)?.java?.call?.name ?: "a function of Java"}"
             End.TYPE -> if (h.step.target == null) ", which performs it by its type" else ", which performs it through a function that it is given"
             else -> ""
         }
@@ -139,7 +140,7 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
     private fun declared(target: Any?, passes: String?): Way? = when {
         target is OpDecl -> Way(null, End.OPERATION, passes).takeIf { target.effect === effect || target.row?.effects.orEmpty().any { it.name == effect.name } }
         target !is FunDecl || !has(target) -> null
-        else -> trace.places[target]?.let { Way(it, null, passes) } ?: Way(null, End.PRELUDE, passes)
+        else -> trace.places[target]?.let { Way(it, null, passes) } ?: Way(null, if (target.java == null) End.PRELUDE else End.JAVA, passes)
     }
 
     /** The functions that the value of an expression can hold. */

@@ -55,6 +55,8 @@ class Checker {
         performed.clear()
         denied = if (deny.isEmpty()) emptySet() else inOrder(m, prelude).flatMap { it.effects.values }.filter { it.name in deny }.toSet()
         for (d in m.decls) if (d is TypeDecl) d.id = if (m.name.isEmpty()) d.name else m.name + "." + d.name
+        for (d in m.decls) if (d is TypeDecl && d.java != null) java(d.java.pos) { it.classOf(d.java.name) }
+        knowsClasses = errors.isEmpty()
         for (d in m.decls) when (d) {
             is TypeDecl -> d.ctors.forEach { declareCtor(it, d) }
             is EffectDecl -> d.ops.forEach { declareOp(it, d) }
@@ -196,8 +198,21 @@ class Checker {
         }
         val rs = rigids(d.typeParams)
         val vars = scopeOf(rs)
-        funs[d] = Scheme(rs, TFun(paramTypes(d.params, vars), convert(d.result, vars, d.pos, false), row(d.row, vars, d.pos, false)), d.params)
+        val before = errors.size
+        val type = TFun(paramTypes(d.params, vars), convert(d.result, vars, d.pos, false), row(d.row, vars, d.pos, false))
+        funs[d] = Scheme(rs, type, d.params)
+        if (d.java != null && errors.size == before && knowsClasses) java(d.pos) { d.java.call = it.bind(d, type) }
         return true
+    }
+
+    /** Whether the module's `extern` types name classes that exist. If not, that is all there is to say about its functions. */
+    private var knowsClasses = true
+
+    /** Looks something up in Java for the declaration at [pos]. */
+    private fun java(pos: Pos, find: (JavaBinder) -> Unit) = try {
+        find(JavaBinder(prelude))
+    } catch (e: JavaMismatch) {
+        error(pos, e.msg, e.fix)
     }
 
     private fun checkKnown(d: Decl) {
@@ -242,7 +257,7 @@ class Checker {
     private fun checkParamDefaults(ps: List<Param>, types: List<Ty>, vars: Map<String, Ty>) {
         val env = Env(null, types = vars)
         ps.zip(types) { p, t ->
-            if (p.default != null) check(p.default, t, env, Allowed(REmpty, "a default argument"))
+            p.default?.let { check(it, t, env, Allowed(REmpty, "a default argument")) }
             env.bind(p.name, t, false)
         }
     }
