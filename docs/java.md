@@ -1,7 +1,7 @@
 # Java interop
 
-**Partly built.** A program can call the classes of the JDK, as described under *Declarations*, *Types*, *`null` and exceptions* and *The
-effect `Java`*. Cancelling a call that blocks, libraries, a native `korvai`, and Korvai from Java are still a design, see
+**Partly built.** A program can call the classes of the JDK, as described under *Declarations*, *Types*, *`null` and exceptions*, *The
+effect `Java`* and *Blocking and cancellation*. Libraries, a native `korvai`, and Korvai from Java are still a design, see
 [the steps](#in-which-steps). "Measured" marks what was tried on JDK 25 while writing the design.
 
 ## In short
@@ -153,11 +153,8 @@ Deterministic runs stay sound: nothing can be done with an opaque value but to c
 
 ## Blocking and cancellation
 
-**Not built yet.** For now a call is a plain one: cancelling a fiber waits until the call has returned, and other fibers
-that need a handler wait while the fiber that set it up is in a call.
-
 Fibers are virtual threads, so a Java call that blocks holds up only its own fiber. But a plain call is not enough. Measured
-with a call that blocks for 400 ms:
+with a plain call that blocks for 400 ms:
 
 | | Took |
 | --- | --- |
@@ -166,14 +163,18 @@ with a call that blocks for 400 ms:
 | Another fiber performs an operation whose clause goes on after `resume`, while the fiber that the handler was set up in blocks | **401 ms for that operation** |
 | A scope that cancels the blocked fiber after 50 ms | **401 ms** |
 
-The last two must become short. So a Java call works like this:
+The last two have to be short. So a Java call works like this:
 
 1. **Cancelling interrupts the thread.** The fiber then ends as cancelled, whatever the call returned or threw. Its interrupt flag
-   does not reach later calls.
+   does not reach later calls. A `finally` block is not interrupted, as everywhere.
 2. **The scope waits for the call to return.** Otherwise it could go on in the background, against the rule that a
    scope leaves nothing behind. A call that ignores interrupts holds up its scope, like a loop without effects.
 3. **Inside a handler that other fibers may need, a helper thread makes the call**, and the fiber waits as it does for a message, so it can serve them.
-   Measured: about 4 µs for each call. Everywhere else the call is direct.
+   Those are the handlers inside of which something was forked or spawned, and those around them. Measured: about 9 µs for each call.
+   Everywhere else the call is direct, and takes about 0.5 µs.
+
+What a cancelled call returned is lost, so if it opened something, nothing closes that. Java closes a `Socket` or `FileChannel` that a fiber
+is interrupted in. Reading from `System.in` or a plain file does not notice interrupts.
 
 `ThreadLocal`s do not carry over from one call to the next, since a fiber's calls can run on different threads.
 
@@ -231,7 +232,7 @@ interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native 
 Each is a PR of its own:
 
 1. **Done.** `extern type` and `extern "..." { }` for the JDK's classes: checking, conversions, `null`, exceptions; compiler and interpreter
-2. Cancellation, and blocking inside handlers
+2. **Done.** Cancellation, and blocking inside handlers
 3. `--class-path`, and `korvai build` with libraries
 4. A native `korvai`: `check` and `build`
 5. A guide with files, HTTP and JDBC, and an example with tests that need no Java
