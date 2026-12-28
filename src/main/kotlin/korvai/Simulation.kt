@@ -252,7 +252,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
         ensureRoom(LOCK_ROOM)
         val me = self()
         val deadline = timeoutNanos?.let { if (it > Long.MAX_VALUE - now) Long.MAX_VALUE else now + it }
-        on.waiting += token
+        on += token
         token.strand = me
         try {
             while (true) {
@@ -268,7 +268,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
             }
         } finally {
             token.strand = null
-            on.waiting -= token
+            on -= token
         }
     }
 
