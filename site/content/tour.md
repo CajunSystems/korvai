@@ -273,7 +273,7 @@ ok    counter survives a crash
 1 passed, 0 failed
 ```
 
-Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle.
+Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
 
 ## Modules
 

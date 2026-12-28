@@ -248,6 +248,12 @@ pub type Strategy =
   | OneForAll(maxRestarts: Int, within: Duration)
   | RestForOne(maxRestarts: Int, within: Duration)
 
+// How long a supervisor waits before it restarts a child. The wait doubles with each restart that still counts towards
+// `maxRestarts`, up to `max`. Meanwhile the child's mailbox takes messages, and the supervisor looks after the others.
+pub type Backoff =
+  | NoBackoff
+  | Backoff(first: Duration, max: Duration)
+
 // A key ties a child's name to its message type. Each call makes a new key, so keep it in a top-level val.
 pub extern type ChildKey[M]
 pub extern fun childKey[M](name: String): ChildKey[M]
@@ -293,29 +299,55 @@ record Child[e](spec: ChildSpec[e], ref: AnyRef)
 pub fun findChild[M](sup: Ref[SupervisorMsg], key: ChildKey[M], within: Duration): Ref[M] / {Actors, Fail[AskError]} =
   key.claim(ask(sup, { r -> LookupChild(key.any, r) }, within))
 
-pub fun supervise[e](strategy: Strategy, children: List[ChildSpec[e]])
+pub fun supervise[e](strategy: Strategy, children: List[ChildSpec[e]], backoff: Backoff = NoBackoff)
     : Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
-  superviseLoop(strategy, children.map { c -> Child(c, startChild(c.name, c.boot)) }, [])
+  superviseLoop(strategy, backoff, children.map { c -> Child(c, startChild(c.name, c.boot)) }, [], [])
 
-fun superviseLoop[e](strategy: Strategy, children: List[Child[e]], restarts: List[Duration])
-    : Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
-  match receive() {
+// Children that are halted until it is time to start them again.
+record Pending[e](due: Duration, children: List[Child[e]])
+
+fun superviseLoop[e](
+  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]]
+): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
+  if pending.isEmpty {
+    supervised(receive(), strategy, backoff, children, restarts, pending)
+  } else {
+    val now = Clock.now()
+    pending.forEach { p -> if p.due <= now { p.children.forEach { c -> restartChild(c.ref, c.spec.boot) } } }
+    val later = pending.filter { p -> p.due > now }
+    val wait = later.fold(1.minute) { least, p -> if p.due - now < least { p.due - now } else { least } }
+    match (if later.isEmpty { None } else { receiveWithin(wait) }) {
+      Some(msg) -> supervised(msg, strategy, backoff, children, restarts, later)
+      None -> superviseLoop(strategy, backoff, children, restarts, later)
+    }
+  }
+
+fun supervised[e](
+  msg: SupervisorMsg, strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]]
+): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
+  match msg {
     LookupChild(key, replyTo) -> {
       match (children.find { c -> c.spec.key == key }) {
         Some(c) -> send(replyTo, c.ref)
         None -> ()
       }
-      superviseLoop(strategy, children, restarts)
+      superviseLoop(strategy, backoff, children, restarts, pending)
     }
     ChildDown(ref, inc, reason) -> match (children.find { c -> c.ref == ref }) {
-      // A sibling's failure may already have restarted this child, which makes the message stale.
-      Some(c) if incarnation(ref) == inc -> childDown(strategy, children, restarts, c, reason)
-      _ -> superviseLoop(strategy, children, restarts)
+      // A sibling's failure may already have restarted this child, or be about to, which makes the message stale.
+      Some(c) if incarnation(ref) == inc && !(isPending(pending, ref)) ->
+        childDown(strategy, backoff, children, restarts, pending, c, reason)
+      _ -> superviseLoop(strategy, backoff, children, restarts, pending)
     }
   }
 
-fun childDown[e](strategy: Strategy, children: List[Child[e]], restarts: List[Duration], child: Child[e], reason: Reason)
-    : Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} = {
+fun isPending[e](pending: List[Pending[e]], ref: AnyRef): Boolean =
+  (pending.find { p -> (p.children.find { c -> c.ref == ref }) != None }) != None
+
+fun childDown[e](
+  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]],
+  child: Child[e], reason: Reason
+): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} = {
   val directive = match reason {
     Failed(error) -> child.spec.boot.decide(error)
     Crashed(_) -> Restart
@@ -326,7 +358,7 @@ fun childDown[e](strategy: Strategy, children: List[Child[e]], restarts: List[Du
   match directive {
     Stop -> {
       releaseChild(child.ref, reason)
-      superviseLoop(strategy, children.filter { c -> c.ref != child.ref }, restarts)
+      superviseLoop(strategy, backoff, children.filter { c -> c.ref != child.ref }, restarts, pending)
     }
     Escalate -> fail(SupervisorGaveUp(child.spec.name, reason))
     Restart -> {
@@ -346,11 +378,24 @@ fun childDown[e](strategy: Strategy, children: List[Child[e]], restarts: List[Du
         RestForOne(_, _) -> startedSince(children, child)
       }
       affected.reverse.forEach { c -> haltChild(c.ref) }
-      affected.forEach { c -> restartChild(c.ref, c.spec.boot) }
-      superviseLoop(strategy, children, recent.append(now))
+      match backoff {
+        NoBackoff -> {
+          affected.forEach { c -> restartChild(c.ref, c.spec.boot) }
+          superviseLoop(strategy, backoff, children, recent.append(now), pending)
+        }
+        Backoff(first, max) -> {
+          // Some of them may have been waiting already; now they all wait for this one.
+          val others = pending.filter { p -> (p.children.find { c -> (affected.find { a -> a.ref == c.ref }) != None }) == None }
+          val due = Clock.now() + doubled(first, max, recent.size)
+          superviseLoop(strategy, backoff, children, recent.append(now), others.append(Pending(due, affected)))
+        }
+      }
     }
   }
 }
+
+fun doubled(d: Duration, max: Duration, times: Int): Duration =
+  if d >= max { max } else { if times == 0 { d } else { doubled(d + d, max, times - 1) } }
 
 fun startedSince[e](children: List[Child[e]], child: Child[e]): List[Child[e]] =
   children.fold([]) { acc, c -> if c.ref == child.ref || !acc.isEmpty { acc.append(c) } else { acc } }

@@ -980,6 +980,63 @@ class ActorTest : WeftTest() {
     )
 
     @Test
+    fun `backoff doubles, keeps messages and does not hold up the other children`() = assertEquals(
+        "a: [100ms, 200ms, 300ms]\nb answered while a was down: true\nDown(Failed(SupervisorGaveUp(\"a\", Failed(\"negative\"))))",
+        main(
+            """
+            Runtime.deterministic(1).run {
+              val sup = spawn("sup") {
+                supervise(OneForOne(4, 1.minute), [child(a, { counter(0) }), child(b, { counter(0) })], backoff = Backoff(100.millis, 300.millis))
+              }
+              val x = find(sup, a)
+              val y = find(sup, b)
+              watch(sup) { e -> e }
+              println("a: " + [down(x), down(x), down(x)].toString)
+              send(x, Inc(-1))
+              val start = Clock.now()
+              get(y)
+              println("b answered while a was down: " + (Clock.now() == start).toString)
+              assert(get(x) == 0)
+              send(x, Inc(-1))
+              println(receive().toString)
+            }
+            """,
+            """
+            $counter
+            fun down(x: Ref[Msg]) = {
+              val start = Clock.now()
+              send(x, Inc(-1)); send(x, Inc(7))
+              assert(get(x) == 7)
+              Clock.now() - start
+            }
+            """,
+        ),
+    )
+
+    /** While `c` waits for its restart, `b` fails, and then `a`. */
+    @Test
+    fun `a sibling's failure starts the wait of halted children anew`() {
+        fun starts(strategy: String) = main(
+            """
+            Runtime.deterministic(1).run {
+              val sup = spawn("sup") {
+                supervise($strategy(9, 1.minute), [a, b, c].map { k -> child(k, { println(k.name + " " + Clock.now().toString); counter(0) }) }, Backoff(100.millis, 1.second))
+              }
+              val refs = [a, b, c].map { k -> find(sup, k) }
+              refs.forEach { r -> get(r) }
+              refs.drop(2).append(find(sup, b)).append(find(sup, a)).forEach { r -> { send(r, Inc(-1)); Clock.sleep(50.millis) } }
+              println(refs.map { r -> get(r) }.toString)
+            }
+            """,
+            counter,
+        ).lines().drop(3)
+        assertEquals(listOf("c 100ms", "b 250ms", "a 500ms", "[0, 0, 0]"), starts("OneForOne"))
+        assertEquals(listOf("[0, 0, 0]", "a 500ms", "b 500ms", "c 500ms"), starts("RestForOne").sorted())
+        // The others are halted with the first, so their messages wait, and fail them only after the restart.
+        assertEquals("[0, 0, 0]", starts("OneForAll").last())
+    }
+
+    @Test
     fun `decide sees the child's own error type and can stop it`() = assertEquals(
         "Down(Failed(\"negative\"))",
         main(
