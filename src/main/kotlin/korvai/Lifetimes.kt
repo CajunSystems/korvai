@@ -20,18 +20,21 @@ internal class Lifetimes(private val modules: List<Module>) {
         /** The effects, and the row parameters, that are used by what it starts and that then belongs to its caller's group. */
         val starts = LinkedHashSet<Any>()
 
-        /** By the number of a parameter: how the function calls it. */
-        val params = HashMap<Int, Param>()
+        /** How it calls its parameters, and those of functions around it. */
+        val params = LinkedHashMap<Param, Calls>()
     }
 
-    /** A parameter is called inside handlers for the effects in [handled], and [outside] of any group of the function itself. */
-    private class Param {
+    /** Parameter number [index] of [of], a [FunDecl] or [Lambda]. */
+    private data class Param(val of: Any, val index: Int)
+
+    /** Something is called inside handlers for the effects in [handled], and [outside] of any group of the function itself. */
+    private class Calls {
         val handled = LinkedHashSet<EffectDecl>()
         var outside = false
     }
 
-    /** What a local name stands for: a lambda, or parameter number [index] of [of]. */
-    private class Known(val lambda: Summary? = null, val of: Decl? = null, val index: Int = 0)
+    /** What a local name stands for: a parameter, or what using [value] does, which is a lambda or another name. */
+    private class Known(val param: Param? = null, val value: Expr? = null, val does: Summary? = null)
 
     private class Scope(val parent: Scope?) {
         val names = HashMap<String, Known?>()
@@ -82,7 +85,7 @@ internal class Lifetimes(private val modules: List<Module>) {
                 val s = Scope(null)
                 d.params.forEachIndexed { i, p ->
                     p.default?.let { expr(it, s) }
-                    s.names[p.name] = Known(of = d, index = i)
+                    s.names[p.name] = Known(Param(d, i))
                 }
                 d.body?.let { expr(it, s) }
             }
@@ -113,9 +116,9 @@ internal class Lifetimes(private val modules: List<Module>) {
         errors.putIfAbsent(pos to msg, KorvaiError(pos, msg, "put it in scope { ... } inside the handler, so that it ends first"))
     }
 
-    /** Parameter number [i] of [d] is called here, or passed on. */
-    private fun param(d: Decl, i: Int) {
-        val p = summary(d).params.getOrPut(i) { Param() }
+    /** [param] is called here, or passed on. */
+    private fun called(param: Param) {
+        val p = owner.params.getOrPut(param) { Calls() }
         for (a in around.asReversed()) when (a) {
             Group -> return
             is Handled -> if (p.handled.addAll(a.effects)) changed = true
@@ -134,26 +137,41 @@ internal class Lifetimes(private val modules: List<Module>) {
                 summary(target.decl).starts.toList().flatMap { e -> if (e is Rigid) vars?.get(e)?.let { effects(it) }.orEmpty() else listOf(e) }, pos, "what '$name' starts here",
             )
             LocalTarget -> s.find(name)?.let { k ->
-                k.lambda?.let { start(it.starts.toList(), pos, "what '$name' starts here") }
-                k.of?.let { param(it, k.index) }
+                k.param?.let(::called)
+                k.does?.let { d ->
+                    start(d.starts.toList(), pos, "what '$name' starts here")
+                    for ((p, how) in d.params.toList()) within(how) { called(p) }
+                }
             }
         }
     }
 
     private fun effects(row: Ty): List<Any> = labels(row).first.map { l -> (l.key as? Rigid)?.let { it.declared ?: it } ?: l.key }
 
-    /** Looks at what is passed to [t] as its parameter number [i]. */
-    private fun passed(t: Target?, i: Int, look: () -> Unit) {
-        val d = (t as? DeclTarget)?.decl as? FunDecl
+    /** Looks at what is called as [how] says, which is null if it is not called at all. */
+    private fun within(how: Calls?, look: () -> Unit) {
         val size = around.size
-        if (t is OpTarget && t.op in starters || d != null && d in groups) around += Group
-        else if (d?.body != null) {
-            val p = summary(d).params[i]
-            if (p?.outside != true) around += Group // or it is not called at all
-            p?.handled?.let { around += Handled(it.toSet()) }
-        }
+        if (how?.outside != true) around += Group
+        how?.handled?.let { around += Handled(it.toSet()) }
         look()
         while (around.size > size) around.removeLast()
+    }
+
+    /** Looks at what is passed to [t], or to the local [known], as parameter number [i]. */
+    private fun passed(t: Target?, known: Known?, i: Int, look: () -> Unit) {
+        val other = when (val v = known?.value) {
+            is Name -> v.target
+            is Select -> v.resolved
+            else -> null
+        }
+        if (other != null && other != LocalTarget) return passed(other, null, i, look)
+        val d = (t as? DeclTarget)?.decl as? FunDecl
+        when {
+            t is OpTarget && t.op in starters || d != null && d in groups -> within(null, look)
+            d?.body != null -> within(summary(d).params[Param(d, i)], look)
+            known?.value is Lambda -> within(known.does!!.params[Param(known.value, i)], look)
+            else -> look()
+        }
     }
 
     // ---- Expressions ----
@@ -170,7 +188,7 @@ internal class Lifetimes(private val modules: List<Module>) {
             is Call -> call(e, s)
             is Lambda -> {
                 val inner = Scope(s)
-                e.params.forEach { inner.names[it.name] = null }
+                e.params.forEachIndexed { i, p -> inner.names[p.name] = Known(Param(e, i)) }
                 expr(e.body, inner)
             }
             is Block -> block(e, Scope(s))
@@ -219,9 +237,11 @@ internal class Lifetimes(private val modules: List<Module>) {
         val self = (f as? Select)?.target
         val member = (f as? Select)?.member as? FunMember
         val target = if (member != null) member.target else if (f is Name) f.target else if (self == null) (f as? Select)?.resolved else null
-        if (member != null) passed(target, 0) { expr(self!!, s) }
-        if (target != null) use(target, (f as? Name)?.name ?: (f as Select).name, (f as? Name)?.vars ?: (f as? Select)?.vars, e.pos, s) else expr(f, s)
-        e.args.forEachIndexed { i, a -> passed(target, (e.slots?.get(i) ?: i) + if (member != null) 1 else 0) { expr(a.value, s) } }
+        val name = (f as? Name)?.name ?: (f as? Select)?.name.orEmpty()
+        val known = if (target == LocalTarget) s.find(name) else null
+        if (member != null) passed(target, known, 0) { expr(self!!, s) }
+        if (target != null) use(target, name, (f as? Name)?.vars ?: (f as? Select)?.vars, e.pos, s) else expr(f, s)
+        e.args.forEachIndexed { i, a -> passed(target, known, (e.slots?.get(i) ?: i) + if (member != null) 1 else 0) { expr(a.value, s) } }
     }
 
     private fun block(b: Block, s: Scope) {
@@ -230,11 +250,11 @@ internal class Lifetimes(private val modules: List<Module>) {
             is Let -> {
                 val v = st.value
                 val name = st.pattern as? VarPat
-                if (v is Lambda && name != null && !st.mutable) {
+                if ((v is Lambda || v is Name || v is Select && v.target == null) && name != null && !st.mutable) {
                     // It counts where the name is used.
-                    val made = summary(v)
-                    inside(made) { expr(v, s) }
-                    s.names[name.name] = Known(lambda = made)
+                    val does = summary(v)
+                    inside(does) { expr(v, s) }
+                    s.names[name.name] = Known(value = (v as? Name)?.takeIf { it.target == LocalTarget }?.let { s.find(it.name)?.value } ?: v, does = does)
                 } else {
                     expr(v, s)
                     pattern(st.pattern, s)

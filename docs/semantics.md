@@ -52,8 +52,8 @@ demo.krv:9:17: error: this actor can outlive the handler for Log, which it uses
    = fix: put it in scope { ... } inside the handler, so that it ends first
 ```
 
-  The check follows functions through calls and parameters, but not out of a data structure or the result of a call. If one that comes
-  from there starts an actor that outlives its handler, that is still a crash: `the handler for Log has already returned`.
+  The check follows functions by their names, through calls and parameters, but not one that comes out of a data structure, a call or an
+  `if`. If such a function starts an actor that outlives its handler, that is still a crash: `the handler for Log has already returned`.
 
 ## Fibers
 

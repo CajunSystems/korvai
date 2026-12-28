@@ -45,8 +45,8 @@ A fiber or actor belongs to the nearest group around its start: a `scope`, the b
 use a handler inside that group, which could return first (`Lifetimes.kt`). What it uses is the row of its body, which the
 checker has inferred, so this only has to know where things are started: for each function, what it starts for its caller's
 group, and inside which handlers and groups it calls its parameters. A lambda counts for the place where it stands, or
-where its name is used. A function out of a data structure or the result of a call is not followed. The runtime
-checks too, so that is a panic.
+where a name for it is used. A function out of a data structure, a call or an `if` is not followed. The runtime checks
+too, so that is a panic.
 
 This looks at places and not at time. So it rejects a program that joins its fiber or stops its actor before the
 handler returns, until a `scope` says so.

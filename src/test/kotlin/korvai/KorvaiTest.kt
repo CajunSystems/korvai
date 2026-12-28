@@ -2341,6 +2341,27 @@ class LifetimeTest : KorvaiTest() {
     }
 
     @Test
+    fun `other names for functions and parameters are followed`() {
+        val f = "fun f[e](body: () -> Unit / {Log | e}): Unit"
+        for ((what, source) in listOf(
+            "start" to "$f / e = { val g = { n: Int -> body() }; silent { g(1) } }\nfun t() = f { start(); () }",
+            "start" to "$f / e = { val g = body; silent { g() } }\nfun t() = f { start(); () }",
+            "start" to "$f / e = { val g = body; val h = { n: Int -> g() }; val i = h; silent { i(1) } }\nfun t() = f { start(); () }",
+            "g" to "fun t() = { val g = start; silent { g(); () } }",
+            "start" to "fun t() = { val s = silent; s({ start(); () }) }",
+            "start" to "fun t() = { val h = { b: () -> Unit / {Log, Actors} -> silent { b() } }; h({ start(); () }) }",
+            "start" to "fun t() = { val h = { n: Int, b: () -> Unit / {Log, Actors} -> silent { b() } }; 1.h({ start(); () }) }",
+        )) assertEquals(listOf("what '$what' starts here can outlive the handler for Log, which it uses"), problems(source), source)
+        for (source in listOf(
+            "$f / {Fiber | e} = { val g = { n: Int -> body() }; silent { scope { g(1) } } }\nfun t() = scope { f { start(); () } }",
+            "$f / {Fiber | e} = { val g = { n: Int -> scope { body() } }; silent { g(1) } }\nfun t() = scope { f { start(); () } }",
+            "fun t(): Unit / {Log, Actors} = { val g = start; g(); silent { log(\"x\") } }",
+            "fun t() = { val g = start; { val g = { n: Int -> n }; silent { log(\"x\"); g(1) } } }",
+            "fun t() = { val h = { n: Int, b: () -> Unit / {Log, Actors, Fiber} -> silent { scope { b() } } }; scope { 1.h({ start(); () }) } }",
+        )) assertEquals(emptyList(), problems(source), source)
+    }
+
+    @Test
     fun `a function out of a record is not followed, so there it is a panic`() = assertEquals(
         "Down(Crashed(\"the handler for Log has already returned\"))",
         run(
