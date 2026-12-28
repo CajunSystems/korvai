@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import org.junit.jupiter.api.io.TempDir
 
-/** Calls of Java. A native korvai cannot check these yet, so `nativeTest` leaves them out. */
+/** Calls of Java. */
 class JavaTest : KorvaiTest() {
     private val builder = """
         extern type Sb = "java.lang.StringBuilder"
