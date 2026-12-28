@@ -32,7 +32,7 @@ build/install/korvai/bin/korvai run examples/counter.krv
 ```
 
 `korvai test <file>` runs a file's `test` and `property` blocks. `korvai check <file>` only checks, and with `--json` prints the errors
-for tools. `--deny Cluster` makes it reject a program that has that effect. `korvai build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.krv`, next to the file being run.
+for tools. `--deny Cluster` makes it reject a program that has that effect, and `korvai why Cluster <file>` shows the calls that lead to one. `korvai build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.krv`, next to the file being run.
 Needs JDK 25 or later.
 
 ## Native executables
