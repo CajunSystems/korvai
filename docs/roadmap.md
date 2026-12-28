@@ -64,7 +64,8 @@ The design of Java interop (v0.5) is written during this version, because it can
 | 1 | Call Java through a `Java` effect | L | In the row, so `--deny Java` works. Not allowed in deterministic runs unless a handler replaces it. Exceptions and `null` become explicit |
 | 2 | Call Korvai from Java | M | Only `pub` functions whose effects have default handlers |
 | 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry |
-| 4 | A version policy for the language and the JDK | S | |
+| 4 | Effect limits per dependency, in the manifest | M | Needs 3. `--deny` covers a whole program; this says that one package may have `Network` but not `Console`. Effects of functions passed to it are the caller's, not its own. Java code can do anything, so `Java` has to be allowed by name. The idea is from `caps` in [Blood](https://github.com/anomalyco/blood/blob/dev/docs/guide/packages.md) |
+| 5 | A version policy for the language and the JDK | S | |
 
 ## v0.6: Clusters in production
 
