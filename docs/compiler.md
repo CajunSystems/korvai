@@ -69,7 +69,7 @@ Milliseconds for a warm run on the development container, one sample each, so on
 | 20,000 inserts into a binary tree | 18 | 137 |
 | 200,000 operations on a state handler | 4 | 33 |
 | 50,000 operations whose clause goes on after `resume` | 82 | 113 |
-| 50,000 actor round trips | 380 | 374 |
+| 50,000 `ask`s to an actor | 265 | 510 |
 
 ## Calling Java
 
@@ -108,7 +108,7 @@ One measurement on the development container (4 cores, GraalVM Community 25.0.2)
 | `fib(38)` | 190 ms | 120 ms |
 | 2M operations on a state handler | 90 ms | 40 ms |
 | 200,000 operations whose clause goes on after `resume` | 1,500 ms | 530 ms |
-| 100,000 actor round trips | 3,000 ms | 2,300 ms |
+| 100,000 `ask`s to an actor | not measured since they became faster (3,000 ms before) | 600 ms (2,300 ms before) |
 
 So: native for commands, small containers and nodes that come and go, a jar for work that keeps the processor busy.
 Under load native needed no less memory than the jar did.

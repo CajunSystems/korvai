@@ -1432,6 +1432,26 @@ class ActorTest : KorvaiTest() {
     }.let {}
 
     @Test
+    fun `an answer counts even if the actor ends right after it, whenever that is noticed`() = assertEquals(
+        // In every fourth round the answer takes longer than `ask` yields for, so mostly the actor is watched by then.
+        "ok",
+        main(
+            "rounds(400)",
+            """
+            type M = Bye(r: Ref[Int], n: Int)
+            fun once(): Unit / {Actor[M], Actors, Clock} = match receive() {
+              Bye(r, n) -> { if n % 4 == 0 { Clock.sleep(1.millis) }; send(r, n) }
+            }
+            fun rounds(n: Int): Unit / {Actors, Clock, Console} = if n == 0 { println("ok") } else {
+              val a = spawn("once") { once() }
+              val said = recover({ ask(a, { r -> Bye(r, n) }, 30.seconds).toString }) { e -> e.toString }
+              if said == n.toString { rounds(n - 1) } else { println("round ${'$'}{n}: ${'$'}{said}") }
+            }
+            """,
+        ),
+    )
+
+    @Test
     fun `receiveWithin gives None on timeout`() = assertEquals("None", main("println(receiveWithin(10.millis).toString)"))
 
     @Test
