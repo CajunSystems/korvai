@@ -180,6 +180,14 @@ class JavaTest : KorvaiTest() {
         assertEquals(0, p.waitFor())
     }
 
+    @Test
+    fun `the classes that a call looks up by name are known`() {
+        // A map from objects to arrays: the X of the key has no class, and the A of the value has one.
+        val call = JavaCall("f\nSTATIC\na.B\nf\n(Ljava/util/Map;)Ljava/util/List;\n\nLXjava.net.URI,\nMXAjava.lang.String,= pA")
+        assertEquals(listOf("java.util.Map", "java.util.List", "java.net.URI", "java.lang.String"), call.classes)
+        assertEquals(emptyList(), JavaCall("f\nSTATIC\na.B\nf\n(I)V\n\nU\nI n").classes)
+    }
+
     // ---- Which method ----
 
     @Test

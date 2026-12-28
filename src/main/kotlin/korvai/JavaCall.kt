@@ -43,7 +43,8 @@ class JavaCall(val encoded: String) : Native {
     val parameterTypes get() = if (kind == JavaKind.FIELD) emptyList() else MethodTypeDesc.ofDescriptor(descriptor).parameterList().map(::nameOf)
     /** All others that it looks up by name, in the same form. */
     val classes get() = MethodTypeDesc.ofDescriptor(if (kind == JavaKind.FIELD) "()$descriptor" else descriptor).let { it.parameterList() + it.returnType() }.filter { !it.isPrimitive }.map(::nameOf) +
-        parts.drop(6).flatMap { NAMED.findAll(it) }.map { m -> m.groupValues[1].let { nameOf(ClassDesc.ofDescriptor(if (it.startsWith("[")) it.replace('.', '/') else "L${it.replace('.', '/')};")) } }
+        // An object that goes to Java has an X too, but without a class.
+        (RESULTS.findAll(parts[6]) + parts.drop(7).flatMap(ARRAYS::findAll)).map { m -> m.groupValues[1].let { nameOf(ClassDesc.ofDescriptor(if (it.startsWith("[")) it.replace('.', '/') else "L${it.replace('.', '/')};")) } }
     private val fails = parts[5] == "fails"
 
     /** For messages. */
@@ -196,8 +197,9 @@ class JavaCall(val encoded: String) : Native {
             else -> d.descriptorString().removeSurrounding("L", ";").replace('/', '.')
         }
 
-        /** The names in a plan. */
-        private val NAMED = Regex("[AX]([^,]*),")
+        /** The names in the plan of a result, and in that of a parameter. */
+        private val RESULTS = Regex("X([^,]*),")
+        private val ARRAYS = Regex("A([^,]*),")
 
         val PRIMITIVES = mapOf(
             'J' to "long", 'I' to "int", 'S' to "short", 'B' to "byte", 'C' to "char", 'D' to "double", 'F' to "float", 'Z' to "boolean", 'V' to "void",
