@@ -141,6 +141,17 @@ class LibrariesTest {
     }
 
     @Test
+    fun `all of the JDK is there with libraries too`() = assertEquals(
+        // The platform class loader gets this one from that for applications.
+        "BLOCK",
+        run(
+            "extern type Kind = \"com.sun.source.tree.Tree.Kind\"\nextern \"com.sun.source.tree.Tree.Kind\" {\n  fun block(): Kind / {Java} = \"BLOCK\"\n  fun name(k: Kind): String / {Java}\n}\n" +
+                "fun main() = println(block().name())",
+            shapes(),
+        ),
+    )
+
+    @Test
     fun `what is not on the class path is an error`() {
         val source = "extern type T = \"shapes.Nope\""
         errors(source).single().let {

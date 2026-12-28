@@ -84,7 +84,7 @@ private fun copy(jars: List<File>, dir: File): List<String> {
     if (jars.isEmpty()) return emptyList()
     dir.mkdirs()
     val names = LinkedHashSet<String>()
-    for (jar in jars) generateSequence(1) { it + 1 }.map { if (it == 1) jar.name else "${jar.nameWithoutExtension}-$it.${jar.extension}" }.first(names::add)
+    for (jar in jars) generateSequence(1) { it + 1 }.map { if (it == 1) jar.name else "${jar.name.removeSuffix(".jar")}-$it.jar" }.first(names::add)
     // Some may be in the folder already, under a name that another one gets. So nothing is written before all is read.
     val contents = jars.map { it.readBytes() }
     for ((name, bytes) in names.zip(contents)) File(dir, name).let { if (!it.isFile || !it.readBytes().contentEquals(bytes)) it.writeBytes(bytes) }
