@@ -825,7 +825,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     /** Before each item there is a decision whether there is one, so an item can be taken out together with its own. */
     private fun genList(x: Exploration, max: Long, pos: Pos, item: () -> Any?): List<Any?> {
         if (max < 0) throw Panic("the longest length must not be negative, but it is $max", pos)
-        val length = x.random.nextLong(minOf(max, Long.MAX_VALUE - 1) + 1)
+        // Picked by the first decision, as only one fiber decides at a time and all of them share the generator.
+        val length by lazy(LazyThreadSafetyMode.NONE) { x.random.nextLong(minOf(max, Long.MAX_VALUE - 1) + 1) }
         val items = persistentListOf<Any?>().builder()
         while (items.size < max && x.decisions.draw(2) { if (items.size < length) 1 else 0 } == 1L) items += item()
         return items.build()
