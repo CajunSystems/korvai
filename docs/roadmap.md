@@ -31,7 +31,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 ## v0.3: Pleasant every day
 
-**In progress.** Done: 1 to 6, but for shared `var`s in 5.
+**In progress.** Done: 1 to 7, but for shared `var`s in 5.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |

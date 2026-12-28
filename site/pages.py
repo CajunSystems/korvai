@@ -15,6 +15,7 @@ GROUPS = [
         ("start", "Get started", CONTENT / "start.md", "Install Korvai, then run, test and build a first program."),
         ("tour", "Language tour", CONTENT / "tour.md", "The whole language: values, types, effects, handlers, concurrency, actors and modules."),
         ("testing", "Testing concurrency", CONTENT / "testing.md", "Find races and deadlocks with seeded runs, and break simulated clusters."),
+        ("errors", "Layering errors", CONTENT / "errors.md", "One type of error for each part of a program, and how to put them together with mapFail."),
         ("examples", "Examples", CONTENT / "examples.md", "The complete source of every example program."),
     ]),
     ("Look up", [
