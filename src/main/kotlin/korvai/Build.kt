@@ -33,22 +33,23 @@ private fun metadata(modules: List<CompiledModule>, java: List<JavaCall>): Strin
         val fields = if (i == 0) """, "fields": [{"name": "op${'$'}Fail${'$'}fail"}]""" else ""
         """    {"type": "${m.className}", "methods": [$methods]$fields}"""
     }
-    val others = java.flatMap { it.classes }.distinct() - java.map { it.owner }.toSet()
+    val members = java.flatMap { c -> c.holders.map { it to c } }.groupBy({ it.first }, { it.second })
+    val others = java.flatMap { it.classes }.distinct() - members.keys
     return """{
   "reflection": [
-${(types + java.groupBy { it.owner }.map { (owner, calls) -> member(owner, calls) } + others.map { """    {"type": "$it"}""" }).joinToString(",\n")}
+${(types + members.map { (holder, calls) -> member(holder, calls) } + others.map { """    {"type": "$it"}""" }).joinToString(",\n")}
   ],
   "resources": [{"glob": "${Standalone.MODULES}"}, {"glob": "${Standalone.NAME}"}]
 }
 """
 }
 
-/** The same for the class [owner], of which [calls] use members. */
-private fun member(owner: String, calls: List<JavaCall>): String {
+/** The same for the class [holder], of which [calls] use members. */
+private fun member(holder: String, calls: List<JavaCall>): String {
     val (fields, methods) = calls.partition { it.kind == JavaKind.FIELD }
     fun list(items: List<String>) = items.distinct().joinToString(", ", "[", "]")
     val names = list(methods.map { c -> """{"name": "${c.member}", "parameterTypes": ${c.parameterTypes.joinToString(", ", "[", "]") { "\"$it\"" }}}""" })
-    return """    {"type": "$owner", "methods": $names, "fields": ${list(fields.map { """{"name": "${it.member}"}""" })}}"""
+    return """    {"type": "$holder", "methods": $names, "fields": ${list(fields.map { """{"name": "${it.member}"}""" })}}"""
 }
 
 /** The `native-image` command of a GraalVM, or null if there is none to be found. */

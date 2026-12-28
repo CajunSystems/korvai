@@ -175,7 +175,7 @@ internal class JavaBinder(private val prelude: Module) {
     }
 
     private fun call(d: FunDecl, kind: JavaKind, owner: JavaClasses.Info, member: String, descriptor: String, fails: Boolean, result: String, params: List<String>) =
-        JavaCall((listOf(d.name, kind.name, owner.name, member, descriptor, if (fails) "fails" else "", result) + params).joinToString("\n"))
+        JavaCall((listOf(d.name, kind.name, holders(owner, kind, member, descriptor), member, descriptor, if (fails) "fails" else "", result) + params).joinToString("\n"))
 
     /** Whether it has `Fail[JavaError]`. It must have `Java` too, and nothing else. */
     private fun checkRow(d: FunDecl, type: TFun): Boolean {
@@ -236,6 +236,21 @@ internal class JavaBinder(private val prelude: Module) {
         }
         visit(c)
         return out.values.toList()
+    }
+
+    /** [c], and all above it that have the member, with commas between them. */
+    private fun holders(c: JavaClasses.Info, kind: JavaKind, member: String, descriptor: String): String {
+        val out = linkedSetOf(c.name)
+        val seen = HashSet<String>()
+        fun visit(k: JavaClasses.Info) {
+            if (!seen.add(k.name)) return
+            val has = if (kind == JavaKind.FIELD) k.model.fields().any { it.fieldName().equalsString(member) && it.fieldType().equalsString(descriptor) }
+            else k.model.methods().any { it.methodName().equalsString(member) && it.methodType().equalsString(descriptor) }
+            if (has) out += k.name
+            (k.supers + k.interfaces).forEach { n -> JavaClasses.get(n)?.let(::visit) }
+        }
+        if (kind != JavaKind.NEW) visit(c)
+        return out.joinToString(",")
     }
 
     /** The type of the public static field [name]. */

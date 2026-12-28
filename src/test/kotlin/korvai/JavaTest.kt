@@ -188,6 +188,16 @@ class JavaTest : KorvaiTest() {
         assertEquals(emptyList(), JavaCall("f\nSTATIC\na.B\nf\n(I)V\n\nU\nI n").classes)
     }
 
+    @Test
+    fun `where an inherited member comes from is known`() {
+        fun holders(owner: String, function: String) =
+            (Korvai.load("test.krv", "extern type T = \"$owner\"\nextern \"$owner\" {\n  $function\n}").decls.last() as FunDecl).java!!.call.run { assertEquals(owner, this.owner); holders }
+        assertContains(holders("java.util.ArrayList", "fun toString(t: T): String / {Java}"), "java.util.AbstractCollection")
+        assertContains(holders("java.util.TreeMap", "fun getOrDefault(t: T, k: String, d: Int): Int / {Java}"), "java.util.Map")
+        assertContains(holders("java.util.GregorianCalendar", "fun march(): Int / {Java} = \"MARCH\""), "java.util.Calendar")
+        assertEquals(listOf("java.util.ArrayList"), holders("java.util.ArrayList", "fun list(): T / {Java} = \"new\""))
+    }
+
     // ---- Which method ----
 
     @Test

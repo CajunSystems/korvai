@@ -36,7 +36,9 @@ class JavaCall(val encoded: String) : Native {
     private val parts = encoded.split('\n')
     private val function = parts[0]
     val kind = JavaKind.valueOf(parts[1])
-    val owner = parts[2]
+    val owner = parts[2].substringBefore(',')
+    /** [owner], and the classes and interfaces that it may get the member from. native-image wants to know the one that has it. */
+    val holders get() = parts[2].split(',')
     val member = parts[3]
     val descriptor = parts[4]
     /** For [Class.forName], except that arrays end in `[]`. */
@@ -66,12 +68,19 @@ class JavaCall(val encoded: String) : Native {
             when (kind) {
                 JavaKind.NEW -> lookup.findConstructor(c, type)
                 JavaKind.STATIC -> lookup.findStatic(c, member, type)
-                else -> lookup.findVirtual(c, member, type)
+                else -> virtual(lookup, c, type)
             }
         }
         // As a function of an array of all arguments.
         val fixed = h.asFixedArity()
         return fixed.asType(fixed.type().generic()).asSpreader(Array<Any?>::class.java, fixed.type().parameterCount())
+    }
+
+    /** The method [member] of [c]. A native executable does not look for it in the interfaces of [c], so this does. */
+    private fun virtual(lookup: MethodHandles.Lookup, c: Class<*>, type: MethodType): MethodHandle = try {
+        lookup.findVirtual(c, member, type)
+    } catch (e: NoSuchMethodException) {
+        lookup.findVirtual(holders.map(::load).firstOrNull { it != c && it.isInterface } ?: throw e, member, type)
     }
 
     override fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
