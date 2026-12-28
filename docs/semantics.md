@@ -13,7 +13,7 @@ is tested, on the deterministic runtime, so the times they print are exact. For 
 | **Cancellation** | `cancel`, a failing sibling, an actor's owner, a handler that does not resume | Nobody. Only `finally` blocks run |
 
 - **The first problem counts.** If a `finally` block crashes while something else is ending its fiber, the first reason stays, and
-  the crash is printed on standard error.
+  the crash is printed on standard error. So is a crash while an actor is being stopped, or in a body that its handler has given up.
 - **A `fail` in a `finally` block** goes to the handlers around it like any other. If one of them is what is ending the
   block's body already, its clause runs again, and what it gives then is dropped.
 
@@ -107,6 +107,8 @@ late is closed
 None
 6s
 ```
+
+- **A `finally` block can `joinOption` a task that has failed**, which gives `None`. `join` is a panic there, as for one that was cancelled.
 
 ### The limits of cancelling
 

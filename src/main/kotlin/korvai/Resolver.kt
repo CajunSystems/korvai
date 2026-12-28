@@ -133,6 +133,7 @@ class Resolver(private val module: Module) {
         val s = Scope(parent)
         for (p in ps) {
             p.default?.let { expr(it, s) }
+            if (p.name == "resume" && inClause(s)) error(p.pos, RESUME_TAKEN)
             if (p.name != "_" && s.names.put(p.name, false) != null) error(p.pos, "duplicate parameter '${p.name}'")
         }
         return s
@@ -291,6 +292,9 @@ class Resolver(private val module: Module) {
         }
         for (c in e.clauses + listOfNotNull(e.returnClause)) {
             val inner = Scope(s)
+            val twice = c.params.filter { it != "_" }.groupingBy { it }.eachCount().entries.firstOrNull { it.value > 1 }?.key
+            if (twice != null) error(c.pos, "the clause for '${c.op}' has the name '$twice' twice")
+            if (c !== e.returnClause && "resume" in c.params) error(c.pos, RESUME_TAKEN)
             c.params.forEach { inner.names[it] = false }
             if (c !== e.returnClause) {
                 inner.names["resume"] = false
@@ -330,23 +334,31 @@ class Resolver(private val module: Module) {
 
     private fun sum(es: List<Expr>): Int? = es.fold(0 as Int?) { n, e -> tailResumes(e)?.let { n?.plus(it) } }
 
-    private fun pattern(p: Pattern, s: Scope, mutable: Boolean) {
+    private fun inClause(s: Scope) = generateSequence(s) { it.parent }.any { it.clauseOf != null }
+
+    /** [names] are those that the whole pattern has so far. */
+    private fun pattern(p: Pattern, s: Scope, mutable: Boolean, names: MutableSet<String> = HashSet()) {
         when (p) {
             is WildPat, is LitPat -> Unit
-            is VarPat -> s.names[p.name] = mutable
-            is TuplePat -> p.items.forEach { pattern(it, s, mutable) }
+            is VarPat -> {
+                if (!names.add(p.name)) error(p.pos, "the name '${p.name}' is in this pattern twice; use two names, and compare them with ==")
+                if (p.name == "resume" && inClause(s)) error(p.pos, RESUME_TAKEN)
+                s.names[p.name] = mutable
+            }
+            is TuplePat -> p.items.forEach { pattern(it, s, mutable, names) }
             is CtorPat -> {
                 val c = ctor(p.name, p.pos)
                 if (c != null) p.ctor = c
                 if (c == null) error(p.pos, "unknown constructor '${p.name}'")
                 else if (c.params.size != p.args.size)
                     error(p.pos, "${p.name} has ${c.params.size} field(s), but the pattern has ${p.args.size}")
-                p.args.forEach { pattern(it, s, mutable) }
+                p.args.forEach { pattern(it, s, mutable, names) }
             }
         }
     }
 
     private companion object {
         const val MAX_PARAMS = 100
+        const val RESUME_TAKEN = "'resume' is what a handler clause goes on with, so nothing else in it can have that name"
     }
 }

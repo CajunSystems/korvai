@@ -87,8 +87,8 @@ pub effect Random {
 
 pub effect Fiber {
   fork[A, e](body: () -> A / {Fiber | e}): Task[A] / e
-  join[A](t: Task[A]): A                 // a panic if t was cancelled
-  joinOption[A](t: Task[A]): Option[A]   // None if t was cancelled
+  join[A](t: Task[A]): A                 // a panic if there is no result, as when t was cancelled
+  joinOption[A](t: Task[A]): Option[A]   // None if t was cancelled, or if it has failed, which only a `finally` block sees
   cancel[A](t: Task[A]): Unit
   yield(): Unit
 }

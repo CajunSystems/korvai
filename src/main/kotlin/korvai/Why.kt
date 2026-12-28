@@ -8,6 +8,9 @@ class Trace {
     /** By [Decl]. Lambdas are found through the code that they are in. */
     val places = HashMap<Decl, Place>()
 
+    /** The calls of `Runtime.live.run`, whose bodies have effects that are in no row outside. */
+    val runs = ArrayList<Pair<Pos, Span>>()
+
     /** The file that was asked about, once its types are checked. */
     var main: Module? = null
 
@@ -63,10 +66,20 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
         }
         val funs = main.decls.filterIsInstance<FunDecl>()
         val roots = funs.filter { it.name == "main" }.ifEmpty { funs } + main.tests + inOrder(main, prelude).filter { it !== prelude }.flatMap { m -> m.decls.filter(::isEntry) }
-        return roots.mapNotNull(::explain).ifEmpty { listOf("nothing performs ${effect.name}, or the program handles it") }
+        return (roots.mapNotNull(::explain) + trace.runs.mapNotNull(::explainRun)).ifEmpty { listOf("nothing performs ${effect.name}, or the program handles it") }
     }
 
     private fun isEntry(d: Decl) = d is ValDecl && (((d.value as? Call)?.fn as? Name)?.target as? DeclTarget)?.decl === prelude.values["entry"]
+
+    /** The effects that `Runtime.live.run` gives to its body. */
+    private val given = prelude.methods["RuntimeStack.run"]!!.params[1].let { (it.type as FunType).row?.effects.orEmpty().map { e -> e.name } }
+
+    private fun explainRun(run: Pair<Pos, Trace.Span>): String? {
+        if (effect.name !in given || effect !== prelude.effects[effect.name]) return null
+        val starts = ways(run.second).mapNotNull { it.place }
+        val path = search(starts, late = false) ?: search(starts, late = true) ?: return null
+        return "Runtime.live.run at ${run.first} performs ${effect.name}:\n" + show(path)
+    }
 
     private fun explain(d: Decl): String? {
         val place = trace.places[d] ?: return null
@@ -74,13 +87,15 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
         val starts = if (d is ValDecl) ways(place.all()).mapNotNull { it.place } else listOf(place)
         val path = search(starts, late = false) ?: search(starts, late = true)
             ?: return if (d is FunDecl && has(d)) "$name has ${effect.name} in its row, but nothing in it performs it" else null
-        return "$name performs ${effect.name}:\n" + path.joinToString("\n") { h ->
-            val call = "  ${h.step.pos}: ${h.owner} calls ${h.step.what}" + h.passes?.let { " with $it" }.orEmpty()
-            call + when (h.end) {
-                End.PRELUDE -> ", which performs it in the prelude"
-                End.TYPE -> if (h.step.target == null) ", which performs it by its type" else ", which performs it through a function that it is given"
-                else -> ""
-            }
+        return "$name performs ${effect.name}:\n" + show(path)
+    }
+
+    private fun show(path: List<Hop>) = path.joinToString("\n") { h ->
+        val call = "  ${h.step.pos}: ${h.owner} calls ${h.step.what}" + h.passes?.let { " with $it" }.orEmpty()
+        call + when (h.end) {
+            End.PRELUDE -> ", which performs it in the prelude"
+            End.TYPE -> if (h.step.target == null) ", which performs it by its type" else ", which performs it through a function that it is given"
+            else -> ""
         }
     }
 
