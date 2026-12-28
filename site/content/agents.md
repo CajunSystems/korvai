@@ -7,7 +7,7 @@ Korvai is a new language, so it is probably not in your training data. It resemb
 1. Write or change the `.krv` file.
 2. Run `korvai check --json <file>`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
 3. Apply each `fix`. It is written for the exact error. Repeat from 2 until the list is empty.
-4. If the program must not do something, such as reach other machines, run `korvai check --deny Cluster <file>` with the effect for it. `korvai why Cluster <file>` shows the calls that lead to an effect.
+4. If the program must not do something, such as reach other machines, run `korvai check --deny Cluster <file>` with the effect for it. `korvai why Cluster <file>` shows the calls that lead to an effect. If a `var` "cannot be shared", `korvai why <var> <file>` shows how it gets to the other fiber.
 5. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
 6. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
 7. Run `korvai fmt <file>` at the end. It does not change what the program does.

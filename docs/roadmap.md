@@ -31,7 +31,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 ## v0.3: Pleasant every day
 
-**In progress.** Done, but for shared `var`s in 5.
+**Done.**
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 2 | Interpolation: `"n = ${n}"` | M | Calls `toString`; nothing else is converted. **Breaking**: `"${"` was plain text, which is `"\${"` now |
 | 3 | A `fix` for a trailing lambda in the head of `if` or `match` | S | It was "expected a line break or ';' before '->'", with no `fix`. Allowing it would make `{` ambiguous |
 | 4 | `korvai check --deny <Effect>` | S | The rows hold the answer, but for entries, which run on other nodes. Allowed if the program handles the effect itself |
-| 5 | `korvai why` | M | Says where an effect comes from, call by call. Errors name only the nearest function. The same for a shared `var` is still to do: `Sharing.kt` does not keep the way |
+| 5 | `korvai why` | M | Says where an effect comes from, call by call. Errors name only the nearest function. `korvai why <var>` shows how a `var` gets to another fiber |
 | 6 | `korvai fmt` | L | Works on tokens, so it keeps the line breaks of the author. Checks that the tokens stay the same before it writes a file |
 | 7 | A guide to layering errors with `mapFail` | S | One `Fail` per row stays: it is a decision with reasons, see [`spec-review.md`](spec-review.md). Look again if the booking example hurts |
 | 8 | `korvai cluster status --json` | S | What the text says, with `null` for what is not known |
