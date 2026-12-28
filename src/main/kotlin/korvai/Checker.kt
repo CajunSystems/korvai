@@ -23,6 +23,11 @@ class Checker {
     private lateinit var module: Module
     private lateinit var prelude: Module
 
+    /** Where to note what each piece of code performs, for `korvai why`. */
+    var trace: Trace? = null
+
+    private fun place(d: Decl, name: String) = trace?.let { t -> Trace.Place(name).also { t.places[d] = it } }
+
     /** The effects that the program must not have. */
     private var denied = emptySet<EffectDecl>()
 
@@ -54,7 +59,8 @@ class Checker {
         for (d in known) checkKnown(d)
         for (d in m.decls) if (d is TypeDecl) checkDefaults(d)
         for (t in m.tests) {
-            infer(t.body, Env(null), if (m.name.isEmpty()) Allowed(without(denied, defaults()), "a test", denied) else Allowed(defaults(), "a test"))
+            val not = if (m.name.isEmpty()) denied else emptySet()
+            infer(t.body, Env(null), Allowed(without(not, defaults()), "a test", not, place(t, "the test")))
             finish()
         }
         m.values["main"]?.let(::checkMain)
@@ -204,7 +210,7 @@ class Checker {
 
     private fun value(d: ValDecl) {
         valBeingChecked = d
-        check(d.value!!, vals.getValue(d), Env(null), Allowed(REmpty, "top-level val '${d.name}'"))
+        check(d.value!!, vals.getValue(d), Env(null), Allowed(REmpty, "top-level val '${d.name}'", place = place(d, "'${d.name}'")))
         valBeingChecked = null
     }
 
@@ -212,7 +218,7 @@ class Checker {
         val env = Env(null, types = vars)
         d.params.zip(type.params) { p, t -> env.bind(p.name, t, false) }
         val denied = deniedIn(d)
-        check(body, type.result, env, Allowed(without(denied, type.row), "'${d.name}'", denied))
+        check(body, type.result, env, Allowed(without(denied, type.row), "'${d.name}'", denied, place(d, "'${d.name}'")))
     }
 
     private fun checkDefaults(d: TypeDecl) = d.ctors.forEach { c ->
@@ -509,20 +515,30 @@ class Checker {
 
     // ---- Environments ----
 
-    private class Local(val type: Ty, val mutable: Boolean, val fiber: Int)
+    /** While tracing, [values] is where the expressions are that it can have the value of. */
+    private class Local(val type: Ty, val mutable: Boolean, val fiber: Int, val values: MutableList<Trace.Span>)
 
     /** [fiber] counts the `fork`s and `spawn`s between here and the top of the function. */
     private class Env(val parent: Env?, val types: Map<String, Ty> = parent?.types ?: emptyMap(), val fiber: Int = parent?.fiber ?: 0) {
         private val names = HashMap<String, Local>()
-        fun bind(name: String, t: Ty, mutable: Boolean) {
-            names[name] = Local(t, mutable, fiber)
+        fun bind(name: String, t: Ty, mutable: Boolean, value: Trace.Span? = null) {
+            names[name] = Local(t, mutable, fiber, listOfNotNull(value).toMutableList())
         }
         fun find(name: String): Local? = names[name] ?: parent?.find(name)
         fun types(): Sequence<Ty> = generateSequence(this) { it.parent }.flatMap { e -> e.names.values.asSequence().map { it.type } }
     }
 
-    /** The row allowed at some place, and [owner], whose row it is. Those of [denied] are not in it, and may not get there. */
-    private class Allowed(val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet())
+    /**
+     * The row allowed at some place, and [owner], whose row it is. Those of [denied] are not in it, and may not get there.
+     * While tracing, [place] is what the row belongs to, and [handled] are the effects that do not get out of it.
+     */
+    private class Allowed(
+        val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet(), val place: Trace.Place? = null, val handled: Set<EffectDecl> = emptySet(),
+    ) {
+        /** For the lambda that comes next. */
+        fun inner() = place?.let { p -> Trace.Place("the function").also { p.items += Trace.Inner(it) } }
+        val traced get() = place?.items?.size ?: 0
+    }
 
     // ---- Unification and inclusion ----
 
@@ -703,7 +719,7 @@ class Checker {
                     inner.bind(p.name, t, false)
                     p.ty = t
                 }
-                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) denied else emptySet()))
+                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) denied else emptySet(), at.inner()))
             }
             e is Block -> block(e, w, env, at)
             e is If -> ifExpr(e, w, env, at)
@@ -718,10 +734,11 @@ class Checker {
 
     private fun typeOf(e: Expr, env: Env, at: Allowed): Ty = when (e) {
         is Lit -> literal(e.value)
-        is Name -> callee(e, env).let { it.first ?: it.second!!.type }.let(::reopen)
-        is Select -> if (e.target == null) reopen(callee(e, env).second!!.type) else {
+        is Name -> callee(e, env).let { it.first ?: it.second!!.type }.let(::reopen).also { used(e, e.target, env, at) }
+        is Select -> if (e.target == null) reopen(callee(e, env).second!!.type).also { used(e, e.resolved, env, at) } else {
+            val start = at.traced
             val self = infer(e.target!!, env, at)
-            field(e, self) ?: method(e, self, env, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos) } ?: Var(false)
+            field(e, self) ?: method(e, self, env, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start) } ?: Var(false)
         }
         is Call -> call(e, env, at)
         is Lambda -> {
@@ -731,7 +748,7 @@ class Checker {
                 p.ty = it
             } }
             val row = Var(true, open = true)
-            TFun(params, infer(e.body, inner, Allowed(row, "this function")), row)
+            TFun(params, infer(e.body, inner, Allowed(row, "this function", place = at.inner())), row)
         }
         is Block, is If, is Match -> Var(false).also { check(e, it, env, at) }
         is ListExpr -> {
@@ -754,6 +771,16 @@ class Checker {
         is Handle -> handle(e, env, at)
     }
 
+    /** Notes that the value of a name is used. */
+    private fun used(e: Expr, target: Target?, env: Env, at: Allowed) {
+        val name = (e as? Name)?.name ?: (e as Select).name
+        at.place?.items?.add(when (target) {
+            is DeclTarget -> Trace.Use(name, target.decl, emptyList())
+            is OpTarget -> Trace.Use(name, target.op, emptyList())
+            else -> Trace.Use(name, null, env.find(name)?.values.orEmpty())
+        })
+    }
+
     /** A known function that is used as a value can stand where more effects are allowed. */
     private fun reopen(t: Ty): Ty {
         if (t !is TFun) return t
@@ -773,11 +800,13 @@ class Checker {
     }
 
     private fun match(e: Match, wanted: Ty, env: Env, at: Allowed) {
+        val start = at.traced
         val subject = infer(e.subject, env, at)
+        val value = at.place?.since(start)
         val sound = errors.size
         for (arm in e.arms) {
             val inner = Env(env)
-            pattern(arm.pattern, subject, inner, false)
+            pattern(arm.pattern, subject, inner, false, value)
             if (arm.guard != null) check(arm.guard, bool, inner, at)
             check(arm.body, wanted, inner, at)
         }
@@ -790,18 +819,18 @@ class Checker {
         Exhaustive.missing(seen)?.let { error(e.pos, "match does not cover $it", "add a case for $it") }
     }
 
-    private fun pattern(p: Pattern, t: Ty, env: Env, mutable: Boolean) {
+    private fun pattern(p: Pattern, t: Ty, env: Env, mutable: Boolean, value: Trace.Span?) {
         when (p) {
             is WildPat -> Unit
             is VarPat -> {
-                env.bind(p.name, t, mutable)
+                env.bind(p.name, t, mutable, value)
                 p.ty = t
             }
             is LitPat -> if (isCon(t, "Any")) p.onAny = true else expect(literal(p.value), t, p.pos)
             is TuplePat -> {
                 val items = p.items.map { Var(false) }
                 expect(t, TTuple(items), p.pos)
-                p.items.zip(items) { i, it -> pattern(i, it, env, mutable) }
+                p.items.zip(items) { i, it -> pattern(i, it, env, mutable, value) }
             }
             is CtorPat -> {
                 val s = ctors.getValue(p.ctor)
@@ -810,7 +839,7 @@ class Checker {
                     p.onAny = true
                     if (s.vars.isNotEmpty()) error(p.pos, "${p.name} has type parameters, which cannot be tested on a value of type Any")
                 } else expect(type.result, t, p.pos)
-                p.args.zip(type.params) { a, pt -> pattern(a, pt, env, mutable) }
+                p.args.zip(type.params) { a, pt -> pattern(a, pt, env, mutable, value) }
             }
         }
     }
@@ -823,15 +852,18 @@ class Checker {
                 is ExprStmt -> if (last) check(s.expr, wanted, env, at) else infer(s.expr, env, at)
                 is Let -> {
                     val t: Ty = s.type?.let { convert(it, env.types, s.pos, true) } ?: Var(false)
+                    val start = at.traced
                     check(s.value, t, env, at)
                     // A later assignment can add effects to a function in a var, so its row is not settled yet.
                     if (s.mutable) any(t) { v -> if (v is Var) v.open = false; false }
-                    pattern(s.pattern, t, env, s.mutable)
+                    pattern(s.pattern, t, env, s.mutable, at.place?.since(start))
                     if (s.pattern !is VarPat) Exhaustive.missing(listOf(s.pattern))?.let { error(s.pattern.pos, "this pattern does not match $it; use match") }
                 }
                 is Assign -> env.find(s.name)!!.let { v ->
                     captured(v, s.name, env, s.pos)
+                    val start = at.traced
                     check(s.value, v.type, env, at)
+                    at.place?.let { v.values += it.since(start) }
                 }
             }
             if (last && s !is ExprStmt) expect(unit, wanted, s.pos)
@@ -950,6 +982,8 @@ class Checker {
 
     private fun call(e: Call, env: Env, at: Allowed): Ty {
         val f = e.fn
+        val start = at.traced
+        if (f is Name && f.target == LocalTarget) used(f, f.target, env, at)
         var c = when {
             f is Select && f.target != null -> infer(f.target!!, env, at).let { self ->
                 val field = field(f, self)
@@ -973,7 +1007,7 @@ class Checker {
         }
         // The type that the val is given says what the parameter of the body is.
         if (c.decl === prelude.values["entry"]) valBeingChecked?.takeIf { it.value === e }?.let { unify(c.type.result, vals.getValue(it)) }
-        val result = finishCall(c, e.args, env, at, e.pos) { slots ->
+        val result = finishCall(c, e.args, env, at, e.pos, start) { slots ->
             val offset = if (c.selfType != null) 1 else 0
             val total = c.type.params.size - offset
             if (slots.size != total || slots.withIndex().any { (i, s) -> i != s.second - offset }) e.slots = IntArray(slots.size) { slots[it].second - offset }
@@ -984,7 +1018,7 @@ class Checker {
     }
 
     private fun finishCall(
-        c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos, arranged: (List<Pair<Expr, Int>>) -> Unit = {},
+        c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos, start: Int, arranged: (List<Pair<Expr, Int>>) -> Unit = {},
     ): Ty {
         val slots = arrange(c, args, pos) ?: return Var(false).also { args.forEach { infer(it.value, env, at) } }
         arranged(slots)
@@ -997,6 +1031,8 @@ class Checker {
 
         val what = op?.let { "${it.effect.name}.${it.name}" } ?: c.name
         perform(c.type.row, at, pos, what)
+        // What `resume` performs is what is around its handler, and is noted there.
+        if (what != "resume" || c.decl != null) at.place?.let { it.items += Trace.Step(what, pos, c.decl, c.type.row, at.handled, it.since(start)) }
         if (op != null && op.name == "fork" && startsFiber) {
             val body = prune(c.type.params[0]) as TFun
             if (labels(body.row).first.any { it.key === prelude.effects["Actor"] })
@@ -1038,7 +1074,7 @@ class Checker {
     private fun handle(e: Handle, env: Env, at: Allowed): Ty {
         val d = e.decl
         val effectArgs = if (e.effectArgs.isEmpty()) d.typeParams.map { Var(isRowName(it)) } else args(d.name, d.typeParams, e.effectArgs, env.types, e.pos, true)
-        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d))
+        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d))
         val result: Ty = if (e.returnClause == null) bodyType else Var(false)
         for (c in e.clauses) {
             val sig = ops.getValue(d.op(c.op)!!)

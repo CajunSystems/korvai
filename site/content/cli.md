@@ -48,6 +48,25 @@ examples/counter.krv:35:21: error: Actors.spawn performs Clock, which --deny rul
 - What counts is the row: a `main` that declares an effect without performing it is rejected as well.
 - If there is no effect of that name, the exit code is 2, so that a misspelt name is noticed.
 
+## Where an effect comes from
+
+`korvai why <Effect> <file>` shows the calls through which the program performs an effect, down to the operation. An error names only the nearest function.
+
+```console
+$ korvai why Clock examples/leader.krv
+'candidate' performs Clock:
+  examples/leader.krv:15:11: 'candidate' calls Clock.sleep
+
+'lead' performs Clock:
+  examples/leader.krv:22:20: 'lead' calls candidate
+  examples/leader.krv:15:11: 'candidate' calls Clock.sleep
+```
+
+- It starts from the same places as `--deny`, and shows one of the shortest ways for each. `korvai why --in <function> <Effect> <file>` starts from one function of the file instead.
+- It follows functions that are passed on or kept in a value. Where that is not possible, the last line says that the call performs the effect by its type.
+- It also answers for a program with errors in its types or effects, and says that there are some.
+- The exit code is 0 whatever the answer is, 1 if the file cannot be read as a program, and 2 if there is no such effect or function.
+
 ## Environment
 
 | Variable | Meaning |
