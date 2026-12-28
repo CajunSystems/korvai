@@ -8,7 +8,8 @@ data class Pos(val file: String, val line: Int, val col: Int) {
 /** A problem found before the program runs, and how it could be [fix]ed, if that is known. */
 class KorvaiError(val pos: Pos, val msg: String, val fix: String? = null) : Exception("$pos: error: $msg")
 
-enum class T { INT, DOUBLE, STRING, LOWER, UPPER, KEYWORD, SYMBOL, EOF }
+/** A TEMPLATE is a string with `${ }` in it. Its value is a list of its parts: Strings, and [Token] lists that end in `}`. */
+enum class T { INT, DOUBLE, STRING, TEMPLATE, LOWER, UPPER, KEYWORD, SYMBOL, EOF }
 
 /**
  * [newlineBefore] is true when a line break that can end a statement precedes the token. Line breaks
@@ -32,13 +33,18 @@ class Lexer(private val file: String, private val src: String) {
     private var i = 0
     private var line = 1
     private var lineStart = 0
-    private val out = ArrayList<Token>()
+    private var out = ArrayList<Token>()
     private val brackets = ArrayDeque<Char>()
 
-    fun lex(): List<Token> {
+    fun lex(): List<Token> = tokens(null)
+
+    /** The tokens up to the end of the file or, for what follows the `${` at [inside], up to and with its `}`. */
+    private fun tokens(inside: Pos?): List<Token> {
+        val outer = brackets.size
         var newline = false
         while (true) {
             newline = skipBlank() || newline
+            if (inside != null && (newline || i >= src.length)) throw unclosed(inside)
             val pos = here()
             val sig = newline && (brackets.isEmpty() || brackets.last() == '{')
             newline = false
@@ -49,7 +55,7 @@ class Lexer(private val file: String, private val src: String) {
             val c = src[i]
             when {
                 c.isDigit() -> number(pos, sig)
-                c == '"' -> string(pos, sig)
+                c == '"' -> string(pos, sig, inside)
                 c.isLetter() || c == '_' -> {
                     val s = i
                     while (i < src.length && (src[i].isLetterOrDigit() || src[i] == '_')) i++
@@ -65,6 +71,11 @@ class Lexer(private val file: String, private val src: String) {
                     val sym = SYMBOLS.firstOrNull { src.startsWith(it, i) }
                         ?: throw KorvaiError(pos, "unexpected character '$c'")
                     i += sym.length
+                    if (sym == "}" && inside != null && brackets.size <= outer) {
+                        out += Token(T.SYMBOL, sym, pos, false)
+                        out += Token(T.EOF, "", pos, true)
+                        return out
+                    }
                     if (sym in "([{") brackets.addLast(sym[0])
                     else if (sym in ")]}") brackets.removeLastOrNull()
                     out += Token(T.SYMBOL, sym, pos, sig)
@@ -110,28 +121,46 @@ class Lexer(private val file: String, private val src: String) {
         else Token(T.INT, text, pos, nl, clean.toLongOrNull() ?: throw KorvaiError(pos, "integer literal out of range"))
     }
 
-    private fun string(pos: Pos, nl: Boolean) {
+    /** Without its `}`, what follows a `${` goes on into the quote that should have ended the string. */
+    private fun unclosed(at: Pos) =
+        KorvaiError(at, "this '\${' has no '}' on the same line", "add the '}', or write \\\${ if it is meant as text")
+
+    /** For a string in the `${ }` of another, [inside] is where that starts. */
+    private fun string(pos: Pos, nl: Boolean, inside: Pos?) {
         val s = i++
-        val sb = StringBuilder()
+        var sb = StringBuilder()
+        val parts = ArrayList<Any>()
         while (true) {
-            if (i >= src.length || src[i] == '\n') throw KorvaiError(pos, "unterminated string")
+            if (i >= src.length || src[i] == '\n') throw if (inside == null) KorvaiError(pos, "unterminated string") else unclosed(inside)
+            if (src.startsWith("\${", i)) {
+                val at = here()
+                i += 2
+                parts += sb.toString()
+                sb = StringBuilder()
+                val around = out
+                out = ArrayList()
+                parts.add(tokens(at))
+                out = around
+                continue
+            }
             val c = src[i++]
             if (c == '"') break
             if (c != '\\') {
                 sb.append(c)
                 continue
             }
-            if (i >= src.length) throw KorvaiError(pos, "unterminated string")
+            if (i >= src.length) throw if (inside == null) KorvaiError(pos, "unterminated string") else unclosed(inside)
             sb.append(
                 when (val e = src[i++]) {
                     'n' -> '\n'
                     't' -> '\t'
                     'r' -> '\r'
-                    '"', '\\' -> e
+                    '"', '\\', '$' -> e
                     else -> throw KorvaiError(pos, "unknown escape '\\$e'")
                 },
             )
         }
-        out += Token(T.STRING, src.substring(s, i), pos, nl, sb.toString())
+        val text = src.substring(s, i)
+        out += if (parts.isEmpty()) Token(T.STRING, text, pos, nl, sb.toString()) else Token(T.TEMPLATE, text, pos, nl, parts + sb.toString())
     }
 }

@@ -123,6 +123,7 @@ class Parser(private val toks: List<Token>) {
             }
             at("import") -> fail("imports go at the top of the file")
             accept("test") || accept("property") -> {
+                if (tok.type == T.TEMPLATE) noTemplate("the name of a test")
                 if (tok.type != T.STRING) fail("expected a test name in quotes")
                 val name = next().value as String
                 if (!at("{")) fail("expected '{'")
@@ -392,6 +393,7 @@ class Parser(private val toks: List<Token>) {
         val t = tok
         when (t.type) {
             T.INT, T.DOUBLE, T.STRING -> return Lit(next().value!!, t.pos)
+            T.TEMPLATE -> return template(next())
             T.LOWER, T.UPPER -> {
                 if (t.text == "_") fail("'_' can only be used in patterns and types")
                 return Name(next().text, t.pos)
@@ -496,6 +498,26 @@ class Parser(private val toks: List<Token>) {
         return at
     }
 
+    private fun noTemplate(what: String): Nothing =
+        throw KorvaiError(tok.pos, "$what is fixed, so it cannot have '\${' in it", "write \\\${ if it is meant as text")
+
+    /** `"a${b}c"` means `"a" + b.toString + "c"`. */
+    private fun template(t: Token): Expr {
+        var out: Expr? = null
+        for (part in t.value as List<*>) {
+            if (part == "") continue
+            @Suppress("UNCHECKED_CAST")
+            val e = if (part is String) Lit(part, t.pos) else Parser(part as List<Token>).inTemplate().let { Select(it, "toString", it.pos) }
+            out = out?.let { Binary("+", it, e, e.pos) } ?: e
+        }
+        return out!!
+    }
+
+    private fun inTemplate(): Expr {
+        if (at("}")) fail("expected an expression between '\${' and '}'")
+        return expr().also { expect("}") }
+    }
+
     private fun match(pos: Pos): Expr {
         val subject = nested(false) { expr() }
         expect("{")
@@ -544,6 +566,7 @@ class Parser(private val toks: List<Token>) {
     private fun pattern(): Pattern {
         val t = tok
         return when {
+            t.type == T.TEMPLATE -> noTemplate("a pattern")
             t.type == T.INT || t.type == T.DOUBLE || t.type == T.STRING -> LitPat(next().value!!, t.pos)
             accept("true") -> LitPat(true, t.pos)
             accept("false") -> LitPat(false, t.pos)
