@@ -55,8 +55,8 @@ ok    runs out of coffee
 | --- | --- | --- |
 | `fun f(x: Int): Int { x }` | `fun f(x: Int): Int = x` | A body always follows `=` |
 | `return x` | `x` | A block's last expression is its value |
-| `"n = " + 1`, `"n = ${n}"` | `"n = " + n.toString` | No conversion, no interpolation |
-| `println(1 + 2)` | `println((1 + 2).toString)` | `println` takes a `String` |
+| `"n = " + n`, `"n = $n"` | `"n = ${n}"` | `+` converts nothing, and `$` needs the braces |
+| `println(1 + 2)` | `println("${1 + 2}")` | `println` takes a `String` |
 | `xs[0]` | `xs.first`, which is an `Option` | `[ ]` is for types and list literals |
 | `for`, `while` | `xs.forEach { x -> ... }`, `fold`, or tail recursion | There are no loops |
 | `try { } catch { }` | `recover({ ... }) { err -> ... }` | Failure is the effect `Fail` |
@@ -121,7 +121,7 @@ ok    every message counts
 
 ## Do not use what is not there
 
-These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), generated inputs for `property`, `korvai why`, `korvai fmt`, a package manager, and a REPL. There is no string interpolation: use `+` and `toString`. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), generated inputs for `property`, `korvai why`, `korvai fmt`, a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
 
 ## Where to look
 

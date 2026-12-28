@@ -10,12 +10,12 @@ val greeting = "hi, "
 fun square(n: Int): Int = n * n
 
 fun describe(n: Int, unit: String = "m"): String =
-  greeting + square(n).toString + " " + unit
+  "${greeting}${square(n)} ${unit}"
 
 fun main() = {
   val short = describe(3)
   val long = describe(n = 4, unit = "km")
-  println(short + "; " + long)
+  println("${short}; ${long}")
 }
 ```
 
@@ -27,7 +27,8 @@ hi, 9 m; hi, 16 km
 - `val` names a value. `var` names a local variable that can be assigned again; there are no top-level `var`s.
 - A line break ends a statement, except inside `( )` and `[ ]`. An operator that continues a line goes at its end.
 - `x.f(a)` is a field, a built-in method, or the function call `f(x, a)`. A method without arguments needs no parentheses: `n.toString`.
-- Nothing is converted for you. `"n = " + 1` is an error; write `1.toString`.
+- `"n = ${n + 1}"` puts the value of any expression in a string, the way `toString` prints it. The expression ends on the same line. A `$` without a brace is just that, and `\${` stands for `${`.
+- Nothing else is converted for you: `"n = " + 1` is an error.
 - Strings have methods such as `split`, `trim` and `contains`. Text becomes a number as an `Option`: `"42".toInt` is `Some(42)`, and `"4x".toInt` is `None`.
 - `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`.
 - Comments start with `//`. There is no other kind.
@@ -76,7 +77,7 @@ fun twice[A](f: (A) -> A, x: A): A = f(f(x))
 fun main() = {
   val evens = [1, 2, 3, 4].filter { n -> n % 2 == 0 }
   val sum = evens.fold(0) { acc, n -> acc + n }
-  println(evens.toString + " " + sum.toString)
+  println("${evens} ${sum}")
   println(twice({ n -> n * 10 }, 7).toString)
 }
 ```
@@ -137,7 +138,7 @@ fun countTo(n: Int): Unit / {State[Int]} =
 
 fun main() = {
   val (_, total) = runState(0) { countTo(1000) }
-  println("counted to " + total.toString)
+  println("counted to ${total}")
 }
 ```
 
@@ -160,12 +161,12 @@ type LoadError = NotFound(id: Int) | Forbidden
 
 fun load(id: Int): String / {Fail[LoadError]} =
   if id == 0 { fail(Forbidden) } else {
-    if id > 9 { fail(NotFound(id)) } else { "item " + id.toString }
+    if id > 9 { fail(NotFound(id)) } else { "item ${id}" }
   }
 
 fun show(id: Int): String =
   recover({ load(id) }) { err -> match err {
-    NotFound(n) -> "no item " + n.toString
+    NotFound(n) -> "no item ${n}"
     Forbidden -> "not allowed"
   } }
 

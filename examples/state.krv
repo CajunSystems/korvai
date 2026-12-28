@@ -22,7 +22,7 @@ fun countTo(n: Int): Unit / {State[Int]} =
 
 fun main(): Unit / {Console} = {
   val (_, total) = runState(0) { countTo(1000) }
-  Console.println("counted to " + total.toString())
+  Console.println("counted to ${total}")
   Console.println(recover({ fail("boom") }) { err -> "recovered from " + err })
 }
 

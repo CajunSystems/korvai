@@ -48,6 +48,6 @@ property "every node agrees on the leader after a partition" {
       whoLeads()
     } }
     val agreed = views.filter { v -> Some(v) == views.first && v != Some(None) }
-    assert(agreed.size == 3, "no agreement: " + views.toString)
+    assert(agreed.size == 3, "no agreement: ${views}")
   } }
 }
