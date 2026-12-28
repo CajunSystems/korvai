@@ -61,6 +61,7 @@ const val REGION_ROOM = 2 * LOCK_ROOM
 class CancelToken(private val parent: CancelToken?) {
     private val sleepers = ArrayList<Thread>(1)
     private val children = LinkedHashSet<CancelToken>()
+    private val foreign = ArrayList<Foreign>(0)
 
     /** The simulated thread blocked in [await], if any. */
     internal var strand: Strand? = null
@@ -79,6 +80,8 @@ class CancelToken(private val parent: CancelToken?) {
     fun cancel(): Unit = locked {
         cancelled = true
         signal()
+        // Not here, as that can run code of Java, such as what closes a socket.
+        foreign.forEach { Thread.startVirtualThread(it::interrupt) }
         children.forEach { it.cancel() }
     }
 
@@ -151,9 +154,79 @@ class CancelToken(private val parent: CancelToken?) {
         }
     }
 
+    /**
+     * Runs [block], which may block in ways that are not [await], in the fiber of the worker [w]. Cancelling interrupts it
+     * and waits for it to end; then the fiber is cancelled, whatever [block] came to.
+     */
+    fun <A> foreign(w: Worker, block: () -> A): A {
+        ensureRoom(REGION_ROOM)
+        check()
+        val f = Foreign()
+        // In a simulation the others have to wait anyway.
+        if (!w.isShared || w.sim != null) {
+            runtimeLock.withLock {
+                check()
+                foreign += f
+            }
+            try {
+                return f.run(block)
+            } finally {
+                runtimeLock.withLock { foreign -= f }
+                check()
+            }
+        }
+        val ended = WaitQueue()
+        var result: Result<A>? = null
+        Thread.startVirtualThread {
+            val r = runCatching { f.run(block) }
+            locked {
+                result = r
+                ended.signalAll()
+            }
+        }
+        try {
+            await(ended) { if (result == null) null else Unit }
+        } catch (e: Throwable) {
+            f.interrupt()
+            awaitUncancellable(ended) { result != null }
+            throw e
+        }
+        check()
+        return result!!.getOrThrow()
+    }
+
     internal fun signal() {
         sleepers.forEach(LockSupport::unpark)
         strand?.let { it.sim.wake(it) }
+    }
+}
+
+/** Code that knows nothing of [CancelToken]s, so that all one can do is to interrupt its thread. */
+private class Foreign {
+    private val lock = ReentrantLock()
+    private var thread: Thread? = null
+    private var interrupted = false
+
+    fun <A> run(block: () -> A): A {
+        lock.withLock {
+            thread = Thread.currentThread()
+            if (interrupted) thread!!.interrupt()
+        }
+        try {
+            return block()
+        } finally {
+            lock.withLock { thread = null }
+            // Whoever set it, it is not meant for what the thread does next.
+            Thread.interrupted()
+        }
+    }
+
+    /** Only once, so as not to disturb how it cleans up. */
+    fun interrupt() = lock.withLock {
+        if (!interrupted) {
+            interrupted = true
+            thread?.interrupt()
+        }
     }
 }
 

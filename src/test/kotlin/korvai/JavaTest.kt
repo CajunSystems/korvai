@@ -210,6 +210,131 @@ class JavaTest : KorvaiTest() {
         assertContains(e.message!!, "java.lang.Object.nope")
     }
 
+    // ---- Blocking ----
+
+    private val blocking = """
+        extern "java.lang.Thread" {
+          fun nap(d: Duration): () / {Java, Fail[JavaError]} = "sleep"
+        }
+        extern type Permits = "java.util.concurrent.Semaphore"
+        extern "java.util.concurrent.Semaphore" {
+          fun permits(n: Int): Permits / {Java} = "new"
+          fun acquire(p: Permits): () / {Java, Fail[JavaError]}
+          fun acquireAnyway(p: Permits): () / {Java} = "acquireUninterruptibly"
+          fun release(p: Permits): () / {Java}
+        }
+        effect Count { up(): Int }
+        fun counting[A, e](body: () -> A / {Count | e}): A / e = {
+          var n = 0
+          handle body() with Count { up() -> { n = n + 1; resume(n) } }
+        }
+        fun orSay[e](body: () -> () / {Java, Fail[JavaError] | e}): () / {Java, Console | e} = recover(body) { e -> println("caught ${'$'}{e.message}") }
+    """.trimIndent() + "\n"
+
+    @Test
+    fun `cancelling interrupts a call, which nothing in the fiber catches`() = assertEquals(
+        "None\nNone\n1\n2\nfailed: x\ntrue",
+        main(
+            """
+            val start = Clock.now()
+            println(timeout(20.millis) { orSay { nap(1.minute) } }.toString)
+            // The same where the call is inside a handler that another fiber can use.
+            counting { scope {
+              fork { up(); () }
+              println(timeout(20.millis) { orSay { nap(1.minute) } }.toString)
+            } }
+            println(race([{ orSay { nap(1.minute) }; 0 }, { orSay { nap(1.millis) }; 1 }]).toString)
+            println(counting { up(); up() }.toString)
+            println(recover({ scope { fork { orSay { nap(1.minute) } }; fork { Clock.sleep(10.millis); fail("x") }; "no" } }) { e: String -> "failed: ${'$'}{e}" })
+            println((Clock.now() - start < 30.seconds).toString)
+            """,
+            blocking,
+        ),
+    )
+
+    @Test
+    fun `an actor that is stopped in a call ends`() = assertEquals(
+        "stopping\ncleaned up\nstopped",
+        main(
+            """
+            val ready = permits(0)
+            scope {
+              spawn("a") { try { orSay { release(ready); nap(1.minute) } } finally { println("cleaned up") } }
+              orSay { acquire(ready) }
+              println("stopping")
+            }
+            println("stopped")
+            """,
+            blocking,
+        ),
+    )
+
+    @Test
+    fun `a call that ignores interrupts is waited for, and later ones do not see the interrupt`() = assertEquals(
+        "released\nin finally\nNone\ndone",
+        main(
+            """
+            val p = permits(0)
+            scope {
+              fork { Clock.sleep(100.millis); println("released"); release(p) }
+              println(timeout(10.millis) {
+                try { acquireAnyway(p); println("not cancelled") } finally { orSay { nap(1.millis); println("in finally") } }
+              }.toString)
+              orSay { nap(1.millis); println("done") }
+            }
+            """,
+            blocking,
+        ),
+    )
+
+    @Test
+    fun `a fiber in a call serves its handlers`() {
+        // Each would wait forever if it did not.
+        val others = "fork { println(up().toString); release(p) }; orSay { acquire(p) }"
+        assertEquals("1\nend", main("val p = permits(0)\ncounting { scope { $others } }\nprintln(\"end\")", blocking))
+        assertEquals("1\nend", main("val p = permits(0)\ncounting { recover({ scope { $others }; fail(1) }) { _ -> () } }\nprintln(\"end\")", blocking))
+        val after = "effect Slow { slow(): Int }\nfun slowly[A, e](body: () -> A / {Slow | e}): A / e = handle body() with Slow { slow() -> { val r = resume(5); r } }\n"
+        assertEquals("5\nend", main("val p = permits(0)\nslowly { scope { fork { println(slow().toString); release(p) }; orSay { acquire(p) } } }\nprintln(\"end\")", blocking + after))
+        // A handler around the one whose body is forked, and a clause that blocks.
+        assertEquals(
+            "1\n5\nend",
+            main(
+                "val p = permits(0)\nval q = permits(0)\ncounting { scope { fork { acquireAnyway(q); println(up().toString); release(p) }\n" +
+                    "println((handle slow() with Slow { slow() -> { release(q); acquireAnyway(p); val r = resume(5); r } }).toString) } }\nprintln(\"end\")",
+                blocking + after,
+            ),
+        )
+    }
+
+    @Test
+    fun `an actor's handlers and those of a function that resumes elsewhere are served too`() = assertEquals(
+        "1\n2\nend",
+        main(
+            """
+            val p = permits(0)
+            counting { scope {
+              spawn("a") { println(up().toString); release(p) }
+              orSay { acquire(p) }
+              // This handler's body has a thread of its own, as a function resumes it.
+              handle { println(up().toString); go() } with Go { go() -> later { resume(()) } }
+            } }
+            println("end")
+            """,
+            blocking + "effect Go { go(): () }\nfun later[A, e](f: () -> A / e): A / e = f()\n",
+        ),
+    )
+
+    @Test
+    fun `what a call on another thread throws arrives as usual`() {
+        val shared = { body: String -> "counting { scope { fork { up(); () }; $body } }" }
+        val parse = "extern \"java.lang.Long\" { fun parse(s: String): Int / {Java, Fail[JavaError]} = \"parseLong\"\n fun parseOrPanic(s: String): Int / {Java} = \"parseLong\" }\n"
+        assertEquals("For input string: \"x\"", main(shared("println(recover({ parse(\"x\").toString }) { e -> e.message })"), blocking + parse))
+        val e = assertFailsWith<Panic> { main(shared("println(parseOrPanic(\"x\").toString)"), blocking + parse) }
+        assertContains(e.msg, "'parseOrPanic' failed, as java.lang.Long.parseLong threw java.lang.NumberFormatException")
+        assertContains(e.trace.first(), "NumberFormatException.forInputString")
+        assertContains(e.trace.last(), "java.lang.Long.parseLong")
+    }
+
     // ---- Which method ----
 
     @Test

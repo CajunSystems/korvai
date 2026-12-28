@@ -89,7 +89,7 @@ demo.krv:9:17: error: this actor can outlive the handler for Log, which it uses
   a `fork` there that can fail. Where it cannot see that, as when another function does the forking, the failure is a panic. Put a
   `scope` inside the `recover`, or `recover` inside the `fork`.
 - **Cancelling is cooperative.** A fiber notices at its next effect operation, or at once if it is waiting in one. `recover`
-  does not catch it.
+  does not catch it. A call of Java is interrupted, and what it returns or throws then does not count.
 
 ### `race` and `timeout`
 
@@ -143,7 +143,8 @@ None
 
 ### The limits of cancelling
 
-Cancelling has two limits. A computation without effects goes on to its end, and its scope waits for it. And a `finally` block is
+Cancelling has two limits. A computation without effects goes on to its end, and its scope waits for it. So does a call of Java that
+ignores interrupts, and then `race` and `timeout` wait too. And a `finally` block is
 not interrupted, however long it takes:
 
 ```korvai run

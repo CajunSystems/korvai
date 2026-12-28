@@ -88,8 +88,6 @@ class JavaCall(val encoded: String) : Native {
     override fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
         if (ctx.simulated) throw Panic("a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that", pos)
         ctx.token.check()
-        // What Java does under its locks should not run out of stack halfway.
-        ensureRoom(LOCK_ROOM)
         val r = try {
             ready
         } catch (e: ReflectiveOperationException) {
@@ -99,7 +97,8 @@ class JavaCall(val encoded: String) : Native {
         }
         val given = Array(args.size) { r.params[it].convert(args[it], ctx, pos) }
         return try {
-            r.result.convert(r.handle.invokeExact(given), ctx, pos)
+            // What is converted can be Java's own kind of list, so that is part of the call.
+            ctx.token.foreign(ctx.worker) { r.result.convert(r.handle.invokeExact(given), ctx, pos) }
         } catch (e: Exit) {
             throw e
         } catch (e: StackOverflowError) {

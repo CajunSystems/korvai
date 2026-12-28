@@ -153,6 +153,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     /** Runs [body] as the first strand and returns when it does; whatever is still running then is dropped. */
     fun <A> run(body: () -> A): A {
         ensureRoom(REGION_ROOM)
+        Worker.current.share()
         root = add("main", null) { end(runCatching(body)) }
         running = root
         root.turn.release()
@@ -326,18 +327,18 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 
 /** Starts a thread of the current runtime. In a simulation a null [name] makes one up. */
 fun launch(name: String?, body: () -> Unit) {
-    val sim = Simulation.current
+    val sim = Worker.current.also { it.share() }.sim
     if (sim == null) Thread.startVirtualThread(body) else sim.launch(name, body = body)
 }
 
 /** The same, on a [node] of a cluster, which need not be the one that is running. */
 fun launch(name: String?, node: ClusterNode?, body: () -> Unit) {
-    val sim = Simulation.current
+    val sim = Worker.current.also { it.share() }.sim
     if (sim == null) Thread.startVirtualThread(body) else sim.launch(name, node, body)
 }
 
 /** Starts a thread that works for the calling fiber, as the body of a handler does. */
 fun launchPart(body: () -> Unit) {
-    val sim = Simulation.current
+    val sim = Worker.current.also { it.share() }.sim
     if (sim == null) Thread.startVirtualThread(body) else sim.launchPart(body)
 }

@@ -33,6 +33,12 @@ class Worker private constructor() {
         return null
     }
 
+    /** Called before another thread gets to know the handlers that this one is inside of. */
+    internal fun share() = generateSequence(handlers) { it.outer }.forEach { it.shared = true }
+
+    /** Whether another thread may want something from this one. */
+    internal val isShared get() = generateSequence(handlers) { it.outer }.any { it.shared }
+
     companion object {
         private val local = ThreadLocal.withInitial { Worker() }
         val current: Worker get() = local.get()
@@ -150,6 +156,9 @@ class Handler(
     /** Other fibers wait in [events], and the owner may not know. */
     @Volatile
     internal var wanted = false
+
+    /** Threads other than the owner may perform its operations. Only the owner uses this. */
+    internal var shared = false
 
     @Volatile
     var finished = false
@@ -415,6 +424,7 @@ class Resumption(
         use(pos)
         if (wait != null) return wait(args[0])
         // From here on, effects the body performs that this handler does not catch go to the resumer's handlers.
+        ctx.worker.share()
         handler.next = ctx.handlers
         op.resume(args[0])
         return handler.drive(ctx)
