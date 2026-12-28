@@ -45,13 +45,13 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 8 | `korvai cluster status --json` | S | What the text says, with `null` for what is not known |
 | 9 | Smaller jars | M | 1.2 MB, from 2.9. A jar has only the classes that its program can get to, so the compiler is left out without a library of its own |
 
-The design of Java interop (v0.5) is written during this version, because it can change the others.
+The design of Java interop (v0.5) is written during this version, because it can change the others: [`java.md`](java.md), a proposal.
 
 ## v0.4: Complete concurrency
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | `race` and `timeout` | M | The loser is cancelled and its `finally` blocks run before the result is given |
+| 1 | `race` and `timeout` | M | The loser is cancelled and its `finally` blocks run before the result is given. A Java call that ignores interrupts will hold that up |
 | 2 | Generated inputs for `property` | L | Shrinks inputs together with schedules |
 | 3 | Reject actors that outlive a handler they use | L | A panic now. Needs research; if it rejects too many good programs, it stays a panic |
 | 4 | Tell calls apart in `Sharing.kt` | L | Collect programs that are wrongly rejected first, so there is something to measure by |
@@ -61,9 +61,9 @@ The design of Java interop (v0.5) is written during this version, because it can
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Call Java through a `Java` effect | L | In the row, so `--deny Java` works. Not allowed in deterministic runs unless a handler replaces it. Exceptions and `null` become explicit |
+| 1 | Call Java through a `Java` effect | L | In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
 | 2 | Call Korvai from Java | M | Only `pub` functions whose effects have default handlers |
-| 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry |
+| 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry. Names jars too |
 | 4 | A version policy for the language and the JDK | S | |
 
 ## v0.6: Clusters in production
