@@ -20,7 +20,7 @@ private fun Env?.cell(name: String): Env {
  */
 class Interpreter(private val main: Module, prelude: Module, host: Host) : Program {
     private val natives = Natives(
-        prelude.ctors.values.map { it.tag }, inOrder(main, prelude).flatMap { m -> m.ctors.values.map { it.tag } }, prelude.effects.getValue("Fail").op("fail")!!.tag, host,
+        prelude.ctors.values.map { it.tag }, inOrder(main, prelude).flatMap { m -> m.ctors.values.map { it.tag } }, prelude.effects.getValue("Fail").op("fail")!!.tag, host, main.libraries.loader,
     )
     private val globals = HashMap<Decl, Any?>()
 

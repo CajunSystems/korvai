@@ -58,7 +58,19 @@ class JavaCall(val encoded: String) : Native {
 
     private class Ready(val handle: MethodHandle, val params: List<Conversion>, val result: Conversion)
 
-    private val ready by lazy { Ready(handle(), parts.drop(7).map { toJava(Plan(it.substringBefore(' ')), it.substringAfter(' ')) }, fromJava(Plan(parts[6]))) }
+    @Volatile
+    private var ready: Ready? = null
+
+    /** Where classes come from, if not from where this one does. Every run of a program has the same. */
+    @Volatile
+    private var libraries: LibraryLoader? = null
+
+    private fun ready(libraries: LibraryLoader?): Ready = ready ?: run {
+        this.libraries = libraries
+        Ready(handle(), parts.drop(7).map { toJava(Plan(it.substringBefore(' ')), it.substringAfter(' ')) }, fromJava(Plan(parts[6]))).also { ready = it }
+    }
+
+    private fun load(name: String): Class<*> = Class.forName(name, false, libraries ?: JavaCall::class.java.classLoader)
 
     /** The member as a function of an array of all arguments. */
     internal fun handle(): MethodHandle {
@@ -68,8 +80,8 @@ class JavaCall(val encoded: String) : Native {
 
     /** Java finds it in [owner]. A native executable does not look in the interfaces of a class, so this goes on to the other [holders]. */
     private fun find(): MethodHandle {
-        val lookup = MethodHandles.lookup()
-        val type = MethodType.fromMethodDescriptorString(if (kind == JavaKind.FIELD) "()$descriptor" else descriptor, JavaCall::class.java.classLoader)
+        val lookup = libraries?.lookup ?: MethodHandles.lookup()
+        val type = MethodType.fromMethodDescriptorString(if (kind == JavaKind.FIELD) "()$descriptor" else descriptor, libraries ?: JavaCall::class.java.classLoader)
         var first: ReflectiveOperationException? = null
         for (holder in holders) try {
             val c = load(holder)
@@ -89,16 +101,22 @@ class JavaCall(val encoded: String) : Native {
         if (ctx.simulated) throw Panic("a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that", pos)
         ctx.token.check()
         val r = try {
-            ready
+            ready(ctx.natives.libraries)
         } catch (e: ReflectiveOperationException) {
-            throw Panic("'$function' cannot call $name, which this version of Java does not have: $e", pos)
+            throw Panic("'$function' cannot call $name, which this version of Java or of the library does not have: $e", pos)
+        } catch (e: TypeNotPresentException) {
+            throw Panic("'$function' cannot call $name, as there is no class ${e.typeName()}", pos)
         } catch (e: LinkageError) {
             throw Panic("'$function' cannot call $name: $e", pos)
         }
         val given = Array(args.size) { r.params[it].convert(args[it], ctx, pos) }
         return try {
             // What is converted can be Java's own kind of list, so that is part of the call.
-            ctx.token.foreign(ctx.worker) { r.result.convert(r.handle.invokeExact(given), ctx, pos) }
+            ctx.token.foreign(ctx.worker) {
+                // Libraries look here for others that add to them.
+                ctx.natives.libraries?.let { Thread.currentThread().contextClassLoader = it }
+                r.result.convert(r.handle.invokeExact(given), ctx, pos)
+            }
         } catch (e: Exit) {
             throw e
         } catch (e: StackOverflowError) {
@@ -192,8 +210,6 @@ class JavaCall(val encoded: String) : Native {
     }
 
     companion object {
-        private fun load(name: String): Class<*> = Class.forName(name, false, JavaCall::class.java.classLoader)
-
         /** The name of a class, as in a program: `a.B.C` for `a.B$C`, and `byte[]` for `[B`. */
         fun shown(name: String): String = when {
             !name.startsWith("[") -> name.replace('$', '.')

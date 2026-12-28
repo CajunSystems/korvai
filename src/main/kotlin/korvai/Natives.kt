@@ -71,7 +71,7 @@ class Host(
  * Default handlers, built-in functions and methods. The rest of the library is prelude.krv, whose constructors
  * [prelude] and `fail` operation the program was built with; [all] are the constructors of the whole program.
  */
-class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, private val host: Host) : SystemMessages {
+class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, private val host: Host, internal val libraries: LibraryLoader? = null) : SystemMessages {
     private val ctors = prelude.associateBy { it.name }
     private val byType = all.associateBy { it.type to it.name }
     private val random = SecureRandom()

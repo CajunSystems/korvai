@@ -1,5 +1,6 @@
 package korvai
 
+import java.io.File
 import java.io.PrintStream
 import java.lang.invoke.MethodHandles
 import java.lang.reflect.InvocationTargetException
@@ -22,7 +23,19 @@ object Standalone {
 
     /** Holds the name of the file that the program was built from. */
     const val NAME = "korvai/app/name"
+
+    /** Lists the jars of the libraries, one on each line, as paths from the folder of this one. */
+    const val LIBRARIES = "korvai/app/libraries"
     internal lateinit var natives: Natives
+
+    /** An executable has them in it. */
+    private fun libraries(): LibraryLoader? {
+        val paths = if (isNative) return null else Standalone::class.java.getResource("/$LIBRARIES")?.readText()?.lines() ?: return null
+        val jar = File(Standalone::class.java.protectionDomain.codeSource.location.toURI())
+        val jars = paths.map { File(jar.absoluteFile.parentFile, it) }
+        jars.firstOrNull { !it.isFile }?.let { throw Panic("there is no $it, which ${jar.name} needs", null) }
+        return LibraryLoader(jars)
+    }
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -46,7 +59,7 @@ object Standalone {
     }
 
     private fun run(classes: List<Class<*>>, host: Host) {
-        natives = nativesFor(classes, host)
+        natives = nativesFor(classes, host, libraries())
         classes.forEach { invoke(it, "\$init", natives) }
         invoke(classes.last(), "\$main", natives)
     }
@@ -90,9 +103,9 @@ fun reportingExit(program: () -> Unit): Boolean {
 }
 
 /** [modules] starts with the prelude. */
-internal fun nativesFor(modules: List<Class<*>>, host: Host): Natives {
+internal fun nativesFor(modules: List<Class<*>>, host: Host, libraries: LibraryLoader?): Natives {
     val ctors = modules.map { m -> (m.getMethod("\$constructors").invoke(null) as Array<*>).map { it as Ctor } }
-    return Natives(ctors.first(), ctors.flatten(), modules.first().getField("op\$Fail\$fail").get(null) as Op, host)
+    return Natives(ctors.first(), ctors.flatten(), modules.first().getField("op\$Fail\$fail").get(null) as Op, host, libraries)
 }
 
 /** Calls a method that every compiled module has: `$init` evaluates its `val`s, and `$main` runs its main function. */

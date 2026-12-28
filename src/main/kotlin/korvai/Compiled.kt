@@ -16,7 +16,7 @@ class Compiled(private val main: Module, prelude: Module, host: Host) : Program 
         val modules = inOrder(main, prelude).map { it.compiled }
         val loader = ProgramLoader(modules.associate { it.className to it.bytes })
         val classes = modules.map { Class.forName(it.className, true, loader) }
-        natives = nativesFor(classes, host)
+        natives = nativesFor(classes, host, main.libraries.loader)
         loader.natives = natives
         classes.forEach { invoke(it, "\$init", natives) }
         entry = classes.last()

@@ -1,6 +1,7 @@
 package korvai
 
 import java.io.File
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.TreeMap
@@ -78,7 +79,25 @@ fun buildNative(main: Module, prelude: Module, out: File, name: String): String?
     }
 }
 
-/** Writes [main] to [out] as a jar that `java -jar` runs, with the runtime in it. The same program makes the same jar. */
+/** Where the program in [jar] looks for its libraries. */
+internal fun librariesFolder(jar: File) = File(jar.parentFile, jar.name.removeSuffix(".jar") + "-libs")
+
+/** Puts copies of [jars] into [dir], as they are, and returns their names there. */
+private fun copy(jars: List<File>, dir: File): List<String> {
+    if (jars.isEmpty()) return emptyList()
+    dir.mkdirs()
+    val names = LinkedHashSet<String>()
+    for (jar in jars) generateSequence(1) { it + 1 }.map { if (it == 1) jar.name else "${jar.nameWithoutExtension}-$it.${jar.extension}" }.first(names::add)
+    // Some may be in the folder already, under a name that another one gets. So nothing is written before all is read.
+    val contents = jars.map { it.readBytes() }
+    for ((name, bytes) in names.zip(contents)) File(dir, name).let { if (!it.isFile || !it.readBytes().contentEquals(bytes)) it.writeBytes(bytes) }
+    return names.toList()
+}
+
+/**
+ * Writes [main] to [out] as a jar that `java -jar` runs, with the runtime in it. The same program makes the same jar. Its
+ * libraries go to the [librariesFolder].
+ */
 fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     val entries = TreeMap<String, ByteArray>()
     val embedded = Korvai::class.java.getResourceAsStream(RUNTIME)
@@ -100,7 +119,12 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     val modules = sources.map { it.compiled }
     val program = modules.map { it.className.replace('.', '/') }
     for ((name, m) in program.zip(modules)) entries["$name.class"] = m.bytes
-    shrink(entries, program + Standalone::class.java.name.replace('.', '/'))
+    // On the JVM the libraries have a class loader of their own, but native-image takes one version of each class.
+    val whole = LIBRARIES.filter(main.libraries::have)
+    shrink(entries, program + Standalone::class.java.name.replace('.', '/'), whole)
+    val dir = librariesFolder(out)
+    val libraries = copy(main.libraries.jars, dir).map { "${dir.name}/$it" }
+    if (libraries.isNotEmpty()) entries[Standalone.LIBRARIES] = libraries.joinToString("\n").toByteArray()
     entries[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
     entries[Standalone.NAME] = name.toByteArray()
     entries["META-INF/native-image/korvai/app/reachability-metadata.json"] = metadata(modules, sources.flatMap { m -> m.decls.mapNotNull { (it as? FunDecl)?.java?.call } }).toByteArray()
@@ -111,6 +135,11 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
         this[Attributes.Name.MANIFEST_VERSION] = "1.0"
         this[Attributes.Name.MAIN_CLASS] = Standalone::class.java.name
         this[Attributes.Name("Add-Exports")] = "java.base/jdk.internal.vm"
+        if (libraries.isNotEmpty()) {
+            // For native-image.
+            this[Attributes.Name.CLASS_PATH] = libraries.joinToString(" ") { URI(null, null, it, null).rawPath }
+            this[Attributes.Name("Enable-Native-Access")] = "ALL-UNNAMED"
+        }
     }
     JarOutputStream(out.outputStream().buffered()).use { jar ->
         fun put(name: String, write: () -> Unit) {

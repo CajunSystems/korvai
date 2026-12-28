@@ -210,7 +210,7 @@ class Checker {
 
     /** Looks something up in Java for the declaration at [pos]. */
     private fun java(pos: Pos, find: (JavaBinder) -> Unit) = try {
-        find(JavaBinder(prelude))
+        find(JavaBinder(prelude, module.libraries.classes))
     } catch (e: JavaMismatch) {
         error(pos, e.msg, e.fix)
     }

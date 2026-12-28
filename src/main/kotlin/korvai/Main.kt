@@ -17,12 +17,12 @@ class CompileErrors(val errors: List<KorvaiError>) : Exception(errors.joinToStri
 object Korvai {
     private val checker = Checker()
 
-    private fun load(name: String, file: String, source: String, parent: Module?, deny: Set<String> = emptySet(), import: (Import) -> Module): Module {
+    private fun load(name: String, file: String, source: String, parent: Module?, deny: Set<String> = emptySet(), libraries: Libraries = Libraries.NONE, import: (Import) -> Module): Module {
         val module = try {
             val parser = Parser(Lexer(file, source).lex())
             val imports = parser.imports()
             val decls = parser.program()
-            Module(name, decls, parent, imports.map { it to import(it) })
+            Module(name, decls, parent, imports.map { it to import(it) }, libraries)
         } catch (e: KorvaiError) {
             throw CompileErrors(listOf(e))
         }
@@ -40,8 +40,8 @@ object Korvai {
     }
 
     /** Parses and checks [source] and what it imports, or throws [CompileErrors]. For [deny], see [Checker.check]. */
-    fun load(file: String, source: String, deny: Set<String> = emptySet(), sources: Sources = { null }): Module =
-        loadTyped(file, source, deny, sources).also {
+    fun load(file: String, source: String, deny: Set<String> = emptySet(), libraries: Libraries = Libraries.NONE, sources: Sources = { null }): Module =
+        loadTyped(file, source, deny, libraries, sources).also {
             val errors = (sharing(it).check() + Lifetimes(inOrder(it, prelude)).check())
                 .sortedWith(compareBy({ e -> e.pos.file }, { e -> e.pos.line }, { e -> e.pos.col }))
             if (errors.isNotEmpty()) throw CompileErrors(errors)
@@ -50,7 +50,7 @@ object Korvai {
     private fun sharing(main: Module) = Sharing(inOrder(main, prelude), checker::fields)
 
     /** Does not look at who shares a `var` yet. */
-    private fun loadTyped(file: String, source: String, deny: Set<String>, sources: Sources): Module {
+    private fun loadTyped(file: String, source: String, deny: Set<String>, libraries: Libraries, sources: Sources): Module {
         val loaded = HashMap<List<String>, Module>()
         val loading = ArrayList<List<String>>()
         fun import(i: Import): Module {
@@ -61,17 +61,17 @@ object Korvai {
             if (i.path in loading) throw KorvaiError(i.pos, "$name imports itself, directly or through other modules")
             val (path, text) = sources(i.path) ?: throw KorvaiError(i.pos, "there is no module $name (looked for ${i.path.joinToString("/")}.krv)")
             loading += i.path
-            return load(name, path, text, prelude, deny, ::import).also {
+            return load(name, path, text, prelude, deny, libraries, ::import).also {
                 loading -= i.path
                 loaded[i.path] = it
             }
         }
-        return load("", file, source, prelude, deny, ::import)
+        return load("", file, source, prelude, deny, libraries, ::import)
     }
 
     /** How the variables called [name] get to other fibers, which is an error. Throws [CompileErrors] if there are others. */
-    fun whyVar(file: String, source: String, name: String, sources: Sources = { null }): List<String> {
-        val sharing = sharing(loadTyped(file, source, emptySet(), sources))
+    fun whyVar(file: String, source: String, name: String, libraries: Libraries = Libraries.NONE, sources: Sources = { null }): List<String> {
+        val sharing = sharing(loadTyped(file, source, emptySet(), libraries, sources))
         sharing.check()
         return sharing.why(name) ?: throw Panic("the program has no var named $name", null)
     }
@@ -80,13 +80,13 @@ object Korvai {
      * Where the program in [source] performs [effect], in `main` and the like or in the function [from]. This also works if
      * it has errors in its types, since those can be what the question is about. For more, see [Why].
      */
-    fun why(file: String, source: String, effect: String, from: String? = null, sources: Sources = { null }): List<String> {
+    fun why(file: String, source: String, effect: String, from: String? = null, libraries: Libraries = Libraries.NONE, sources: Sources = { null }): List<String> {
         val trace = Trace()
         prelude // which is not traced
         var broken = false
         checker.trace = trace
         val main = try {
-            load(file, source, sources = sources)
+            load(file, source, libraries = libraries, sources = sources)
         } catch (e: CompileErrors) {
             broken = true
             trace.main ?: throw e
@@ -126,6 +126,9 @@ private const val USAGE = """usage: korvai <command> <file>
                           --discover, those found that way
   cluster status --json   the same as JSON
 
+to call Java libraries, with run, test, build, check and why:
+  --class-path <jars>     the jars, separated like the class path of java; dir/* means all in a folder
+
 for clusters, with run and with jars:
   --node <name>           what to call this node
   --join <host[:port]>    a node on another machine to find the cluster by; can be given several times
@@ -134,7 +137,7 @@ for clusters, with run and with jars:
   --cluster <name>        which cluster to be in, if not that of the file's name
 Nodes on several machines need the same KORVAI_SECRET in the environment, or the same ~/.korvai/secret."""
 
-private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val cluster: ClusterOptions)
+private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val cluster: ClusterOptions, val libraries: Libraries)
 
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check", "why") } ?: return null
@@ -146,6 +149,7 @@ private fun options(args: Array<String>): Options? {
     var native = false
     var seed: Long? = null
     val cluster = ClusterOptions()
+    val classPath = ArrayList<String>()
     val files = ArrayList<String>()
     var i = 1
     while (i < args.size) {
@@ -155,6 +159,7 @@ private fun options(args: Array<String>): Options? {
             args[i] == "--in" && command == "why" -> from = args.getOrNull(++i) ?: return null
             args[i] == "--interpret" && command in setOf("run", "test") -> interpret = true
             args[i] == "-o" && command == "build" -> out = args.getOrNull(++i) ?: return null
+            args[i] == "--class-path" -> classPath += args.getOrNull(++i) ?: return null
             args[i] == "--native" && command == "build" -> native = true
             args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
             command == "run" && cluster.take(args[i], args.getOrNull(i + 1)) -> i++
@@ -165,7 +170,7 @@ private fun options(args: Array<String>): Options? {
     }
     val why = if (command == "why") files.removeFirstOrNull()?.ifEmpty { return null } else null
     if (from != null && why?.first()?.isUpperCase() == false) return null
-    return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, cluster) }
+    return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, cluster, Libraries.of(classPath)) }
 }
 
 private fun printErrors(errors: List<KorvaiError>) {
@@ -204,7 +209,7 @@ private fun runTests(module: Module, options: Options): Boolean {
 internal fun unwritable(sources: List<File>, out: File): String? = when {
     // Such as the folder of the program's modules.
     out.isDirectory -> "it is a folder"
-    out.exists() && sources.any { Files.isSameFile(it.toPath(), out.toPath()) } -> "it is the program's source"
+    out.exists() && sources.any { Files.isSameFile(it.toPath(), out.toPath()) } -> "it is one of the files that the program is made from"
     else -> null
 }
 
@@ -222,7 +227,7 @@ private fun build(module: Module, options: Options, sources: List<File>): Boolea
     }
     return try {
         val problem = if (options.native) buildNative(module, Korvai.prelude, out, name) else null.also { buildJar(module, Korvai.prelude, out, name) }
-        if (problem == null) println("built $out") else System.err.println("korvai: $problem")
+        if (problem == null) println("built $out" + if (options.native || options.libraries.jars.isEmpty()) "" else " and ${librariesFolder(out)}, which it needs next to it") else System.err.println("korvai: $problem")
         problem == null
     } catch (e: IOException) {
         System.err.println("korvai: cannot write $out: ${e.message}")
@@ -337,8 +342,8 @@ fun main(args: Array<String>) {
         if (options.why != null) {
             try {
                 // Only effects start with a capital letter.
-                val lines = if (options.why.first().isUpperCase()) Korvai.why(options.file, source, options.why, options.from, sources)
-                else Korvai.whyVar(options.file, source, options.why, sources)
+                val lines = if (options.why.first().isUpperCase()) Korvai.why(options.file, source, options.why, options.from, options.libraries, sources)
+                else Korvai.whyVar(options.file, source, options.why, options.libraries, sources)
                 println(lines.joinToString("\n\n"))
             } catch (e: Panic) {
                 System.err.println("korvai: ${e.msg}")
@@ -347,7 +352,7 @@ fun main(args: Array<String>) {
             System.out.flush()
             exitProcess(0)
         }
-        val module = Korvai.load(options.file, source, options.deny, sources)
+        val module = Korvai.load(options.file, source, options.deny, options.libraries, sources)
         when (options.command) {
             "run" -> reportingExit {
                 val host = Host(cluster = options.cluster.config(file.nameWithoutExtension))
@@ -365,7 +370,7 @@ fun main(args: Array<String>) {
                 if (options.json) printJson(emptyList())
                 true
             }
-            "build" -> build(module, options, read)
+            "build" -> build(module, options, read + options.libraries.jars)
             else -> {
                 var passed = false
                 reportingExit { passed = runTests(module, options) } && passed
