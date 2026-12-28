@@ -88,4 +88,5 @@ The design of Java interop (v0.5) is written during this version, because it can
 - **A full stack in a deterministic run ending only its fiber.** By then the next fiber is running, see [`compiler.md`](compiler.md).
   Documented, and open to a good idea.
 - **Consensus, durable mailboxes and sharding.** Korvai says what it guarantees; stronger guarantees come from outside.
+  [`durable.md`](durable.md) proposes how, with libraries.
 - **Separate outer handlers and captured variables for simulated nodes.** They are the test's way to look into all nodes at once.
