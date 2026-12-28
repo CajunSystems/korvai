@@ -1477,12 +1477,11 @@ class SimulationTest : WeftTest() {
 
     @Test
     fun `a schedule can be saved and replayed`() {
-        fun source(test: String, add: String = "val n = ask(c, { r -> Get(r) }, 1.second); send(c, Set(n + 1))", early: String = "()") = """
+        fun source(test: String, add: String = "val n = ask(c, { r -> Get(r) }, 1.second); send(c, Set(n + 1))") = """
             type M = Set(n: Int) | Add(n: Int) | Get(r: Ref[Int])
             fun cell(n: Int): Unit / {Actor[M], Actors} = match receive() { Set(x) -> cell(x); Add(x) -> cell(n + x); Get(r) -> { send(r, n); cell(n) } }
             fun body(seed: Int) = Runtime.deterministic(seed).run {
               val c = spawn("cell") { cell(0) }
-              $early
               par([1, 2, 3]) { _ -> { $add } }
               assert(ask(c, { r -> Get(r) }, 1.second) == 3, "lost")
             }
@@ -1496,8 +1495,9 @@ class SimulationTest : WeftTest() {
         // It is the same one.
         fun steps(s: String) = s.lines().filter { it.startsWith("  ") }
         assertEquals(steps(found), steps(again))
-        // Once the bug is fixed the program may no longer come to the same decisions.
-        run(source(replay, "send(c, Add(1))", "scope { [1, 2, 3, 4].forEach { _ -> fork { yield() } }; () }"), emptyList()) { _, err ->
+        run(source(replay, "send(c, Add(1))"))
+        // The program does not come to that many decisions.
+        run(source("replay(\"0:9999=1/2\")", "send(c, Add(1))"), emptyList()) { _, err ->
             assertContains(err, "the program has changed since the schedule at test.weft:")
         }
         run(source("replay(\"3:\")", "send(c, Add(1))"), emptyList()) { _, err -> assertEquals("", err) }

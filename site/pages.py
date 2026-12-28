@@ -32,6 +32,19 @@ GROUPS = [
 PAGES = [p for _, pages in GROUPS for p in pages]
 
 
+def signature(code: str) -> str:
+    """A function's declaration without its body, which follows the first `=` outside parentheses."""
+    depth = 0
+    for m in re.finditer(r"[(\[{]|[)\]}]|\s=(?=\s)", code):
+        if m[0] in "([{":
+            depth += 1
+        elif m[0] in ")]}":
+            depth -= 1
+        elif depth == 0:
+            return code[:m.start()]
+    return code
+
+
 def library() -> str:
     """What the prelude lets programs use, as signatures, under the prelude's own headings."""
     text = (ROOT / "src/main/resources/weft/prelude.weft").read_text()
@@ -48,7 +61,8 @@ def library() -> str:
             if not (code.startswith("pub") or method and method[1] not in private):
                 continue
             if re.match(r"pub fun", code):
-                chunk = re.sub(r"\s=(?:\s*\{?\n[\s\S]*| \S[\s\S]*)$", "", chunk) if "{ _ -> Restart }" not in code else chunk.split("): ChildSpec")[0] + "): ChildSpec[e]"
+                comment = chunk[:len(chunk) - len(code)]
+                chunk = comment + signature(code)
             decls.append(re.sub(r"^((?:pub )?)extern ", r"\1", chunk.strip("\n"), flags=re.M).replace("pub ", ""))
         # One-line declarations that stand together in the prelude stay together.
         code = ""
