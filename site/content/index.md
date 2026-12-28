@@ -15,7 +15,7 @@ Korvai is a statically typed language for the JVM. Concurrency, actors and super
 | `Fail[AskError]` | | | performs | performs |
 | `Console` | | | performs | performs |
 
-The functions of a small program, `examples/counter.krv`, and the effects in their types. An orange thread crosses every function that performs the effect, and is tied off where something handles it. What `main` still performs, the runtime handles.
+The functions of a small program, `examples/counter.krv`, and the effects in their types. A gold thread crosses every function that performs the effect, and is tied off where something handles it. What `main` still performs, the runtime handles.
 
 ## The checker follows the thread
 
