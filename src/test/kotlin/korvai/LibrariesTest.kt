@@ -152,6 +152,20 @@ class LibrariesTest {
     )
 
     @Test
+    fun `the thread that runs a program does not keep its libraries`() {
+        val before = Thread.currentThread().contextClassLoader
+        val shapes = shapes()
+        assertEquals(printed, run(program, shapes))
+        assertEquals(before, Thread.currentThread().contextClassLoader)
+        // Nor does a program without libraries that runs next.
+        val source = "extern type T = \"java.lang.Thread\"\nextern type L = \"java.lang.ClassLoader\"\n" +
+            "extern \"java.lang.Thread\" {\n  fun current(): T / {Java} = \"currentThread\"\n  fun loader(t: T): L / {Java} = \"getContextClassLoader\"\n}\n" +
+            "extern \"java.lang.ClassLoader\" { fun toString(l: L): String / {Java} }\nfun main() = println(current().loader().toString())"
+        assertEquals(before.toString(), run(source))
+        assertContains(run(source, shapes), "korvai.LibraryLoader")
+    }
+
+    @Test
     fun `what is not on the class path is an error`() {
         val source = "extern type T = \"shapes.Nope\""
         errors(source).single().let {
