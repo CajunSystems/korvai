@@ -25,7 +25,7 @@ private val NEED_A_JVM = setOf("both engines run the same schedules", "all that 
 /** The test classes that [main] runs, as an executable cannot look for them. [NativeListTest] notices one that is not here. */
 private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
-    ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, LiveWaitTest::class, GenTest::class,
+    ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
     ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, NativeBuild::class,
 )

@@ -36,8 +36,12 @@ program, as only they can carry a `var` elsewhere (`Sharing.kt`): through parame
 One that uses a `var` cannot reach the body of `fork` or `spawn`, by whatever way. The same knowledge decides which
 clauses take turns, in the table above.
 
-It does not tell the calls of a function apart, or the parts of a value. So it rejects a few programs that would be
-fine, such as forking the functions in the result of a `map` whose own lambda changes a `var`.
+What a call gives is told by its types. In `map(f: (A) -> B): List[B]` a `B` can only come from what `f` returns, so a
+lambda that counts in a `var` does no harm if the functions that it returns don't. Where the result is a function by its
+declaration, it can hold those parameters that get there in the body.
+
+It does not tell the parts of a value apart, so one function that uses a `var` counts for the whole tuple or record. And
+inside a generic function, what a parameter returns counts as that parameter. So it rejects a few programs that would be fine.
 
 ## Who can use a handler
 
@@ -45,8 +49,8 @@ A fiber or actor belongs to the nearest group around its start: a `scope`, the b
 use a handler inside that group, which could return first (`Lifetimes.kt`). What it uses is the row of its body, which the
 checker has inferred, so this only has to know where things are started: for each function, what it starts for its caller's
 group, and inside which handlers and groups it calls its parameters. A lambda counts for the place where it stands, or
-where a name for it is used. A function out of a data structure, a call or an `if` is not followed. The runtime checks
-too, so that is a panic.
+where a name for it is used. A function out of a `var`, a data structure, a call or an `if` is not followed. The
+runtime checks too, so that is a panic.
 
 This looks at places and not at time. So it rejects a program that joins its fiber or stops its actor before the
 handler returns, until a `scope` says so.

@@ -27,6 +27,7 @@ object Standalone {
     @JvmStatic
     fun main(args: Array<String>) {
         fixOutput(always = "--json" in args)
+        requireJdk()
         // For containers, which have the jar but not the korvai command.
         if (args.take(2) == listOf("cluster", "status")) {
             var well = false
@@ -59,6 +60,20 @@ internal fun fixOutput(always: Boolean = false) {
     fun fixed(s: PrintStream) = if (always || s.charset() == Charsets.US_ASCII) PrintStream(s, false, Charsets.UTF_8) else s
     System.setOut(fixed(System.out))
     System.setErr(fixed(System.err))
+}
+
+/**
+ * In JDK 25 before 25.0.3, a virtual thread that parks after a timed park can miss its wake-up for good, and hang the
+ * runtime: https://bugs.openjdk.org/browse/JDK-8369227. An executable has the version of the GraalVM that made it.
+ */
+internal fun losesWakeUps(jdk: Runtime.Version) = jdk.feature() == 25 && jdk.interim() == 0 && jdk.update() < 3
+
+/** Ends the process if the JDK is one that Korvai can hang on. */
+internal fun requireJdk() {
+    val jdk = Runtime.version()
+    if (!losesWakeUps(jdk)) return
+    System.err.println("korvai: needs JDK 25.0.3 or later, but this is $jdk, which can hang (JDK-8369227)")
+    exitProcess(2)
 }
 
 /** Runs [program] and prints why it failed, if it did. */

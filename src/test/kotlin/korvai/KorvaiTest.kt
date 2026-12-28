@@ -1734,6 +1734,132 @@ class CheckerTest : KorvaiTest() {
         fine("spawn(\"a\") { var n = 0; val add = { k: Int -> n = n + k }; val m: Int = receive(); add(m) }; ()")
     }
 
+    private val calls = """
+        record Box(f: () -> Unit)
+        record Job(name: String, run: () -> Unit)
+        effect Reg { reg(f: () -> Unit): Unit }
+        effect Src { src(): () -> Unit }
+        fun id[A](a: A): A = a
+        fun twice[A, e](f: () -> A / e): A / e = { f(); f() }
+        fun compose[A, B, C](f: (A) -> B, g: (B) -> C): (A) -> C = { a -> g(f(a)) }
+        fun counted[A, e](n: Int, f: () -> A / e): (Int, A) / e = (n, f())
+        fun withLog[A, e](log: (String) -> Unit / e, f: () -> A / e): A / e = { log("start"); f() }
+    """
+
+    @Test
+    fun `what a function that is passed only does is not in the result`() {
+        for ((_, source) in listOf(
+            "map counts and gives functions" to """fun t() = { var n = 0; val fs = [1, 2].map { x -> n = n + 1; { k: Int -> x + k } }; scope { fs.forEach { f -> fork { f(1); () }; () } } }""",
+            "map counts and gives records with functions" to """fun t() = { var n = 0; val js = ["a", "b"].map { s -> n = n + 1; Job(s, { () }) }; scope { js.forEach { j -> fork { val r = j.run; r() }; () } } }""",
+            "fold with a var, gives a function" to """fun t() = { var n = 0; val f = [1, 2].fold({ k: Int -> k }) { g, x -> n = n + 1; { k: Int -> x + k } }; scope { fork { f(1); () }; () } }""",
+            "twice counts, gives a function" to """fun t() = { var n = 0; val f = twice { n = n + 1; { k: Int -> k } }; scope { fork { f(1); () }; () } }""",
+            "counted at the top of a chain" to """fun t() = { var n = 0; val (_, f) = counted(1) { n = n + 1; { k: Int -> k } }; scope { fork { f(1); () }; () } }""",
+            "recover around making a function" to """fun t() = { var n = 0; val f = recover({ n = n + 1; { k: Int -> k } }) { _: String -> { k: Int -> 0 } }; scope { fork { f(1); () }; () } }""",
+            "recover, only the fallback counts" to """fun t() = { var n = 0; val f = recover({ { k: Int -> k } }) { _: String -> { n = n + 1; { k: Int -> 0 } } }; scope { fork { f(1); () }; () } }""",
+            "scope gives a function" to """fun t() = { var n = 0; val f = scope { n = n + 1; { k: Int -> k } }; scope { fork { f(1); () }; () } }""",
+            "withLog logs to a var" to """fun t() = { var log = ""; val f = withLog({ s -> log = log + s }) { { k: Int -> k } }; scope { fork { f(1); () }; () } }""",
+            "filter with a var over functions" to """fun t() = { var n = 0; val js = [Job("a", { () })].filter { j -> n = n + 1; j.name == "a" }; scope { js.forEach { j -> fork { val r = j.run; r() }; () } } }""",
+            "id called with both" to """fun t() = { var n = 0; val a = id({ n = n + 1 }); val b = id({ () }); a(); scope { fork(b); () } }""",
+            "id on boxes" to """fun t() = { var n = 0; val a = id(Box({ n = n + 1 })); val b = id(Box({ () })); val g = a.f; g(); val h = b.f; scope { fork(h); () } }""",
+            "twice given both" to """fun t() = { var n = 0; twice { n = n + 1 }; scope { fork { twice { () } }; () } }""",
+            "own function with callback and task" to """fun each[e](on: (Int) -> Unit / e, task: () -> Unit): Unit / {Fiber | e} = { on(1); fork(task); on(2) }
+                fun t() = { var n = 0; scope { each({ k -> n = n + k }, { () }) } }""",
+            "function parameter that is given a callback" to """fun apply2(f: (() -> Unit) -> Unit, x: () -> Unit): Unit = f(x)
+                fun t() = { var n = 0; apply2({ g -> g() }, { n = n + 1 }); scope { apply2({ g -> g() }, { () }) } }""",
+            "par over the results of a counting map" to """fun t() = { var n = 0; val ts = ["a"].map { s -> n = n + 1; (s, { () }) }; par(ts) { p -> val (_, f) = p; f() }; () }""",
+            "child specs made in a counting map" to """fun w(i: Int): Unit / {Actor[String]} = { receive(); () }
+                fun t() = { var n = 0; val s = ["a", "b"].map { k -> n = n + 1; val i = n; child(childKey[String](k), { w(i) }) }; spawn("sup") { supervise(OneForOne(1, 1.seconds), s) }; () }""",
+            "handler that keeps functions of its fiber" to """fun t() = { var n = 0; handle { reg({ n = n + 1 }) } with Reg { reg(f) -> { f(); resume(()) } }; scope { handle scope { fork { reg({ () }) }; () } with Reg { reg(f) -> { f(); resume(()) } } } }""",
+            "compose with a var elsewhere" to """fun t() = { var n = 0; val a = compose({ x: Int -> n = n + x; x }, { x: Int -> x }); a(1); val b = compose({ x: Int -> x }, { x: Int -> x }); scope { fork { b(1); () }; () } }""",
+            "user map, counts" to """fun mymap[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / e = xs.map { x -> f(x) }
+                fun t() = { var n = 0; val fs = mymap([1]) { x -> n = n + 1; { k: Int -> x + k } }; scope { fs.forEach { f -> fork { f(1); () }; () } } }""",
+            "user map, passes f by name" to """fun mymap[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / e = xs.map(f)
+                fun t() = { var n = 0; val fs = mymap([1]) { x -> n = n + 1; { k: Int -> x + k } }; scope { fs.forEach { f -> fork { f(1); () }; () } } }""",
+            "local maker that counts" to """fun t() = { var n = 0; val mk = { k: Int -> n = n + 1; { j: Int -> j + k } }; val f = mk(1); scope { fork { f(1); () }; () } }""",
+            "local maker passed by name" to """fun t() = { var n = 0; val mk = { k: Int -> n = n + 1; { j: Int -> j + k } }; val fs = [1].map(mk); scope { fs.forEach { f -> fork { f(1); () }; () } } }""",
+            "callback before a function is made" to """fun make[e](on: () -> Unit / e, k: Int): (Int) -> Int / e = { on(); { j: Int -> j + k } }
+                fun t() = { var n = 0; val f = make({ n = n + 1 }, 1); scope { fork { f(1); () }; () } }""",
+            "callback before a record is made" to """fun make[e](on: () -> Unit / e, run: () -> Unit): Job / e = { on(); Job("a", run) }
+                fun t() = { var n = 0; val j = make({ n = n + 1 }, { () }); val r = j.run; scope { fork { r() }; () } }""",
+            "timeout around making a function" to """fun t() = { var n = 0; val o = timeout(1.seconds) { n = n + 1; { k: Int -> k } }; match o { Some(f) -> scope { fork { f(1); () }; () }; None -> () } }""",
+        )) ok("$calls\n$source\nfun main() = ()")
+    }
+
+    @Test
+    fun `a call can give what it is given`() {
+        for ((name, source) in listOf(
+            "map gives functions that count" to """fun t() = { var n = 0; val fs = [1, 2].map { x -> { n = n + x } }; val gs = [1].map { x -> { k: Int -> n = n + k } }; scope { gs.forEach { f -> fork { f(1) }; () } } }""",
+            "map gives each its own var, used twice" to """fun t() = { val fs = [1].map { x -> var n = 0; { k: Int -> n = n + k } }; scope { fs.forEach { f -> fork { f(1) }; fork { f(2) }; () } } }""",
+            "id of a counting function" to """fun t() = { var n = 0; val b = id({ n = n + 1 }); scope { fork(b); () } }""",
+            "twice gives a counting function" to """fun t() = { var n = 0; val f = twice { { k: Int -> n = n + k } }; scope { fork { f(1) }; () } }""",
+            "composed function counts" to """fun t() = { var n = 0; val b = compose({ x: Int -> n = n + x; x }, { x: Int -> x }); scope { fork { b(1); () }; () } }""",
+            "recover gives a counting function" to """fun t() = { var n = 0; val f = recover({ { k: Int -> k } }) { _: String -> { k: Int -> n = n + k; k } }; scope { fork { f(1); () }; () } }""",
+            "keeps it in a lambda" to """fun later(f: (Int) -> Unit): (Int) -> Unit = { k -> f(k + 1) }
+                fun t() = { var n = 0; val g = later { k -> n = n + k }; scope { fork { g(1) }; () } }""",
+            "through fold" to """fun t() = { var n = 0; val f = [1].fold({ k: Int -> n = n + k }) { g, x -> { k: Int -> g(k + x) } }; scope { fork { f(1) }; () } }""",
+            "returns the function from an if" to """fun pick2(c: Boolean, a: () -> Unit, b: () -> Unit): () -> Unit = if c { a } else { b }
+                fun t() = { var n = 0; val f = pick2(true, { () }, { n = n + 1 }); scope { fork(f); () } }""",
+            "through a local lambda" to """fun t() = { var n = 0; val wrap = { f: () -> Unit -> { k: Int -> f() } }; val g = wrap({ n = n + 1 }); scope { fork { g(1) }; () } }""",
+            "through a parameter function" to """fun via(w: (() -> Unit) -> Box, f: () -> Unit): Box = w(f)
+                fun t() = { var n = 0; val b = via({ f -> Box(f) }, { n = n + 1 }); val g = b.f; scope { fork(g); () } }""",
+            "through a record of functions" to """record W(w: (() -> Unit) -> Box)
+                fun t() = { var n = 0; val r = W({ f -> Box(f) }); val w = r.w; val b = w({ n = n + 1 }); val g = b.f; scope { fork(g); () } }""",
+            "recursion hands it over" to """fun deep(n: Int, f: () -> Unit): Box = if n == 0 { Box(f) } else { deep(n - 1, f) }
+                fun t() = { var n = 0; val b = deep(3, { n = n + 1 }); val g = b.f; scope { fork(g); () } }""",
+            "a var in the callee holds it" to """fun hold(f: () -> Unit): Box = { var h = f; h = f; Box(h) }
+                fun t() = { var n = 0; val b = hold({ n = n + 1 }); val g = b.f; scope { fork(g); () } }""",
+            "own parameter comes back" to """fun t() = { var n = 0; val fs = [({ n = n + 1 })].map { f -> f }; scope { fs.forEach { f -> fork(f); () } } }""",
+            "own parameter comes back in a function" to """fun t() = { var n = 0; val fs = [({ n = n + 1 })].map { f -> { k: Int -> f() } }; scope { fs.forEach { f -> fork { f(1) }; () } } }""",
+            "user map by name, parameter comes back" to """fun mymap[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / e = xs.map(f)
+                fun t() = { var n = 0; val fs = mymap([({ n = n + 1 })]) { f -> f }; scope { fs.forEach { f -> fork(f); () } } }""",
+            "fold gives an element" to """fun t() = { var n = 0; val f = [({ n = n + 1 })].fold({ () }) { a, x -> x }; scope { fork(f); () } }""",
+            "fold gives the start" to """fun t() = { var n = 0; val f = [1].fold({ n = n + 1 }) { a, x -> a }; scope { fork(f); () } }""",
+            "filter keeps them" to """fun t() = { var n = 0; val fs = [({ n = n + 1 })].filter { f -> true }; scope { fs.forEach { f -> fork(f); () } } }""",
+            "failure carries it to the fallback" to """fun t() = { var n = 0; val f = recover({ fail({ n = n + 1 }) }) { g: () -> Unit -> g }; scope { fork(f); () } }""",
+            "local maker gives a counting one" to """fun t() = { var n = 0; val mk = { k: Int -> { j: Int -> n = n + k } }; val f = mk(1); scope { fork { f(1) }; () } }""",
+            "local maker with its own var" to """fun t() = { val mk = { k: Int -> var n = 0; { j: Int -> n = n + k } }; val f = mk(1); scope { fork { f(1) }; fork { f(1) }; () } }""",
+            "local maker returns its parameter" to """fun t() = { var n = 0; val mk = { f: () -> Unit -> f }; val f = mk({ n = n + 1 }); scope { fork(f); () } }""",
+            "callback goes to a parameter" to """fun via[A](x: () -> Unit, f: (() -> Unit) -> A): A = f(x)
+                fun t() = { var n = 0; val b = via({ n = n + 1 }) { g -> g }; scope { fork(b); () } }""",
+            "callback goes to a parameter inside a lambda" to """fun via[A](x: () -> Unit, f: (() -> Unit) -> A): A = f({ x() })
+                fun t() = { var n = 0; val b = via({ n = n + 1 }) { g -> g }; scope { fork(b); () } }""",
+            "continuation style gives it" to """fun cps[A](k: ((A) -> Unit) -> Unit, z: A): A = { var r = z; k({ a -> r = a }); r }
+                fun t() = { var n = 0; val f = cps({ put -> put({ n = n + 1 }) }, { () }); scope { fork(f); () } }""",
+            "out of a handler" to """fun get(): () -> Unit / {Src} = src()
+                fun t() = { var n = 0; scope { handle scope { val f = get(); fork(f); () } with Src { src() -> resume({ n = n + 1 }) } } }""",
+            "out of a handler, called in another fiber" to """fun get(): () -> Unit / {Src} = src()
+                fun t() = { var n = 0; handle { par([1, 2]) { _ -> val f = get(); f() }; () } with Src { src() -> resume({ n = n + 1 }) } }""",
+            "in and out of a handler" to """effect Slot { put(f: () -> Unit): Unit; take(): () -> Unit }
+                fun slot[A, e](body: () -> A / {Slot | e}): A / e = {
+                  var f = ({ () })
+                  handle body() with Slot { put(g) -> { f = g; resume(()) }; take() -> resume(f) }
+                }
+                fun swap(f: () -> Unit): () -> Unit / {Slot} = { put(f); take() }
+                fun t() = { var n = 0; slot { val g = swap({ n = n + 1 }); scope { fork(g); () } } }""",
+            "generic effect gives it" to """effect Cell[A] { get(): A }
+                fun read[A](): A / {Cell[A]} = get()
+                fun t() = { var n = 0; handle { val f: () -> Unit = read(); scope { fork(f); () } } with Cell { get() -> resume({ n = n + 1 }) } }""",
+            "two levels of functions" to """fun t() = { var n = 0; val f = [1].map { x -> { y: Int -> { z: Int -> n = n + z } } }; scope { f.forEach { g -> val h = g(1); fork { h(1) }; () } } }""",
+            "wrapped twice" to """fun inner[A](f: () -> List[A]): List[A] = f()
+                fun outer[A](f: () -> List[A]): List[A] = inner { f() }
+                fun t() = { var n = 0; val fs = outer { [({ n = n + 1 })] }; scope { fs.forEach { f -> fork(f); () } } }""",
+            "out of a handler through a lambda" to """fun t() = { var n = 0; scope { handle scope { val g = { k: Int -> src() }; val f = g(1); fork(f); () } with Src { src() -> resume({ n = n + 1 }) } } }""",
+            "out of a handler through a passed lambda" to """fun t() = { var n = 0; scope { handle scope { val f = twice { src() }; fork(f); () } with Src { src() -> resume({ n = n + 1 }) } } }""",
+            "a clause gives its parameter" to """fun back(f: () -> Unit): () -> Unit = handle { reg(f); ({ () }) } with Reg { reg(g) -> g }
+                fun t() = { var n = 0; val f = back({ n = n + 1 }); scope { fork(f); () } }""",
+            "a clause gives it to the caller" to """fun keep(b: () -> Unit / {Reg}): () -> Unit = handle { b(); ({ () }) } with Reg { reg(g) -> g }
+                fun t() = { var n = 0; val f = keep { reg({ n = n + 1 }) }; scope { fork(f); () } }""",
+            "a lambda puts it in a var" to """fun t() = { var n = 0; var g = ({ () }); [({ n = n + 1 })].forEach { f -> g = f }; val h = g; scope { fork(h); () } }""",
+            "a lambda puts it in a var, called itself" to """fun t() = { var n = 0; var g = ({ () }); val set = { f: () -> Unit -> g = f }; set({ n = n + 1 }); val h = g; scope { fork(h); () } }""",
+            "a lambda forks what it gets from a callee" to """fun each(on: (() -> Unit) -> Unit / {Fiber}): Unit / {Fiber} = { var n = 0; on({ n = n + 1 }); n = 2 }
+                fun t() = scope { each { f -> fork(f); () } }""",
+            "a lambda keeps what a callee gives it" to """fun each(on: (() -> Unit) -> Unit): Unit = { var n = 0; on({ n = n + 1 }) }
+                fun t() = { var g = ({ () }); each { f -> g = f }; val h = g; scope { fork(h); fork(h); () } }""",
+            "a parameter named again" to """fun f(xs: List[() -> Unit]): Unit / {Fiber} = { var g = ({ () }); xs.forEach { x -> g = x }; val h = g; scope { fork(h); () } }
+                fun t() = { var n = 0; scope { f([({ n = n + 1 })]) } }""",
+        )) assertContains(errors("$calls\n$source\nfun main() = ()").joinToString("\n"), "cannot be shared with another fiber or actor", message = name)
+    }
+
     @Test
     fun `true and false are not all there is in an Any`() {
         rejects("match does not cover _", "fun f(e: Any): Int = match e { true -> 1; false -> 0 }")
@@ -2379,20 +2505,12 @@ class LifetimeTest : KorvaiTest() {
     )
 }
 
-class LiveWaitTest {
-    /** The JDK can lose the wake-up of a virtual thread that has parked with a limit: see `Alarms`. */
+class JdkTest {
     @Test
-    fun `a virtual thread never parks with a limit`() {
-        val states = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread.State>()
-        val start = System.nanoTime()
-        val t = Thread.startVirtualThread { CancelToken(null).await(WaitQueue(), 300_000_000) { null } }
-        while (t.isAlive) {
-            states += t.state
-            Thread.sleep(1)
-        }
-        kotlin.test.assertTrue(System.nanoTime() - start >= 300_000_000)
-        assertContains(states, Thread.State.WAITING)
-        kotlin.test.assertFalse(Thread.State.TIMED_WAITING in states, "$states")
+    fun `a JDK that loses wake-ups is turned down`() {
+        fun loses(version: String) = losesWakeUps(Runtime.Version.parse(version))
+        for (v in listOf("25", "25.0.1+8-LTS", "25.0.2+10")) kotlin.test.assertTrue(loses(v), v)
+        for (v in listOf("25.0.3+9-LTS", "25.0.5.1", "26", "26.0.1")) kotlin.test.assertFalse(loses(v), v)
     }
 }
 
