@@ -82,6 +82,17 @@ The design of Java interop (v0.5) is written during this version, because it can
   makes a reply slot and a timer, so the mailbox may not be to blame.
 - **The JDK's `Continuation`.** Try each early build of a new JDK.
 
+## Perhaps later
+
+- **Show a captured `var` in the type. Breaking, L.** A function value can change a `var` that it has captured, and
+  [no row says so](semantics.md#what-a-row-leaves-out). A built-in effect, say `Local`, would: `counter` would have to return
+  `(Int) -> Int / {Local}`. A function whose `var` does not get out would stay pure, so most loops and handlers that use one should not
+  change. What breaks is code that returns or stores such a function, or passes it where a type has no row. The gain is that "no row"
+  holds for function values too, and that a signature says what may not go to `fork` or `spawn`, which now takes the whole program to
+  find out (`Sharing.kt`). To settle first: how the checker knows that a `var` does not get out, what it says when one does, and how many
+  of the programs there are would change. Look again when a real program is hurt by the gap, or before anything relies on "no row", such
+  as reusing results. If it is done, then before the language promises to stay compatible.
+
 ## Not planned
 
 - **A REPL or a language server** before v0.5. `korvai check --json` serves agents and simple editor support.
