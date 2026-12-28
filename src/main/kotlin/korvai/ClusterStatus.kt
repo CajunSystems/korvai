@@ -57,6 +57,84 @@ class NodeStatus(
     }
 }
 
+/** What was found out about the clusters that could be asked. */
+class StatusReport(val silent: List<Silent>, val clusters: List<Cluster>) {
+    /** An address where nobody answered as a node should. */
+    class Silent(val address: Address, val problem: String)
+
+    /** [status] is null for a node that is only known from others, and [address] if none of them can say where it is. */
+    class Node(val name: String, val address: Address?, val status: NodeStatus?) {
+        val connectedTo get() = status?.peers?.keys?.sorted()?.map { it.name }
+    }
+
+    class Name(val name: String, val actor: String, val node: String)
+    class Group(val name: String, val node: String, val actors: Int)
+    class Cluster(val name: String, val nodes: List<Node>, val names: List<Name>, val groups: List<Group>, val problems: List<String>, val notes: List<String>)
+
+    val well get() = clusters.isNotEmpty() && silent.isEmpty() && clusters.all { it.problems.isEmpty() }
+
+    /** For people. [nobody] is what to say if there is nothing else. */
+    fun print(out: PrintStream, nobody: String) {
+        for (s in silent) out.println("${s.address} does not answer: ${s.problem}")
+        if (clusters.isEmpty() && silent.isEmpty()) out.println(nobody)
+        for (c in clusters) print(c, out)
+    }
+
+    private fun print(c: Cluster, out: PrintStream) {
+        out.println("cluster ${c.name}: ${c.nodes.size} node${if (c.nodes.size == 1) "" else "s"}")
+        val rows = listOf(listOf("NODE", "ADDRESS", "UP", "ACTORS", "CONNECTED TO")) + c.nodes.map { n ->
+            listOf(
+                n.name, "${n.address ?: "?"}", n.status?.let { time(it.upMillis) } ?: "?", "${n.status?.actors ?: "?"}",
+                n.connectedTo?.let { it.joinToString().ifEmpty { "-" } } ?: "?",
+            )
+        }
+        val widths = rows[0].indices.map { i -> rows.maxOf { it[i].length } }
+        for (r in rows) out.println("  " + r.withIndex().joinToString("  ") { (i, cell) -> cell.padEnd(widths[i]) }.trimEnd())
+        if (c.names.isNotEmpty()) out.println("names")
+        for ((n, held) in c.names.groupBy { it.name }) out.println("  $n: ${held.joinToString { "${it.actor} on ${it.node}" }}")
+        if (c.groups.isNotEmpty()) out.println("groups")
+        for ((g, at) in c.groups.groupBy { it.name }) out.println("  $g: ${at.joinToString { if (it.actors == 1) it.node else "${it.node} (${it.actors})" }}")
+        for (p in c.problems) out.println("problem: $p")
+        for (n in c.notes) out.println("note: $n")
+    }
+
+    private fun time(millis: Long): String {
+        val s = millis / 1_000
+        return when {
+            s < 60 -> "${s}s"
+            s < 3_600 -> "${s / 60}m ${s % 60}s"
+            s < 86_400 -> "${s / 3_600}h ${s / 60 % 60}m"
+            else -> "${s / 86_400}d ${s / 3_600 % 24}h"
+        }
+    }
+
+    /** For programs. What is not known is null. */
+    fun json(): String {
+        fun list(items: List<String>) = items.joinToString(", ", "[", "]")
+        fun obj(vararg fields: Pair<String, Any?>) = fields.joinToString(", ", "{", "}") { (k, v) -> "\"$k\": $v" }
+        fun text(s: Any?) = s?.let { json("$it") }
+        return obj(
+            "ok" to well,
+            "unreachable" to list(silent.map { obj("address" to text(it.address), "problem" to text(it.problem)) }),
+            "clusters" to list(clusters.map { c ->
+                obj(
+                    "name" to text(c.name),
+                    "nodes" to list(c.nodes.map { n ->
+                        obj(
+                            "name" to text(n.name), "address" to text(n.address), "upMillis" to n.status?.upMillis, "actors" to n.status?.actors,
+                            "connectedTo" to n.connectedTo?.let { l -> list(l.map(::json)) },
+                        )
+                    }),
+                    "names" to list(c.names.map { obj("name" to text(it.name), "actor" to text(it.actor), "node" to text(it.node)) }),
+                    "groups" to list(c.groups.map { obj("name" to text(it.name), "node" to text(it.node), "actors" to it.actors) }),
+                    "problems" to list(c.problems.map(::json)),
+                    "notes" to list(c.notes.map(::json)),
+                )
+            }),
+        )
+    }
+}
+
 /** Asks the nodes of the clusters that can be found how they are doing, without joining. */
 class ClusterStatus(private val home: ClusterHome) {
     private class Asked(val at: Address, val status: NodeStatus?, val problem: String?, val gone: Boolean = false)
@@ -79,10 +157,10 @@ class ClusterStatus(private val home: ClusterHome) {
     }
 
     /**
-     * Prints what the nodes at [known] and those they are connected to say, or without any the nodes on this machine.
-     * Only of the cluster called [only], if given. Returns whether all is well.
+     * What the nodes at [known] and those they are connected to say, or without any the nodes on this machine. Only of the
+     * cluster called [only], if given.
      */
-    fun print(known: List<Address>, only: String?, out: PrintStream): Boolean {
+    fun report(known: List<Address>, only: String?): StatusReport {
         val asked = HashMap<Address, Asked>()
         val found = LinkedHashMap<NodeId, Asked>()
         val pool = Executors.newVirtualThreadPerTaskExecutor()
@@ -102,69 +180,39 @@ class ClusterStatus(private val home: ClusterHome) {
         }
         pool.shutdown()
 
-        var well = true
         val met = found.values.flatMap { it.status!!.peers.values }.toSet()
-        for (a in asked.values) {
-            // A node that was killed leaves its file behind.
-            if (a.status != null || known.isEmpty() && a.gone && a.at !in met) continue
-            out.println("${a.at} does not answer: ${a.problem}")
-            well = false
-        }
-        if (found.isEmpty()) {
-            if (well) out.println(if (known.isEmpty()) "no nodes are running on this machine" + (only?.let { " in cluster $it" } ?: "") else "no nodes found")
-            return false
-        }
-        for ((name, nodes) in found.values.groupBy { it.status!!.cluster }.toSortedMap()) if (!print(name, nodes, out)) well = false
-        return well
+        // A node that was killed leaves its file behind.
+        val silent = asked.values.filter { it.status == null && !(known.isEmpty() && it.gone && it.at !in met) }
+        return StatusReport(
+            silent.map { StatusReport.Silent(it.at, it.problem!!) },
+            found.values.groupBy { it.status!!.cluster }.toSortedMap().map { (name, nodes) -> cluster(name, nodes) },
+        )
     }
 
     private fun isLocal(a: Address) = InetAddress.getByName(a.host).isLoopbackAddress
 
-    private fun print(cluster: String, asked: List<Asked>, out: PrintStream): Boolean {
+    private fun cluster(name: String, asked: List<Asked>): StatusReport.Cluster {
         val nodes = asked.sortedBy { it.status!!.id }
         val all = nodes.map { it.status!! }
-        val ids = all.map { it.id }.toSet()
-        val silent = all.flatMap { it.peers.keys }.toSortedSet() - ids
-        out.println("cluster $cluster: ${count(ids.size + silent.size, "node")}")
-
-        val rows = arrayListOf(listOf("NODE", "ADDRESS", "UP", "ACTORS", "CONNECTED TO"))
-        for (n in nodes) {
-            val s = n.status!!
-            // Where others reach it says more than an address that only works on its own machine.
-            val at = all.mapNotNull { it.peers[s.id] }.firstOrNull { !isLocal(it) } ?: n.at
-            rows += listOf(s.id.name, "$at", time(s.upMillis), "${s.actors}", s.peers.keys.sorted().joinToString(", ") { it.name }.ifEmpty { "-" })
-        }
-        for (p in silent) rows += listOf(p.name, "${all.firstNotNullOfOrNull { it.peers[p] } ?: "?"}", "?", "?", "?")
-        val widths = rows[0].indices.map { i -> rows.maxOf { it[i].length } }
-        for (r in rows) out.println("  " + r.withIndex().joinToString("  ") { (i, c) -> c.padEnd(widths[i]) }.trimEnd())
-
-        val names = all.flatMap { s -> s.names.map { (n, actor) -> n to "$actor on ${s.id.name}" } }.groupBy({ it.first }, { it.second }).toSortedMap()
-        if (names.isNotEmpty()) out.println("names")
-        for ((n, at) in names) out.println("  $n: ${at.joinToString()}")
-        val groups = all.flatMap { s -> s.groups.map { (g, n) -> g to if (n == 1) s.id.name else "${s.id.name} ($n)" } }.groupBy({ it.first }, { it.second }).toSortedMap()
-        if (groups.isNotEmpty()) out.println("groups")
-        for ((g, at) in groups) out.println("  $g: ${at.joinToString()}")
-
+        val silent = all.flatMap { it.peers.keys }.toSortedSet() - all.map { it.id }.toSet()
+        val names = all.flatMap { s -> s.names.map { (n, actor) -> StatusReport.Name(n, actor, s.id.name) } }.sortedBy { it.name }
         val problems = ArrayList<String>()
         all.forEachIndexed { i, a ->
             for (b in all.drop(i + 1)) if (b.id !in a.peers || a.id !in b.peers) problems += "${a.id.name} and ${b.id.name} are not connected"
         }
-        for ((n, at) in names) if (at.size > 1) problems += "the name '$n' is held twice"
-        for (p in problems) out.println("problem: $p")
-        for (p in silent) if (all.all { it.peers[p]?.let(::isLocal) != false }) out.println("note: ${p.name} can only be asked on its own machine")
-        return problems.isEmpty()
-    }
-
-    private fun count(n: Int, what: String) = "$n $what" + if (n == 1) "" else "s"
-
-    private fun time(millis: Long): String {
-        val s = millis / 1_000
-        return when {
-            s < 60 -> "${s}s"
-            s < 3_600 -> "${s / 60}m ${s % 60}s"
-            s < 86_400 -> "${s / 3_600}h ${s / 60 % 60}m"
-            else -> "${s / 86_400}d ${s / 3_600 % 24}h"
-        }
+        for ((n, held) in names.groupBy { it.name }) if (held.size > 1) problems += "the name '$n' is held twice"
+        return StatusReport.Cluster(
+            name,
+            nodes.map { n ->
+                val s = n.status!!
+                // Where others reach it says more than an address that only works on its own machine.
+                StatusReport.Node(s.id.name, all.mapNotNull { it.peers[s.id] }.firstOrNull { !isLocal(it) } ?: n.at, s)
+            } + silent.map { p -> StatusReport.Node(p.name, all.firstNotNullOfOrNull { it.peers[p] }, null) },
+            names,
+            all.flatMap { s -> s.groups.map { (g, n) -> StatusReport.Group(g, s.id.name, n) } }.sortedBy { it.name },
+            problems,
+            silent.filter { p -> all.all { it.peers[p]?.let(::isLocal) != false } }.map { "${it.name} can only be asked on its own machine" },
+        )
     }
 
     companion object {
@@ -174,14 +222,24 @@ class ClusterStatus(private val home: ClusterHome) {
         /** Runs `cluster status` with the options [args]. */
         fun main(args: List<String>, home: ClusterHome = ClusterHome.ofUser(), out: PrintStream = System.out): Boolean {
             val options = ClusterOptions()
-            for (i in args.indices step 2) if (args[i] !in setOf("--cluster", "--join", "--discover") || !options.take(args[i], args.getOrNull(i + 1)))
-                throw Panic("cluster status does not take ${args[i]}", null)
-            val (known, only) = options.places()
-            if (known != null && known.isEmpty()) {
-                out.println("no nodes found")
-                return false
+            var json = false
+            var i = 0
+            while (i < args.size) {
+                if (args[i] == "--json") {
+                    json = true
+                    i++
+                    continue
+                }
+                if (args[i] !in setOf("--cluster", "--join", "--discover") || !options.take(args[i], args.getOrNull(i + 1)))
+                    throw Panic("cluster status does not take ${args[i]}", null)
+                i += 2
             }
-            return ClusterStatus(home).print(known.orEmpty(), only, out)
+            val (known, only) = options.places()
+            // Without an address that --discover found, there is nobody to ask.
+            val report = if (known != null && known.isEmpty()) StatusReport(emptyList(), emptyList()) else ClusterStatus(home).report(known.orEmpty(), only)
+            if (json) out.println(report.json())
+            else report.print(out, if (known == null) "no nodes are running on this machine" + (only?.let { " in cluster $it" } ?: "") else "no nodes found")
+            return report.well
         }
     }
 }

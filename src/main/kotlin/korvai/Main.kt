@@ -105,6 +105,7 @@ private const val USAGE = """usage: korvai <command> <file>
   fmt --check <file>...   only list the files that are not in it
   cluster status          show the nodes on this machine and those they are connected to; or, with --join or
                           --discover, those found that way
+  cluster status --json   the same as JSON
 
 for clusters, with run and with jars:
   --node <name>           what to call this node
@@ -158,7 +159,7 @@ private fun printErrors(errors: List<KorvaiError>) {
     }
 }
 
-private fun json(s: String) = buildString {
+internal fun json(s: String) = buildString {
     append('"')
     for (c in s) when {
         c == '"' || c == '\\' -> append('\\').append(c)

@@ -31,7 +31,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 ## v0.3: Pleasant every day
 
-**In progress.** Done: 1 to 7, but for shared `var`s in 5.
+**In progress.** Done: 1 to 8, but for shared `var`s in 5.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 5 | `korvai why` | M | Says where an effect comes from, call by call. Errors name only the nearest function. The same for a shared `var` is still to do: `Sharing.kt` does not keep the way |
 | 6 | `korvai fmt` | L | Works on tokens, so it keeps the line breaks of the author. Checks that the tokens stay the same before it writes a file |
 | 7 | A guide to layering errors with `mapFail` | S | One `Fail` per row stays: it is a decision with reasons, see [`spec-review.md`](spec-review.md). Look again if the booking example hurts |
-| 8 | `korvai cluster status --json` | S | |
+| 8 | `korvai cluster status --json` | S | What the text says, with `null` for what is not known |
 | 9 | Smaller jars | M | Kotlin's library is about 1.7 of the 2.9 MB, all of Korvai 0.7. So drop unused library classes before splitting off the compiler |
 
 The design of Java interop (v0.5) is written during this version, because it can change the others.
