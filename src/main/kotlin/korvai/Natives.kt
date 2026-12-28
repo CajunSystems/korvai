@@ -372,6 +372,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             throw Panic(e.msg, pos)
         }
         val cell = to as ActorCell
+        if (cell.tell(message, ctx.worker)) return true
         // Whoever has to end before a `finally` block has room may be waiting for the block itself.
         if (ctx.masked) cell.post(message)
         else if (timeoutNanos == null && cell === ctx.actor && ctx.ownsMailbox) locked {

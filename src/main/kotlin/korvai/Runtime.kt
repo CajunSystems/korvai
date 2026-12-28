@@ -1,5 +1,6 @@
 package korvai
 
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -26,10 +27,14 @@ class Panic(
 /** The simulated machine this ran on is gone, so not even `finally` blocks run. */
 class Killed : Exit(null)
 
-fun toExit(t: Throwable, pos: Pos? = null): Exit = when (t) {
-    is Exit -> t
-    is StackOverflowError -> Panic("stack overflow", pos)
-    else -> Panic("internal error: $t", pos)
+fun toExit(t: Throwable, pos: Pos? = null): Exit {
+    // An overflow may have come between a message and the wake-up for it, and there is more stack here.
+    Worker.current.settle()
+    return when (t) {
+        is Exit -> t
+        is StackOverflowError -> Panic("stack overflow", pos)
+        else -> Panic("internal error: $t", pos)
+    }
 }
 
 // ---- Cancellation and blocking ----
@@ -130,8 +135,14 @@ class CancelToken(private val parent: CancelToken?) {
         locked {
             check()
             poll()?.let { return it }
-            on.waiting += this
+            on += this
             sleepers += me
+            // Again, for who adds something without the lock and then looks whether anybody waits.
+            poll()?.let {
+                on -= this
+                sleepers -= me
+                return it
+            }
         }
         try {
             while (true) {
@@ -141,14 +152,15 @@ class CancelToken(private val parent: CancelToken?) {
                     if (left <= 0) return null
                     LockSupport.parkNanos(this, left)
                 }
-                locked {
+                // There is room, as there was at this same depth before.
+                runtimeLock.withLock {
                     check()
                     poll()?.let { return it }
                 }
             }
         } finally {
             runtimeLock.withLock {
-                on.waiting -= this
+                on -= this
                 sleepers -= me
             }
         }
@@ -231,7 +243,23 @@ private class Foreign {
 }
 
 class WaitQueue {
-    internal val waiting = ArrayList<CancelToken>()
+    private val waiting = ArrayList<CancelToken>()
+
+    /** Whether anybody waits. Unlike all else here this can be read without the [runtimeLock]. */
+    @Volatile
+    @JvmField
+    internal var busy = false
+
+    internal operator fun plusAssign(t: CancelToken) {
+        waiting += t
+        busy = true
+    }
+
+    internal operator fun minusAssign(t: CancelToken) {
+        waiting -= t
+        busy = waiting.isNotEmpty()
+    }
+
     fun signalAll() = waiting.forEach { it.signal() }
 }
 
@@ -391,7 +419,11 @@ class ActorCell(
     val name: String, private val owner: Group?, private val supervisor: ActorCell?, private val sys: SystemMessages,
     val node: ClusterNode? = null, val bound: Bound? = null,
 ) {
-    private val mailbox = ArrayDeque<Any?>()
+    /** The mailbox if it has no limit. It works without the [runtimeLock], which all actors share. */
+    private val open = if (bound == null) ConcurrentLinkedQueue<Any>() else null
+
+    /** The mailbox if it is [bound]. */
+    private val mailbox = ArrayDeque<Any?>(0)
 
     /** How many [Counted] messages are in the [mailbox]. */
     private var held = 0L
@@ -405,6 +437,8 @@ class ActorCell(
     private var token: CancelToken? = null
     private var running = false
     private var halting = false
+
+    @Volatile
     private var closed = false
     private var reason: Any? = null
 
@@ -444,18 +478,44 @@ class ActorCell(
     }
 
     /** For what the runtime sends, which is never held up. */
-    fun send(msg: Any?) = locked { if (!closed) add(msg) }
+    fun send(msg: Any?) = locked { if (open != null) put(open, msg) else if (!closed) add(msg) }
 
     private fun add(msg: Any?) {
         mailbox.addLast(msg)
         arrived.signalAll()
     }
 
+    /** Needs [LOCK_ROOM], or a worker that owes the wake-up. */
+    private fun put(open: ConcurrentLinkedQueue<Any>, msg: Any?) {
+        if (closed) return
+        open.add(msg ?: NULL)
+        // Who starts to wait says so before it looks into the mailbox for the last time, so one of the two sees the other.
+        if (arrived.busy) wake()
+        // It may have been closed, and emptied, in between.
+        if (closed) open.clear()
+    }
+
+    internal fun wake() = locked { arrived.signalAll() }
+
+    /**
+     * Sends an actor's message without the [runtimeLock] if the mailbox has no limit; false means that it has one. An
+     * overflow of the stack can come at any point in here, and then [w] still knows whom to wake.
+     */
+    fun tell(msg: Any?, w: Worker): Boolean {
+        if (open == null) return false
+        if (w.owed != null) w.settle()
+        w.owed = this
+        put(open, msg)
+        w.owed = null
+        return true
+    }
+
     /** Sends an actor's message without waiting. If it has to wait for room, the result says when it is [Waiting.done]. */
     fun post(msg: Any?, onDone: () -> Unit = {}): Waiting? = locked {
         when {
             closed -> Unit
-            bound == null -> add(msg)
+            open != null -> put(open, msg)
+            bound == null -> Unit
             held < bound.capacity -> count(msg)
             bound.onFull == OnFull.BLOCK -> return Waiting(msg, onDone).also(waiting::addLast)
             bound.onFull == OnFull.DROP_OLDEST -> {
@@ -484,8 +544,18 @@ class ActorCell(
         return w.done
     }
 
+    /** Whether no message waits to be received. */
+    internal fun isEmpty() = open?.isEmpty() ?: locked { mailbox.isEmpty() }
+
     /** Whether a sender would have to wait. */
     fun isFull() = bound?.onFull == OnFull.BLOCK && locked { !closed && held >= bound.capacity }
+
+    private fun poll(): Box? {
+        if (open != null) return open.poll()?.let { Box(unmask(it)) }
+        return if (mailbox.isEmpty()) null else Box(take())
+    }
+
+    private fun unmask(m: Any) = if (m === NULL) null else m
 
     private fun take(): Any? {
         val m = mailbox.removeFirst()
@@ -503,7 +573,11 @@ class ActorCell(
 
     /** Null means the timeout passed. */
     fun receive(by: CancelToken, timeoutNanos: Long?, onTimeout: () -> Any?, onMessage: (Any?) -> Any?): Any? {
-        val box = by.await(arrived, timeoutNanos) { if (mailbox.isEmpty()) null else Box(take()) }
+        if (open != null) {
+            by.check()
+            open.poll()?.let { return onMessage(unmask(it)) }
+        }
+        val box = by.await(arrived, timeoutNanos, poll = ::poll)
         return if (box == null) onTimeout() else onMessage(box.msg)
     }
 
@@ -591,6 +665,7 @@ class ActorCell(
             closed = true
             reason = why
             if (node != null && incarnation > 0) node.running--
+            open?.clear()
             mailbox.clear()
             waiting.forEach { it.done() }
             waiting.clear()
@@ -601,5 +676,19 @@ class ActorCell(
             last.forEach { it.run() }
         }
         owner?.remove(this)
+    }
+
+    private companion object {
+        /** Stands for null, which the queue does not take. */
+        val NULL = Any()
+
+        // Its class is loaded and linked here, as an overflow in the middle of that would break it for good.
+        init {
+            ConcurrentLinkedQueue<Any>().run {
+                add(NULL)
+                poll()
+                clear()
+            }
+        }
     }
 }

@@ -1060,6 +1060,80 @@ class ActorTest : KorvaiTest() {
 
     private val nobody = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SystemMessages::class.java)) { _, _, _ -> "x" } as SystemMessages
 
+    /** The queue has no lock, so it is for the sender and the receiver to see each other in time. */
+    @Test
+    fun `no message without a limit is left lying, however often the receiver waits`() {
+        val cell = ActorCell("a", null, null, nobody)
+        val back = ActorCell("b", null, null, nobody)
+        val none = CancelToken(null)
+        fun next(c: ActorCell) = c.receive(none, null, { null }) { it }
+        assertTimeoutPreemptively(Duration.ofSeconds(20)) {
+            val receiver = Thread.startVirtualThread { repeat(100_000) { cell.receive(none, null, { null }) { back.tell(it, Worker.current) } } }
+            // One at a time from here on, so nothing that comes later makes up for a lost wake-up.
+            repeat(50_000) {
+                cell.tell(it, Worker.current)
+                assertEquals(it, next(back))
+            }
+            val senders = List(4) { Thread.startVirtualThread { repeat(12_500) { cell.tell(it, Worker.current) } } }
+            repeat(50_000) { next(back) }
+            senders.forEach(Thread::join)
+            receiver.join()
+        }
+    }
+
+    @Test
+    fun `a sender that runs out of stack still wakes the receiver`() {
+        val cell = ActorCell("a", null, null, nobody)
+        val none = CancelToken(null)
+        val got = java.util.concurrent.atomic.AtomicInteger()
+        var overflows = 0
+        var problem: String? = null
+        val receiver = Thread.startVirtualThread {
+            try {
+                while (true) cell.receive(none, null, { null }) { got.incrementAndGet() }
+            } catch (_: Unwind) {
+            }
+        }
+        fun dive(depth: Int): Int = if (depth > 0) 1 + dive(depth - 1) else {
+            cell.tell(1, Worker.current)
+            1 + dive(0)
+        }
+        val sender = Thread(null, {
+            repeat(300) {
+                try {
+                    dive(it * 7)
+                } catch (e: StackOverflowError) {
+                    overflows++
+                    toExit(e)
+                }
+                if (Worker.current.owed != null) problem = "a wake-up is still owed"
+                val end = System.nanoTime() + 5_000_000_000
+                while (!cell.isEmpty()) if (System.nanoTime() > end) return@Thread else Thread.onSpinWait()
+            }
+        }, "sender", 256 * 1024)
+        assertTimeoutPreemptively(Duration.ofSeconds(60)) {
+            sender.start()
+            sender.join()
+            assertTrue(cell.isEmpty(), "messages were left in the mailbox")
+            assertEquals(null, problem)
+            assertEquals(300, overflows)
+            assertTrue(got.get() > 0)
+            none.cancel()
+            receiver.join()
+        }
+    }
+
+    @Test
+    fun `nothing gets into a mailbox that is closed, and null is a message`() {
+        val cell = ActorCell("a", null, null, nobody)
+        cell.tell(null, Worker.current)
+        assertEquals("got null", cell.receive(CancelToken(null), 0, { "nothing" }) { "got $it" })
+        cell.close(Unit)
+        cell.tell(1, Worker.current)
+        cell.send(2)
+        assertEquals("nothing", cell.receive(CancelToken(null), 0, { "nothing" }) { "got $it" })
+    }
+
     private fun size(of: Any, field: String) = when (val v = of.javaClass.getDeclaredField(field).also { it.isAccessible = true }.get(of)) {
         is Map<*, *> -> v.values.sumOf { (it as? Map<*, *>)?.size ?: 1 }
         else -> (v as Collection<*>).size

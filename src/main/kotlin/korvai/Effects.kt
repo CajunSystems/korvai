@@ -14,6 +14,20 @@ class Worker private constructor() {
     @Volatile
     internal var waiting: CancelToken? = null
 
+    /** The actor that this thread sends to just now, or that still has to be woken because the stack overflowed then. */
+    @JvmField
+    internal var owed: ActorCell? = null
+
+    /** Wakes the actor that is [owed] it, if there is enough stack here. Otherwise somebody further up the stack does. */
+    internal fun settle() {
+        val a = owed ?: return
+        try {
+            a.wake()
+            owed = null
+        } catch (_: StackOverflowError) {
+        }
+    }
+
     internal inline fun <A> waitAs(token: CancelToken, block: () -> A): A {
         waiting = token
         try {
