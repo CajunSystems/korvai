@@ -31,13 +31,13 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 ## v0.3: Pleasant every day
 
-**In progress.** Done: 1.
+**In progress.** Done: 1 and 3.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | More `String` methods: `split`, `trim`, `contains`, `startsWith`, `endsWith`, `substring`, `replace`, `toInt`, `toDouble` | S | The last two give an `Option`. Positions outside a string mean its ends, as for `drop` |
 | 2 | Interpolation: `"n = ${n}"` | M | Calls `toString`; nothing else is converted. Changes what `"${"` means today, so there has to be an escape |
-| 3 | A `fix` for a trailing lambda in the head of `if` or `match` | S | Today: "expected a line break or ';' before '->'", with no `fix`. Allowing it would make `{` ambiguous |
+| 3 | A `fix` for a trailing lambda in the head of `if` or `match` | S | It was "expected a line break or ';' before '->'", with no `fix`. Allowing it would make `{` ambiguous |
 | 4 | `weft check --deny <Effect>` | S | The rows already hold the answer. Shows off what effects are for |
 | 5 | `weft why` | M | Says where an effect, or a shared `var`, comes from, call by call. Errors now name only the nearest function |
 | 6 | `weft fmt` | L | The lexer drops comments, so that comes first |

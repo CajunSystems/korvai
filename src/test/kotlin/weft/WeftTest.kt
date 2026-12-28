@@ -113,6 +113,34 @@ class SyntaxTest : WeftTest() {
     )
 
     @Test
+    fun `a trailing lambda in the head of an if or a match is explained`() {
+        fun error(line: String) = assertFailsWith<CompileErrors> { Weft.load("test.weft", "fun main() = {\n$line\n}") }.errors.single()
+        val ifs = "a function in braces cannot be passed here: '{' opens the body of the 'if'"
+        val matches = "a function in braces cannot be passed here: '{' opens the arms of the 'match'"
+        for ((line, col, msg) in listOf(
+            Triple("if xs.map { x -> x }.isEmpty { f() }", 11, ifs),
+            Triple("if xs.find { x: Int -> x > 1 } == None {\n f() } else { g() }", 12, ifs),
+            Triple("if a { f() } else if b && any(xs) { x, y -> x } { g() }", 35, ifs),
+            Triple("if retry { true } { f() }", 10, ifs),
+            Triple("match xs.find { x -> x > 1 } {\n Some(x) -> 1\n None -> 2 }", 15, matches),
+            Triple("match xs.map { x -> x }.size { 1 -> 1; _ -> 2 }", 14, matches),
+            Triple("match 1 { n if any(xs) { x -> x } -> 1 }", 24, "a function in braces cannot be passed here: '->' has to follow the condition"),
+        )) {
+            val e = error(line)
+            assertEquals(listOf(2, col, msg), listOf(e.pos.line, e.pos.col, e.msg), line)
+            assertContains(e.fix ?: "no fix", "in parentheses", message = line)
+        }
+        // Other mistakes keep their own errors.
+        for ((line, msg) in listOf(
+            "if a { f( }" to "expected an expression but found '}'",
+            "if a { 1 } else { f( }" to "expected an expression but found '}'",
+            "match a { 1 -> [1]; _ -> [2 3] }.map { x -> x }" to "expected ']' but found '3'",
+            "match a { x -> f(\n }" to "expected an expression but found '}'",
+        )) assertEquals(msg to null, error(line).let { it.msg to it.fix }, line)
+        assertEquals("1\n[2]", main("if ([1].map { x -> x }.isEmpty) { println(\"0\") }\nprintln(\"1\")\nprintln((match 1 { x -> [x] }.map { x -> x + 1 }).toString)"))
+    }
+
+    @Test
     fun `the parser rejects try without finally`() = assertContains(errors("fun main() = try { 1 }")[0], "Fail handler")
 }
 
