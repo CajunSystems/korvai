@@ -159,16 +159,6 @@ private fun printErrors(errors: List<KorvaiError>) {
     }
 }
 
-internal fun json(s: String) = buildString {
-    append('"')
-    for (c in s) when {
-        c == '"' || c == '\\' -> append('\\').append(c)
-        c < ' ' -> append("\\u%04x".format(c.code))
-        else -> append(c)
-    }
-    append('"')
-}
-
 private fun printJson(errors: List<KorvaiError>) = println(
     errors.joinToString(",\n  ", "[", "]") { e ->
         "{\"file\": ${json(e.pos.file)}, \"line\": ${e.pos.line}, \"column\": ${e.pos.col}, " +

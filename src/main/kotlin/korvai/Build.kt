@@ -80,11 +80,16 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
             for (e in jar.entries()) if (!e.isDirectory) entries.putIfAbsent(e.name, jar.getInputStream(e).readBytes())
         }
     }
-    // These describe the jars that the classes came from.
-    entries.keys.removeAll { it == JarFile.MANIFEST_NAME || it.endsWith("module-info.class") }
+    // These describe the jars that the classes came from, or are for the compiler.
+    entries.keys.removeAll { n ->
+        n == JarFile.MANIFEST_NAME || n.endsWith("module-info.class") || n.startsWith("META-INF/maven/") ||
+            n.endsWith(".kotlin_module") || n.endsWith(".kotlin_builtins") || n == "korvai/prelude.krv"
+    }
 
     val modules = inOrder(main, prelude).map { it.compiled }
-    for (m in modules) entries[m.className.replace('.', '/') + ".class"] = m.bytes
+    val program = modules.map { it.className.replace('.', '/') }
+    for ((name, m) in program.zip(modules)) entries["$name.class"] = m.bytes
+    shrink(entries, program + Standalone::class.java.name.replace('.', '/'))
     entries[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
     entries[Standalone.NAME] = name.toByteArray()
     entries["META-INF/native-image/korvai/app/reachability-metadata.json"] = metadata(modules).toByteArray()

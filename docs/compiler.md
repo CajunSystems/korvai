@@ -55,6 +55,17 @@ Milliseconds for a warm run on the development container, one sample each, so on
 | 50,000 operations whose clause goes on after `resume` | 82 | 113 |
 | 50,000 actor round trips | 380 | 374 |
 
+## What is in a jar
+
+The program, the runtime and what those use of Kotlin's libraries, about 1.2 MB in all. `korvai build` starts from the
+program's classes and the one that runs them, and follows every instruction to the classes that it refers to
+(`Shrink.kt`). What it does not get to stays out: the compiler, the interpreter and most of the libraries. Kotlin keeps
+hundreds of static functions for arrays, lists and strings in a few large classes, so of the libraries' classes the
+static functions that nothing calls go too.
+
+Whatever the runtime looks up by name has to be found in the same way: as a class that a string constant names, or as
+one of the classes that `buildJar` starts from. `ShrinkTest` checks that everything a jar refers to is in it.
+
 ## Native executables
 
 `korvai build --native` gives the program's jar to GraalVM's `native-image`. The classes are the same, so everything
@@ -89,4 +100,3 @@ an executable.
 - **Blocking deep in a recursion** can overflow with about half of the stack free, because suspending a virtual thread
   takes stack for each of its frames.
 - **In a deterministic run** that same failure ends the whole run, not only the fiber: by then the next one is running.
-- A jar holds the whole compiler as well, about 2.7 MB in all.
