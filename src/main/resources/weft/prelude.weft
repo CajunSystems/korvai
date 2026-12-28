@@ -32,6 +32,15 @@ extern fun Double.toInt(x: Double): Int
 
 extern fun String.size(s: String): Int
 extern fun String.isEmpty(s: String): Boolean
+extern fun String.contains(s: String, part: String): Boolean
+extern fun String.startsWith(s: String, prefix: String): Boolean
+extern fun String.endsWith(s: String, suffix: String): Boolean
+extern fun String.trim(s: String): String                                 // without white space at both ends
+extern fun String.substring(s: String, start: Int, end: Int): String      // from `start` up to `end`, as far as there is any
+extern fun String.replace(s: String, old: String, new: String): String    // every `old`
+extern fun String.split(s: String, separator: String): List[String]       // keeps empty parts; "" splits into characters
+extern fun String.toInt(s: String): Option[Int]                           // digits, with a sign or without
+extern fun String.toDouble(s: String): Option[Double]                     // also what `toString` makes of any Double
 
 extern fun List.size[A](xs: List[A]): Int
 extern fun List.isEmpty[A](xs: List[A]): Boolean

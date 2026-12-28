@@ -120,7 +120,7 @@ ok    every message counts
 
 ## Do not use what is not there
 
-These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.weft` declares its own), generated inputs for `property`, `weft why`, `weft fmt`, a package manager, and a REPL. Strings only have `+`, `==`, comparison, `size` and `isEmpty`. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.weft` declares its own), generated inputs for `property`, `weft why`, `weft fmt`, a package manager, and a REPL. There is no string interpolation: use `+` and `toString`. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
 
 ## Where to look
 

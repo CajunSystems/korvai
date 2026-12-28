@@ -28,6 +28,7 @@ hi, 9 m; hi, 16 km
 - A line break ends a statement, except inside `( )` and `[ ]`. An operator that continues a line goes at its end.
 - `x.f(a)` is a field, a built-in method, or the function call `f(x, a)`. A method without arguments needs no parentheses: `n.toString`.
 - Nothing is converted for you. `"n = " + 1` is an error; write `1.toString`.
+- Strings have methods such as `split`, `trim` and `contains`. Text becomes a number as an `Option`: `"42".toInt` is `Some(42)`, and `"4x".toInt` is `None`.
 - `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`.
 - Comments start with `//`. There is no other kind.
 
