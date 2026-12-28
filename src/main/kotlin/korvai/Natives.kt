@@ -600,6 +600,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "ReplySlot.await" to Native { ctx, a, pos ->
             val slot = a[0] as ReplySlot
             val within = duration(a[2], pos).nanos
+            // Most answers come soon, and then there is no need to watch the actor.
+            var soon: Any? = null
+            if (slot.ref.receiveSoon(ctx.token) { soon = it }) return@Native soon
             // Whatever an actor sent before it ended is in the slot before the news of its end.
             val far = remote(a[1], ctx, pos)
             if (far != null) node(ctx, pos).watch(far, slot.ref, null, quiet = true)

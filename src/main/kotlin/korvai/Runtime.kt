@@ -611,9 +611,23 @@ class ActorCell(
         ensureRoom(LOCK_ROOM)
         // That took long enough for another processor to have sent something.
         open.poll()?.let { return it }
-        Thread.yield()
+        repeat(YIELDS) {
+            Thread.yield()
+            by.check()
+            open.poll()?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Calls [onMessage] with a message that is there already, or comes while others run, and says whether there was one.
+     * Only for a mailbox without a limit.
+     */
+    fun receiveSoon(by: CancelToken, onMessage: (Any?) -> Unit): Boolean {
         by.check()
-        return open.poll()
+        val m = open!!.poll() ?: pollAgain(open, by) ?: return false
+        onMessage(unmask(m))
+        return true
     }
 
     /** Null means the timeout passed. */
@@ -724,6 +738,9 @@ class ActorCell(
     }
 
     private companion object {
+        /** How often others may run before a thread waits. More than this gained little on 4 cores. */
+        const val YIELDS = 4
+
         /** Stands for null, which the queue does not take. */
         val NULL = Any()
 
