@@ -38,6 +38,7 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 - The arrows of cases on lines that follow each other are put in one column if you have moved one of them with more than one space.
 - It changes nothing in strings, `${ }` included, and nothing in a file with a syntax error.
 - A file that is not in UTF-8 or cannot be written stays as it was. The others are still formatted, and the exit code is 1.
+- A changed file is replaced, not written over. A hard link to it keeps the old text, and the file belongs to whoever ran the command.
 
 ## Denying effects
 
