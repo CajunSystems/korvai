@@ -80,8 +80,8 @@ The design of Java interop (v0.5) was written during this version, because it co
 
 ## At any time
 
-- **Actor round trips.** 50,000 `ask`s take over a second on the development container today. Profile before choosing a cure: `ask` also
-  makes a reply slot and a timer, so the mailbox may not be to blame.
+- **Actor round trips.** 100,000 `ask`s take about half a second on a container with 4 cores. Most of what is left is threads that wait
+  for each other: with a single carrier thread it was much less. Then come the handler that each `ask` sets up and the checks for room on the stack.
 - **The JDK's `Continuation`.** Try each early build of a new JDK.
 
 ## Perhaps later
