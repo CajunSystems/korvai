@@ -117,7 +117,7 @@ val counter: ActorName[CounterMsg] = actorName("counter")
 An actor registers itself, not another one, because `lost` has to be a message of its own type: it is what the actor
 receives if another claim to the name wins.
 
-A function that can reach other machines says so in its row, and `--deny Cluster` will work once `--deny` exists.
+A function that can reach other machines says so in its row, and `korvai check --deny Cluster` rejects a program that has one.
 
 ## Starting actors on other nodes
 

@@ -23,10 +23,26 @@ class Checker {
     private lateinit var module: Module
     private lateinit var prelude: Module
 
-    fun check(m: Module): List<KorvaiError> {
+    /** The effects that the program must not have. */
+    private var denied = emptySet<EffectDecl>()
+
+    /** Where errors say that a denied effect is performed: the owner of the row, and the effect. */
+    private val performed = HashSet<Pair<String, EffectDecl>>()
+
+    /** The row of the body of the entry that is being checked, which runs on some node without being in anybody's row. */
+    private var entryRow: Ty? = null
+
+    /**
+     * Checks [m], whose imports are checked already. An effect with a name in [deny] is an error where nothing in the
+     * program handles it: in `main`, in the tests of the file being checked and in entries. A file without `main` is there
+     * for others to call, so it is an error in all of its functions.
+     */
+    fun check(m: Module, deny: Set<String> = emptySet()): List<KorvaiError> {
         module = m
         prelude = m.parent ?: m
         errors.clear()
+        performed.clear()
+        denied = if (deny.isEmpty()) emptySet() else inOrder(m, prelude).flatMap { it.effects.values }.filter { it.name in deny }.toSet()
         for (d in m.decls) if (d is TypeDecl) d.id = if (m.name.isEmpty()) d.name else m.name + "." + d.name
         for (d in m.decls) when (d) {
             is TypeDecl -> d.ctors.forEach { declareCtor(it, d) }
@@ -38,10 +54,11 @@ class Checker {
         for (d in known) checkKnown(d)
         for (d in m.decls) if (d is TypeDecl) checkDefaults(d)
         for (t in m.tests) {
-            infer(t.body, Env(null), Allowed(defaults(), "a test"))
+            infer(t.body, Env(null), if (m.name.isEmpty()) Allowed(without(denied, defaults()), "a test", denied) else Allowed(defaults(), "a test"))
             finish()
         }
         m.values["main"]?.let(::checkMain)
+        for (d in m.decls) if (d is FunDecl) checkDenied(d)
         checkLimits()
         for (d in m.decls) if (d is TypeDecl) d.shape = structure(TCon(d, emptyList())).first
         for (d in m.decls) if (d is FunDecl) d.signature = funs.getValue(d).type
@@ -194,7 +211,8 @@ class Checker {
     private fun body(d: FunDecl, body: Expr, type: TFun, vars: Map<String, Ty>) {
         val env = Env(null, types = vars)
         d.params.zip(type.params) { p, t -> env.bind(p.name, t, false) }
-        check(body, type.result, env, Allowed(type.row, "'${d.name}'"))
+        val denied = deniedIn(d)
+        check(body, type.result, env, Allowed(without(denied, type.row), "'${d.name}'", denied))
     }
 
     private fun checkDefaults(d: TypeDecl) = d.ctors.forEach { c ->
@@ -311,6 +329,22 @@ class Checker {
         for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network")
             error(d.pos, "'main' performs ${l.name}, which has no default handler", "handle ${l.name} inside main")
     }
+
+    // ---- Denied effects ----
+
+    /** The effects that [d] must not perform. */
+    private fun deniedIn(d: FunDecl) = if (module.name.isEmpty() && (d.name == "main" || module.decls.none { it is FunDecl && it.name == "main" })) denied else emptySet()
+
+    /** Most were found where [d] performs them. What is left is in its row all the same. */
+    private fun checkDenied(d: FunDecl) {
+        val left = deniedIn(d)
+        if (left.isEmpty()) return
+        for (l in labels(funs.getValue(d).type.row).first) if (l.key in left && ("'${d.name}'" to l.key) !in performed)
+            error(d.pos, "'${d.name}' has ${l.name} in its row, which --deny rules out", "remove ${l.name} from the row, or handle it inside '${d.name}'")
+    }
+
+    private fun without(effects: Set<EffectDecl>, row: Ty): Ty =
+        if (effects.isEmpty()) row else labels(row).let { (ls, tail) -> extend(ls.filter { it.key !in effects }, tail) }
 
     // ---- Effects behind a row variable ----
 
@@ -487,8 +521,8 @@ class Checker {
         fun types(): Sequence<Ty> = generateSequence(this) { it.parent }.flatMap { e -> e.names.values.asSequence().map { it.type } }
     }
 
-    /** The row allowed at some place, and [owner], whose row it is. */
-    private class Allowed(val row: Ty, val owner: String)
+    /** The row allowed at some place, and [owner], whose row it is. Those of [denied] are not in it, and may not get there. */
+    private class Allowed(val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet())
 
     // ---- Unification and inclusion ----
 
@@ -550,7 +584,7 @@ class Checker {
 
     /** What stops [row] from being performed where [into] is allowed, or null if nothing does. */
     private sealed interface Problem
-    private class NotAllowed(val effect: String) : Problem
+    private class NotAllowed(val key: Any, val effect: String) : Problem
     private class Clash(val effect: String, val found: Ty, val allowed: Ty) : Problem
 
     /**
@@ -583,10 +617,10 @@ class Checker {
             when {
                 m != null -> l.args.zip(m.args).forEach { (p, q) -> if (!unify(p, q)) return Clash(l.name, p, q) }
                 end is Var -> {
-                    if (l.args.any { a -> any(a) { it === end } }) return NotAllowed(l.name)
+                    if (l.args.any { a -> any(a) { it === end } }) return NotAllowed(l.key, l.name)
                     end.link = RExt(l.key, l.args, Var(true, end.open))
                 }
-                else -> return NotAllowed(l.name + if (l.args.isEmpty()) "" else l.args.joinToString(", ", "[", "]") { TypePrinter().show(it) })
+                else -> return NotAllowed(l.key, l.name + if (l.args.isEmpty()) "" else l.args.joinToString(", ", "[", "]") { TypePrinter().show(it) })
             }
         }
         for (v in ls) if (v.key is Rigid) for (l in labels(into).first)
@@ -620,14 +654,19 @@ class Checker {
     private fun expect(found: Ty, wanted: Ty, pos: Pos) {
         val p = TypePrinter()
         val (w, f) = p.show(wanted) to p.show(found)
-        reporting = { error(pos, "expected ${TypePrinter().show(wanted)} but found ${TypePrinter().show(found)}") }
-        if (!fits(found, wanted)) error(pos, "expected $w but found $f")
+        val fix = "handle ${denied.map { it.name }.distinct().joinToString()} inside it, which --deny rules out".takeIf { denied.isNotEmpty() && (prune(wanted) as? TFun)?.row === entryRow }
+        reporting = { error(pos, "expected ${TypePrinter().show(wanted)} but found ${TypePrinter().show(found)}", fix) }
+        if (!fits(found, wanted)) error(pos, "expected $w but found $f", fix)
     }
 
     private fun perform(row: Ty, at: Allowed, pos: Pos, what: String) {
         val declared = TypePrinter().row(at.row)
+        fun deny(effect: EffectDecl) {
+            performed += at.owner to effect
+            error(pos, "$what performs ${effect.name}, which --deny rules out", "handle ${effect.name} here, or do without it")
+        }
         fun report(problem: Problem) = when (problem) {
-            is NotAllowed -> error(
+            is NotAllowed -> if (problem.key in at.denied) deny(problem.key as EffectDecl) else error(
                 pos, "$what performs ${problem.effect}, but ${at.owner} ${if (declared == "{}") "must be pure" else "allows only $declared"}",
                 "add ${problem.effect} to the row of ${at.owner}, or handle it here",
             )
@@ -639,8 +678,9 @@ class Checker {
                 )
             }
         }
+        for (l in labels(row).first) if (l.key in at.denied) deny(l.key as EffectDecl)
         reporting = ::report
-        include(row, at.row)?.let(::report)
+        include(without(at.denied, row), at.row)?.let(::report)
     }
 
     private fun instantiate(vars: List<Rigid>, type: TFun): Pair<TFun, Map<Rigid, Ty>> {
@@ -663,7 +703,7 @@ class Checker {
                     inner.bind(p.name, t, false)
                     p.ty = t
                 }
-                check(e.body, w.result, inner, Allowed(w.row, "the function passed here"))
+                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) denied else emptySet()))
             }
             e is Block -> block(e, w, env, at)
             e is If -> ifExpr(e, w, env, at)
@@ -910,7 +950,7 @@ class Checker {
 
     private fun call(e: Call, env: Env, at: Allowed): Ty {
         val f = e.fn
-        val c = when {
+        var c = when {
             f is Select && f.target != null -> infer(f.target!!, env, at).let { self ->
                 val field = field(f, self)
                 if (field != null) calleeOf(field, f.name, e.args, f.pos, null) else method(f, self, env, isCall = true)
@@ -924,6 +964,12 @@ class Checker {
         if (c == null) {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
+        }
+        if (c.decl === prelude.values["entry"] && denied.isNotEmpty()) {
+            val (body, mailbox) = c.type.params
+            val row = without(denied, (body as TFun).row)
+            entryRow = row
+            c = Callee(c.name, TFun(listOf(TFun(body.params, body.result, row), mailbox), c.type.result, c.type.row), c.params, c.decl)
         }
         // The type that the val is given says what the parameter of the body is.
         if (c.decl === prelude.values["entry"]) valBeingChecked?.takeIf { it.value === e }?.let { unify(c.type.result, vals.getValue(it)) }
@@ -992,7 +1038,7 @@ class Checker {
     private fun handle(e: Handle, env: Env, at: Allowed): Ty {
         val d = e.decl
         val effectArgs = if (e.effectArgs.isEmpty()) d.typeParams.map { Var(isRowName(it)) } else args(d.name, d.typeParams, e.effectArgs, env.types, e.pos, true)
-        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner))
+        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d))
         val result: Ty = if (e.returnClause == null) bodyType else Var(false)
         for (c in e.clauses) {
             val sig = ops.getValue(d.op(c.op)!!)
