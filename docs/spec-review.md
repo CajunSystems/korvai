@@ -31,7 +31,7 @@ They had to be settled before phase 2, because the checker turns each one into a
   inner handler does catch `g`'s failure.
 - **`scope { fork { ... } }` is rejected**, because its result is the `Task`. End the scope with `()`, or join.
 - **Being inside a `scope` is not tracked.** `fork` without one is still a panic, since the row only says `Fiber`.
-- **Actors that outlive a handler** (point 6) are still a panic too.
+- **Actors that outlive a handler** (point 6) are rejected, unless they are started by a function that comes out of a data structure.
 - **Methods need a type that is already known**, so `fun f(x) = x.size()` needs an annotation on `x`.
 - **Local functions are not generic**; only top-level ones are.
 
@@ -109,8 +109,8 @@ other fiber. The chat example lost messages this way during development.
   assigns a captured `var`, or calls a function that may; then all of them run one at a time.
 - **Settled:** no function that uses a `var` from outside itself can reach the body of a `fork` or `spawn`. The checker
   follows functions through the whole program for this; see [`compiler.md`](compiler.md).
-- **Still open:** a fiber or actor can outlive a handler installed inside its scope. Now a panic; the checker
-  should reject it.
+- **Settled:** a fiber or actor may not use a handler installed inside its scope, which it could outlive. Of the 160 or so places
+  in the tests, examples and docs that start an actor, this rejected three, and one more that starts a fiber. A `scope` fixes each.
 
 ### 7. Cancellation is not a `Fail`
 

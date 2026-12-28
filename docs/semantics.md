@@ -29,26 +29,31 @@ is tested, on the deterministic runtime, so the times they print are exact. For 
   runs to its end first.
 - **Failing:** a failure in a clause is one of the whole `handle` expression, whichever fiber performed the operation.
 - **`resume`** works once. A second call is a panic.
-- **After the end:** an actor can outlive a handler that was around its `spawn`. If it then performs the effect, it crashes:
+- **After the end:** a fiber or actor may not outlive a handler that it uses. It ends with the `scope`, actor or runtime that it was
+  started in, so that has to be inside the handler. `Fail` does not count, since a failure goes no further than the actor:
 
-```korvai run
+```korvai error
 effect Log { log(line: String): Unit }
 
 fun silent[A, e](body: () -> A / {Log | e}): A / e = handle body() with Log { log(_) -> resume(()) }
 
 fun logger(): Unit / {Actor[String], Log} = { log(receive()); logger() }
 
-fun main() = Runtime.deterministic(1).run {
-  val a = silent { spawn("logger") { logger() } }
-  watch(a) { event -> event.toString }
-  send(a, "too late")
-  println(receive())
+fun main() = {
+  silent { scope { send(spawn("logger") { logger() }, "in time") } }
+  silent { send(spawn("logger") { logger() }, "too late?") }
 }
 ```
 
 ```output
-Down(Crashed("the handler for Log has already returned"))
+demo.krv:9:17: error: this actor can outlive the handler for Log, which it uses
+ 9 |   silent { send(spawn("logger") { logger() }, "too late?") }
+   |                 ^
+   = fix: put it in scope { ... } inside the handler, so that it ends first
 ```
+
+  The check follows functions through calls and parameters, but not out of a data structure or the result of a call. If one that comes
+  from there starts an actor that outlives its handler, that is still a crash: `the handler for Log has already returned`.
 
 ## Fibers
 

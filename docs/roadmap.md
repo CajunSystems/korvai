@@ -49,13 +49,13 @@ The design of Java interop (v0.5) is written during this version, because it can
 
 ## v0.4: Complete concurrency
 
-**In progress.** Done: 1 and 2.
+**In progress.** Done: 1 to 3.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | `race` and `timeout` | M | The loser is cancelled and its `finally` blocks run before the result is given. `timeout` gives an `Option`, since a row holds one `Fail`, and runs its body in the same fiber, which can then use `var`s and `receive`. A Java call that ignores interrupts will hold that up |
 | 2 | Generated inputs for `property` | L | Shrinks inputs together with schedules, as both are decisions in the same list. `Gen` is an effect that `forAllSeeds` handles |
-| 3 | Reject actors that outlive a handler they use | L | A panic now. Needs research; if it rejects too many good programs, it stays a panic |
+| 3 | Reject actors that outlive a handler they use | L | Rejected unless a `scope` inside the handler ends them first. That hardly touched the programs there are. A function out of a data structure is not followed, so there it is still a panic |
 | 4 | Tell calls apart in `Sharing.kt` | L | Collect programs that are wrongly rejected first, so there is something to measure by |
 | 5 | Decide on `Channel` | S | A bounded actor does much of the same. Build it only if a real program needs it |
 
