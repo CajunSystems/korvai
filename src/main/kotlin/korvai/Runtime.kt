@@ -1,0 +1,514 @@
+package korvai
+
+import java.util.concurrent.locks.LockSupport
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+// ---- Control flow out of a computation ----
+
+sealed class Exit(message: String?) : RuntimeException(message, null, false, false)
+
+/** The computation was cancelled or its handler discarded it. Only `finally` blocks see this. */
+class Unwind : Exit(null)
+
+/** `fail(error)` that no handler in the fiber caught; it ends the fiber. */
+class Failure(val error: Any?) : Exit(null)
+
+/** A bug in the program, such as a failed match. Handlers cannot catch it; supervisors see it. */
+class Panic(val msg: String, val pos: Pos?) : Exit(msg) {
+    fun text() = if (pos == null) msg else "$msg (at $pos)"
+}
+
+/** The simulated machine this ran on is gone, so not even `finally` blocks run. */
+class Killed : Exit(null)
+
+fun toExit(t: Throwable, pos: Pos? = null): Exit = when (t) {
+    is Exit -> t
+    is StackOverflowError -> Panic("stack overflow", pos)
+    else -> Panic("internal error: $t", pos)
+}
+
+// ---- Cancellation and blocking ----
+
+/** Guards all fiber and actor state. Never held while Korvai code runs. */
+val runtimeLock = ReentrantLock()
+
+/** Runs [block] with the [runtimeLock], or not at all if the stack is too full to get through it. */
+inline fun <A> locked(block: () -> A): A {
+    if (!runtimeLock.isHeldByCurrentThread) ensureRoom(LOCK_ROOM)
+    return runtimeLock.withLock(block)
+}
+
+/**
+ * Overflows the stack now if [frames] small frames do not fit. An overflow inside the JDK's locks and conditions can
+ * leave them broken, with a thread that nobody will ever wake, so nothing that uses them may start on a full stack.
+ */
+fun ensureRoom(frames: Int): Int = if (frames == 0) 0 else 1 + ensureRoom(frames - 1)
+
+const val LOCK_ROOM = 256
+
+/** For what has to clean up after itself, which must not fail once it has begun. */
+const val REGION_ROOM = 2 * LOCK_ROOM
+
+/**
+ * Cancels a region of one fiber (its whole body, a `scope` or a handled computation) and everything
+ * nested in it. Cancellation is seen at the next effect operation, including one already blocked.
+ */
+class CancelToken(private val parent: CancelToken?) {
+    private val sleepers = ArrayList<Thread>(1)
+    private val children = LinkedHashSet<CancelToken>()
+
+    /** The simulated thread blocked in [await], if any. */
+    internal var strand: Strand? = null
+
+    @Volatile
+    var cancelled = false
+        private set
+
+    init {
+        if (parent != null) locked {
+            parent.children += this
+            cancelled = parent.cancelled
+        }
+    }
+
+    fun cancel(): Unit = locked {
+        cancelled = true
+        signal()
+        children.forEach { it.cancel() }
+    }
+
+    fun close() {
+        if (parent != null) locked { parent.children -= this }
+    }
+
+    fun check() {
+        if (cancelled) throw Unwind()
+    }
+
+    /**
+     * Blocks until [poll] (run under the lock) returns non-null; null means [timeoutNanos] passed. Everything that
+     * blocks does so here. [handOff] says that whoever this thread woke last is the one it waits for, and [outside]
+     * that a thread outside the current simulation is.
+     */
+    fun <A : Any> await(
+        on: WaitQueue, timeoutNanos: Long? = null, handOff: Boolean = false, outside: Boolean = false, poll: () -> A?,
+    ): A? {
+        val me = Worker.current
+        val sim = if (outside) null else me.sim
+        fun now() = sim?.now ?: System.nanoTime()
+        val deadline = timeoutNanos?.let { now() + it }
+        while (true) {
+            val left = deadline?.let { it - now() }
+            // While this thread waits, others may need the handlers it is inside of.
+            val found = me.waitAs(this) {
+                if (sim == null) awaitLive(on, left) { poll() ?: me.pending() } else sim.await(this, on, left, handOff) { poll() ?: me.pending() }
+            }
+            if (found is Handler) {
+                found.suspend()
+                continue
+            }
+            @Suppress("UNCHECKED_CAST")
+            return found as A?
+        }
+    }
+
+    /**
+     * Sleeps without the lock. A thread that has used half of its stack may fail to: suspending a virtual thread takes
+     * stack for every frame it has. Here that is an overflow like any other, where a `Condition` would be left broken.
+     */
+    private fun awaitLive(on: WaitQueue, timeoutNanos: Long?, poll: () -> Any?): Any? {
+        val deadline = timeoutNanos?.let { System.nanoTime() + it }
+        val me = Thread.currentThread()
+        locked {
+            check()
+            poll()?.let { return it }
+            on.waiting += this
+            sleepers += me
+        }
+        try {
+            while (true) {
+                if (deadline == null) LockSupport.park(this)
+                else {
+                    val left = deadline - System.nanoTime()
+                    if (left <= 0) return null
+                    LockSupport.parkNanos(this, left)
+                }
+                locked {
+                    check()
+                    poll()?.let { return it }
+                }
+            }
+        } finally {
+            runtimeLock.withLock {
+                on.waiting -= this
+                sleepers -= me
+            }
+        }
+    }
+
+    internal fun signal() {
+        sleepers.forEach(LockSupport::unpark)
+        strand?.let { it.sim.wake(it) }
+    }
+}
+
+class WaitQueue {
+    internal val waiting = ArrayList<CancelToken>()
+    fun signalAll() = waiting.forEach { it.signal() }
+}
+
+/** The time in nanoseconds that timeouts go by, from any starting point. */
+fun clock() = Simulation.current?.now ?: System.nanoTime()
+
+/** Waits for something that is certain to happen, ignoring cancellation. */
+private fun awaitUncancellable(on: WaitQueue, done: () -> Boolean) {
+    CancelToken(null).await(on) { if (done()) Unit else null }
+}
+
+// ---- Dynamic context ----
+
+/** What an effect operation needs to know about where it is performed. */
+data class Ctx(
+    val handlers: HandlerNode?,
+    val token: CancelToken,
+    val group: Group,
+    val actor: ActorCell,
+    /** False in forked fibers, which share the actor's address but may not read its mailbox. */
+    val ownsMailbox: Boolean,
+    /** True in `finally` blocks, which cancellation does not interrupt. */
+    val masked: Boolean,
+    val node: ClusterNode?,
+    /** The thread that this runs on. */
+    val worker: Worker,
+    val natives: Natives,
+    /** Set inside `forAllSeeds`, for the simulations in its body to use. */
+    val exploring: Exploration? = null,
+) {
+    fun masked() = if (masked) this else copy(token = CancelToken(null), masked = true)
+}
+
+// ---- Fibers ----
+
+class TaskV(val group: Group, val token: CancelToken) {
+    var done = false
+    var value: Any? = null
+    var exit: Exit? = null
+    val waiters = WaitQueue()
+}
+
+/** Owns the tasks and actors started in a `scope`, an actor body or a runtime. None of them outlives it. */
+class Group(val token: CancelToken, val isScope: Boolean) {
+    private var live = 0
+    private val changed = WaitQueue()
+    private val actors = ArrayList<ActorCell>()
+    private var closed = false
+    var failure: Exit? = null
+        private set
+
+    fun fork(run: (CancelToken) -> Any?): TaskV {
+        ensureRoom(REGION_ROOM)
+        val task = TaskV(this, CancelToken(token))
+        locked { live++ }
+        launch(null) {
+            var value: Any? = null
+            var exit: Exit? = null
+            try {
+                value = run(task.token)
+            } catch (t: Throwable) {
+                exit = toExit(t)
+            }
+            if (exit is Killed) return@launch
+            task.token.close()
+            locked {
+                task.done = true
+                task.value = value
+                task.exit = exit
+                if (exit != null && exit !is Unwind && failure == null) {
+                    failure = exit
+                    token.cancel()
+                }
+                live--
+                changed.signalAll()
+                task.waiters.signalAll()
+            }
+        }
+        return task
+    }
+
+    fun join(task: TaskV, by: CancelToken, pos: Pos): Exit? {
+        if (locked { task.group.closed }) throw Panic("this Task has escaped the scope that created it", pos)
+        by.await(task.waiters) { if (task.done) Unit else null }
+        return task.exit
+    }
+
+    fun joinAll() {
+        token.await(changed) { if (live == 0) Unit else null }
+    }
+
+    fun close() {
+        if (isScope) awaitUncancellable(changed) { live == 0 }
+        while (true) {
+            val last = locked {
+                if (actors.isEmpty()) closed = true
+                actors.lastOrNull()
+            } ?: break
+            last.stop()
+        }
+        token.close()
+    }
+
+    internal fun add(a: ActorCell) {
+        if (!tryAdd(a)) throw Unwind()
+    }
+
+    internal fun tryAdd(a: ActorCell): Boolean = locked { !closed && actors.add(a) }
+
+    internal fun remove(a: ActorCell) = locked { actors -= a }
+}
+
+// ---- Actors ----
+
+/** Builds the messages that the runtime itself sends; the constructors come from the prelude. */
+interface SystemMessages {
+    fun down(reason: Any?): Any?
+    val restarted: Any?
+    fun childDown(ref: ActorCell, incarnation: Long, reason: Any?): Any?
+    val nodeLost: Any?
+    val normal: Any?
+    val stopped: Any?
+    fun failed(exit: Exit): Any?
+    fun crashed(text: String): Any?
+    fun report(name: String, exit: Exit)
+    fun report(problem: String)
+
+    /** The program's constructor of that name and type, if it has one. */
+    fun constructor(type: String, name: String): Ctor?
+
+    /** The program's entry of that name, if it has one. */
+    fun entry(name: String): EntryV?
+}
+
+/** How many messages a mailbox holds, and what becomes of others. The names are those of the constructors of `OnFull`. */
+class Bound(val capacity: Long, val onFull: OnFull)
+enum class OnFull(val ctor: String) { BLOCK("Block"), DROP_NEWEST("DropNewest"), DROP_OLDEST("DropOldest") }
+
+/**
+ * An actor's address and mailbox; this is what a `Ref` is. It outlives any one run ("incarnation") of the
+ * body, so a supervised actor keeps its reference and queued messages across restarts.
+ */
+class ActorCell(
+    val name: String, private val owner: Group?, private val supervisor: ActorCell?, private val sys: SystemMessages,
+    val node: ClusterNode? = null, val bound: Bound? = null,
+) {
+    private val mailbox = ArrayDeque<Any?>()
+
+    /** How many [Counted] messages are in the [mailbox]. */
+    private var held = 0L
+
+    /** Those for which there was no room, in the order in which they get in. Empty unless the mailbox is full. */
+    private val waiting = ArrayDeque<Waiting>()
+    private val arrived = WaitQueue()
+    private val ended = WaitQueue()
+    private val watchers = LinkedHashSet<Watcher>()
+    private val closing = LinkedHashSet<OnClose>()
+    private var token: CancelToken? = null
+    private var running = false
+    private var halting = false
+    private var closed = false
+    private var reason: Any? = null
+
+    @Volatile
+    var incarnation = 0L
+        private set
+
+    private class Box(val msg: Any?)
+
+    /** Hears of what happens to an actor until [cancel] is called. A crash that only [quiet] ones see is still reported. */
+    inner class Watcher(val quiet: Boolean, val tell: (event: Any?, last: Boolean) -> Unit) {
+        fun cancel(): Unit = locked { watchers -= this }
+    }
+
+    /** Runs when the actor ends, unless [cancel] is called before that. */
+    inner class OnClose(val run: () -> Unit) {
+        fun cancel(): Unit = locked { closing -= this }
+    }
+
+    /** A mailbox entry that becomes a message when it is received, so Korvai code runs in the receiver. */
+    class Event(val event: Any?, val toMessage: Any?)
+
+    /** A message that takes up room in a bounded mailbox. */
+    private class Counted(val msg: Any?)
+
+    /** A message that is not in the mailbox yet. [onDone] is called once it got in, was dropped, or the actor has ended. */
+    class Waiting(val msg: Any?, private val onDone: () -> Unit) {
+        val changed = WaitQueue()
+        var done = false
+            private set
+
+        fun done() {
+            done = true
+            onDone()
+            changed.signalAll()
+        }
+    }
+
+    /** For what the runtime sends, which is never held up. */
+    fun send(msg: Any?) = locked { if (!closed) add(msg) }
+
+    private fun add(msg: Any?) {
+        mailbox.addLast(msg)
+        arrived.signalAll()
+    }
+
+    /** Sends an actor's message without waiting. If it has to wait for room, the result says when it is [Waiting.done]. */
+    fun post(msg: Any?, onDone: () -> Unit = {}): Waiting? = locked {
+        when {
+            closed -> Unit
+            bound == null -> add(msg)
+            held < bound.capacity -> count(msg)
+            bound.onFull == OnFull.BLOCK -> return Waiting(msg, onDone).also(waiting::addLast)
+            bound.onFull == OnFull.DROP_OLDEST -> {
+                mailbox.removeAt(mailbox.indexOfFirst { it is Counted })
+                held--
+                count(msg)
+            }
+        }
+        onDone()
+        null
+    }
+
+    private fun count(msg: Any?) {
+        held++
+        add(Counted(msg))
+    }
+
+    /** Sends an actor's message and waits for room if it has to. False means that it was not sent in time. */
+    fun send(msg: Any?, by: CancelToken, timeoutNanos: Long?): Boolean {
+        val w = post(msg) ?: return true
+        try {
+            by.await(w.changed, timeoutNanos) { if (w.done) Unit else null }
+        } finally {
+            locked { if (!w.done) waiting -= w }
+        }
+        return w.done
+    }
+
+    /** Whether a sender would have to wait. */
+    fun isFull() = bound?.onFull == OnFull.BLOCK && locked { !closed && held >= bound.capacity }
+
+    private fun take(): Any? {
+        val m = mailbox.removeFirst()
+        if (m !is Counted) return m
+        held--
+        waiting.removeFirstOrNull()?.let {
+            count(it.msg)
+            it.done()
+        }
+        return m.msg
+    }
+
+    /** Its number on its [node], once another node has heard of it. */
+    internal var id: Long? = null
+
+    /** Null means the timeout passed. */
+    fun receive(by: CancelToken, timeoutNanos: Long?, onTimeout: () -> Any?, onMessage: (Any?) -> Any?): Any? {
+        val box = by.await(arrived, timeoutNanos) { if (mailbox.isEmpty()) null else Box(take()) }
+        return if (box == null) onTimeout() else onMessage(box.msg)
+    }
+
+    /** Calls [tell] with each event about this actor and whether it is the last. */
+    fun watchedBy(quiet: Boolean = false, tell: (Any?, Boolean) -> Unit): Watcher = locked {
+        Watcher(quiet, tell).also { if (closed) tell(sys.down(reason), true) else watchers += it }
+    }
+
+    /** Sends the events about this actor to [by] for as long as both are there. Neither keeps the other in memory. */
+    fun watchedBy(by: ActorCell, toMessage: Any?, quiet: Boolean = false): Unit = locked {
+        if (by.closed) return
+        var end: OnClose? = null
+        val w = watchedBy(quiet) { event, last ->
+            by.send(Event(event, toMessage))
+            if (last) end?.cancel()
+        }
+        if (!closed) end = by.onClose(w::cancel)
+    }
+
+    fun onClose(run: () -> Unit): OnClose = locked {
+        OnClose(run).also { if (closed) run() else closing += it }
+    }
+
+    fun start(body: (CancelToken) -> Unit) {
+        val t = CancelToken(null)
+        locked {
+            check(!running && !closed) { "actor $name cannot be started now" }
+            token = t
+            running = true
+            halting = false
+            if (++incarnation > 1) watchers.toList().forEach { it.tell(sys.restarted, false) }
+            else if (node != null) node.running++
+        }
+        launch(name, node) {
+            val exit = try {
+                body(t)
+                null
+            } catch (e: Throwable) {
+                toExit(e)
+            }
+            ended(exit)
+        }
+    }
+
+    private fun ended(exit: Exit?) {
+        val why = when (exit) {
+            null -> sys.normal
+            is Killed -> return
+            is Unwind -> sys.stopped
+            else -> sys.failed(exit)
+        }
+        val unseen = locked {
+            running = false
+            ended.signalAll()
+            when {
+                halting -> false
+                supervisor != null -> {
+                    supervisor.send(sys.childDown(this, incarnation, why))
+                    false
+                }
+                else -> watchers.all { it.quiet }.also { close(why) }
+            }
+        }
+        if (unseen && exit != null && exit !is Unwind) sys.report(name, exit)
+    }
+
+    /** Ends the current incarnation, `finally` blocks included, and keeps the mailbox. */
+    fun halt() {
+        locked {
+            halting = true
+            token?.cancel()
+        }
+        awaitUncancellable(ended) { !running }
+    }
+
+    fun stop() {
+        halt()
+        close(sys.stopped)
+    }
+
+    /** Closes the mailbox for good and tells the watchers. */
+    fun close(why: Any?) = locked {
+        if (!closed) {
+            closed = true
+            reason = why
+            if (node != null && incarnation > 0) node.running--
+            mailbox.clear()
+            waiting.forEach { it.done() }
+            waiting.clear()
+            val (told, last) = watchers.toList() to closing.toList()
+            watchers.clear()
+            closing.clear()
+            told.forEach { it.tell(sys.down(why), true) }
+            last.forEach { it.run() }
+        }
+        owner?.remove(this)
+    }
+}

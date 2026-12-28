@@ -1,67 +1,67 @@
 # Examples
 
-Every file in `examples/`, complete. Each can also be fetched as it is, such as `{{site}}/examples/counter.weft`.
+Every file in `examples/`, complete. Each can also be fetched as it is, such as `{{site}}/examples/counter.krv`.
 
-## counter.weft
+## counter.krv
 
 A supervised counter. A crash restarts it, and callers keep the same `Ref`.
 
-```weft
-{{examples/counter.weft}}
+```korvai
+{{examples/counter.krv}}
 ```
 
-## state.weft
+## state.krv
 
 State and error recovery as library code.
 
-```weft
-{{examples/state.weft}}
+```korvai
+{{examples/state.krv}}
 ```
 
-## booking.weft
+## booking.krv
 
 Customers race for seats while payments fail, people give up and the seat keeper crashes. Its property finds no seat sold twice.
 
-```weft
-{{examples/booking.weft}}
+```korvai
+{{examples/booking.krv}}
 ```
 
-## race.weft
+## race.krv
 
 A planted race. Its property fails on purpose.
 
-```weft
-{{examples/race.weft}}
+```korvai
+{{examples/race.krv}}
 ```
 
-## chat.weft
+## chat.krv
 
 A chat room of actors. The network is an effect, so here it is a script.
 
-```weft
-{{examples/chat.weft}}
+```korvai
+{{examples/chat.krv}}
 ```
 
-## leader.weft
+## leader.krv
 
 Leader election, tested through a network partition.
 
-```weft
-{{examples/leader.weft}}
+```korvai
+{{examples/leader.krv}}
 ```
 
-## cluster-chat.weft
+## cluster-chat.krv
 
 A chat between terminals, or between machines.
 
-```weft
-{{examples/cluster-chat.weft}}
+```korvai
+{{examples/cluster-chat.krv}}
 ```
 
-## cluster-work.weft
+## cluster-work.krv
 
 Counts primes on every node, and repeats what a lost node had been given.
 
-```weft
-{{examples/cluster-work.weft}}
+```korvai
+{{examples/cluster-work.krv}}
 ```

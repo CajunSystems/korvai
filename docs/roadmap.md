@@ -9,9 +9,9 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | Version | Goal | Done when |
 | --- | --- | --- |
 | v0.2 | Trust the core | Every rule about failure and cancellation is written down and has a test, and the booking example passes |
-| v0.3 | Pleasant every day | A command line tool that parses text can be written without helper functions, and `weft fmt` leaves the examples alone |
+| v0.3 | Pleasant every day | A command line tool that parses text can be written without helper functions, and `korvai fmt` leaves the examples alone |
 | v0.4 | Complete concurrency | Nothing in the spec's concurrency chapter is missing without a reason |
-| v0.5 | Part of the JVM | A program uses an ordinary Java library, and a Java program calls Weft |
+| v0.5 | Part of the JVM | A program uses an ordinary Java library, and a Java program calls Korvai |
 | v0.6 | Clusters in production | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
 
 ## v0.2: Trust the core
@@ -27,7 +27,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 5 | Optional backoff for restarts, which does not block the supervisor | M | A few bad messages used up `maxRestarts` in no time |
 | 6 | Replay a saved schedule as a permanent test | M | A seed stops meaning the same schedule once the program changes. If the schedule no longer fits, say so |
 | 7 | Run the tests without the JDK's `Continuation` in CI | S | It is internal to the JDK. All tests pass without it today, but nothing kept it so |
-| 8 | `examples/booking.weft`: seats, payments, cancellation and crashes | M | Tests the items above together. No seat is sold twice, and no reservation leaks |
+| 8 | `examples/booking.krv`: seats, payments, cancellation and crashes | M | Tests the items above together. No seat is sold twice, and no reservation leaks |
 
 ## v0.3: Pleasant every day
 
@@ -38,12 +38,12 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 1 | More `String` methods: `split`, `trim`, `contains`, `startsWith`, `endsWith`, `substring`, `replace`, `toInt`, `toDouble` | S | The last two give an `Option`. Positions outside a string mean its ends, as for `drop` |
 | 2 | Interpolation: `"n = ${n}"` | M | Calls `toString`; nothing else is converted. Changes what `"${"` means today, so there has to be an escape |
 | 3 | A `fix` for a trailing lambda in the head of `if` or `match` | S | It was "expected a line break or ';' before '->'", with no `fix`. Allowing it would make `{` ambiguous |
-| 4 | `weft check --deny <Effect>` | S | The rows already hold the answer. Shows off what effects are for |
-| 5 | `weft why` | M | Says where an effect, or a shared `var`, comes from, call by call. Errors now name only the nearest function |
-| 6 | `weft fmt` | L | The lexer drops comments, so that comes first |
+| 4 | `korvai check --deny <Effect>` | S | The rows already hold the answer. Shows off what effects are for |
+| 5 | `korvai why` | M | Says where an effect, or a shared `var`, comes from, call by call. Errors now name only the nearest function |
+| 6 | `korvai fmt` | L | The lexer drops comments, so that comes first |
 | 7 | A guide to layering errors with `mapFail` | S | One `Fail` per row stays: it is a decision with reasons, see [`spec-review.md`](spec-review.md). Look again if the booking example hurts |
-| 8 | `weft cluster status --json` | S | |
-| 9 | Smaller jars | M | Kotlin's library is about 1.7 of the 2.9 MB, all of Weft 0.7. So drop unused library classes before splitting off the compiler |
+| 8 | `korvai cluster status --json` | S | |
+| 9 | Smaller jars | M | Kotlin's library is about 1.7 of the 2.9 MB, all of Korvai 0.7. So drop unused library classes before splitting off the compiler |
 
 The design of Java interop (v0.5) is written during this version, because it can change the others.
 
@@ -62,7 +62,7 @@ The design of Java interop (v0.5) is written during this version, because it can
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | Call Java through a `Java` effect | L | In the row, so `--deny Java` works. Not allowed in deterministic runs unless a handler replaces it. Exceptions and `null` become explicit |
-| 2 | Call Weft from Java | M | Only `pub` functions whose effects have default handlers |
+| 2 | Call Korvai from Java | M | Only `pub` functions whose effects have default handlers |
 | 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry |
 | 4 | A version policy for the language and the JDK | S | |
 
@@ -82,8 +82,8 @@ The design of Java interop (v0.5) is written during this version, because it can
 
 ## Not planned
 
-- **A REPL or a language server** before v0.5. `weft check --json` serves agents and simple editor support.
+- **A REPL or a language server** before v0.5. `korvai check --json` serves agents and simple editor support.
 - **A full stack in a deterministic run ending only its fiber.** By then the next fiber is running, see [`compiler.md`](compiler.md).
   Documented, and open to a good idea.
-- **Consensus, durable mailboxes and sharding.** Weft says what it guarantees; stronger guarantees come from outside.
+- **Consensus, durable mailboxes and sharding.** Korvai says what it guarantees; stronger guarantees come from outside.
 - **Separate outer handlers and captured variables for simulated nodes.** They are the test's way to look into all nodes at once.

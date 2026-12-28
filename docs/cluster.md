@@ -1,8 +1,8 @@
 # Clustering as easy as on the BEAM
 
-**Built:** real nodes (`weft run --node a`, see `examples/cluster-chat.weft`) and simulated ones
-(`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.weft`), with names, groups, `send`, `ask` and
-`watch` between nodes, `spawnOn` to start actors on others, discovery by DNS, and `weft cluster status`.
+**Built:** real nodes (`korvai run --node a`, see `examples/cluster-chat.krv`) and simulated ones
+(`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.krv`), with names, groups, `send`, `ask` and
+`watch` between nodes, `spawnOn` to start actors on others, discovery by DNS, and `korvai cluster status`.
 
 The draft spec puts cluster membership out of scope for v1. This brings
 membership, naming and remote spawn in, and leaves sharding and persistence out.
@@ -10,25 +10,25 @@ membership, naming and remote spawn in, and leaves sharding and persistence out.
 ## Running nodes
 
 ```bash
-weft run --node a app.weft
+korvai run --node a app.krv
 ```
 
 ```bash
-weft run --node b app.weft
+korvai run --node b app.krv
 ```
 
 Two terminals on one machine, no configuration: the nodes find each other and form a cluster. A jar made with
-`weft build` takes the same options. The program does not change; its `main` may perform `Cluster`, and stops with an
+`korvai build` takes the same options. The program does not change; its `main` may perform `Cluster`, and stops with an
 error that says so if it is started without `--node`.
 
 Across machines, one node has to be reachable at a known address, and all need the same secret:
 
 ```bash
-WEFT_SECRET=... weft run --node a --listen 0.0.0.0 app.weft
+KORVAI_SECRET=... korvai run --node a --listen 0.0.0.0 app.krv
 ```
 
 ```bash
-WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
+KORVAI_SECRET=... korvai run --node b --join 10.0.0.5 app.krv
 ```
 
 | Option | Meaning |
@@ -39,10 +39,10 @@ WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
 | `--listen <host[:port]>` | Where to take connections, on port 7410 if none is given. Without this option it is a free port, on this machine only unless a `--join` names another machine. |
 | `--cluster <name>` | Which cluster to be in. By default it is the name of the program's file, so different programs do not mix. |
 
-`WEFT_SECRET` has to be at least 32 characters, such as from `openssl rand -hex 32`. Without it the secret is
-`~/.weft/secret`, made on first use and readable only by its owner. `WEFT_HOME` replaces `~/.weft`.
+`KORVAI_SECRET` has to be at least 32 characters, such as from `openssl rand -hex 32`. Without it the secret is
+`~/.korvai/secret`, made on first use and readable only by its owner. `KORVAI_HOME` replaces `~/.korvai`.
 
-| On the BEAM | In Weft |
+| On the BEAM | In Korvai |
 | --- | --- |
 | `iex --sname a --cookie c` | `--node a`, with a secret made on first use |
 | `Node.connect`, then a full mesh | `--join` one node; the rest are learned from it |
@@ -51,22 +51,22 @@ WEFT_SECRET=... weft run --node b --join 10.0.0.5 app.weft
 | `:global.register_name` | `register(name, lost)` / `lookup(name)` |
 | `:pg` process groups | `joinGroup(name)` / `members(name)` |
 | `Node.spawn(node, fun)` | `spawnOn(node, entry, arg)`, for what the program declares as an entry |
-| `:observer`, remote shell | `weft cluster status` |
+| `:observer`, remote shell | `korvai cluster status` |
 
 ### In Kubernetes
 
 A headless service (`clusterIP: None`) has a DNS name that stands for the addresses of all its pods. Give it
 `publishNotReadyAddresses: true`, so that pods which are still starting find each other. These are the parts of the pod's
-description that matter, for a jar made with `weft build`:
+description that matter, for a jar made with `korvai build`:
 
-An executable made with `weft build --native` takes the same options, with its own name in place of `java -jar app.jar`.
+An executable made with `korvai build --native` takes the same options, with its own name in place of `java -jar app.jar`.
 
 ```yaml
 command: [java, -jar, app.jar, --node, $(POD_NAME), --discover, "dns:app.default.svc.cluster.local"]
 env:
   - name: POD_NAME
     valueFrom: {fieldRef: {fieldPath: metadata.name}}
-  - name: WEFT_SECRET
+  - name: KORVAI_SECRET
     valueFrom: {secretKeyRef: {name: app-cluster, key: secret}}
 ```
 
@@ -77,7 +77,7 @@ server and separate networks, not yet in a real Kubernetes cluster.
 ### Looking at a cluster
 
 ```bash
-weft cluster status
+korvai cluster status
 ```
 
 ```
@@ -100,7 +100,7 @@ you expect.
 
 ## The API is an effect
 
-```weft part
+```korvai part
 effect Cluster {
   node(): Node
   nodes(): List[Node]
@@ -121,7 +121,7 @@ A function that can reach other machines says so in its row, and `--deny Cluster
 
 ## Starting actors on other nodes
 
-```weft part
+```korvai part
 val worker: Entry[Job, WorkerMsg] = entry { job -> work(job) }
 
 val w = spawnOn(Node("b"), worker, Job(1, 100))   // a Ref[WorkerMsg]
@@ -138,9 +138,9 @@ send(w, Pause)
   ends, `watch` it; a failure that nobody watches is printed by the node it was on.
 - In a simulated cluster entries use the handlers around the call of `cluster`, so a test can handle `Console`, for example.
 
-`examples/cluster-work.weft` shares work between nodes, and repeats what a lost node had been given.
+`examples/cluster-work.krv` shares work between nodes, and repeats what a lost node had been given.
 
-## Where Weft can do better than the BEAM
+## Where Korvai can do better than the BEAM
 
 - **Typed names.** `lookup(counter)` finds a `Ref[CounterMsg]`, not an untyped pid. Nodes compare a fingerprint of the
   message type when a name is resolved, so during a rolling deploy with an incompatible protocol the program gets
@@ -183,7 +183,7 @@ send(w, Pause)
 - **The secret is proven, not sent.** Each node makes up a certificate when it starts, and nobody checks it. Instead,
   both sides show a keyed hash of what they say about themselves, bound to that TLS session, so someone in the middle
   cannot pass a proof on. Whoever has the secret can send any message to any actor, so guard it like a password.
-- **Finding nodes on one machine.** Each writes its address to a file in `~/.weft/clusters/<cluster>/`. If a node was
+- **Finding nodes on one machine.** Each writes its address to a file in `~/.korvai/clusters/<cluster>/`. If a node was
   killed, whoever comes next and finds nobody there removes the file.
 - **Losing nodes.** A node says goodbye when it exits, and its process ending breaks the connection, so others know at
   once. If the machine or the network fails, a node is lost after five seconds without a sign of life.
@@ -205,4 +205,4 @@ send(w, Pause)
 1. ~~Protocol fingerprints and the simulated cluster.~~ Done.
 2. ~~Codecs, TCP with TLS, `--node`/`--join`, and nodes that find each other on one machine.~~ Done.
 3. ~~`spawnOn`.~~ Done.
-4. ~~DNS discovery and `weft cluster status`.~~ Done.
+4. ~~DNS discovery and `korvai cluster status`.~~ Done.

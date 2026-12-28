@@ -1,22 +1,22 @@
-# Weft for AI agents
+# Korvai for AI agents
 
-Weft is a new language, so it is probably not in your training data. It resembles Kotlin, Koka and Elixir, and copying any of them produces errors. Follow this page instead. Each rule was checked against the compiler.
+Korvai is a new language, so it is probably not in your training data. It resembles Kotlin, Koka and Elixir, and copying any of them produces errors. Follow this page instead. Each rule was checked against the compiler.
 
 ## Work in this loop
 
-1. Write or change the `.weft` file.
-2. Run `weft check --json <file>`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
+1. Write or change the `.krv` file.
+2. Run `korvai check --json <file>`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
 3. Apply each `fix`. It is written for the exact error. Repeat from 2 until the list is empty.
-4. Run `weft test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
-5. If a seed fails, reproduce it with `weft test --seed <n> <file>`, fix it, then run all seeds again.
+4. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
+5. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
 
-Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. `weft` is built with JDK 25 or later by `./gradlew installDist`, and is then `build/install/weft/bin/weft`.
+Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. `korvai` is built with JDK 25 or later by `./gradlew installDist`, and is then `build/install/korvai/bin/korvai`.
 
 ## A program to start from
 
-This passes `weft check` and `weft test`. It has a sum type, a match, a row, a handler and a test.
+This passes `korvai check` and `korvai test`. It has a sum type, a match, a row, a handler and a test.
 
-```weft test
+```korvai test
 type Order = Tea | Coffee(shots: Int)
 
 effect Stock {
@@ -94,7 +94,7 @@ ok    runs out of coffee
 - `recover` doesn't catch panics, such as division by zero. Check before dividing.
 - Don't `sleep` in tests to wait for something. Use `Runtime.deterministic(seed).run { }`, where time is virtual.
 
-```weft test
+```korvai test
 type Msg = Add(n: Int) | Total(replyTo: Ref[Int])
 
 fun sum(n: Int): Unit / {Actor[Msg], Actors} = match receive() {
@@ -120,7 +120,7 @@ ok    every message counts
 
 ## Do not use what is not there
 
-These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.weft` declares its own), generated inputs for `property`, `weft why`, `weft fmt`, a package manager, and a REPL. There is no string interpolation: use `+` and `toString`. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `race`, `timeout`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), generated inputs for `property`, `korvai why`, `korvai fmt`, a package manager, and a REPL. There is no string interpolation: use `+` and `toString`. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
 
 ## Where to look
 

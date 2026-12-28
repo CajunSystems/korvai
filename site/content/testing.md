@@ -6,16 +6,16 @@ A deterministic run depends only on its seed. The same seed gives the same sched
 
 `add` reads a cell and then writes it, so another fiber can get in between:
 
-```weft part race.weft
-{{examples/race.weft 3-28}}
+```korvai part race.krv
+{{examples/race.krv 3-28}}
 ```
 
 `forAllSeeds` runs the body for seeds 0, 1, 2 and so on, and stops at the first that fails:
 
 ```console
-$ weft test examples/race.weft
+$ korvai test examples/race.krv
 FAIL  no lost increments
-      seed 0 failed: an increment was lost (at examples/race.weft:21:3)
+      seed 0 failed: an increment was lost (at examples/race.krv:21:3)
       simplest schedule found, with 1 forced choice(s):
         main     spawn 19:11, fork, fork, join
         cell     receive 8:9
@@ -30,9 +30,9 @@ Read the schedule from the top: each line is a fiber and what it did before anot
 ## Replay a seed
 
 ```console
-$ weft test --seed 0 examples/race.weft
+$ korvai test --seed 0 examples/race.krv
 FAIL  no lost increments
-      seed 0 failed: an increment was lost (at examples/race.weft:21:3)
+      seed 0 failed: an increment was lost (at examples/race.krv:21:3)
 ...
 ```
 
@@ -42,7 +42,7 @@ Fix the bug, run the same seed, then all of them again. A seed means another sch
 
 The clock jumps to the next timer once every fiber waits. A test of a thirty minute timeout takes no time:
 
-```weft test
+```korvai test
 test "a long timeout takes no time" {
   val waited = Runtime.deterministic(seed = 42).run {
     val start = Clock.now()
@@ -64,12 +64,12 @@ If every fiber waits and there is no timer, the run fails and names what each of
 
 `Runtime.deterministic(seed).cluster(names)` runs the body once for each node, connected by a network with random delays. `partition`, `heal` and `crash` break it:
 
-```weft part
-{{examples/leader.weft 32-53}}
+```korvai part
+{{examples/leader.krv 32-53}}
 ```
 
 ```console
-$ weft test examples/leader.weft
+$ korvai test examples/leader.krv
 ok    every node agrees on the leader after a partition
 1 passed, 0 failed
 ```

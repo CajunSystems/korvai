@@ -4,7 +4,7 @@ The whole language, in the order you will meet it. Every example here is compile
 
 ## Values and functions
 
-```weft run
+```korvai run
 val greeting = "hi, "
 
 fun square(n: Int): Int = n * n
@@ -34,7 +34,7 @@ hi, 9 m; hi, 16 km
 
 ## Types and matching
 
-```weft run
+```korvai run
 type Shape =
   | Circle(radius: Double)
   | Rect(w: Double, h: Double)
@@ -70,7 +70,7 @@ fun main() = {
 
 ## Functions as values
 
-```weft run
+```korvai run
 fun twice[A](f: (A) -> A, x: A): A = f(f(x))
 
 fun main() = {
@@ -94,7 +94,7 @@ There are no loops in the syntax. Use `map`, `fold` and `forEach`, or recursion:
 
 An effect declares operations. A function that uses them says so in its row, after `/`:
 
-```weft
+```korvai
 effect Ask {
   question(text: String): String
 }
@@ -114,7 +114,7 @@ fun shout(): Unit / {Ask, Console} =
 
 A handler gives operations their meaning. `resume` continues where the operation was performed, with its result:
 
-```weft run
+```korvai run
 effect State[S] {
   get(): S
   put(s: S): Unit
@@ -153,9 +153,9 @@ counted to 1000
 
 ## Errors
 
-Failure is an effect too, and `recover` is a handler for it that comes with Weft:
+Failure is an effect too, and `recover` is a handler for it that comes with Korvai:
 
-```weft run
+```korvai run
 type LoadError = NotFound(id: Int) | Forbidden
 
 fun load(id: Int): String / {Fail[LoadError]} =
@@ -182,7 +182,7 @@ There are no exceptions, and no `catch`. A bug, such as division by zero, is a p
 
 ## Fibers
 
-```weft run
+```korvai run
 fun slowly(n: Int): Int / {Clock} = {
   Clock.sleep((n * 10).millis)
   n * n
@@ -212,7 +212,7 @@ waiting
 
 An actor is a function that receives messages. Its state is its arguments:
 
-```weft run
+```korvai run
 type CounterMsg =
   | Inc(by: Int)
   | Get(replyTo: Ref[Int])
@@ -242,7 +242,7 @@ fun main() = {
 
 ## Supervision
 
-```weft test
+```korvai test
 type CounterMsg =
   | Inc(by: Int)
   | Get(replyTo: Ref[Int])
@@ -280,14 +280,14 @@ Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is 
 
 One file is one module. What is marked `pub` can be imported, and paths start from the folder of the file you run:
 
-```weft part
-// geo/shapes.weft
+```korvai part
+// geo/shapes.krv
 pub record Point(x: Int, y: Int)
 pub fun origin(): Point = Point(0, 0)
 ```
 
-```weft part
-// main.weft
+```korvai part
+// main.krv
 import geo.shapes.{Point, origin}
 
 fun main() = println((origin() == Point(0, 0)).toString)

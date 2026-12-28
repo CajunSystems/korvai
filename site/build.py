@@ -16,7 +16,7 @@ from pages import CONTENT, GROUPS, PAGES, REPO_URL, ROOT, SITE_URL, source
 
 SITE = ROOT / "site"
 OUT = ROOT / "build" / "site"
-ABOUT = ("Weft is a statically typed, effect-native language for the JVM, in which concurrency, actors and supervision "
+ABOUT = ("Korvai is a statically typed, effect-native language for the JVM, in which concurrency, actors and supervision "
          "are ordinary effects with swappable handlers.")
 e = html.escape
 
@@ -25,7 +25,7 @@ e = html.escape
 
 ROW = r"/ ?\{[^{}\n]*\}|/ [a-z]\b(?=\s*(?:=|[,)]|$))"
 KEYWORDS = "fun|val|var|type|record|effect|handle|with|match|return|if|else|true|false|test|property|try|finally|pub|import|resume"
-WEFT = re.compile(
+KORVAI = re.compile(
     rf'(?P<com>//[^\n]*)|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<row>{ROW})|(?P<kw>\b(?:{KEYWORDS})\b)|(?P<ty>\b[A-Z]\w*)|(?P<num>\b\d[\d_]*(?:\.\d+)?)', re.M)
 CONSOLE = re.compile(r"^(?P<ps>\$ )(?P<cmd>.*)$", re.M)
 
@@ -43,7 +43,7 @@ def colour(code: str, pattern) -> str:
 
 def code_block(info: str, code: str) -> str:
     lang = (info.split() or ["text"])[0]
-    pattern = {"weft": WEFT, "console": CONSOLE}.get(lang)
+    pattern = {"korvai": KORVAI, "console": CONSOLE}.get(lang)
     body = colour(code.rstrip("\n"), pattern) if pattern else e(code.rstrip("\n"), False)
     # The scrolling box has to be reachable by keyboard.
     return f'<div class="code {lang}"><pre tabindex="0"><code>{body}</code></pre></div>\n'
@@ -73,12 +73,12 @@ class Page:
 
     def markdown(self) -> str:
         """For agents: no directives, only text and code."""
-        t = re.sub(r"^```weft[^\n]*$", "```weft", self.text, flags=re.M)
+        t = re.sub(r"^```korvai[^\n]*$", "```korvai", self.text, flags=re.M)
         t = re.sub(r"^```(?:output|prompt)$", "```text", t, flags=re.M)
         t = re.sub(r"^```console skip$", "```console", t, flags=re.M)
         t = t.replace("{{motion weave}}\n\n", "")
         t = re.sub(r"\{\{motion (\w+)\}\}", lambda m: scene(m[1])[0], t)
-        return t.rstrip() + f"\n\n---\n\nAll pages of the Weft documentation: {SITE_URL}/llms.txt\n"
+        return t.rstrip() + f"\n\n---\n\nAll pages of the Korvai documentation: {SITE_URL}/llms.txt\n"
 
     def link(self, href: str) -> str:
         if m := re.fullmatch(r"([\w-]+)\.md(#.*)?", href):
@@ -172,10 +172,10 @@ def menu(page: Page) -> str:
 
 def shell(page: Page, body: str, version: str) -> str:
     up = page.up
-    title = "Weft: see every effect in the type" if page.home else f"{page.title} · Weft"
+    title = "Korvai: see every effect in the type" if page.home else f"{page.title} · Korvai"
     data = {"@context": "https://schema.org", "url": page.url, "description": page.about}
     if page.home:
-        data |= {"@type": "SoftwareSourceCode", "name": "Weft", "codeRepository": REPO_URL, "runtimePlatform": "JVM"}
+        data |= {"@type": "SoftwareSourceCode", "name": "Korvai", "codeRepository": REPO_URL, "runtimePlatform": "JVM"}
     else:
         data |= {"@type": "TechArticle", "headline": page.title, "isPartOf": f"{SITE_URL}/"}
     main = body
@@ -200,7 +200,7 @@ def shell(page: Page, body: str, version: str) -> str:
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{e(page.about)}">
 <meta property="og:url" content="{page.url}">
-<meta property="og:image" content="{SITE_URL}/assets/weft-avatar-512.png">
+<meta property="og:image" content="{SITE_URL}/assets/korvai-avatar-512.png">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="{up}assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="{up}assets/favicon.ico" sizes="32x32">
@@ -215,7 +215,7 @@ def shell(page: Page, body: str, version: str) -> str:
 <body class="{'home' if page.home else 'docs'}" data-up="{up}">
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
-<a class="brand" href="{up or './'}"><picture><source media="(prefers-color-scheme: dark)" srcset="{up}assets/weft-logo-dark.svg"><img src="{up}assets/weft-logo.svg" alt="Weft" width="116" height="32"></picture></a>
+<a class="brand" href="{up or './'}"><picture><source media="(prefers-color-scheme: dark)" srcset="{up}assets/korvai-logo-dark.svg"><img src="{up}assets/korvai-logo.svg" alt="Korvai" width="129" height="32"></picture></a>
 <button class="find" type="button" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 4 4"/></svg><span>Search docs</span><kbd>Ctrl K</kbd></button>
 <nav class="links" aria-label="Main"><a href="{up}tour/">Tour</a><a href="{up}library/">Library</a><a href="{up}agents/">Agents</a><a href="{REPO_URL}">GitHub</a></nav>
 <details class="menu"><summary>Menu</summary><nav aria-label="All pages">{menu(page)}<p>Elsewhere</p><ul><li><a href="{REPO_URL}">GitHub</a></li></ul></nav></details>
@@ -224,8 +224,8 @@ def shell(page: Page, body: str, version: str) -> str:
 {main}
 </main>
 <footer class="foot">
-<p class="name">Weft</p>
-<p>The weft is the thread that crosses the others and holds the cloth together.</p>
+<p class="name">Korvai</p>
+<p>Korvai (கோர்வை) is how the silk weavers of Kanchipuram interlock a border and a body, so that they hold as one cloth.</p>
 <p class="ends"><a href="{REPO_URL}">Source</a><a href="{up}{page.slug}.md">This page as Markdown</a><a href="{up}llms.txt">llms.txt</a></p>
 </footer>
 </body>
@@ -260,12 +260,12 @@ def check_links(files: dict[str, str]):
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     shutil.copytree(SITE / "assets", OUT / "assets")
-    for name in ("weft-logo.svg", "weft-logo-dark.svg", "favicon.svg", "favicon.ico", "apple-touch-icon.png", "weft-avatar-512.png"):
+    for name in ("korvai-logo.svg", "korvai-logo-dark.svg", "favicon.svg", "favicon.ico", "apple-touch-icon.png", "korvai-avatar-512.png"):
         shutil.copy(ROOT / "assets/logo" / name, OUT / "assets")
     shutil.copytree(ROOT / "examples", OUT / "examples")
     version = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((SITE / "assets").glob("*.*")))).hexdigest()[:8]
 
-    pages = [Page("index", "Weft", CONTENT / "index.md", ABOUT)] + [Page(*p) for p in PAGES]
+    pages = [Page("index", "Korvai", CONTENT / "index.md", ABOUT)] + [Page(*p) for p in PAGES]
     files, search = {}, []
     for p in pages:
         body = p.html()
@@ -278,9 +278,9 @@ def main():
             search += [{"page": p.title, "head": h, "url": f"{p.slug}/" + (f"#{s}" if s else ""), "text": " ".join(x.split())} for h, s, x in p.search]
     (OUT / "search.json").write_text(json.dumps(search, separators=(",", ":")))
 
-    index = [f"# Weft\n\n> {ABOUT}\n",
-             "Weft is new and probably not in your training data. Before writing Weft, read the page For AI agents. "
-             "After every change run `weft check --json <file>`, which prints errors with their fixes.\n"]
+    index = [f"# Korvai\n\n> {ABOUT}\n",
+             "Korvai is new and probably not in your training data. Before writing Korvai, read the page For AI agents. "
+             "After every change run `korvai check --json <file>`, which prints errors with their fixes.\n"]
     # What an agent needs most comes first.
     first = next(p for p in PAGES if p[0] == "agents")
     index.append(f"## Start here\n\n- [{first[1]}]({SITE_URL}/{first[0]}.md): {first[3]}\n- [Everything in one file]({SITE_URL}/llms-full.txt): All pages below, joined.\n")
@@ -288,7 +288,7 @@ def main():
         index.append(f"## {group}\n\n" + "".join(f"- [{t}]({SITE_URL}/{s}.md): {a}\n" for s, t, _, a in ps if s != "agents"))
     index.append(f"## Optional\n\n- [Source code]({REPO_URL}): The compiler, runtime and standard library.\n")
     (OUT / "llms.txt").write_text("\n".join(index))
-    full = [f"# Weft: the whole documentation\n\n> {ABOUT}\n"]
+    full = [f"# Korvai: the whole documentation\n\n> {ABOUT}\n"]
     for p in sorted(pages[1:], key=lambda p: p.slug != "agents"):
         text = re.sub(r"\]\(([\w-]+\.md)", rf"]({SITE_URL}/\1", p.markdown().rsplit("\n---\n", 1)[0])
         full.append(f"<page url=\"{SITE_URL}/{p.slug}.md\">\n\n{text.strip()}\n\n</page>\n")
@@ -300,12 +300,12 @@ def main():
     (OUT / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
 
     # Shown for any address, so its links cannot be relative.
-    lost = Page("index", "Weft", CONTENT / "index.md", "There is no page at this address.")
+    lost = Page("index", "Korvai", CONTENT / "index.md", "There is no page at this address.")
     base = urlparse(SITE_URL).path + "/"
     lost.home, lost.up = True, base
     page = shell(lost, '<div class="lost"><h1>There is no page here</h1><p>It may have moved. Search the docs, or start from the '
                  f'<a href="{base}">front page</a>.</p></div>', version)
-    page = re.sub(r"<title>.*?</title>", "<title>Not found · Weft</title>", page)
+    page = re.sub(r"<title>.*?</title>", "<title>Not found · Korvai</title>", page)
     page = re.sub(r'<link rel="canonical".*\n|<script type="application/ld\+json">.*\n|<script[^>]*motion\.js.*\n', "", page)
     (OUT / "404.html").write_text(page)
 

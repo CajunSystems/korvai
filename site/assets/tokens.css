@@ -1,22 +1,22 @@
-/* The colours are those of the logo: indigo, saffron and lavender. Saffron stands for effects, and little else. */
+/* The colours are those of the logo, and of Kanchipuram silk: maroon, gold and blush. Gold stands for effects, and little else. */
 @font-face { font-family: "Atkinson Next"; src: url("fonts/atkinson-next.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
 @font-face { font-family: "Atkinson Mono"; src: url("fonts/atkinson-mono.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
 
 :root {
-  --color-paper: oklch(97.5% 0.009 297);
-  --color-paper-2: oklch(94.5% 0.017 297);
-  --color-rule: oklch(86% 0.026 297);
-  --color-ink: oklch(24% 0.075 285);
-  --color-muted: oklch(46% 0.055 288);
-  --color-indigo: oklch(29.9% 0.169 284.6);
-  --color-on-indigo: oklch(94% 0.033 297);
-  --color-on-indigo-2: oklch(82% 0.06 293);
-  --color-indigo-2: oklch(36% 0.165 285);
-  --color-saffron: oklch(74% 0.166 49.2);
-  --color-on-saffron: oklch(24% 0.075 285);
-  --color-effect: oklch(51% 0.145 44);
-  --color-focus: oklch(55% 0.17 45);
-  --color-veil: oklch(24% 0.075 285 / 0.45);
+  --color-paper: oklch(97.5% 0.0072 30);
+  --color-paper-2: oklch(94.5% 0.0136 30);
+  --color-rule: oklch(86% 0.0208 30);
+  --color-ink: oklch(24% 0.06 12);
+  --color-muted: oklch(46% 0.044 12);
+  --color-maroon: oklch(38.1% 0.137 10.4);
+  --color-on-maroon: oklch(94% 0.0264 30);
+  --color-on-maroon-2: oklch(82% 0.048 12);
+  --color-maroon-2: oklch(44% 0.15 12);
+  --color-gold: oklch(80.2% 0.158 82.4);
+  --color-on-gold: oklch(24% 0.06 12);
+  --color-effect: oklch(49% 0.105 75);
+  --color-focus: oklch(53% 0.115 75);
+  --color-veil: oklch(24% 0.06 12 / 0.45);
 
   --font-text: "Atkinson Next", "Atkinson Hyperlegible", ui-sans-serif, sans-serif;
   --font-code: "Atkinson Mono", ui-monospace, monospace;
@@ -54,17 +54,17 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-paper: oklch(17% 0.035 286);
-    --color-paper-2: oklch(22% 0.046 286);
-    --color-rule: oklch(34% 0.055 286);
-    --color-ink: oklch(94% 0.018 297);
-    --color-muted: oklch(76% 0.04 294);
-    --color-indigo: oklch(88% 0.05 295);
-    --color-on-indigo: oklch(24% 0.075 285);
-    --color-on-indigo-2: oklch(38% 0.09 285);
-    --color-indigo-2: oklch(80% 0.07 295);
-    --color-effect: oklch(79% 0.135 52);
-    --color-focus: oklch(79% 0.135 52);
-    --color-veil: oklch(10% 0.03 286 / 0.65);
+    --color-paper: oklch(17% 0.028 12);
+    --color-paper-2: oklch(22% 0.0368 12);
+    --color-rule: oklch(34% 0.044 12);
+    --color-ink: oklch(94% 0.0144 30);
+    --color-muted: oklch(76% 0.032 12);
+    --color-maroon: oklch(88% 0.04 12);
+    --color-on-maroon: oklch(24% 0.06 12);
+    --color-on-maroon-2: oklch(38% 0.072 12);
+    --color-maroon-2: oklch(80% 0.056 12);
+    --color-effect: oklch(83% 0.14 85);
+    --color-focus: oklch(83% 0.14 85);
+    --color-veil: oklch(10% 0.024 12 / 0.65);
   }
 }

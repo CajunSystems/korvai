@@ -1,10 +1,10 @@
 # The compiler
 
-Every module becomes one class, written with the JDK's ClassFile API. `weft run` and `weft test` compile in memory;
-`weft build` puts the same classes in a jar with the runtime. The compiler has no optimiser of its own. It aims for
+Every module becomes one class, written with the JDK's ClassFile API. `korvai run` and `korvai test` compile in memory;
+`korvai build` puts the same classes in a jar with the runtime. The compiler has no optimiser of its own. It aims for
 code that the JIT handles well.
 
-| Weft | JVM |
+| Korvai | JVM |
 | --- | --- |
 | Zero | There is one: a `Double` that the JVM makes `-0.0` becomes `0.0`, so `==`, `<=`, patterns and maps agree |
 | Top-level function | A static method, called directly |
@@ -25,7 +25,7 @@ code that the JIT handles well.
 | ... and goes on after `resume` returns | The clause is a continuation too, so resuming takes no stack |
 | ... and `resume` escapes the clause | The body gets a virtual thread, because a continuation cannot change threads |
 
-`Continuation` is internal to the JDK and needs `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`. The `weft` script
+`Continuation` is internal to the JDK and needs `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`. The `korvai` script
 and the jars pass it. Without it everything still works, with a virtual thread per handled computation: much slower, and
 a clause that goes on after `resume` then uses stack for every operation.
 
@@ -57,7 +57,7 @@ Milliseconds for a warm run on the development container, one sample each, so on
 
 ## Native executables
 
-`weft build --native` gives the program's jar to GraalVM's `native-image`. The classes are the same, so everything
+`korvai build --native` gives the program's jar to GraalVM's `native-image`. The classes are the same, so everything
 works the same: continuations, clusters with TLS, deterministic runs. The jar says itself what `native-image` has to
 know, so `native-image -jar app.jar` works too. A build takes a minute or so, and an executable only runs on the system and
 kind of processor that it was built on.
@@ -67,7 +67,7 @@ One measurement on the development container (4 cores, GraalVM Community 25.0.2)
 | | Native | Jar |
 | --- | --- | --- |
 | Start, print a line and end | 5 ms, 20 MB | 168 ms, 68 MB |
-| `weft check examples/counter.weft` | 9 ms, 25 MB | 318 ms, 78 MB |
+| `korvai check examples/counter.krv` | 9 ms, 25 MB | 318 ms, 78 MB |
 | `fib(38)` | 190 ms | 120 ms |
 | 2M operations on a state handler | 90 ms | 40 ms |
 | 200,000 operations whose clause goes on after `resume` | 1,500 ms | 530 ms |
@@ -76,16 +76,16 @@ One measurement on the development container (4 cores, GraalVM Community 25.0.2)
 So: native for commands, small containers and nodes that come and go, a jar for work that keeps the processor busy.
 Under load native needed no less memory than the jar did.
 
-A native `weft` cannot load the classes that it compiles, so its `run` and `test` use the interpreter. `check` and
+A native `korvai` cannot load the classes that it compiles, so its `run` and `test` use the interpreter. `check` and
 `build` are the same, and a jar that it builds is the same to the byte. `./gradlew nativeTest` runs the tests inside
 an executable.
 
 ## Limits
 
 - **Size.** The JVM takes 64 KB of code for a function and some 65,000 constants for a module. List literals and strings
-  are split up as needed; for anything else that is too large there is an error, from `weft check` as well.
+  are split up as needed; for anything else that is too large there is an error, from `korvai check` as well.
 - **A full stack** is a panic that ends the actor or program, never the JVM. How deep a program can go depends on what
-  the JIT has compiled. The `weft` script asks for 16 MB; a jar gets the JVM's default unless it is run with `-Xss16m`.
+  the JIT has compiled. The `korvai` script asks for 16 MB; a jar gets the JVM's default unless it is run with `-Xss16m`.
 - **Blocking deep in a recursion** can overflow with about half of the stack free, because suspending a virtual thread
   takes stack for each of its frames.
 - **In a deterministic run** that same failure ends the whole run, not only the fiber: by then the next one is running.

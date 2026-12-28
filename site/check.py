@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Checks every Weft program on the site with the real compiler, and every output that the site quotes.
+"""Checks every Korvai program on the site with the real compiler, and every output that the site quotes.
 
-What follows ```weft on the fence says what to do:
-  (nothing)  has to pass `weft check`
+What follows ```korvai on the fence says what to do:
+  (nothing)  has to pass `korvai check`
   run, test  the same, and print what is in the ```output block that follows, if there is one
   error      has to be rejected, with the message in the ```output block that follows
   part       not a whole program, so it is not checked
-In ```console blocks, `$ weft check|run|test ...` runs in the repository; `...` stands for left out output.
+In ```console blocks, `$ korvai check|run|test ...` runs in the repository; `...` stands for left out output.
 Those marked ```console skip need a terminal, a network or GraalVM.
 """
 
@@ -20,11 +20,11 @@ from pathlib import Path
 
 from pages import CONTENT, PAGES, ROOT, source
 
-WEFT = str(ROOT / "build/install/weft/bin/weft")
+KORVAI = str(ROOT / "build/install/korvai/bin/korvai")
 
 
-def weft(args, cwd):
-    r = subprocess.run([WEFT, *args], cwd=cwd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+def korvai(args, cwd):
+    r = subprocess.run([KORVAI, *args], cwd=cwd, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     noise = lambda s: "\n".join(l.rstrip() for l in s.splitlines() if not l.startswith("Picked up ")).strip()
     return r.returncode, noise(r.stdout), noise(r.stderr)
 
@@ -45,26 +45,26 @@ def check(job):
 
     if kind == "console":
         for cmd, out in re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n?)*)", code, flags=re.M):
-            if re.match(r"weft (check|run|test) ", cmd):
-                _, stdout, stderr = weft(cmd.split()[1:], ROOT)
+            if re.match(r"korvai (check|run|test) ", cmd):
+                _, stdout, stderr = korvai(cmd.split()[1:], ROOT)
                 compare(out, (stdout + "\n" + stderr).strip(), cmd)
         return problems
-    name = re.search(r"(\S+\.weft)", mode)
-    file = name[1] if name else "demo.weft"
+    name = re.search(r"(\S+\.krv)", mode)
+    file = name[1] if name else "demo.krv"
     with tempfile.TemporaryDirectory() as d:
         (Path(d) / file).write_text(code)
-        status, _, err = weft(["check", file], d)
+        status, _, err = korvai(["check", file], d)
         if "error" in mode.split():
             if status == 0:
                 problems.append(f"{where}: this should be rejected, but it passes")
-            compare(expected, err, "weft check")
+            compare(expected, err, "korvai check")
         elif status:
             problems.append(f"{where}: {err}")
         elif m := re.search(r"\b(run|test)\b", mode):
-            status, out, err = weft([m[1], file], d)
+            status, out, err = korvai([m[1], file], d)
             if status:
                 problems.append(f"{where}: {out}\n{err}")
-            compare(expected, out, f"weft {m[1]}")
+            compare(expected, out, f"korvai {m[1]}")
     return problems
 
 
@@ -75,15 +75,15 @@ def jobs():
         for i, m in enumerate(fences):
             where = f"{path.relative_to(ROOT)}, line {text[:m.start()].count(chr(10)) + 1} once filled in"
             mode = m[2].strip()
-            if m[1] == "weft" and "part" not in mode.split():
+            if m[1] == "korvai" and "part" not in mode.split():
                 after = fences[i + 1] if i + 1 < len(fences) else None
-                yield where, "weft", mode, m[3], after[3] if after and after[1] == "output" else None
+                yield where, "korvai", mode, m[3], after[3] if after and after[1] == "output" else None
             elif m[1] == "console" and mode != "skip":
                 yield where, "console", mode, m[3], None
 
 
 if __name__ == "__main__":
-    if not os.path.exists(WEFT):
+    if not os.path.exists(KORVAI):
         sys.exit("run ./gradlew installDist first")
     todo = list(jobs())
     with ThreadPoolExecutor(max(2, (os.cpu_count() or 2) // 2)) as pool:
