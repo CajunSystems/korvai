@@ -36,7 +36,16 @@ object Korvai {
     }
 
     /** Parses and checks [source] and what it imports, or throws [CompileErrors]. For [deny], see [Checker.check]. */
-    fun load(file: String, source: String, deny: Set<String> = emptySet(), sources: Sources = { null }): Module {
+    fun load(file: String, source: String, deny: Set<String> = emptySet(), sources: Sources = { null }): Module =
+        loadTyped(file, source, deny, sources).also {
+            val errors = sharing(it).check()
+            if (errors.isNotEmpty()) throw CompileErrors(errors)
+        }
+
+    private fun sharing(main: Module) = Sharing(inOrder(main, prelude), checker::fields)
+
+    /** Does not look at who shares a `var` yet. */
+    private fun loadTyped(file: String, source: String, deny: Set<String>, sources: Sources): Module {
         val loaded = HashMap<List<String>, Module>()
         val loading = ArrayList<List<String>>()
         fun import(i: Import): Module {
@@ -52,10 +61,14 @@ object Korvai {
                 loaded[i.path] = it
             }
         }
-        return load("", file, source, prelude, deny, ::import).also {
-            val errors = Sharing(inOrder(it, prelude), checker::fields).check()
-            if (errors.isNotEmpty()) throw CompileErrors(errors)
-        }
+        return load("", file, source, prelude, deny, ::import)
+    }
+
+    /** How the variables called [name] get to other fibers, which is an error. Throws [CompileErrors] if there are others. */
+    fun whyVar(file: String, source: String, name: String, sources: Sources = { null }): List<String> {
+        val sharing = sharing(loadTyped(file, source, emptySet(), sources))
+        sharing.check()
+        return sharing.why(name) ?: throw Panic("the program has no var named $name", null)
     }
 
     /**
@@ -101,6 +114,7 @@ private const val USAGE = """usage: korvai <command> <file>
   check --deny <Effect> <file>  the same, but the program must not have that effect; can be given several times
   why <Effect> <file>     show where the program performs an effect, call by call
   why --in <fun> <Effect> <file>  the same for one function of the file
+  why <var> <file>        show how a var gets to another fiber, call by call
   fmt <file>...           put the files in the standard layout
   fmt --check <file>...   only list the files that are not in it
   cluster status          show the nodes on this machine and those they are connected to; or, with --join or
@@ -144,7 +158,8 @@ private fun options(args: Array<String>): Options? {
         }
         i++
     }
-    val why = if (command == "why") files.removeFirstOrNull() else null
+    val why = if (command == "why") files.removeFirstOrNull()?.ifEmpty { return null } else null
+    if (from != null && why?.first()?.isUpperCase() == false) return null
     return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, cluster) }
 }
 
@@ -273,7 +288,10 @@ fun main(args: Array<String>) {
     val ok = try {
         if (options.why != null) {
             try {
-                println(Korvai.why(options.file, source, options.why, options.from, sources).joinToString("\n\n"))
+                // Only effects start with a capital letter.
+                val lines = if (options.why.first().isUpperCase()) Korvai.why(options.file, source, options.why, options.from, sources)
+                else Korvai.whyVar(options.file, source, options.why, sources)
+                println(lines.joinToString("\n\n"))
             } catch (e: Panic) {
                 System.err.println("korvai: ${e.msg}")
                 exitProcess(2)

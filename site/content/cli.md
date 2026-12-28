@@ -75,6 +75,38 @@ $ korvai why Clock examples/leader.krv
 - It also answers for a program with errors in its types or effects, and says that there are some.
 - The exit code is 0 whatever the answer is, 1 if the file cannot be read as a program, and 2 if there is no such effect or function.
 
+`korvai why <var> <file>` does the same for a `var` that [cannot be shared](compiler.md#who-can-use-a-var). The error names the place where a function that uses it is passed on, and this shows the whole way, through parameters and other functions. For this file:
+
+```korvai error shared.krv
+fun background[e](f: () -> Unit / e): Unit / {Fiber | e} = {
+  fork { f() }
+  ()
+}
+
+fun main() = scope {
+  var n = 0
+  background { n = n + 1 }
+}
+```
+
+```output
+shared.krv:8:14: error: var 'n' cannot be shared with another fiber or actor, and a function that uses it gets there from here
+ 8 |   background { n = n + 1 }
+   |              ^
+   = fix: copy it to a val first, or keep it in an actor or a handler
+```
+
+```console
+$ korvai why n shared.krv
+var 'n' at shared.krv:7:7 reaches another fiber or actor:
+  shared.krv:8:16: a function uses 'n'
+  shared.krv:8:14: 'main' passes it to 'background'
+  shared.krv:2:8: 'background' passes 'f' to Fiber.fork, which hands it to another fiber or actor
+```
+
+- It answers for each `var` of that name in the program, also when none is shared.
+- Other errors have to be fixed first. One of them can be a `var` that the body of a `fork` or `spawn` uses itself: that error already says all there is.
+
 ## Environment
 
 | Variable | Meaning |
