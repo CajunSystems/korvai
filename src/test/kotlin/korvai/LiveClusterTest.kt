@@ -100,7 +100,7 @@ class LiveClusterTest : KorvaiTest() {
         fun find(): Ref[Msg] / {Cluster, Clock} = match lookup(name) {
           Found(r) -> r
           NotFound -> { Clock.sleep(5.millis); find() }
-          OtherType(n) -> { assert(false, "another type on " + n.name); find() }
+          OtherType(n) -> { Clock.sleep(200.millis); assert(false, "another type on " + n.name); find() } // long enough to be noticed
         }
     """
 

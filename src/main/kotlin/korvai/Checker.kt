@@ -1038,6 +1038,8 @@ class Checker {
             if (labels(body.row).first.any { it.key === prelude.effects["Actor"] })
                 error(pos, "a forked fiber cannot use the actor's mailbox", "receive in the actor's own body and pass the message on")
         }
+        if (c.decl === prelude.values["race"] && labels(c.type.row).first.any { it.key === prelude.effects["Actor"] })
+            error(pos, "the functions of a race cannot use the actor's mailbox", "use timeout, whose body can receive, or receive in the actor's own body")
         val result = prune(c.type.result)
         if (op != null && op.name == "spawn" && startsFiber || c.decl === prelude.values["replySlot"] || c.decl === prelude.values["childKey"])
             later += { checkSendable((result as TCon).args[0], pos) }

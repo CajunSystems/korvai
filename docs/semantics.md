@@ -63,13 +63,20 @@ Down(Crashed("the handler for Log has already returned"))
   themselves.
 - **Both wait.** The others are cancelled, and have run their `finally` blocks when `race` returns. So has the body of a `timeout`
   when it gives `None`.
-- **What comes first counts.** If the body fails in time, `timeout` fails, even if `finally` blocks go on until after the limit.
+- **`timeout` hides no failure.** `None` means that the body was cut off, and nothing else. If the body fails or panics in time, so
+  does `timeout`, even if `finally` blocks go on until after the limit. A failure in a `scope` inside the body is that scope's own
+  until it has ended, so if the time is up while it still cleans up, that gives `None`. If a `finally` block crashes because of being
+  cut off, that is printed.
+- **A function that lost a `race` cannot fail it.** If it panics after that, the panic is printed, as it is a bug. The same goes for
+  a fiber that panics when its `scope` has already failed.
 - **A result is not thrown away.** If the time is up just as the body ends, `timeout` gives `Some(result)`: it may be a message that
   was received. A body that has more to do after `receive` can still lose the message when it is cancelled there.
-- **A `timeout` is a scope.** It waits for the fibers forked in its body, within the limit, and stops the actors spawned there at its end.
+- **A `timeout` is a scope, and so is each function of a `race`.** It ends when the fibers forked in it have, and then stops the actors
+  spawned in it.
 - **The body of a `timeout` stays in its fiber**, so it can use a `var` and `receive`. The functions of a `race` get fibers of their
   own and cannot.
-- **The limit goes by the `Clock` around the `timeout`**, so tests need not wait for it.
+- **The limit goes by the `Clock` around the `timeout`**, so tests need not wait for it. If that is a handler whose `sleep` changes a
+  `var`, it does one `sleep` at a time, so the limit holds up the body's own.
 
 ```korvai run
 fun fetch(name: String, d: Duration): String / {Clock, Console} =
