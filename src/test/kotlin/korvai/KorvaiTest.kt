@@ -532,6 +532,30 @@ class CompilerTest : KorvaiTest() {
     }
 
     @Test
+    fun `an actor that is too deep to wait for a message is one that crashes`() = assertEquals(
+        "true\ntrue",
+        main(
+            """
+            var died = 0
+            var lived = 0
+            count(300, { n -> {
+              val a = spawn("w") { deep(n * 200); () }
+              watch(a) { e -> match e { Down(Crashed(_)) -> 1; _ -> 0 } }
+              if n < 150 { Clock.sleep(1.millis) }
+              send(a, 1)
+              if receive() == 1 { died = died + 1 } else { lived = lived + 1 }
+            } })
+            println((died > 0).toString)
+            println((lived > 0).toString)
+            """,
+            """
+            fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
+            fun deep(k: Int): Int / {Actor[Int]} = if k == 0 { receive() } else { 1 + deep(k - 1) }
+            """,
+        ),
+    )
+
+    @Test
     fun `a deterministic run survives a full stack`() {
         val out = main(
             """

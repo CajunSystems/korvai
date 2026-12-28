@@ -256,14 +256,14 @@ class Handler(
 
     private fun exited() = Panic("the handler for ${def.effect.name} has already returned", null)
 
-    // ---- On the owner ----
+    // ---- On the owner, which has made sure of REGION_ROOM before it drives the body ----
 
     /** Lets the body run until something needs attention. All that the body asked for before must be answered. */
     private fun take(): Event {
         val c = coroutine
         val e = try {
             if (c == null) CancelToken(null).await(arrived, handOff = true) { events.removeFirstOrNull() }!!
-            else locked { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } } ?: resumeBody(c)
+            else nextEvent() ?: resumeBody(c)
         } catch (e: StackOverflowError) {
             // The owner's own, as the body turns its into a panic. Nobody will serve the body from here on.
             bodyToken.cancel()
@@ -274,7 +274,10 @@ class Handler(
         return e
     }
 
-    private fun over() = locked {
+    /** What another fiber has asked for. */
+    private fun nextEvent(): Event? = lockedInRoom { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } }
+
+    private fun over() = lockedInRoom {
         finished = true
         events.forEach { (it as? Request)?.abort(exited()) }
         events.clear()
@@ -295,7 +298,7 @@ class Handler(
                 return it
             }
             // Suspended because of the queue.
-            locked { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } }?.let { return it }
+            nextEvent()?.let { return it }
         }
     }
 

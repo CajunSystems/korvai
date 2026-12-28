@@ -49,6 +49,12 @@ inline fun <A> locked(block: () -> A): A {
 }
 
 /**
+ * The same, for what runs only a few frames below an [ensureRoom] of [REGION_ROOM], as whatever has a region does. That
+ * one is enough: 256 calls take longer than all the rest of what most of this does.
+ */
+inline fun <A> lockedInRoom(block: () -> A): A = runtimeLock.withLock(block)
+
+/**
  * Overflows the stack now if [frames] small frames do not fit. An overflow inside the JDK's locks and conditions can
  * leave them broken, with a thread that nobody will ever wake, so nothing that uses them may start on a full stack.
  */
@@ -62,6 +68,8 @@ const val REGION_ROOM = 2 * LOCK_ROOM
 /**
  * Cancels a region of one fiber (its whole body, a `scope` or a handled computation) and everything
  * nested in it. Cancellation is seen at the next effect operation, including one already blocked.
+ *
+ * Whoever makes one with a [parent], or closes it, has [REGION_ROOM].
  */
 class CancelToken(private val parent: CancelToken?) {
     private val sleepers = ArrayList<Thread>(1)
@@ -76,7 +84,7 @@ class CancelToken(private val parent: CancelToken?) {
         private set
 
     init {
-        if (parent != null) locked {
+        if (parent != null) lockedInRoom {
             parent.children += this
             cancelled = parent.cancelled
         }
@@ -91,7 +99,7 @@ class CancelToken(private val parent: CancelToken?) {
     }
 
     fun close() {
-        if (parent != null) locked { parent.children -= this }
+        if (parent != null) lockedInRoom { parent.children -= this }
     }
 
     fun check() {
@@ -571,11 +579,26 @@ class ActorCell(
     /** Its number on its [node], once another node has heard of it. */
     internal var id: Long? = null
 
+    /**
+     * Lets others run before this thread waits, as one of them may be about to send. Then it need not be woken, which
+     * takes several times longer, most of all if it has to go through another thread of the operating system.
+     */
+    private fun pollAgain(open: ConcurrentLinkedQueue<Any>): Any? {
+        // In a simulation only the schedule decides who runs.
+        if (Worker.current.sim != null) return null
+        // Yielding suspends the thread as waiting does.
+        ensureRoom(LOCK_ROOM)
+        // That took long enough for another processor to have sent something.
+        open.poll()?.let { return it }
+        Thread.yield()
+        return open.poll()
+    }
+
     /** Null means the timeout passed. */
     fun receive(by: CancelToken, timeoutNanos: Long?, onTimeout: () -> Any?, onMessage: (Any?) -> Any?): Any? {
         if (open != null) {
             by.check()
-            open.poll()?.let { return onMessage(unmask(it)) }
+            (open.poll() ?: pollAgain(open))?.let { return onMessage(unmask(it)) }
         }
         val box = by.await(arrived, timeoutNanos, poll = ::poll)
         return if (box == null) onTimeout() else onMessage(box.msg)
