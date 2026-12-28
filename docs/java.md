@@ -1,0 +1,224 @@
+# Java interop: a design
+
+**A proposal for v0.5. Nothing here is built.** It is written now because it changes other items of the
+[roadmap](roadmap.md); the end lists which. "Measured" marks what was tried on JDK 25 while writing this.
+
+## In short
+
+- A program **declares** the Java it calls, with Korvai types. `korvai check` compares that with the class file.
+- Every such function has the effect `Java` in its row. **Nothing can handle `Java`**, so it cannot be hidden either.
+- `null` and exceptions show in the declared type: `Option` and `Fail[JavaError]`. Where they do not, they are panics.
+- A program puts Java behind an effect of its own. Tests handle that effect without Java.
+- Java calling back into Korvai waits for a later version.
+
+## What it looks like
+
+```korvai
+// http.krv
+extern type HttpClient = "java.net.http.HttpClient"
+extern type Request = "java.net.http.HttpRequest"
+extern type Builder = "java.net.http.HttpRequest.Builder"
+extern type Response = "java.net.http.HttpResponse"
+extern type BodyHandler = "java.net.http.HttpResponse.BodyHandler"
+extern type Uri = "java.net.URI"
+
+extern "java.net.URI" {
+  fun uri(s: String): Uri / {Java, Fail[JavaError]} = "create"
+}
+extern "java.net.http.HttpRequest" {
+  fun newBuilder(uri: Uri): Builder / {Java}
+}
+extern "java.net.http.HttpRequest.Builder" {
+  fun build(b: Builder): Request / {Java, Fail[JavaError]}
+}
+extern "java.net.http.HttpResponse.BodyHandlers" {
+  fun ofString(): BodyHandler / {Java}
+}
+extern "java.net.http.HttpResponse" {
+  fun statusCode(r: Response): Int / {Java}
+  fun body(r: Response): String / {Java}
+}
+extern "java.net.http.HttpClient" {
+  fun newHttpClient(): HttpClient / {Java}
+  fun sendRequest(c: HttpClient, r: Request, h: BodyHandler): Response / {Java, Fail[JavaError]} = "send"
+}
+
+pub record Page(status: Int, text: String)
+pub type Answer = Got(page: Page) | Broken(error: JavaError)
+pub effect Http { get(url: String): Answer }
+
+fun fetch(c: HttpClient, url: String): Page / {Java, Fail[JavaError]} = {
+  val r = c.sendRequest(newBuilder(uri(url)).build(), ofString())
+  Page(r.statusCode(), r.body())
+}
+
+pub fun withHttp[A, e](body: () -> A / {Http, Java | e}): A / {Java | e} = {
+  val client = newHttpClient()
+  handle body() with Http {
+    get(url) -> resume(recover({ Got(fetch(client, url)) }) { e -> Broken(e) })
+  }
+}
+```
+
+The rest of the program has `Http` in its rows. A test handles `Http` with pages of its own, and so can run under
+`forAllSeeds`. `get` gives an `Answer` and does not fail, because a failure in a clause is one of the whole `handle`
+expression, see [`semantics.md`](semantics.md#handlers).
+
+## Declarations
+
+`extern type T = "a.b.C"` names a Java class. Its values are opaque: they can be passed on and given to Java.
+
+`extern "a.b.C" { ... }` declares functions of that class. The name is that of the Java method, or stands after `=`:
+
+| Declared | Means |
+| --- | --- |
+| `fun f(x: A): B` | The static method `f`, or if there is none that fits, the method `f` of the first parameter |
+| `... = "g"` | The same, but the Java name is `g` |
+| `... = "new"` | A constructor |
+| `fun utf8(): Charset = "UTF_8"` | Without parameters, and if no method fits: a static field |
+
+If a static method and one of the first parameter both fit, that is an error that shows both.
+
+**Which overload:** the one whose parameters fit the declared types. If several do, the one that is at least as wide as
+each other one in every parameter: `long` before `int`, `double` before `float`, `String` before `CharSequence`.
+Measured on 23 classes for files, HTTP, sockets, JDBC, math and collections: of 1,089 public methods and constructors 45
+need a callback. Of the others, 53 declarations fit more than one overload, and this rule settles all of them.
+
+**Why declare, and not import whole classes?** Korvai has no subtypes, no overloads and no `null`, and Java's signatures do not
+say what can be `null`. Somebody has to decide; here it is written down once, where a reader and `korvai check` find it.
+The cost is typing. A `korvai bind <class>` that prints declarations to start from can come later.
+
+## Types
+
+| Korvai | Java | Notes |
+| --- | --- | --- |
+| `Int` | `long`, `int`, `short`, `byte` and their boxes | A number that does not fit the parameter is a panic |
+| `Double` | `double`, `float` and their boxes | `-0.0` becomes `0.0`, as everywhere |
+| `Boolean`, `Unit` | `boolean`, `void` | |
+| `String` | `String`; `CharSequence` as a parameter | |
+| `Duration` | `java.time.Duration` | |
+| `Option[T]` | A reference that can be `null` | Not `java.util.Optional`, which is opaque |
+| `List[T]`, `Map[K, V]` | `List`, `Collection`, `Iterable`, `Map`, arrays of objects | Results are copied, as Java may change them later |
+| An `extern type` | That class, or one that it extends for a parameter | |
+
+- **Varargs** are a last parameter of type `List[T]`, which can be left out.
+- **A generic result** such as `T body()` can be declared as any of these types. The value is checked at the call.
+- **Data types, tuples, functions and refs** cannot be passed.
+- **`==`** on opaque values asks whether they are the same object, and `toString` prints the class. Java's own `equals` and
+  `toString` can run anything, so they have to be declared like other methods.
+- **Not sent to other nodes.** A message with an opaque value in it is a panic, as with functions today.
+
+## `null` and exceptions
+
+| | Declared | Not declared |
+| --- | --- | --- |
+| `null` | `Option[T]`: `None` | A panic that names the function |
+| An exception | `Fail[JavaError]`: a failure | A panic with the exception and its stack trace |
+| An `Error`, such as `OutOfMemoryError` | | Always a panic |
+
+A method that declares checked exceptions needs `Fail[JavaError]`; without it `korvai check` reports an error. For others the author chooses.
+
+```korvai
+pub record JavaError(kinds: List[String], message: String)   // the exception's class, then the classes it extends
+```
+
+It is plain data, so it can be matched, and sent to other nodes. One `Fail` per row still holds:
+[`mapFail`](../site/content/errors.md) turns it into the program's own error.
+
+## The effect `Java`
+
+- **`main` and tests have it by default**, like `Console`, and entries can have it too. `korvai check --deny Java` rules
+  it out in all three, and `korvai why Java` shows the way to it.
+- **It has no operations and cannot be handled.** A handler for an effect without operations would be empty, and would
+  only hide that a function calls Java.
+- **There is no way to mark a call as pure.** That would be a way around `--deny`. What pure code needs, such as `sqrt`,
+  belongs in the prelude.
+- **In a deterministic run it is a panic**, as `readLine` is. A clause of a handler *around* the run can call Java,
+  as it can use the console now: it belongs to the outside.
+- **Top-level `val`s cannot call it.** Create a client in `main`, and hold it in a handler or an actor.
+
+The roadmap said "not allowed in deterministic runs unless a handler replaces it". A handler for `Java` as a whole
+would get names and untyped values, so the program's own effect is what gets replaced.
+
+### Java objects and fibers
+
+Fibers share no `var`, but they can share a Java object. Whether that is safe depends on its class: an `HttpClient`
+is made for it, a `StringBuilder` is not. The checker cannot know. Keep the second kind inside one actor.
+
+Deterministic runs stay sound: nothing can be done with an opaque value but to call Java, which is refused there.
+
+## Blocking and cancellation
+
+Fibers are virtual threads, so a Java call that blocks holds up only its own fiber. But a plain call is not enough. Measured
+with a call that blocks for 400 ms:
+
+| | Took |
+| --- | --- |
+| Two fibers that both block | 407 ms |
+| The same call where the clause goes on after `resume` | 406 ms |
+| Another fiber performs an operation whose clause goes on after `resume`, while the fiber that the handler was set up in blocks | **401 ms for that operation** |
+| A scope that cancels the blocked fiber after 50 ms | **401 ms** |
+
+The last two must become short. So a Java call works like this:
+
+1. **Cancelling interrupts the thread.** The fiber then ends as cancelled, whatever the call returned or threw. Its interrupt flag
+   does not reach later calls.
+2. **The scope waits for the call to return.** Otherwise it could go on in the background, against the rule that a
+   scope leaves nothing behind. A call that ignores interrupts holds up its scope, like a loop without effects.
+3. **Inside a handler that other fibers may need, a helper thread makes the call**, and the fiber waits as it does for a message, so it can serve them.
+   Measured: about 4 µs for each call. Everywhere else the call is direct.
+
+`ThreadLocal`s do not carry over from one call to the next, since a fiber's calls can run on different threads.
+
+## Running and building
+
+- **Checking reads class files and runs nothing.** For the JDK's classes a native `korvai` uses `lib/ct.sym` of the JDK in `JAVA_HOME`,
+  the file that `javac --release` uses. Measured: Java can read it as a zip file of class files, with types, generics and `throws`.
+- **A native `korvai` cannot run such programs**, because it cannot load classes. `run` and `test` say so. `check` and
+  `build` work.
+- **Libraries** come from the manifest of v0.5. Until then `--class-path` names jars.
+- **A built program with libraries** is `app.jar` and a folder `app-libs/` next to it, which the manifest of `app.jar` names.
+  Signed jars, service files and versions for several JDKs stay as they are, and `native-image -jar` can still use it.
+- **Libraries are not shrunk**, since they may look up classes by name. If one of them uses Kotlin's
+  library, `app.jar` must not have a shrunk one: the newer of the two goes in whole.
+- **Classes of the package `korvai`** cannot be declared.
+
+## Korvai from Java
+
+`korvai build --library` makes a jar with a Java class for each module and a static method for each `pub` function that Java can call:
+
+- Its effects all have default handlers, and its parameters and result are types from the table above. For the others `korvai build` says why not.
+- A failure is thrown as `KorvaiFailure`, a panic as `KorvaiPanic`. Both are unchecked.
+- **Each call is like a run of `main`:** actors that it spawns are stopped when it returns. Actors that live longer
+  need an object that owns them, which is left for later.
+- The host has to pass `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`, or handlers are slower, see [the compiler](compiler.md#handlers).
+
+## Not in the first version
+
+- **Callbacks.** A Korvai function needs its handlers, and Java may call it later, on another thread or not at all. That is the question of
+  actors that outlive a handler again (v0.4, item 3). With virtual threads the blocking calls cover files, HTTP clients, sockets and JDBC.
+  They do not cover servers that call a handler, such as servlets. Small Java adapters are the way until then.
+- **Type parameters on `extern` types**, so a `ConcurrentHashMap` cannot hold Korvai values.
+- **Extending Java classes** and implementing interfaces.
+
+## What this changes in the roadmap
+
+| Item | Change |
+| --- | --- |
+| v0.4, `race` and `timeout` | The loser's Java call may ignore the interrupt, and then the result waits for it. The documentation of both has to say so |
+| v0.4, actors that outlive a handler | Callbacks need its answer |
+| v0.5, the manifest | Has to name jars as well as Korvai packages, also pinned by hash |
+| Smaller jars (done) | Libraries stay whole, and so does Kotlin's library if one of them needs it |
+| New: `Bytes` in the prelude | Files and sockets need it. An opaque `byte[]` can only be passed on |
+| New: `sqrt`, `pow` and the like in the prelude | So that arithmetic does not need `Java` |
+
+## In which steps
+
+Each is a PR of its own:
+
+1. `extern type` and `extern "..." { }` for the JDK's classes: checking, conversions, `null`, exceptions; compiler and interpreter
+2. Cancellation, and blocking inside handlers
+3. `--class-path`, and `korvai build` with libraries
+4. A native `korvai`: `check` and `build`
+5. A guide with files, HTTP and JDBC, and an example with tests that need no Java
+6. `korvai build --library`
