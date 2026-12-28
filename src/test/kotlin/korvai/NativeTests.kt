@@ -2,6 +2,7 @@ package korvai
 
 import java.io.File
 import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Modifier
 import java.nio.file.Files
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
@@ -15,8 +16,24 @@ import kotlin.test.assertEquals
 /** What `./gradlew nativeKorvai` made. */
 const val NATIVE_KORVAI = "build/native/korvai"
 
-/** Tests that load bytecode, which no executable can. [NativeBuild] compares the engines in its own way. */
-private val NEED_A_JVM = setOf("both engines run the same schedules")
+/**
+ * Tests that load bytecode, which no executable can. [NativeBuild] compares the engines in its own way, and a jar is the
+ * same whether a JVM or an executable made it.
+ */
+private val NEED_A_JVM = setOf("both engines run the same schedules", "all that the classes in a jar refer to is there")
+
+/** The test classes that [main] runs, as an executable cannot look for them. [NativeListTest] notices one that is not here. */
+private val NATIVE = listOf(
+    SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
+    ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
+    CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, NativeBuild::class,
+)
+
+/** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */
+private val NOT_NATIVE = mapOf(
+    NativeListTest::class to "looks for class files, which an executable does not have",
+)
 
 /** How many seconds a test can take. Building an executable takes longest. */
 private const val LIMIT = 300L
@@ -78,16 +95,25 @@ class NativeBuild {
     }
 }
 
+/** Without this, a test class that nobody added to [NATIVE] would never run in an executable, and nothing would say so. */
+class NativeListTest {
+    @Test
+    fun `every test class runs natively or has a reason not to`() {
+        val root = File(NativeListTest::class.java.protectionDomain.codeSource.location.toURI())
+        val forgotten = root.walk().filter { it.extension == "class" }
+            .map { Class.forName(it.relativeTo(root).path.removeSuffix(".class").replace(File.separatorChar, '.'), false, javaClass.classLoader) }
+            .filter { c -> !Modifier.isAbstract(c.modifiers) && c.methods.any { it.isAnnotationPresent(Test::class.java) } }
+            .filter { it.kotlin !in NATIVE && it.kotlin !in NOT_NATIVE }
+        assertEquals("", forgotten.map { it.simpleName }.sorted().joinToString(), "add these to NATIVE, or to NOT_NATIVE with the reason")
+    }
+}
+
 /**
  * Runs the tests inside of a native executable, where there is no JUnit: `./gradlew nativeTest`. An argument picks the
  * classes that have it in their names.
  */
 fun main(args: Array<String>) {
-    val classes = listOf(
-        SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, ActorTest::class,
-        CheckerTest::class, SimulationTest::class, CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class,
-        MailboxTest::class, LiveClusterTest::class, ClusterProcessTest::class, NativeBuild::class,
-    ).map { it.java }.filter { c -> args.isEmpty() || args.any { it in c.simpleName } }
+    val classes = NATIVE.map { it.java }.filter { c -> args.isEmpty() || args.any { it in c.simpleName } }
     var passed = 0
     var failed = 0
     for (c in classes) {
