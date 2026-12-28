@@ -304,6 +304,7 @@ internal fun replace(f: File, text: String) {
 
 fun main(args: Array<String>) {
     fixOutput(always = "--json" in args)
+    requireJdk()
     if (args.take(2) == listOf("cluster", "status")) {
         var well = false
         reportingExit { well = ClusterStatus.main(args.drop(2)) }

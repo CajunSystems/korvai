@@ -93,7 +93,7 @@ fun Exec.nativeImage(name: String, main: String, classes: FileCollection, option
 }
 
 val nativeKorvai = tasks.register<Exec>("nativeKorvai") {
-    description = "Builds korvai as a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+    description = "Builds korvai as a native executable. Needs GraalVM for JDK 25.0.3 or later in GRAALVM_HOME."
     group = "build"
     nativeImage("korvai", "korvai.MainKt", files(nativeResources, tasks.jar, configurations.runtimeClasspath))
 }
@@ -108,7 +108,7 @@ val nativeTests = tasks.register<Exec>("nativeTests") {
 }
 
 tasks.register<Exec>("nativeTest") {
-    description = "Runs the tests in a native executable. Needs GraalVM 25 or later in GRAALVM_HOME."
+    description = "Runs the tests in a native executable. Needs GraalVM for JDK 25.0.3 or later in GRAALVM_HOME."
     group = "verification"
     dependsOn(nativeKorvai, nativeTests)
     commandLine(layout.buildDirectory.file("native/tests").get().asFile.path)

@@ -1,6 +1,6 @@
 # Get started
 
-You need JDK 25 or later, and Git. There are no releases yet, so you build Korvai from source.
+You need JDK 25.0.3 or later, and Git. There are no releases yet, so you build Korvai from source.
 
 ## Install
 
@@ -83,7 +83,7 @@ $ java -jar hello.jar
 hello, korvai
 ```
 
-With GraalVM 25 or later in `GRAALVM_HOME`, `korvai build --native hello.krv` makes an executable that needs no Java. [The compiler](compiler.md#native-executables) says when that is the better choice.
+With GraalVM for JDK 25.0.3 or later in `GRAALVM_HOME`, `korvai build --native hello.krv` makes an executable that needs no Java. [The compiler](compiler.md#native-executables) says when that is the better choice.
 
 ## Next
 

@@ -2287,20 +2287,12 @@ class SimulationTest : KorvaiTest() {
     }
 }
 
-class LiveWaitTest {
-    /** The JDK can lose the wake-up of a virtual thread that has parked with a limit: see `Alarms`. */
+class JdkTest {
     @Test
-    fun `a virtual thread never parks with a limit`() {
-        val states = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread.State>()
-        val start = System.nanoTime()
-        val t = Thread.startVirtualThread { CancelToken(null).await(WaitQueue(), 300_000_000) { null } }
-        while (t.isAlive) {
-            states += t.state
-            Thread.sleep(1)
-        }
-        kotlin.test.assertTrue(System.nanoTime() - start >= 300_000_000)
-        assertContains(states, Thread.State.WAITING)
-        kotlin.test.assertFalse(Thread.State.TIMED_WAITING in states, "$states")
+    fun `a JDK that loses wake-ups is turned down`() {
+        fun loses(version: String) = losesWakeUps(Runtime.Version.parse(version))
+        for (v in listOf("25", "25.0.1+8-LTS", "25.0.2+10")) kotlin.test.assertTrue(loses(v), v)
+        for (v in listOf("25.0.3+9-LTS", "25.0.5.1", "26", "26.0.1")) kotlin.test.assertFalse(loses(v), v)
     }
 }
 
