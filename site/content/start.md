@@ -88,5 +88,6 @@ With GraalVM 25 or later in `GRAALVM_HOME`, `korvai build --native hello.krv` ma
 ## Next
 
 - [Language tour](tour.md): the whole language on one page
+- [Layering errors](errors.md): put parts together that fail in different ways
 - [Testing concurrency](testing.md): find a race with a seed
 - [Clusters](cluster.md): run a program on several nodes

@@ -109,7 +109,7 @@ fun shout(): Unit / {Ask, Console} =
 
 - No row means pure. Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
 - An operation is called by its name, `question(...)`, or with its effect, `Ask.question(...)`. The second is needed when two effects share a name.
-- A row holds each effect once. For two kinds of errors, make one type of them and wrap with `mapFail`.
+- A row holds each effect once. For two kinds of errors, make one type of them and wrap with `mapFail`. [Layering errors](errors.md) shows how.
 
 ## Handlers
 

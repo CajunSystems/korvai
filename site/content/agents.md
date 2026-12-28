@@ -74,7 +74,7 @@ ok    runs out of coffee
 - A function with a result type and no row is pure: `fun f(): Int = ...` can't print, fail or send.
 - Write the row after the result type: `: Int / {Fail[String], Clock}`. Order doesn't matter.
 - Leave out the result type and the row together to have both inferred. Never do that on a `pub` function.
-- A row holds one `Fail`. Combine errors in a `type`, and convert with `mapFail(body, { e -> Wrapped(e) })`.
+- A row holds one `Fail`. Combine errors in a `type`, and convert with `mapFail(body, Wrapped)` where one layer calls another. See [errors.md]({{site}}/errors.md).
 - A function that takes a function is usually generic in its effects: `fun f[A, e](body: () -> A / e): A / e`.
 - Handling an effect removes it from the row. `main`, `test` and `property` handle the built-in effects. Only `main` handles `Cluster`, and `Network` exists only inside `Runtime.deterministic(seed).cluster(...)`.
 
@@ -127,6 +127,7 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 ## Where to look
 
 - [tour.md]({{site}}/tour.md): the whole language, with examples that compile
+- [errors.md]({{site}}/errors.md): one type of error for each part of a program
 - [library.md]({{site}}/library.md): every built-in signature
 - [examples.md]({{site}}/examples.md): complete programs
 - [cli.md]({{site}}/cli.md): commands, options, exit codes
