@@ -259,7 +259,7 @@ class Checker {
             checkParamDefaults(d.params, s.type.params, scopes.getValue(d))
             body(d, d.body!!, s.type, scopes.getValue(d))
         } else value(d as ValDecl)
-        finish()
+        finish(inferring = true)
 
         for (d in group) if (d is ValDecl) {
             if (any(vals.getValue(d)) { it is Var && !it.isRow }) error(d.pos, "the type of '${d.name}' is not known; write it, as in 'val ${d.name}: Type = ...'")
@@ -442,13 +442,15 @@ class Checker {
 
     private val later = ArrayList<() -> Unit>()
 
-    private fun finish() {
+    /** [inferring] says that type parameters are still to come, which [shadowed] rows may turn into. */
+    private fun finish(inferring: Boolean = false) {
         settle()
         val run = later.toList()
         later.clear()
         run.forEach { it() }
         settle()
         ignored.clear()
+        if (!inferring) shadowed.clear()
     }
 
     private fun size(t: Ty): Int {
