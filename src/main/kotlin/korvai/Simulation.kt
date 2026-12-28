@@ -147,6 +147,10 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 
     @Volatile
     private var over = false
+
+    /** A strand could not be suspended, which is how the run ends. */
+    @Volatile
+    private var tooDeep = false
     private var result: Result<Any?>? = null
     private val ended = WaitQueue()
 
@@ -167,7 +171,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     private fun end(r: Result<Any?>) {
         locked {
             // First, as strands that notice that it is over have nothing to say about how it ended.
-            if (result == null) result = r
+            if (result == null) result = if (tooDeep) Result.failure(Panic("stack overflow: a fiber of a deterministic run is too deep to be suspended", null)) else r
             over = true
             ended.signalAll()
         }
@@ -196,7 +200,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
             } catch (_: Exit) {
                 // Whoever started the strand has already been told.
             }
-            if (!over) finish(s)
+            if (tooDeep) end(Result.failure(Killed())) else if (!over) finish(s)
         }
         return s
     }
@@ -297,12 +301,14 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
 
     private fun switch(me: Strand, to: Strand) {
         if (to !== me) {
-            give(to)
             try {
+                give(to)
                 me.turn.acquireUninterruptibly()
             } catch (e: StackOverflowError) {
-                // See CancelToken.awaitLive. The next strand is already running, so this one cannot go on by itself.
-                end(Result.failure(Panic("stack overflow: a fiber of a deterministic run is too deep to be suspended", null)))
+                // See CancelToken.awaitLive. The next strand may be running already, so this one cannot go on by itself.
+                // Ending the run takes stack, so that is left to the bottom of this strand.
+                tooDeep = true
+                over = true
                 throw Killed()
             }
         }
