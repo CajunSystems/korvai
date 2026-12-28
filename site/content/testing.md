@@ -38,6 +38,41 @@ FAIL  no lost increments
 
 Fix the bug, run the same seed, then all of them again. A seed means another schedule once the program does something else, so to keep testing this one, copy the line that the failure ends with into a test: `replay("...") { seed -> ... }`, with the same body. If the program has changed too much for the schedule to fit, a note says so. Many passing seeds are strong evidence, not a proof.
 
+## Make up the inputs
+
+Inside `forAllSeeds`, `Gen` makes up values. When a run fails, the inputs are made simpler together with the schedule, as long as it still fails in the same place:
+
+```korvai part largest.krv
+{{examples/largest.krv 3-11}}
+```
+
+```console
+$ korvai test examples/largest.krv
+FAIL  the largest number is in the list
+      seed 3 failed: found 0 (at examples/largest.krv:9:5)
+      simplest inputs found:
+        7:18  [-1]
+      to keep it as a test: replay("3:0=1/2,1=101/201") { seed -> ... }
+0 passed, 1 failed
+```
+
+One negative number is all it takes: `largest` begins with 0. The seed is only needed for `Runtime.deterministic(seed)`.
+
+- `Gen.int(from, to)`: a number, with both ends included. Small numbers and the ends come up more often. The simplest is the one nearest to 0.
+- `Gen.bool()`, `Gen.oneOf([a, b, c])`: a value of a few. The first is the simplest, and `false`.
+- `Gen.string(max)`: a string of at most `max` characters, some of them awkward, such as quotes and emoji.
+- `Gen.list(max) { ... }`: a list of at most `max` items, each made by the function.
+
+For a type of your own, write a function with `Gen` in its row:
+
+```korvai
+type Order = Order(item: String, count: Int)
+
+fun order(): Order / {Gen} = Order(Gen.oneOf(["tea", "coffee"]), Gen.int(1, 10))
+```
+
+`replay` and `--seed` repeat the inputs too.
+
 ## Skip the waiting
 
 The clock jumps to the next timer once every fiber waits. A test of a thirty minute timeout takes no time:

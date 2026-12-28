@@ -1,0 +1,11 @@
+// A planted bug: `largest` begins with 0, which is wrong if all numbers are below that.
+
+fun largest(xs: List[Int]): Int = xs.fold(0, { a, x -> if x > a { x } else { a } })
+
+property "the largest number is in the list" {
+  forAllSeeds(200) { _ ->
+    val xs = Gen.list(20) { Gen.int(-100, 100) }
+    val found = largest(xs)
+    assert(xs.isEmpty() || !xs.filter { x -> x == found }.isEmpty(), "found ${found}")
+  }
+}

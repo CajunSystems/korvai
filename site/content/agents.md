@@ -95,6 +95,7 @@ ok    runs out of coffee
 - `ask` fails with `TimedOut` or `Gone(reason)`; `sendWithin` fails with `Timeout`. `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`.
 - `timeout(d) { ... }` gives an `Option` and doesn't fail. `race([{ ... }, { ... }])` goes to the first function to end, also if it fails.
 - `recover` doesn't catch panics, such as division by zero. Check before dividing.
+- In `forAllSeeds`, make up inputs with `Gen.int(from, to)`, `Gen.bool()`, `Gen.oneOf(xs)`, `Gen.string(max)` and `Gen.list(max) { ... }`, not with `Random`: a failure is then reported with the simplest inputs.
 - Don't `sleep` in tests to wait for something. Use `Runtime.deterministic(seed).run { }`, where time is virtual.
 
 ```korvai test
@@ -123,7 +124,7 @@ ok    every message counts
 
 ## Do not use what is not there
 
-These appear in the draft spec or in similar languages, and are not built: `Channel`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), generated inputs for `property`, a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
 
 ## Where to look
 

@@ -8,6 +8,7 @@ import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentList
 
@@ -386,12 +387,24 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             val inbox = ActorCell("stdin", null, null, this)
             host.readLine({ inbox.send(it) }) { inbox.receive(ctx.token, null, { null }) { it ?: "" } }
         }
-        op("Fail.fail") { _, a, _ -> throw Failure(a[0]) }
+        op("Fail.fail") { _, a, pos -> throw Failure(a[0], pos) }
         op("Clock.now") { _, _, _ -> DurationV(Simulation.current?.now ?: (System.currentTimeMillis() * 1_000_000)) }
         op("Clock.sleep") { ctx, a, pos ->
             ctx.token.await(WaitQueue(), duration(a[0], pos).nanos) { null }
             Unit
         }
+        op("Gen.int") { ctx, a, pos -> exploring(ctx, pos).let { it.input(genInt(it, int(a[0], pos), int(a[1], pos), pos), pos) } }
+        op("Gen.bool") { ctx, _, pos -> exploring(ctx, pos).let { it.input(genOneOf(it, listOf(false, true), pos), pos) } }
+        op("Gen.oneOf") { ctx, a, pos -> exploring(ctx, pos).let { it.input(genOneOf(it, a[0] as List<*>, pos), pos) } }
+        op("Gen.string") { ctx, a, pos ->
+            exploring(ctx, pos).let { x -> x.input(genList(x, int(a[0], pos), pos) { genOneOf(x, CHARACTERS, pos) }.joinToString(""), pos) }
+        }
+        op("Gen.list") { ctx, a, pos ->
+            val x = exploring(ctx, pos)
+            val inner = ctx.copy(exploring = x.parts())
+            x.input(genList(x, int(a[0], pos), pos) { call(a[1], inner, pos) }, pos)
+        }
+
         op("Random.nextInt") { _, a, pos ->
             val bound = int(a[0], pos)
             if (bound <= 0) throw Panic("the bound of nextInt must be positive", pos)
@@ -679,7 +692,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     /** How [body] fails with [seed], or null if it does not. */
     private fun attempt(body: Any?, seed: Long, x: Exploration, ctx: Ctx, pos: Pos): Exit? {
         try {
-            call(body, seed, ctx.copy(handlers = Boundary(ctx.handlers, ends = true, mailbox = false), exploring = x), pos)
+            call(body, seed, ctx.copy(handlers = Boundary(ctx.handlers, ends = true, mailbox = false, inputs = true), exploring = x), pos)
             return null
         } catch (t: Throwable) {
             return toExit(t, pos).also { if (it is Unwind || it is Killed) throw it }
@@ -689,56 +702,169 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     /** Runs [body] with the schedule that [text] stands for, which a failure of [forAllSeeds] printed. */
     private fun replay(text: String, body: Any?, ctx: Ctx, pos: Pos) {
         val saved = SavedSchedule.of(text) ?: throw Panic("this is not a schedule that forAllSeeds has printed: ${show(text)}", pos)
-        val x = Exploration(saved.decisions(), true)
+        val x = Exploration(saved.seed, saved.decisions(), true)
         val exit = attempt(body, saved.seed, x, ctx, pos)
         val fits = x.decisions.fits(saved)
-        if (exit != null) throw Panic(
-            "the saved schedule failed: ${describe(exit)}\n${schedule(x.events, if (fits) "the schedule:" else "the program has changed since it was saved, so this is another schedule:")}", null,
-        )
+        if (exit != null) {
+            val changed = "the program has changed since it was saved, so this is another"
+            val parts = listOf(
+                "the saved schedule failed: ${describe(exit)}", inputs(x, if (fits) "the inputs:" else "$changed set of inputs:"),
+                schedule(x.events, if (fits) "the schedule:" else "$changed schedule:"),
+            )
+            throw Panic(parts.filterNotNull().joinToString("\n"), null)
+        }
         // Not a failure, because whoever fixes the bug may well change what there is to decide.
         if (!fits) report("note: the program has changed since the schedule at $pos was saved, so it no longer tests the same one")
     }
 
-    /** Runs [body] for each seed until one fails, then looks for a simpler schedule with the same failure. */
+    /** Runs [body] for each seed until one fails, then looks for simpler inputs and a simpler schedule with the same failure. */
     private fun forAllSeeds(count: Long, body: Any?, ctx: Ctx, pos: Pos) {
-        fun attempt(seed: Long, x: Exploration) = attempt(body, seed, x, ctx, pos)
-
         for (seed in if (host.seed != null) listOf(host.seed) else 0 until count) {
-            val decisions = Decisions()
-            val problem = describe(attempt(seed, Exploration(decisions, false)) ?: continue)
-            val simplest = shrink(decisions.list) { attempt(seed, Exploration(Decisions(it), false))?.let(::describe) == problem }
-            val x = Exploration(Decisions(simplest), true)
-            attempt(seed, x)
-            val saved = x.decisions.saved(seed)
-            val title = "simplest schedule found, with ${saved.choices.size} forced choice(s):"
-            throw Panic("seed $seed failed: $problem\n${schedule(x.events, title)}\nto keep it as a test: replay(\"$saved\") { seed -> ... }", null)
+            val first = Decisions()
+            val problem = attempt(body, seed, Exploration(seed, first, false), ctx, pos) ?: continue
+            val simplest = shrink(first) { list ->
+                Decisions(list).takeIf { d -> attempt(body, seed, Exploration(seed, d, false), ctx, pos)?.let { alike(it, problem, first.hasInputs) } == true }
+            }
+            val x = Exploration(seed, Decisions(simplest), true)
+            val exit = attempt(body, seed, x, ctx, pos) ?: problem
+            val parts = listOf(
+                "seed $seed failed: ${describe(exit)}", inputs(x, "simplest inputs found:"),
+                schedule(x.events, "simplest schedule found, with ${x.decisions.scheduled} forced choice(s):"),
+                "to keep it as a test: replay(\"${x.decisions.saved(seed)}\") { seed -> ... }",
+            )
+            throw Panic(parts.filterNotNull().joinToString("\n"), null)
         }
     }
 
-    /** Replaces as many decisions as it can by 0, in ever smaller chunks, while [fails] holds. */
-    private fun shrink(start: IntArray, fails: (IntArray) -> Boolean): IntArray {
-        var best = start
+    /** Whether two runs failed in the same way. With other [inputs], a message may well speak of other values. */
+    private fun alike(a: Exit, b: Exit, inputs: Boolean) = when {
+        !inputs -> describe(a) == describe(b)
+        a is Panic && b is Panic -> if (a.pos == null) b.pos == null && a.msg == b.msg else a.pos == b.pos
+        a is Failure && b is Failure -> if (a.error is DataV && b.error is DataV) a.error.ctor === b.error.ctor else a.pos == b.pos
+        else -> false
+    }
+
+    /**
+     * Looks for a simpler run than [start], which failed. [fails] runs a list of decisions, and gives those that were
+     * made if it fails too. Every step makes the list shorter or one of its numbers smaller, so this comes to an end.
+     */
+    private fun shrink(start: Decisions, fails: (LongArray) -> Decisions?): LongArray {
+        var run = start
+        var best = start.list
         val end = System.nanoTime() + 5_000_000_000
-        var size = best.size
-        while (size > 0) {
-            var changed = false
-            for (from in 0 until best.size step size) {
-                if (System.nanoTime() > end) return best
-                val to = minOf(from + size, best.size)
-                if ((from until to).all { best[it] == 0 }) continue
-                val next = best.copyOf()
-                next.fill(0, from, to)
-                if (fails(next)) {
-                    best = next
-                    changed = true
-                }
-            }
-            if (size > 1) size /= 2 else if (!changed) break
+        fun late() = System.nanoTime() > end
+        fun works(list: LongArray): Boolean {
+            run = (if (late()) null else fails(list)) ?: return false
+            best = run.list
+            return true
         }
+
+        /** Replaces as many decisions as it can by 0, in ever smaller chunks. */
+        fun clear() {
+            var size = best.size
+            while (size > 0 && !late()) {
+                var changed = false
+                for (from in 0 until best.size step size) {
+                    val to = minOf(from + size, best.size)
+                    if (from >= to || (from until to).all { best[it] == 0L }) continue
+                    if (works(best.copyOf().also { it.fill(0, from, to) })) changed = true
+                }
+                if (size > 1) size /= 2 else if (!changed) break
+            }
+        }
+
+        /** Takes out decisions that begin with one about an input, such as all those about an item of a list. */
+        fun cut(): Boolean {
+            var changed = false
+            var size = best.size
+            while (size > 0 && !late()) {
+                var from = 0
+                while (from < best.size) {
+                    val to = minOf(from + size, best.size)
+                    if (run.isInput(from) && works(best.copyOfRange(0, from) + best.copyOfRange(to, best.size))) changed = true else from++
+                }
+                size = if (size > 8) size / 2 else size - 1
+            }
+            return changed
+        }
+
+        /** Makes the numbers behind inputs smaller. */
+        fun lower(): Boolean {
+            var changed = false
+            var at = 0
+            while (at < best.size && !late()) {
+                var low = 0L
+                while (at < best.size && run.isInput(at) && best[at] - low > 1) {
+                    val middle = low + (best[at] - low) / 2
+                    if (works(best.copyOf().also { it[at] = middle })) changed = true else low = middle
+                }
+                at++
+            }
+            return changed
+        }
+
+        /** Two choices can cancel each other out, so that neither can go without the other. */
+        fun pairs(): Boolean {
+            val at = best.indices.filter { best[it] != 0L }
+            if (at.size > 30) return false
+            for (i in at) for (j in at) if (i < j && works(best.copyOf().also { it[i] = 0; it[j] = 0 })) return true
+            return false
+        }
+
+        do clear() while (!late() && (start.hasInputs && (cut() or lower()) || pairs()))
         return best
     }
 
-    private fun schedule(events: List<Simulation.Event>, title: String): String {
+    private fun inputs(x: Exploration, title: String): String? {
+        if (x.inputs.isEmpty()) return null
+        val shown = x.inputs.take(40).map { (if (it.pos.file == PRELUDE) "" else "${it.pos.line}:${it.pos.col}") to brief(it.value, true) }
+        val width = shown.maxOf { it.first.length }
+        val more = if (x.inputs.size > shown.size) listOf("  ... ${x.inputs.size - shown.size} more") else emptyList()
+        return (listOf(title) + shown.map { (at, value) -> "  ${at.padEnd(width)}  $value" } + more).joinToString("\n")
+    }
+
+    // ---- Generated inputs ----
+
+    private fun exploring(ctx: Ctx, pos: Pos) = ctx.exploring ?: throw Panic("Gen can only be used inside forAllSeeds or replay", pos)
+
+    /** From 0 it goes up to [to], then down from -1 to [from]; without a 0, away from it. So smaller choices are simpler numbers. */
+    private fun genInt(x: Exploration, from: Long, to: Long, pos: Pos): Long {
+        if (from > to) throw Panic("Gen.int needs a range, but $from is more than $to", pos)
+        val options = to - from + 1
+        if (options <= 0) throw Panic("the range of Gen.int is too wide", pos)
+        val r = x.random
+        val both = from < 0 && to >= 0
+        val choice = x.decisions.draw(options) {
+            // Bugs like small numbers and the ends of a range.
+            when (r.nextInt(8)) {
+                0 -> 0
+                1 -> options - 1
+                2 -> if (both) to else options - 1
+                3 -> r.nextLong(minOf(options, 10))
+                4 -> if (both) to + 1 + r.nextLong(minOf(-from, 10)) else r.nextLong(minOf(options, 10))
+                else -> r.nextLong(options)
+            }
+        }
+        return if (from > 0) from + choice else if (to < 0 || choice > to) to - choice else choice
+    }
+
+    /** Before each item there is a decision whether there is one, so an item can be taken out together with its own. */
+    private fun genList(x: Exploration, max: Long, pos: Pos, item: () -> Any?): List<Any?> {
+        if (max < 0) throw Panic("the longest length must not be negative, but it is $max", pos)
+        // Picked by the first decision, as only one fiber decides at a time and all of them share the generator.
+        val length by lazy(LazyThreadSafetyMode.NONE) { x.random.nextLong(minOf(max, Long.MAX_VALUE - 1) + 1) }
+        val items = persistentListOf<Any?>().builder()
+        while (items.size < max && x.decisions.draw(2) { if (items.size < length) 1 else 0 } == 1L) items += item()
+        return items.build()
+    }
+
+    private fun <A> genOneOf(x: Exploration, all: List<A>, pos: Pos): A {
+        if (all.isEmpty()) throw Panic("Gen.oneOf needs at least one value", pos)
+        return all[x.decisions.draw(all.size.toLong()) { x.random.nextLong(all.size.toLong()) }.toInt()]
+    }
+
+    private fun schedule(events: List<Simulation.Event>, title: String): String? {
+        if (events.isEmpty()) return null
         val turns = ArrayList<Pair<String, ArrayList<String>>>()
         for (e in events) {
             if (turns.lastOrNull()?.first != e.strand) turns += e.strand to ArrayList()
@@ -764,6 +890,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     companion object {
         const val PRELUDE = "prelude.krv"
+
+        /** For `Gen.string`, the plainest first: also what programs forget to quote, and what takes more than one `Char`. */
+        private val CHARACTERS = (('a'..'z') + ('A'..'Z') + ('0'..'9') + " .,:;-_/\\\"'<>&%$\n\t\u0000\u00e9\u6f22".toList()).map { it.toString() } + "\uD83D\uDE00"
 
         /** What `String.toDouble` takes: decimal digits, and all that a Double is printed as. */
         private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|Infinity)|NaN")

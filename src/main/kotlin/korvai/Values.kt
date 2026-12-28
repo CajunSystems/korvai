@@ -21,6 +21,7 @@ class EffectTag(val name: String, val builtin: Boolean)
 class Op(val effect: EffectTag, val name: String, val index: Int) {
     val isFail = effect.builtin && name == "fail"
     val isActor = effect.builtin && effect.name == "Actor"
+    val isGen = effect.builtin && effect.name == "Gen"
 }
 
 // ---- Data ----

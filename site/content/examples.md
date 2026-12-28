@@ -34,6 +34,14 @@ A planted race. Its property fails on purpose.
 {{examples/race.krv}}
 ```
 
+## largest.krv
+
+A planted bug in a function without effects. Its property makes up lists and fails on purpose.
+
+```korvai
+{{examples/largest.krv}}
+```
+
 ## chat.krv
 
 A chat room of actors. The network is an effect, so here it is a script.

@@ -8,55 +8,93 @@ import java.util.random.RandomGeneratorFactory
 import kotlin.concurrent.withLock
 
 /**
- * The decisions of a run that a program cannot control: which fiber goes next, how long a message takes. Decision 0 is
- * always the dull one, so a run is simplified by replacing decisions with 0 and is replayed by listing them.
+ * The decisions of a run that a program cannot control: which fiber goes next, how long a message takes, and what its
+ * generated inputs are. Decision 0 is always the dull one, so a run is simplified by replacing decisions with 0 and is
+ * replayed by listing them.
  */
-class Decisions(private val forced: IntArray? = null) {
-    private val made = ArrayList<Int>()
-    private val offered = ArrayList<Int>()
-    val list get() = made.toIntArray()
+class Decisions(private val forced: ((Int) -> Long)? = null) {
+    private val made = ArrayList<Long>()
+    private val offered = ArrayList<Long>()
+    private val inputs = ArrayList<Boolean>()
 
-    fun choose(options: Int, random: RandomGenerator): Int {
+    /** Without the dull ones at the end. */
+    val list get() = made.subList(0, made.indexOfLast { it != 0L } + 1).toLongArray()
+
+    constructor(list: LongArray) : this({ list.getOrElse(it) { 0 } })
+
+    fun choose(options: Int, random: RandomGenerator) = decide(options.toLong(), false) { random.nextInt(options).toLong() }.toInt()
+
+    /** Decides about an input, with [likely] to pick one of the [options] where nothing is forced. */
+    fun draw(options: Long, likely: () -> Long) = decide(options, true, likely)
+
+    // Synchronized, as fibers outside a simulation run at the same time.
+    @Synchronized
+    private fun decide(options: Long, input: Boolean, pick: () -> Long): Long {
         if (options <= 1) return 0
-        val at = made.size
-        val choice = if (forced == null) random.nextInt(options) else forced.getOrElse(at) { 0 }.let { if (it < options) it else 0 }
+        val choice = if (forced == null) pick() else forced(made.size).let { if (it < options) it else 0 }
         made += choice
         offered += options
+        inputs += input
         return choice
     }
 
+    fun isInput(at: Int) = inputs[at]
+    val hasInputs get() = true in inputs
+
+    /** How many choices about the schedule were not dull. */
+    val scheduled get() = made.indices.count { made[it] != 0L && !inputs[it] }
+
     /** The choices that were not dull, for a [SavedSchedule]. */
-    fun saved(seed: Long) = SavedSchedule(seed, made.indices.filter { made[it] != 0 }.map { SavedSchedule.Choice(it, made[it], offered[it]) })
+    fun saved(seed: Long) = SavedSchedule(seed, made.indices.filter { made[it] != 0L }.map { SavedSchedule.Choice(it, made[it], offered[it]) })
 
     /** Whether the run came to all the decisions of [s], with as many options as when it was saved. */
     fun fits(s: SavedSchedule) = s.choices.all { offered.getOrNull(it.at) == it.options }
 }
 
-/** A schedule as text: `seed:at=choice/options,...`, where `at` counts the decisions and those left out are 0. */
+/** A schedule and its inputs as text: `seed:at=choice/options,...`, where `at` counts the decisions and those left out are 0. */
 class SavedSchedule(val seed: Long, val choices: List<Choice>) {
-    class Choice(val at: Int, val choice: Int, val options: Int)
+    class Choice(val at: Int, val choice: Long, val options: Long)
 
-    fun decisions() = Decisions(IntArray((choices.maxOfOrNull { it.at } ?: -1) + 1).also { for (c in choices) it[c.at] = c.choice })
+    fun decisions(): Decisions {
+        val forced = choices.associate { it.at to it.choice }
+        return Decisions { forced[it] ?: 0 }
+    }
 
     override fun toString() = "$seed:" + choices.joinToString(",") { "${it.at}=${it.choice}/${it.options}" }
 
     companion object {
-        private val FORM = Regex("(-?\\d{1,18}):((\\d{1,7}=\\d{1,7}/\\d{1,7}(,(?=\\d)|$))*)")
+        private val FORM = Regex("(-?\\d{1,18}):((\\d{1,7}=\\d{1,19}/\\d{1,19}(,(?=\\d)|$))*)")
 
         /** Null if [text] is not a schedule. */
         fun of(text: String): SavedSchedule? {
             val (seed, choices) = FORM.matchEntire(text)?.destructured ?: return null
             return SavedSchedule(seed.toLong(), choices.split(',').filter { it != "" }.map { c ->
-                val (at, choice, options) = c.split('=', '/').map { it.toInt() }
-                Choice(at, choice, options)
+                val (at, choice, options) = c.split('=', '/')
+                Choice(at.toInt(), choice.toLongOrNull() ?: return null, options.toLongOrNull() ?: return null)
             })
         }
     }
 }
 
-/** Set while `forAllSeeds` runs its body, for the simulations in it to use. */
-class Exploration(val decisions: Decisions, val trace: Boolean) {
-    val events = ArrayList<Simulation.Event>()
+/** Set while `forAllSeeds` runs its body, for the simulations in it to use, and for its inputs. */
+class Exploration private constructor(
+    val decisions: Decisions, val trace: Boolean, val events: ArrayList<Simulation.Event>, val random: RandomGenerator,
+    private val drawn: MutableList<Input>, private val nested: Boolean,
+) {
+    class Input(val value: Any?, val pos: Pos)
+
+    constructor(seed: Long, decisions: Decisions, trace: Boolean) :
+        this(decisions, trace, ArrayList(), Simulation.generator(seed xor 0x47656E), CopyOnWriteArrayList(), false)
+
+    val inputs: List<Input> get() = drawn
+
+    /** For what is only part of an input, and so is not one of the [inputs]. */
+    fun parts() = Exploration(decisions, trace, events, random, drawn, true)
+
+    fun <A> input(value: A, pos: Pos): A {
+        if (trace && !nested) drawn += Input(value, pos)
+        return value
+    }
 }
 
 /** What the nodes of a simulated cluster have come to. */
@@ -282,7 +320,7 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
         /** The simulation that the calling thread belongs to, or null in the live runtime. */
         val current: Simulation? get() = local.get()?.sim
 
-        private fun generator(seed: Long) = RandomGeneratorFactory.of<RandomGenerator>("L64X128MixRandom").create(seed)
+        internal fun generator(seed: Long) = RandomGeneratorFactory.of<RandomGenerator>("L64X128MixRandom").create(seed)
     }
 }
 

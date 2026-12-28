@@ -215,8 +215,10 @@ So neither error says that nothing was done. Make requests safe to repeat, or un
 - **A run depends only on the program and its seed.** The same seed on the same version of Korvai gives the same run on every machine
   and both engines.
 - **Fibers switch only at effect operations.** That is enough, because they share nothing else.
-- **`forAllSeeds` is a sample, not a proof.** It says that none of those schedules failed.
-- **A seed does not survive changes to the program.** `replay` keeps a schedule for as long as the program comes to the same
+- **`forAllSeeds` is a sample, not a proof.** It says that none of those inputs and schedules failed.
+- **What it reports is simple, not always the simplest.** It looks for five seconds, for a failure in the same place of the program or with
+  the same constructor of an error that has one. The message may then speak of other values.
+- **A seed does not survive changes to the program.** `replay` keeps a schedule and its inputs for as long as the program comes to the same
   decisions, and a note says when it does not any more.
 - **Not covered:** handlers around the run that reach the outside world, and `readLine`, which is refused.
 - **Two kinds of failure end the whole run** where on the live runtime only a fiber or actor would end: a stack that is too full to
