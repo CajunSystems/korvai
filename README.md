@@ -13,7 +13,7 @@ or to a native executable.
 Programs can run as a cluster of nodes, on one machine or several. Concurrent programs, simulated clusters included, can
 be tested on a deterministic runtime.
 
-```
+```koka
 fun query(id: Int): Int / {Fail[String]} = if id < 0 { fail("bad id") } else { id }
 
 fun load(id: Int): Int / {Clock} = query(id)
@@ -67,7 +67,7 @@ machines or Kubernetes, and for what is guaranteed. `weft cluster status` shows 
 
 A mailbox is unbounded unless `spawn`, `entry` or `child` says otherwise:
 
-```
+```koka
 val store = spawn("store", mailbox = Bounded(1000)) { serve() }
 ```
 
@@ -81,7 +81,7 @@ deterministic run reports as a deadlock.
 A deterministic run depends only on its seed. `forAllSeeds` tries many and reports the first that fails, with a
 simplified schedule. Time is virtual, so a 30 minute timeout takes none.
 
-```
+```koka
 property "no lost increments" {
   forAllSeeds(10_000) { seed -> Runtime.deterministic(seed).run { concurrentIncrements() } }
 }
