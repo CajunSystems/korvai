@@ -113,7 +113,7 @@ class JavaCall(val encoded: String) : Native {
         return try {
             // What is converted can be Java's own kind of list, so that is part of the call.
             ctx.token.foreign(ctx.worker) {
-                // Libraries look here for others that add to them.
+                // Libraries look here for others that add to them. It can stay, as no other program ever gets this thread.
                 ctx.natives.libraries?.let { Thread.currentThread().contextClassLoader = it }
                 r.result.convert(r.handle.invokeExact(given), ctx, pos)
             }
