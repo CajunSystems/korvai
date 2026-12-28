@@ -141,6 +141,10 @@ extern fun DeterministicRuntime.run[A, M, e](
 // Runs the body for seeds 0, 1, 2 and so on. The first failure is reported with its seed and a simplified schedule.
 pub extern fun forAllSeeds[A, E, e](count: Int, body: (Int) -> A / {Fail[E] | e}): Unit / e
 
+// Runs the body with one schedule that a failure of forAllSeeds has printed, and its seed. The body has to be the same.
+// If the program has changed so much that the schedule does not fit any more, a note says so.
+pub extern fun replay[A, E, e](schedule: String, body: (Int) -> A / {Fail[E] | e}): Unit / e
+
 // ---- Clusters ----
 
 pub record Node(name: String)

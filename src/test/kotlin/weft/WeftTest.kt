@@ -1476,6 +1476,35 @@ class SimulationTest : WeftTest() {
     }
 
     @Test
+    fun `a schedule can be saved and replayed`() {
+        fun source(test: String, add: String = "val n = ask(c, { r -> Get(r) }, 1.second); send(c, Set(n + 1))", early: String = "()") = """
+            type M = Set(n: Int) | Add(n: Int) | Get(r: Ref[Int])
+            fun cell(n: Int): Unit / {Actor[M], Actors} = match receive() { Set(x) -> cell(x); Add(x) -> cell(n + x); Get(r) -> { send(r, n); cell(n) } }
+            fun body(seed: Int) = Runtime.deterministic(seed).run {
+              val c = spawn("cell") { cell(0) }
+              $early
+              par([1, 2, 3]) { _ -> { $add } }
+              assert(ask(c, { r -> Get(r) }, 1.second) == 3, "lost")
+            }
+            fun main() = $test { seed -> body(seed) }
+        """
+        val found = assertFailsWith<Panic> { run(source("forAllSeeds(100)")) }.msg
+        val saved = Regex("replay\\((\".*\")\\)").find(found)!!.groupValues[1]
+        val replay = "replay($saved)"
+        val again = assertFailsWith<Panic> { run(source(replay)) }.msg
+        assertContains(again, "the saved schedule failed: lost")
+        // It is the same one.
+        fun steps(s: String) = s.lines().filter { it.startsWith("  ") }
+        assertEquals(steps(found), steps(again))
+        // Once the bug is fixed the program may no longer come to the same decisions.
+        run(source(replay, "send(c, Add(1))", "scope { [1, 2, 3, 4].forEach { _ -> fork { yield() } }; () }"), emptyList()) { _, err ->
+            assertContains(err, "the program has changed since the schedule at test.weft:")
+        }
+        run(source("replay(\"3:\")", "send(c, Add(1))"), emptyList()) { _, err -> assertEquals("", err) }
+        for (bad in listOf("", "x", "1", "1:2", "1:2=1/2,", "1:2=1/2,x")) assertContains(panic("replay(\"$bad\") { _ -> () }"), "not a schedule")
+    }
+
+    @Test
     fun `the chat room works for every interleaving`() {
         val source = File("examples/chat.weft").readText().replace("fun main()", "fun live()") + """
             fun main() = forAllSeeds(300) { seed -> Runtime.deterministic(seed).run {

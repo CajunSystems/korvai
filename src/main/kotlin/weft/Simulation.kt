@@ -13,6 +13,7 @@ import kotlin.concurrent.withLock
  */
 class Decisions(private val forced: IntArray? = null) {
     private val made = ArrayList<Int>()
+    private val offered = ArrayList<Int>()
     val list get() = made.toIntArray()
 
     fun choose(options: Int, random: RandomGenerator): Int {
@@ -20,7 +21,36 @@ class Decisions(private val forced: IntArray? = null) {
         val at = made.size
         val choice = if (forced == null) random.nextInt(options) else forced.getOrElse(at) { 0 }.let { if (it < options) it else 0 }
         made += choice
+        offered += options
         return choice
+    }
+
+    /** The choices that were not dull, for a [SavedSchedule]. */
+    fun saved(seed: Long) = SavedSchedule(seed, made.indices.filter { made[it] != 0 }.map { SavedSchedule.Choice(it, made[it], offered[it]) })
+
+    /** Whether the run came to all the decisions of [s], with as many options as when it was saved. */
+    fun fits(s: SavedSchedule) = s.choices.all { offered.getOrNull(it.at) == it.options }
+}
+
+/** A schedule as text: `seed:at=choice/options,...`, where `at` counts the decisions and those left out are 0. */
+class SavedSchedule(val seed: Long, val choices: List<Choice>) {
+    class Choice(val at: Int, val choice: Int, val options: Int)
+
+    fun decisions() = Decisions(IntArray((choices.maxOfOrNull { it.at } ?: -1) + 1).also { for (c in choices) it[c.at] = c.choice })
+
+    override fun toString() = "$seed:" + choices.joinToString(",") { "${it.at}=${it.choice}/${it.options}" }
+
+    companion object {
+        private val FORM = Regex("(-?\\d{1,18}):((\\d{1,7}=\\d{1,7}/\\d{1,7}(,(?=\\d)|$))*)")
+
+        /** Null if [text] is not a schedule. */
+        fun of(text: String): SavedSchedule? {
+            val (seed, choices) = FORM.matchEntire(text)?.destructured ?: return null
+            return SavedSchedule(seed.toLong(), choices.split(',').filter { it != "" }.map { c ->
+                val (at, choice, options) = c.split('=', '/').map { it.toInt() }
+                Choice(at, choice, options)
+            })
+        }
     }
 }
 
