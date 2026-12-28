@@ -133,6 +133,6 @@ Read {{site}}/agents.md before you write any Korvai. After every change run `kor
 Korvai is young: phases 1 to 5 of its draft spec are built, and there are no releases yet, so you build it from source.
 
 - **Works today:** type and effect checking, JVM bytecode and native executables, actors, supervision, bounded mailboxes, deterministic tests, and clusters, real and simulated.
-- **Not yet:** calling Java, a network effect, channels, `race` and `timeout`, and generated inputs for properties.
+- **Not yet:** calling Java, a network effect, channels, and generated inputs for properties.
 
 The [design notes](spec-review.md) keep the full list, with the reasons.

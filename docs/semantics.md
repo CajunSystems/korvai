@@ -57,7 +57,50 @@ Down(Crashed("the handler for Log has already returned"))
 - **Cancelling is cooperative.** A fiber notices at its next effect operation, or at once if it is waiting in one. `recover`
   does not catch it.
 
-That has two limits. A computation without effects goes on to its end, and its scope waits for it. And a `finally` block is
+### `race` and `timeout`
+
+- **`race` goes to the first to end**, whether with a result or a failure. If that is not what you want, `recover` in the functions
+  themselves.
+- **Both wait.** The others are cancelled, and have run their `finally` blocks when `race` returns. So has the body of a `timeout`
+  when it gives `None`.
+- **What comes first counts.** If the body fails in time, `timeout` fails, even if `finally` blocks go on until after the limit.
+- **A result is not thrown away.** If the time is up just as the body ends, `timeout` gives `Some(result)`: it may be a message that
+  was received. A body that has more to do after `receive` can still lose the message when it is cancelled there.
+- **A `timeout` is a scope.** It waits for the fibers forked in its body, within the limit, and stops the actors spawned there at its end.
+- **The body of a `timeout` stays in its fiber**, so it can use a `var` and `receive`. The functions of a `race` get fibers of their
+  own and cannot.
+- **The limit goes by the `Clock` around the `timeout`**, so tests need not wait for it.
+
+```korvai run
+fun fetch(name: String, d: Duration): String / {Clock, Console} =
+  try {
+    Clock.sleep(d)
+    name
+  } finally {
+    Clock.sleep(1.second)
+    println("${name} is closed")
+  }
+
+fun main() = Runtime.deterministic(1).run {
+  val start = Clock.now()
+  println(race([{ fetch("near", 1.second) }, { fetch("far", 1.minute) }]))
+  println(timeout(2.seconds) { fetch("late", 1.minute) }.toString)
+  println("${Clock.now() - start}")
+}
+```
+
+```output
+near is closed
+far is closed
+near
+late is closed
+None
+6s
+```
+
+### The limits of cancelling
+
+Cancelling has two limits. A computation without effects goes on to its end, and its scope waits for it. And a `finally` block is
 not interrupted, however long it takes:
 
 ```korvai run
