@@ -117,6 +117,11 @@ class SyntaxTest : WeftTest() {
 }
 
 class HandlerTest : WeftTest() {
+    /** So that `fallbackTest` does test the fallback, and nothing else does. */
+    @Test
+    fun `continuations are used unless a run is meant to do without`() =
+        assertEquals(System.getProperty("weft.fallback") == null, Coroutine.AVAILABLE)
+
     private val state = """
         effect State[S] { get(): S; put(s: S): Unit }
         fun runState[S, A, e](init: S, body: () -> A / {State[S] | e}): (A, S) / e = {
