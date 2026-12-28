@@ -674,6 +674,23 @@ class FiberTest : WeftTest() {
     )
 
     @Test
+    fun `a crash in a finally block does not replace what came first, and is reported`() {
+        fun prints(body: String, out: String) = run("fun crash(s: String): Unit = assert(false, s)\nfun main() = {\n$body\n}", emptyList()) { o, e ->
+            assertEquals(out, o.trimEnd())
+            assertEquals("a 'finally' block crashed: cleanup", e.trim().replace(Regex(" \\(at .*"), ""))
+        }
+        val sibling = "fork { try { Clock.sleep(1.minute) } finally { crash(\"cleanup\") } }; Clock.sleep(20.millis)"
+        prints("println(recover({ scope { $sibling; fork { fail(\"first\") }; Clock.sleep(1.minute); \"\" } }) { e -> e })", "first")
+        prints("println(recover({ scope { $sibling; fail(\"body\") } }) { e -> e })", "body")
+        // The scope itself is cancelled.
+        prints("scope { val t = fork { scope { $sibling; Clock.sleep(1.minute) } }; Clock.sleep(50.millis); cancel(t) }\nprintln(\"end\")", "end")
+        // A handler discards its body.
+        prints("println(recover({ try { fail(\"x\") } finally { crash(\"cleanup\") } }) { e -> e })", "x")
+        // An actor is stopped.
+        prints("spawn(\"a\") { try { Clock.sleep(1.minute) } finally { crash(\"cleanup\") } }; Clock.sleep(20.millis); println(\"end\")", "end")
+    }
+
+    @Test
     fun `fork needs a scope`() = assertEquals("fork can only be used inside a scope", panic("fork { 1 }"))
 
     @Test

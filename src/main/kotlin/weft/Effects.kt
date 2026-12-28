@@ -446,8 +446,9 @@ fun tryFinally(body: Fn, cleanup: Fn, ctx: Ctx, pos: Pos): Any? {
         if (exit is Killed) throw exit
         try {
             call(cleanup, ctx.masked(), pos)
-        } catch (_: Exit) {
-            // The first problem is the one worth reporting.
+        } catch (e: Exit) {
+            // The first problem is the one that counts, but nobody else would hear of this one.
+            if (e is Panic || e is Failure) ctx.natives.report("a 'finally' block crashed: ${Natives.describe(e)}")
         }
         throw exit
     }
