@@ -937,6 +937,11 @@ class RaceTest : KorvaiTest() {
         val fails = "Clock.sleep(5.millis); fail(\"x\")"
         prints("a", "race([{ Clock.sleep(5.millis); \"a\" }, { $late; \"b\" }])")
         prints("caught x", "race([{ $fails }, { $late; \"b\" }])")
+        // Each of several is printed once.
+        run("fun main() = Runtime.deterministic(1).run { println(race([{ Clock.sleep(5.millis); \"a\" }, { $late; \"b\" }, { $late; \"c\" }, { $late; \"d\" }])) }", emptyList()) { o, e ->
+            assertEquals("a", o.trimEnd())
+            assertEquals(3, e.lines().count { "bug" in it })
+        }
         prints("caught x", "scope { fork { $fails }; fork { $late }; \"\" }")
         prints("caught x", "scope { fork { $fails }; $late; \"\" }")
     }

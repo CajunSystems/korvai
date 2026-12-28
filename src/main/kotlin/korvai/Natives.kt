@@ -222,13 +222,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         var result: Any? = null
         val (_, exit) = region(ctx, pos) { c ->
             for (b in bodies) fork(c, pos) { inner ->
-                val v = try {
-                    scope(inner, b, pos)
-                } catch (t: Throwable) {
-                    val exit = toExit(t, pos)
-                    if (exit !is Panic || !locked { won }) throw exit
-                    return@fork unheard(exit)
-                }
+                val v = scope(inner, b, pos)
                 locked {
                     if (!won && c.group.failure == null) {
                         won = true
@@ -239,7 +233,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             }
             c.group.joinAll()
         }
-        // What the others came to after that does not count.
+        // What the others came to after that does not count. The group has told of all their panics but the first.
+        if (won && exit is Panic) unheard(exit)
         return leave(result to if (won) null else exit, ctx, pos)
     }
 
