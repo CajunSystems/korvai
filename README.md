@@ -33,11 +33,11 @@ build/install/korvai/bin/korvai run examples/counter.krv
 
 `korvai test <file>` runs a file's `test` and `property` blocks. `korvai check <file>` only checks, and with `--json` prints the errors
 for tools. `--deny Cluster` makes it reject a program that has that effect, and `korvai why Cluster <file>` shows the calls that lead to one. `korvai fmt <file>` puts a file in the standard layout. `korvai build <file>` makes a jar that runs with `java -jar`. `import geo.shapes.{Shape, area}` takes `pub` names from `geo/shapes.krv`, next to the file being run.
-Needs JDK 25 or later.
+Needs JDK 25.0.3 or later: earlier ones can [lose the wake-up of a virtual thread](https://bugs.openjdk.org/browse/JDK-8369227).
 
 ## Native executables
 
-With GraalVM 25 or later in `GRAALVM_HOME`, `--native` makes an executable that needs no Java and starts in milliseconds:
+With GraalVM for JDK 25.0.3 or later in `GRAALVM_HOME`, `--native` makes an executable that needs no Java and starts in milliseconds:
 
 ```bash
 build/install/korvai/bin/korvai build --native examples/cluster-work.krv

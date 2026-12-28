@@ -1,8 +1,5 @@
 package korvai
 
-import java.util.concurrent.Future
-import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -123,19 +120,20 @@ class CancelToken(private val parent: CancelToken?) {
     private fun awaitLive(on: WaitQueue, timeoutNanos: Long?, poll: () -> Any?): Any? {
         val deadline = timeoutNanos?.let { System.nanoTime() + it }
         val me = Thread.currentThread()
-        val alarm = locked {
+        locked {
             check()
             poll()?.let { return it }
-            // Under the lock, as that has made sure of enough stack.
-            val alarm = timeoutNanos?.let { Alarms.unpark(me, it) }
             on.waiting += this
             sleepers += me
-            alarm
         }
         try {
             while (true) {
-                if (deadline != null && deadline - System.nanoTime() <= 0) return null
-                LockSupport.park(this)
+                if (deadline == null) LockSupport.park(this)
+                else {
+                    val left = deadline - System.nanoTime()
+                    if (left <= 0) return null
+                    LockSupport.parkNanos(this, left)
+                }
                 locked {
                     check()
                     poll()?.let { return it }
@@ -145,7 +143,6 @@ class CancelToken(private val parent: CancelToken?) {
             runtimeLock.withLock {
                 on.waiting -= this
                 sleepers -= me
-                alarm?.cancel(false)
             }
         }
     }
@@ -154,20 +151,6 @@ class CancelToken(private val parent: CancelToken?) {
         sleepers.forEach(LockSupport::unpark)
         strand?.let { it.sim.wake(it) }
     }
-}
-
-/**
- * Wakes threads after a time. `LockSupport.parkNanos` would do, but not for virtual threads (seen in JDK 25.0.1 and
- * 25.0.2): if a thread is woken just as its time is up, the JDK's timer can come late, when the thread is already parked
- * again without a limit, such as for the [runtimeLock]. That sets the thread's permit without waking it, and with the
- * permit set, no `unpark` wakes it either: the lock is free, the thread first in line for it, and all others wait
- * behind it for good. An `unpark` that comes late only makes a thread look again.
- */
-private object Alarms {
-    private val timer = ScheduledThreadPoolExecutor(1) { Thread(it, "korvai-alarms").apply { isDaemon = true } }
-        .apply { removeOnCancelPolicy = true }
-
-    fun unpark(thread: Thread, nanos: Long): Future<*> = timer.schedule({ LockSupport.unpark(thread) }, nanos, TimeUnit.NANOSECONDS)
 }
 
 class WaitQueue {

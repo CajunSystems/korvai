@@ -120,6 +120,6 @@ var 'n' at shared.krv:7:7 reaches another fiber or actor:
 | --- | --- |
 | `KORVAI_SECRET` | The secret that the nodes of a cluster share, at least 32 characters |
 | `KORVAI_HOME` | Used in place of `~/.korvai` |
-| `GRAALVM_HOME` | Where GraalVM 25 or later is, for `korvai build --native` |
+| `GRAALVM_HOME` | Where GraalVM for JDK 25.0.3 or later is, for `korvai build --native` |
 
 [Clusters](cluster.md) explains the cluster options.

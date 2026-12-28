@@ -51,7 +51,7 @@ private fun nativeImage(): File? {
 
 /** Makes the executable [out] of [main], and returns what went wrong, if anything did. */
 fun buildNative(main: Module, prelude: Module, out: File, name: String): String? {
-    val command = nativeImage() ?: return "a native executable needs GraalVM 25 or later: set GRAALVM_HOME to where it is, or put its native-image on the PATH"
+    val command = nativeImage() ?: return "a native executable needs GraalVM for JDK 25.0.3 or later: set GRAALVM_HOME to where it is, or put its native-image on the PATH"
     val dir = Files.createTempDirectory("korvai").toFile()
     try {
         val jar = File(dir, "$name.jar")
