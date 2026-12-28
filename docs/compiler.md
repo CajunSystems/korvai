@@ -71,6 +71,16 @@ Milliseconds for a warm run on the development container, one sample each, so on
 | 50,000 operations whose clause goes on after `resume` | 82 | 113 |
 | 50,000 actor round trips | 380 | 374 |
 
+## Calling Java
+
+`JavaBinder` reads the class file of the JDK that a declaration names, and picks the method (see [Java interop](java.md)). Nothing of
+that class runs. What it finds becomes a `JavaCall`: the class, the method with its type, and a plan of a few letters for how each value is
+converted. Compiled code keeps that as a constant of text and calls it like the functions of the prelude that Kotlin
+implements, and so does the interpreter. The first call looks the method up as a method handle.
+
+The jar tells `native-image` about these classes and methods, so they work in native executables too. An object of Java is a `JavaV`
+at run time, so that nothing mistakes a `String` or `List` that a program treats as opaque for one of Korvai's.
+
 ## What is in a jar
 
 The program, the runtime and what those use of Kotlin's libraries, about 1.2 MB in all. `korvai build` starts from the

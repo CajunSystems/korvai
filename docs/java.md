@@ -1,7 +1,8 @@
-# Java interop: a design
+# Java interop
 
-**A proposal for v0.5. Nothing here is built.** It is written now because it changes other items of the
-[roadmap](roadmap.md); the end lists which. "Measured" marks what was tried on JDK 25 while writing this.
+**Partly built.** A program can call the classes of the JDK, as described under *Declarations*, *Types*, *`null` and exceptions* and *The
+effect `Java`*. Cancelling a call that blocks, libraries, a native `korvai`, and Korvai from Java are still a design, see
+[the steps](#in-which-steps). "Measured" marks what was tried on JDK 25 while writing the design.
 
 ## In short
 
@@ -81,6 +82,7 @@ If a static method and one of the first parameter both fit, that is an error tha
 
 **Which overload:** the one whose parameters fit the declared types. If several do, the one that is at least as wide as
 each other one in every parameter: `long` before `int`, `double` before `float`, `String` before `CharSequence`.
+A `List` goes to a `List`, `Collection` or `Iterable` before an array.
 Measured on 23 classes for files, HTTP, sockets, JDBC, math and collections: of 1,089 public methods and constructors 45
 need a callback. Of the others, 53 declarations fit more than one overload, and this rule settles all of them.
 
@@ -103,8 +105,10 @@ The cost is typing. A `korvai bind <class>` that prints declarations to start fr
 
 - **Varargs** are a last parameter of type `List[T]`, which can be left out.
 - **A generic result** such as `T body()` can be declared as any of these types. The value is checked at the call.
+- **A parameter of type `Object`**, or of a type parameter of Java, takes any of these: an `Int` as a `Long`.
+- **Arrays of numbers** are opaque: `extern type Bytes = "byte[]"`.
 - **Data types, tuples, functions and refs** cannot be passed.
-- **`==`** on opaque values asks whether they are the same object, and `toString` prints the class. Java's own `equals` and
+- **`==`** on opaque values asks whether they are the same object, and `toString` prints the class that was declared. Java's own `equals` and
   `toString` can run anything, so they have to be declared like other methods.
 - **Not sent to other nodes.** A message with an opaque value in it is a panic, as with functions today.
 
@@ -123,7 +127,7 @@ pub record JavaError(kinds: List[String], message: String)   // the exception's 
 ```
 
 It is plain data, so it can be matched, and sent to other nodes. One `Fail` per row still holds:
-[`mapFail`](../site/content/errors.md) turns it into the program's own error.
+[`mapFail`](https://cajunsystems.github.io/korvai/errors/) turns it into the program's own error.
 
 ## The effect `Java`
 
@@ -133,8 +137,8 @@ It is plain data, so it can be matched, and sent to other nodes. One `Fail` per 
   only hide that a function calls Java.
 - **There is no way to mark a call as pure.** That would be a way around `--deny`. What pure code needs, such as `sqrt`,
   belongs in the prelude.
-- **In a deterministic run it is a panic**, as `readLine` is. A clause of a handler *around* the run can call Java,
-  as it can use the console now: it belongs to the outside.
+- **In a deterministic run it is a panic**, as `readLine` is. A clause of a handler *around* the run can call Java:
+  it belongs to the outside.
 - **Top-level `val`s cannot call it.** Create a client in `main`, and hold it in a handler or an actor.
 
 The roadmap said "not allowed in deterministic runs unless a handler replaces it". A handler for `Java` as a whole
@@ -148,6 +152,9 @@ is made for it, a `StringBuilder` is not. The checker cannot know. Keep the seco
 Deterministic runs stay sound: nothing can be done with an opaque value but to call Java, which is refused there.
 
 ## Blocking and cancellation
+
+**Not built yet.** For now a call is a plain one: cancelling a fiber waits until the call has returned, and other fibers
+that need a handler wait while the fiber that set it up is in a call.
 
 Fibers are virtual threads, so a Java call that blocks holds up only its own fiber. But a plain call is not enough. Measured
 with a call that blocks for 400 ms:
@@ -172,6 +179,9 @@ The last two must become short. So a Java call works like this:
 
 ## Running and building
 
+**Built so far:** `run`, `test`, `check` and `build` with a `korvai` that runs on a JVM, for the JDK's classes. The programs can be built to
+native executables. A native `korvai` says that it cannot look at Java classes yet.
+
 - **Checking reads class files and runs nothing.** For the JDK's classes a native `korvai` uses `lib/ct.sym` of the JDK in `JAVA_HOME`,
   the file that `javac --release` uses. Measured: Java can read it as a zip file of class files, with types, generics and `throws`.
 - **A native `korvai` cannot run such programs**, because it cannot load classes. `run` and `test` say so. `check` and
@@ -184,6 +194,8 @@ The last two must become short. So a Java call works like this:
 - **Classes of the package `korvai`** cannot be declared.
 
 ## Korvai from Java
+
+**Not built yet.**
 
 `korvai build --library` makes a jar with a Java class for each module and a static method for each `pub` function that Java can call:
 
@@ -217,7 +229,7 @@ The last two must become short. So a Java call works like this:
 
 Each is a PR of its own:
 
-1. `extern type` and `extern "..." { }` for the JDK's classes: checking, conversions, `null`, exceptions; compiler and interpreter
+1. **Done.** `extern type` and `extern "..." { }` for the JDK's classes: checking, conversions, `null`, exceptions; compiler and interpreter
 2. Cancellation, and blocking inside handlers
 3. `--class-path`, and `korvai build` with libraries
 4. A native `korvai`: `check` and `build`

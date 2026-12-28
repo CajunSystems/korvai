@@ -26,6 +26,7 @@ GROUPS = [
     ("In depth", [
         ("semantics", "What is guaranteed", ROOT / "docs" / "semantics.md", "Failure, cancellation, restarts and what `ask` can say: what a program can count on."),
         ("cluster", "Clusters", ROOT / "docs" / "cluster.md", "Running nodes, finding actors on other nodes, and what is guaranteed."),
+        ("java", "Java interop", ROOT / "docs" / "java.md", "Calling Java: how it is declared, what is checked, and what is not built yet."),
         ("compiler", "The compiler", ROOT / "docs" / "compiler.md", "How programs become bytecode or native executables, and the limits."),
         ("spec-review", "Design notes", ROOT / "docs" / "spec-review.md", "Problems found in the draft spec, the decisions made, and what is not built yet."),
     ]),

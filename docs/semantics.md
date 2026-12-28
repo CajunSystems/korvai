@@ -225,6 +225,6 @@ So neither error says that nothing was done. Make requests safe to repeat, or un
   the same constructor of an error that has one. The message may then speak of other values.
 - **A seed does not survive changes to the program.** `replay` keeps a schedule and its inputs for as long as the program comes to the same
   decisions, and a note says when it does not any more.
-- **Not covered:** handlers around the run that reach the outside world, and `readLine`, which is refused.
+- **Not covered:** handlers around the run that reach the outside world. `readLine` and calls of Java in the run itself are refused.
 - **Two kinds of failure end the whole run** where on the live runtime only a fiber or actor would end: a stack that is too full to
   suspend a fiber, and a run of over a million steps.

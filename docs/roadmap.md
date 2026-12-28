@@ -45,11 +45,11 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 8 | `korvai cluster status --json` | S | What the text says, with `null` for what is not known |
 | 9 | Smaller jars | M | 1.2 MB, from 2.9. A jar has only the classes that its program can get to, so the compiler is left out without a library of its own |
 
-The design of Java interop (v0.5) is written during this version, because it can change the others: [`java.md`](java.md), a proposal.
+The design of Java interop (v0.5) was written during this version, because it could change the others: [`java.md`](java.md).
 
 ## v0.4: Complete concurrency
 
-**In progress.** Done: 1 to 4.
+**Done**, with 5 put off.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
@@ -57,9 +57,11 @@ The design of Java interop (v0.5) is written during this version, because it can
 | 2 | Generated inputs for `property` | L | Shrinks inputs together with schedules, as both are decisions in the same list. `Gen` is an effect that `forAllSeeds` handles |
 | 3 | Reject actors that outlive a handler they use | L | Rejected unless a `scope` inside the handler ends them first. That hardly touched the programs there are. A function out of a data structure is not followed, so there it is still a panic |
 | 4 | Tell calls apart in `Sharing.kt` | L | By the types of what is called. Of 29 good programs that were written for it, 22 were rejected, and now 3. It also closed a hole: a function that a helper got out of a handler lost its `var` |
-| 5 | Decide on `Channel` | S | A bounded actor does much of the same. Build it only if a real program needs it |
+| 5 | Decide on `Channel` | S | Put off until a real program needs it. `fork`, `join` and `par` give results back, and an actor with a bounded mailbox makes the faster side wait. What a channel would add is several workers on one queue, and a way to say that nothing more will come |
 
 ## v0.5: Part of the JVM
+
+**In progress.** Of 1, a program can call the JDK; [`java.md`](java.md#in-which-steps) has the steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
