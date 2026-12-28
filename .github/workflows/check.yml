@@ -23,7 +23,8 @@ jobs:
       - uses: graalvm/setup-graalvm@v1
         with:
           distribution: graalvm-community
-          java-version: 25
+          # With `java-version: 25` it is GraalVM for JDK 25.0.2, which korvai turns down: see requireJdk.
+          version: 25i-latest
           cache: gradle
       - run: ./gradlew nativeTest
 
