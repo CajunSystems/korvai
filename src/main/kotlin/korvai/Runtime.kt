@@ -175,30 +175,47 @@ class CancelToken(private val parent: CancelToken?) {
                 check()
             }
         }
-        val ended = WaitQueue()
-        var result: Result<A>? = null
+        // This may not come to wait below, however often it is called.
+        w.serve()
+        check()
+        val call = HelperCall<A>()
         Thread.startVirtualThread {
-            val r = runCatching { f.run(block) }
-            locked {
-                result = r
-                ended.signalAll()
+            call.result = runCatching { f.run(block) }
+            // Whoever starts to wait says so before it looks for the result again, so one of the two sees the other.
+            if (call.awaited) runtimeLock.withLock { call.ended.signalAll() }
+        }
+        // Most calls are short, and over once this thread gets its turn again. Then nobody has to be woken.
+        Thread.yield()
+        if (call.result == null) {
+            call.awaited = true
+            try {
+                await(call.ended) { if (call.result == null) null else Unit }
+            } catch (e: Throwable) {
+                f.interrupt()
+                awaitUncancellable(call.ended) { call.result != null }
+                throw e
             }
         }
-        try {
-            await(ended) { if (result == null) null else Unit }
-        } catch (e: Throwable) {
-            f.interrupt()
-            awaitUncancellable(ended) { result != null }
-            throw e
-        }
         check()
-        return result!!.getOrThrow()
+        return call.result!!.getOrThrow()
     }
 
     internal fun signal() {
         sleepers.forEach(LockSupport::unpark)
         strand?.let { it.sim.wake(it) }
     }
+}
+
+/** A call that a helper thread makes for a fiber. */
+private class HelperCall<A> {
+    val ended = WaitQueue()
+
+    @Volatile
+    var result: Result<A>? = null
+
+    /** The fiber sleeps, or is about to, until it hears that the call has [ended]. */
+    @Volatile
+    var awaited = false
 }
 
 /** Code that knows nothing of [CancelToken]s, so that all one can do is to interrupt its thread. */

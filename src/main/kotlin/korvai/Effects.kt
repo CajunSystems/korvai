@@ -33,6 +33,11 @@ class Worker private constructor() {
         return null
     }
 
+    /** Gives other fibers what they want by now, for code that goes on for long without waiting. In a simulation they have to wait. */
+    internal fun serve() {
+        if (sim == null) while (true) (pending() ?: return).suspend()
+    }
+
     /** Called before another thread gets to know the handlers that this one is inside of. */
     internal fun share() = generateSequence(handlers) { it.outer }.forEach { it.shared = true }
 

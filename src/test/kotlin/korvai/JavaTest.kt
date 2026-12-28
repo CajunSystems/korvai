@@ -5,6 +5,8 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 
 /** Calls of Java. */
@@ -333,6 +335,67 @@ class JavaTest : KorvaiTest() {
         assertContains(e.msg, "'parseOrPanic' failed, as java.lang.Long.parseLong threw java.lang.NumberFormatException")
         assertContains(e.trace.first(), "NumberFormatException.forInputString")
         assertContains(e.trace.last(), "java.lang.Long.parseLong")
+    }
+
+    @Test
+    fun `only calls that are over at once need no helper thread`() {
+        fun instant(owner: String, member: String, descriptor: String, kind: JavaKind = JavaKind.STATIC) =
+            JavaCall("f\n$kind\n$owner\n$member\n$descriptor\n\n=").isInstant
+        assertTrue(instant("java.lang.System", "nanoTime", "()J"))
+        assertTrue(instant("java.lang.Math", "max", "(JJ)J"))
+        assertTrue(instant("java.util.concurrent.atomic.AtomicLongArray", "set", "(IJ)V", JavaKind.METHOD))
+        assertFalse(instant("java.lang.System", "gc", "()V"))
+        assertFalse(instant("java.lang.Thread", "sleep", "(J)V"))
+        assertFalse(instant("java.util.concurrent.atomic.AtomicLong", "updateAndGet", "(Ljava/util/function/LongUnaryOperator;)J", JavaKind.METHOD))
+        assertFalse(instant("java.util.concurrent.atomic.AtomicReference", "toString", "()Ljava/lang/String;", JavaKind.METHOD))
+    }
+
+    @Test
+    fun `short calls and long ones inside a shared handler`() = assertEquals(
+        "500\n500\n3\nend",
+        main(
+            """
+            val n = counter(0)
+            val p = permits(0)
+            counting { scope {
+              fork { up(); () }
+              repeat(500, { add(n); () })
+              println(value(n).toString)
+              repeat(500, { release(p) })
+              println(free(p).toString)
+              println(max(2, 3).toString)
+            } }
+            println("end")
+            """,
+            blocking + """
+            extern type Counter = "java.util.concurrent.atomic.AtomicLong"
+            extern "java.util.concurrent.atomic.AtomicLong" {
+              fun counter(n: Int): Counter / {Java} = "new"
+              fun add(c: Counter): Int / {Java} = "incrementAndGet"
+              fun value(c: Counter): Int / {Java} = "get"
+            }
+            extern "java.util.concurrent.Semaphore" { fun free(p: Permits): Int / {Java} = "availablePermits" }
+            extern "java.lang.Math" { fun max(a: Int, b: Int): Int / {Java} }
+            fun repeat[e](n: Int, f: () -> () / e): () / e = if n == 0 { () } else { f(); repeat(n - 1, f) }
+            """.trimIndent() + "\n",
+        ),
+    )
+
+    @Test
+    fun `a fiber that calls Java over and over serves its handlers in between`() {
+        // Another fiber needs the handler before it can end the loop.
+        val types = blocking + """
+            extern type Flag = "java.util.concurrent.atomic.AtomicBoolean"
+            extern "java.util.concurrent.atomic.AtomicBoolean" {
+              fun flag(on: Boolean): Flag / {Java} = "new"
+              fun isOn(f: Flag): Boolean / {Java} = "get"
+              fun turn(f: Flag, on: Boolean): () / {Java} = "set"
+            }
+            extern "java.util.concurrent.Semaphore" { fun free(p: Permits): Int / {Java} = "availablePermits" }
+            fun spin[e](done: () -> Boolean / e): () / e = if done() { () } else { spin(done) }
+        """.trimIndent() + "\n"
+        assertEquals("1\nend", main("val f = flag(false)\ncounting { scope { fork { println(up().toString); turn(f, true) }; spin { isOn(f) } } }\nprintln(\"end\")", types))
+        assertEquals("1\nend", main("val p = permits(0)\ncounting { scope { fork { println(up().toString); release(p) }; spin { free(p) == 1 } } }\nprintln(\"end\")", types))
     }
 
     // ---- Which method ----
