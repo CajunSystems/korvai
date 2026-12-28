@@ -104,7 +104,7 @@ you expect.
 effect Cluster {
   node(): Node
   nodes(): List[Node]
-  lookup[M](name: ActorName[M]): Option[Ref[M]]
+  lookup[M](name: ActorName[M]): Lookup[M]              // Found(ref), NotFound or OtherType(node)
   members[M](group: ActorName[M]): List[Ref[M]]
   register[M](name: ActorName[M], lost: (Ref[M]) -> M): Boolean / {Actor[M]}
   joinGroup[M](group: ActorName[M]): Unit / {Actor[M]}
@@ -142,9 +142,10 @@ send(w, Pause)
 
 ## Where Weft can do better than the BEAM
 
-- **Typed names.** `lookup(counter)` is a `Ref[CounterMsg]`, not an untyped pid. Nodes compare a fingerprint of the
-  message type when a name is resolved, so a rolling deploy with an incompatible protocol fails with a clear error (now a panic)
-  rather than a match failure in some actor.
+- **Typed names.** `lookup(counter)` finds a `Ref[CounterMsg]`, not an untyped pid. Nodes compare a fingerprint of the
+  message type when a name is resolved, so during a rolling deploy with an incompatible protocol the program gets
+  `OtherType(node)`, and can wait or go without, where on the BEAM some actor would fail to match a message.
+  `register` gives `false` for such a name, as for any that is taken.
 - **Simulated clusters in tests.** `Runtime.deterministic(seed).cluster(["a", "b"])` runs every node in one process on
   the seeded scheduler, with random delays, and can partition links and crash nodes. A split brain becomes a seed to replay. This is the
   strongest reason to build clustering here at all.

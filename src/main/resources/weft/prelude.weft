@@ -161,14 +161,19 @@ pub type SpawnError =
   | Unreachable   // the node is not there or was lost; in that case the actor may have started
   | NoEntry       // it runs another version of the program, without this entry or with other types
 
+pub type Lookup[M] =
+  | Found(ref: Ref[M])
+  | NotFound
+  | OtherType(node: Node)   // an actor on that node has the name, but takes other messages: it may run another version
+
 // Refs work across nodes: a message arrives at most once, and in order between two actors. If messages may have been
 // lost, both sides see each other as lost for a moment, and watchers of actors over there get Down(NodeLost).
 pub effect Cluster {
   node(): Node
   nodes(): List[Node]                                   // those that can be reached now, this one included
-  lookup[M](name: ActorName[M]): Option[Ref[M]]
+  lookup[M](name: ActorName[M]): Lookup[M]
   members[M](group: ActorName[M]): List[Ref[M]]
-  // Names this actor; false if the name is taken. After a partition two actors may hold one name. The older claim then
+  // Names this actor; false if the name is taken, whatever the type of who has it. After a partition two actors may hold one name. The older claim then
   // wins and the other actor gets the message `lost(winner)`.
   register[M](name: ActorName[M], lost: (Ref[M]) -> M): Boolean / {Actor[M]}
   joinGroup[M](group: ActorName[M]): Unit / {Actor[M]}

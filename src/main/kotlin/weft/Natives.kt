@@ -342,9 +342,15 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
         op("Cluster.node") { ctx, _, pos -> nodeData(node(ctx, pos).name) }
         op("Cluster.nodes") { ctx, _, pos -> node(ctx, pos).reachable().map(::nodeData).toPersistentList() }
-        op("Cluster.lookup") { ctx, a, pos -> node(ctx, pos).lookup(a[0] as ActorNameV, pos)?.let(::some) ?: none }
+        op("Cluster.lookup") { ctx, a, pos -> 
+            when (val found = node(ctx, pos).lookup(a[0] as ActorNameV)) {
+                null -> data("NotFound")
+                is NodeId -> data("OtherType", nodeData(found.name))
+                else -> data("Found", found)
+            }
+        }
         op("Cluster.members") { ctx, a, pos -> node(ctx, pos).members(a[0] as ActorNameV).toPersistentList() }
-        op("Cluster.register") { ctx, a, pos -> node(ctx, pos).register(a[0] as ActorNameV, ctx.actor, a[1], pos) }
+        op("Cluster.register") { ctx, a, pos -> node(ctx, pos).register(a[0] as ActorNameV, ctx.actor, a[1]) }
         op("Cluster.joinGroup") { ctx, a, pos -> node(ctx, pos).join(a[0] as ActorNameV, ctx.actor) }
         op("Cluster.spawnOn") { ctx, a, pos ->
             val name = string((a[0] as DataV).fields[0], pos)

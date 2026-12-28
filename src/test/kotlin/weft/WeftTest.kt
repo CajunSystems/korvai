@@ -1521,7 +1521,7 @@ class ClusterTest : WeftTest() {
           _ -> server()
         }
         fun serve(): Unit / {Actor[P], Actors, Cluster, Fail[String]} = { register(name, { _ -> Lost }); server() }
-        fun find(): Ref[P] / {Cluster, Clock} = match lookup(name) { Some(r) -> r; None -> { Clock.sleep(10.millis); find() } }
+        fun find(): Ref[P] / {Cluster, Clock} = match lookup(name) { Found(r) -> r; _ -> { Clock.sleep(10.millis); find() } }
     """
 
     private fun cluster(nodes: String, body: String, decls: String = "", seed: Int = 1) =
@@ -1546,7 +1546,7 @@ class ClusterTest : WeftTest() {
               [receive(), receive(), receive(), receive()]
             } else {
               Clock.sleep(1.second)
-              match lookup(box) { Some(x) -> [1, 2, 3, 4].forEach { n -> send(x, n) }; None -> fail("not found") }
+              match lookup(box) { Found(x) -> [1, 2, 3, 4].forEach { n -> send(x, n) }; _ -> fail("not found") }
               []
             }
           }
@@ -1574,7 +1574,7 @@ class ClusterTest : WeftTest() {
 
     @Test
     fun `a crash runs no cleanup and is noticed as a lost node`() = assertEquals(
-        """[None, Some("Down(NodeLost) [Node(\"b\")] None")]""",
+        """[None, Some("Down(NodeLost) [Node(\"b\")] NotFound")]""",
         cluster(
             """["a", "b"]""",
             """
@@ -1669,7 +1669,7 @@ class ClusterTest : WeftTest() {
         ()
       }
       Clock.sleep(20.seconds)
-      lookup(n) != None
+      lookup(n) != NotFound
     } }
     assert(r == [Some(false), Some(true), Some(true)], r.toString)
   } }
@@ -1682,16 +1682,19 @@ class ClusterTest : WeftTest() {
     ).let { assertEquals("", it) }
 
     @Test
-    fun `one name cannot be used with two message types`() = assertContains(
-        panic(
+    fun `a name held with another message type is taken, and lookup says where`() = assertEquals(
+        "(false, OtherType(Node(\"a\")), NotFound)",
+        main(
             """
             Runtime.deterministic(1).cluster(["a", "b"]) { me ->
-              if me == a { spawn("server") { serve() }; None } else { Clock.sleep(1.second); lookup(wrong) }
+              if me == a { spawn("server") { serve() }; Clock.sleep(2.seconds) } else {
+                Clock.sleep(1.second)
+                println((register(wrong, { _ -> 0 }), lookup(wrong), lookup(missing)).toString)
+              }
             }
             """,
-            lib + "val wrong: ActorName[Int] = actorName(\"p\")",
+            lib + "val wrong: ActorName[Int] = actorName(\"p\")\nval missing: ActorName[Int] = actorName(\"q\")",
         ),
-        "different message type",
     )
 
     private val workers = """
@@ -1742,7 +1745,7 @@ class ClusterTest : WeftTest() {
             if me == a {
               spawn("short") { spawnOn(b, keeper, ()) }
               Clock.sleep(5.seconds)
-              match lookup(name) { Some(r) -> ask(r, { to -> Ping(1, to) }, 1.second); None -> 0 }
+              match lookup(name) { Found(r) -> ask(r, { to -> Ping(1, to) }, 1.second); _ -> 0 }
             } else { 0 }
             """,
             "val keeper: Entry[Unit, P] = entry { _ -> { register(name, { _ -> Lost }); server() } }",
@@ -2100,7 +2103,7 @@ class MailboxTest : WeftTest() {
               ""
             } else {
               Clock.sleep(1.second)
-              match lookup(box) { Some(x) -> { $body }; None -> fail("not found") }
+              match lookup(box) { Found(x) -> { $body }; _ -> fail("not found") }
             }
           }
           println(r.toString)
@@ -2172,7 +2175,7 @@ class MailboxTest : WeftTest() {
               } else {
                 Clock.sleep(1.second)
                 match (lookup(slow), lookup(quick)) {
-                  (Some(s), Some(q)) -> scope { val t = fork { [1, 2, 3, 4, 5, 6].forEach { n -> send(s, n) } }; Clock.sleep(1.second); send(q, 1); Clock.sleep(1.second); t.cancel() }
+                  (Found(s), Found(q)) -> scope { val t = fork { [1, 2, 3, 4, 5, 6].forEach { n -> send(s, n) } }; Clock.sleep(1.second); send(q, 1); Clock.sleep(1.second); t.cancel() }
                   _ -> fail("not found")
                 }
                 ""

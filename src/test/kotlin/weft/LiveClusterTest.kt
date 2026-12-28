@@ -93,8 +93,9 @@ class LiveClusterTest : WeftTest() {
         // Until there are as many nodes.
         fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(5.millis); await(n) }
         fun find(): Ref[Msg] / {Cluster, Clock} = match lookup(name) {
-          Some(r) -> r
-          None -> { Clock.sleep(5.millis); find() }
+          Found(r) -> r
+          NotFound -> { Clock.sleep(5.millis); find() }
+          OtherType(n) -> { assert(false, "another type on " + n.name); find() }
         }
     """
 
@@ -377,7 +378,7 @@ class LiveClusterTest : WeftTest() {
         val a = start(server, config("a", home))
         // The name's message type differs, and so does what is sent to a member that was reached all the same.
         val b = start(client("()").replace("Add(n: Int)", "Add(m: Int)"), config("b", home))
-        assertContains(assertFailsWith<Panic> { b.output() }.msg, "the name 'service' belongs to an actor on a with a different message type")
+        assertContains(assertFailsWith<Panic> { b.output() }.msg, "another type on a")
         a.output()
     }
 

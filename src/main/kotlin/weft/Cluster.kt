@@ -162,20 +162,15 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
 
     // ---- Names and groups ----
 
-    fun lookup(n: ActorNameV, pos: Pos): Any? = locked { claimOf(n, pos)?.let { actorAt(it.ref) } }
+    /** The actor with the name, the [NodeId] of one with that name but another message type, or null. */
+    fun lookup(n: ActorNameV): Any? = locked { holder(n.name)?.let { if (it.name.type == n.type) actorAt(it.ref) else it.ref.node } }
 
     private fun holder(name: String) = claims.filter { it.name.name == name }.reduceOrNull { a, b -> if (b.beats(a)) b else a }
 
-    private fun claimOf(n: ActorNameV, pos: Pos): Claim? {
-        val c = holder(n.name) ?: return null
-        if (c.name.type != n.type) throw Panic("the name '${n.name}' belongs to an actor on ${c.ref.node.name} with a different message type", pos)
-        return c
-    }
-
-    fun register(n: ActorNameV, actor: ActorCell, lost: Any?, pos: Pos): Boolean = locked {
+    fun register(n: ActorNameV, actor: ActorCell, lost: Any?): Boolean = locked {
         val ref = address(actor)
-        val held = claimOf(n, pos)
-        if (held != null) return held.ref == ref
+        val held = holder(n.name)
+        if (held != null) return held.name == n && held.ref == ref
         val claim = Claim(n, ref, transport.now())
         claims += claim
         holders[claim] = Holder(actor, lost)

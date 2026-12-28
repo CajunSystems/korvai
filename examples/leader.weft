@@ -25,8 +25,8 @@ fun lead(): Unit / {Actor[LeaderMsg], Actors, Cluster, Clock} =
 
 fun whoLeads(): Option[Node] / {Cluster, Actors} =
   match lookup(leader) {
-    Some(l) -> recover({ Some(ask(l, { r -> WhoLeads(r) }, 1.second)) }) { _ -> None }
-    None -> None
+    Found(l) -> recover({ Some(ask(l, { r -> WhoLeads(r) }, 1.second)) }) { _ -> None }
+    _ -> None
   }
 
 property "every node agrees on the leader after a partition" {
