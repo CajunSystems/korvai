@@ -101,6 +101,8 @@ private const val USAGE = """usage: korvai <command> <file>
   check --deny <Effect> <file>  the same, but the program must not have that effect; can be given several times
   why <Effect> <file>     show where the program performs an effect, call by call
   why --in <fun> <Effect> <file>  the same for one function of the file
+  fmt <file>...           put the files in the standard layout
+  fmt --check <file>...   only list the files that are not in it
   cluster status          show the nodes on this machine and those they are connected to; or, with --join or
                           --discover, those found that way
 
@@ -217,12 +219,46 @@ private fun build(module: Module, options: Options): Boolean {
     }
 }
 
+/** Lays out files, or with `--check` only lists those that would change. Gives the exit code. */
+private fun fmt(args: List<String>): Int {
+    val checking = "--check" in args
+    val files = args.filter { it != "--check" }
+    if (files.isEmpty() || files.any { it.startsWith("-") }) {
+        System.err.println(USAGE)
+        return 2
+    }
+    files.firstOrNull { !File(it).isFile }?.let {
+        System.err.println("korvai: no such file: $it")
+        return 2
+    }
+    var ok = true
+    for (name in files) {
+        val source = File(name).readText()
+        val laid = try {
+            Format.format(name, source)
+        } catch (e: KorvaiError) {
+            printErrors(listOf(e))
+            ok = false
+            continue
+        } catch (e: Panic) {
+            System.err.println("korvai: ${e.msg}")
+            ok = false
+            continue
+        }
+        if (laid == source) continue
+        println(name)
+        if (checking) ok = false else File(name).writeText(laid)
+    }
+    return if (ok) 0 else 1
+}
+
 fun main(args: Array<String>) {
     if (args.take(2) == listOf("cluster", "status")) {
         var well = false
         reportingExit { well = ClusterStatus.main(args.drop(2)) }
         exitProcess(if (well) 0 else 1)
     }
+    if (args.firstOrNull() == "fmt") exitProcess(fmt(args.drop(1)))
     val options = try {
         options(args)
     } catch (e: Panic) {

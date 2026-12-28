@@ -8,8 +8,8 @@ pub extern type Double
 pub extern type String
 pub extern type Boolean
 pub extern type Unit
-pub extern type Nothing                 // no values: the result of something that never returns
-pub extern type Any                     // some value of unknown type: match on it or print it
+pub extern type Nothing   // no values: the result of something that never returns
+pub extern type Any       // some value of unknown type: match on it or print it
 pub extern type Duration
 pub extern type List[A]
 pub extern type Map[K, V]
@@ -35,12 +35,12 @@ extern fun String.isEmpty(s: String): Boolean
 extern fun String.contains(s: String, part: String): Boolean
 extern fun String.startsWith(s: String, prefix: String): Boolean
 extern fun String.endsWith(s: String, suffix: String): Boolean
-extern fun String.trim(s: String): String                                 // without white space at both ends
-extern fun String.substring(s: String, start: Int, end: Int): String      // from `start` up to `end`, as far as there is any
-extern fun String.replace(s: String, old: String, new: String): String    // every `old`
-extern fun String.split(s: String, separator: String): List[String]       // keeps empty parts; "" splits into characters
-extern fun String.toInt(s: String): Option[Int]                           // digits, with a sign or without
-extern fun String.toDouble(s: String): Option[Double]                     // also what `toString` makes of any Double
+extern fun String.trim(s: String): String                                // without white space at both ends
+extern fun String.substring(s: String, start: Int, end: Int): String     // from `start` up to `end`, as far as there is any
+extern fun String.replace(s: String, old: String, new: String): String   // every `old`
+extern fun String.split(s: String, separator: String): List[String]      // keeps empty parts; "" splits into characters
+extern fun String.toInt(s: String): Option[Int]                          // digits, with a sign or without
+extern fun String.toDouble(s: String): Option[Double]                    // also what `toString` makes of any Double
 
 extern fun List.size[A](xs: List[A]): Int
 extern fun List.isEmpty[A](xs: List[A]): Boolean
@@ -77,18 +77,18 @@ pub effect Fail[E] {
 }
 
 pub effect Clock {
-  now(): Duration              // time since the epoch
+  now(): Duration   // time since the epoch
   sleep(d: Duration): Unit
 }
 
 pub effect Random {
-  nextInt(bound: Int): Int     // from 0 up to, not including, bound
+  nextInt(bound: Int): Int   // from 0 up to, not including, bound
 }
 
 pub effect Fiber {
   fork[A, e](body: () -> A / {Fiber | e}): Task[A] / e
-  join[A](t: Task[A]): A                      // a panic if t was cancelled
-  joinOption[A](t: Task[A]): Option[A]        // None if t was cancelled
+  join[A](t: Task[A]): A                 // a panic if t was cancelled
+  joinOption[A](t: Task[A]): Option[A]   // None if t was cancelled
   cancel[A](t: Task[A]): Unit
   yield(): Unit
 }
@@ -139,7 +139,6 @@ extern fun RuntimeStack.run[A, M, e](
   body: () -> A / {Fiber, Actor[M], Actors, Supervision, Clock, Random | e}
 ): A / e
 
-
 // The same seed always gives the same run: one fiber at a time, chosen by the seed whenever several could go on, with
 // a clock that jumps to the next timer once everything waits.
 extern fun DeterministicRuntime.run[A, M, e](
@@ -183,7 +182,7 @@ pub type Lookup[M] =
 // lost, both sides see each other as lost for a moment, and watchers of actors over there get Down(NodeLost).
 pub effect Cluster {
   node(): Node
-  nodes(): List[Node]                                   // those that can be reached now, this one included
+  nodes(): List[Node]   // those that can be reached now, this one included
   lookup[M](name: ActorName[M]): Lookup[M]
   members[M](group: ActorName[M]): List[Ref[M]]
   // Names this actor; false if the name is taken, whatever the type of who has it. After a partition two actors may hold one name. The older claim then
@@ -196,9 +195,9 @@ pub effect Cluster {
 
 // Breaks a simulated cluster.
 pub effect Network {
-  partition(a: Node, b: Node): Unit                     // noticed after 5 to 6 seconds
+  partition(a: Node, b: Node): Unit   // noticed after 5 to 6 seconds
   heal(a: Node, b: Node): Unit
-  crash(n: Node): Unit                                  // no `finally` block on it runs
+  crash(n: Node): Unit   // no `finally` block on it runs
 }
 
 // Runs the body on each of the named nodes, connected by a network with random delays. Gives the results in the same
@@ -237,8 +236,8 @@ extern fun ReplySlot.await[M, T](s: ReplySlot[M], from: Ref[T], within: Duration
 extern fun ReplySlot.close[M](s: ReplySlot[M]): Unit
 
 pub type AskError =
-  | TimedOut              // no answer in time; the actor may still get to the request
-  | Gone(reason: Reason)  // the actor has ended, or its node was lost, without an answer; it may have handled the request
+  | TimedOut               // no answer in time; the actor may still get to the request
+  | Gone(reason: Reason)   // the actor has ended, or its node was lost, without an answer; it may have handled the request
 
 // An actor that is restarted is not gone: the request may still be in its mailbox, so `ask` goes on waiting. One that
 // passes the request on should not end before the answer is sent.
@@ -300,9 +299,9 @@ pub type SupervisorGaveUp = SupervisorGaveUp(child: String, reason: Reason)
 // What a supervisor needs beyond Actor: running a new body on an existing Ref.
 pub effect Supervision {
   startChild[e](name: String, boot: Boot[e]): AnyRef / {Actor[SupervisorMsg] | e}
-  haltChild(r: AnyRef): Unit                          // stop the body, keep the mailbox
+  haltChild(r: AnyRef): Unit   // stop the body, keep the mailbox
   restartChild[e](r: AnyRef, boot: Boot[e]): Unit / e
-  releaseChild(r: AnyRef, reason: Reason): Unit       // close the mailbox, tell the watchers
+  releaseChild(r: AnyRef, reason: Reason): Unit   // close the mailbox, tell the watchers
   incarnation(r: AnyRef): Int
 }
 
@@ -366,7 +365,7 @@ fun childDown[e](
     Crashed(_) -> Restart
     Normal -> Stop
     Stopped -> Stop
-    NodeLost -> Stop           // cannot happen: children are on the supervisor's own node
+    NodeLost -> Stop   // cannot happen: children are on the supervisor's own node
   }
   match directive {
     Stop -> {
