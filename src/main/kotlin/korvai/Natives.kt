@@ -178,13 +178,15 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
      */
     private fun region(ctx: Ctx, pos: Pos, body: (Ctx) -> Any?): Pair<Any?, Exit?> {
         ensureRoom(REGION_ROOM)
-        val group = Group(CancelToken(ctx.token), isScope = true)
+        val group = Group(CancelToken(ctx.token), isScope = true, ctx.handlers)
         var result: Any? = null
         var exit: Exit? = null
         try {
             result = body(ctx.copy(token = group.token, group = group))
         } catch (t: Throwable) {
             exit = toExit(t, pos)
+            // Before the others are cancelled, as what they fail with because of that comes second.
+            if (exit is Panic || exit is Failure) locked { group.fail(exit) }
             group.token.cancel()
         }
         group.close()
@@ -213,7 +215,25 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     private fun fork(ctx: Ctx, pos: Pos, body: (Ctx) -> Any?): TaskV {
         val boundary = Boundary(ctx.handlers, ends = true, mailbox = false)
-        return ctx.group.fork(::unheard) { token -> body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current)) }
+        val caught = ctx.group.isScope && failsInside(ctx.group, ctx.handlers)
+        return ctx.group.fork(::unheard) { token ->
+            try {
+                body(ctx.copy(handlers = boundary, token = token, ownsMailbox = false, masked = false, worker = Worker.current))
+            } catch (e: Failure) {
+                // The scope would fail with an error that its row does not have, and that the handlers around it may not expect.
+                throw if (caught) Panic("a forked fiber failed inside a handler for Fail that is inside its scope: ${describe(e)}", pos) else e
+            }
+        }
+    }
+
+    /** Whether there is a handler for `Fail` between [from] and the scope of [group]. That is the one that the checker takes a failure to be for. */
+    private fun failsInside(group: Group, from: HandlerNode?): Boolean {
+        var h = from
+        while (h != null && h !== group.handlers) {
+            if (h is Handler && h.def.effect === failOp.effect) return true
+            h = h.next
+        }
+        return false
     }
 
     /** The first of [bodies] to end decides, however it ends. Each is a scope. */
@@ -314,12 +334,16 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     private fun mailbox(ctx: Ctx, pos: Pos) = if (ctx.ownsMailbox) ctx.actor
     else throw Panic("a forked fiber cannot receive; only the actor's own body reads its mailbox", pos)
 
-    private fun join(ctx: Ctx, task: Any?, pos: Pos, onCancelled: () -> Any?): Any? {
+    private fun join(ctx: Ctx, task: Any?, pos: Pos, onCancelled: (why: String) -> Any?): Any? {
         val t = task(task, pos)
         return when (t.group.join(t, ctx.token, pos)) {
             null -> t.value
-            is Unwind -> onCancelled()
-            else -> throw Unwind() // the scope is being cancelled and re-raises the failure itself
+            is Unwind -> onCancelled("was cancelled")
+            else -> {
+                ctx.token.check() // the scope is being cancelled, and raises the failure itself
+                // A `finally` block goes on, and there is no value for it.
+                onCancelled("has failed")
+            }
         }
     }
 
@@ -343,9 +367,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         val cell = to as ActorCell
         // Whoever has to end before a `finally` block has room may be waiting for the block itself.
         if (ctx.masked) cell.post(message)
-        else if (timeoutNanos == null && cell === ctx.actor && ctx.ownsMailbox && cell.isFull())
-            throw Panic("actor '${cell.name}' would wait forever: its own mailbox is full, and only it can make room", pos)
-        else return cell.send(message, ctx.token, timeoutNanos)
+        else if (timeoutNanos == null && cell === ctx.actor && ctx.ownsMailbox) locked {
+            // In one step, or others could fill it in between.
+            if (cell.isFull()) throw Panic("actor '${cell.name}' would wait forever: its own mailbox is full, and only it can make room", pos)
+            cell.post(message)
+        } else return cell.send(message, ctx.token, timeoutNanos)
         return true
     }
 
@@ -390,7 +416,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
             fork(ctx, pos) { call(a[0], it, pos) }
         }
         op("Fiber.join") { ctx, a, pos ->
-            join(ctx, a[0], pos) { throw Panic("joined a task that was cancelled; use joinOption", pos) }
+            join(ctx, a[0], pos) { why -> throw Panic("joined a task that $why; use joinOption", pos) }
         }
         op("Fiber.joinOption") { ctx, a, pos ->
             var cancelled = false

@@ -374,13 +374,20 @@ class Handler(
         bodyToken.cancel()
         cause.abort() // no effect if it was already resumed
         while (!finished) {
-            val ev = take() as? Request ?: return
+            val ev = take()
+            if (ev is Threw) unheard(ev.exit, ctx)
+            if (ev !is Request) return
             if (ev is Perform && ev.masked) try {
                 drive(ctx, ev)
-            } catch (_: Exit) {
-                // The body is already being discarded, so there is nobody to tell.
+            } catch (e: Exit) {
+                unheard(e, ctx)
             } else ev.abort()
         }
+    }
+
+    /** The body is being discarded, so nobody waits for how it ends, but a crash is a bug. */
+    private fun unheard(exit: Exit, ctx: Ctx) {
+        if (exit is Panic) ctx.natives.report("the body of a handler that did not resume it crashed: ${Natives.describe(exit)}")
     }
 
     private companion object {

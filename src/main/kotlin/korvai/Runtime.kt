@@ -216,7 +216,7 @@ class TaskV(val group: Group, val token: CancelToken) {
 }
 
 /** Owns the tasks and actors started in a `scope`, an actor body or a runtime. None of them outlives it. */
-class Group(val token: CancelToken, val isScope: Boolean) {
+class Group(val token: CancelToken, val isScope: Boolean, /** Those around the scope. */ val handlers: HandlerNode? = null) {
     private var live = 0
     private val changed = WaitQueue()
     private val actors = ArrayList<ActorCell>()
@@ -254,7 +254,7 @@ class Group(val token: CancelToken, val isScope: Boolean) {
     }
 
     /** Whether [exit] is the first failure, which cancels the others. */
-    private fun fail(exit: Exit): Boolean {
+    internal fun fail(exit: Exit): Boolean {
         if (failure != null) return false
         failure = exit
         token.cancel()
@@ -497,7 +497,8 @@ class ActorCell(
             running = false
             ended.signalAll()
             when {
-                halting -> false
+                // Nobody asks why it ended, but a crash is a bug all the same.
+                halting -> true
                 supervisor != null -> {
                     supervisor.send(sys.childDown(this, incarnation, why))
                     false

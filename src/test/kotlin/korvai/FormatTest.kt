@@ -1,6 +1,10 @@
 package korvai
 
 import java.io.File
+import java.io.IOException
+import java.nio.charset.CharacterCodingException
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -185,5 +189,40 @@ class FormatTest {
         assertEquals("expected a parameter name but found '='", assertFailsWith<KorvaiError> { format("fun f( = 1") }.msg)
         assertEquals("", format(""))
         assertEquals("// only this\n", format("\n\n // only this  \n\n"))
+    }
+
+    @Test
+    fun `a file is replaced as a whole or not at all`() {
+        val dir = Files.createTempDirectory("korvai-fmt").toFile()
+        try {
+            val f = File(dir, "a.krv")
+            f.writeText("old")
+            val rights = PosixFilePermissions.fromString("rw-r-----")
+            Files.setPosixFilePermissions(f.toPath(), rights)
+            val link = Files.createSymbolicLink(File(dir, "link.krv").toPath(), f.toPath())
+            replace(link.toFile(), "new")
+            assertEquals("new", f.readText())
+            assertTrue(Files.isSymbolicLink(link))
+            assertEquals(rights, Files.getPosixFilePermissions(f.toPath()))
+            // What cannot be written, as if the disk were full, leaves the old text and nothing else.
+            assertFailsWith<IOException> { replace(f, "\ud800") }
+            assertEquals("new", f.readText())
+            assertEquals(setOf("a.krv", "link.krv"), dir.list()!!.toSet())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `only UTF-8 is read`() {
+        val f = File.createTempFile("korvai", ".krv")
+        try {
+            f.writeText("// é 日本")
+            assertEquals("// é 日本", readStrictly(f))
+            f.writeBytes("// caf\u00e9".toByteArray(Charsets.ISO_8859_1))
+            assertFailsWith<CharacterCodingException> { readStrictly(f) }
+        } finally {
+            f.delete()
+        }
     }
 }

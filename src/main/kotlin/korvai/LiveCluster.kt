@@ -318,9 +318,10 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
                     tell(v)
                     refuse(v, hello, mine = true)
                     refuse(hear(), hello, mine = false)
-                    val old = locked { links[peer] }
-                    old?.lost() // the arbiter knows that it is dead
-                    refuse(locked { verdict().also { if (it == Verdict.WELCOME) open(link) } }, hello, mine = true)
+                    refuse(locked {
+                        links[peer]?.lost() // the arbiter knows that it is dead
+                        verdict().also { if (it == Verdict.WELCOME) open(link) }
+                    }, hello, mine = true)
                 }
                 plain.soTimeout = SILENCE_MILLIS
                 link.run()
@@ -467,7 +468,8 @@ class LiveCluster(private val config: ClusterConfig, private val sys: SystemMess
                     val bytes = ByteArray(n).also(input::readFully)
                     when (kind) {
                         Frame.HEARTBEAT -> Unit
-                        Frame.MESSAGE -> node.receive(peer, bytes)
+                        // After a reconnect there may still be some here from before.
+                        Frame.MESSAGE -> node.receive(peer, bytes) { links[peer] === this }
                         Frame.MEMBERS -> Decoder(bytes, node).run { Address(string(), long().toInt()) }.let { a -> locked { targets.getOrPut(a) { Target() } } }
                         Frame.GOODBYE -> {
                             locked { targets.entries.removeIf { (a, t) -> t.id == peer && a !in config.join } }

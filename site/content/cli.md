@@ -37,6 +37,8 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 - Where lines break is up to you: it never joins or splits them. It sets the indentation, the spaces in a line, blank lines, and the column of comments at the end of lines.
 - The arrows of cases on lines that follow each other are put in one column if you have moved one of them with more than one space.
 - It changes nothing in strings, `${ }` included, and nothing in a file with a syntax error.
+- A file that is not in UTF-8 or cannot be written stays as it was. The others are still formatted, and the exit code is 1.
+- A changed file is replaced, not written over, so its folder has to be writable. A hard link to it keeps the old text, and the file belongs to whoever ran the command.
 
 ## Denying effects
 
@@ -44,6 +46,10 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 
 ```console
 $ korvai check --deny Clock examples/counter.krv
+examples/counter.krv:32:22: error: app performs Clock, which --deny rules out
+ 32 |   Runtime.live.run { app() }
+    |                      ^
+    = fix: handle Clock here, or do without it
 examples/counter.krv:35:21: error: Actors.spawn performs Clock, which --deny rules out
  35 |   val c = findChild(spawn("sup") { supervisor() }, counterKey, 1.second)
     |                     ^
@@ -53,6 +59,7 @@ examples/counter.krv:35:21: error: Actors.spawn performs Clock, which --deny rul
 - It looks at `main`, the tests of the file and each `entry` that other nodes can start, along with all that they call, in imported modules too.
 - A file without `main` is there for others to call, so none of its functions may have the effect.
 - An effect that the program handles itself is allowed, such as a `Clock` that stands still.
+- `Runtime.live.run` gives its body the real clock and the like without a trace in the row around it, so what its body performs is looked at wherever it is called.
 - What counts is the row: a `main` that declares an effect without performing it is rejected as well.
 - If there is no effect of that name, the exit code is 2, so that a misspelt name is noticed.
 
