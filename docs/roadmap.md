@@ -16,17 +16,17 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 ## v0.2: Trust the core
 
-Changes that break programs come here, while there are few of them.
+**Done.** Changes that break programs came here, while there are few of them.
 
 | | Item | Size | Why |
 | --- | --- | --- | --- |
-| 1 | `docs/semantics.md`: handlers, fibers, cancellation, actor failure and restart | M | The rules exist, but are spread over the code, the tests and three documents. Includes the limits: a loop without effects cannot be cancelled, and a `finally` block can hold up its scope for as long as it likes |
-| 2 | Report a crash in a cancelled fiber's `finally` block | S | It is lost without a word if a sibling failed first |
-| 3 | `ask` fails at once with `AskError = TimedOut \| Gone(reason)` when the actor has ended. **Breaking** | M | It waits for the whole timeout. After a restart it still does, since the request may be in the queue |
-| 4 | `lookup` of a name with another message type fails with a typed error. **Breaking** | S | It is a panic, which a program cannot handle during a rolling deploy |
-| 5 | Optional backoff for restarts, which does not block the supervisor | M | A few bad messages use up `maxRestarts` in no time |
+| 1 | [`docs/semantics.md`](semantics.md): handlers, fibers, cancellation, actor failure and restart | M | The rules exist, but are spread over the code, the tests and three documents. Includes the limits: a loop without effects cannot be cancelled, and a `finally` block can hold up its scope for as long as it likes |
+| 2 | Report a crash in the `finally` block of something that is ending anyway | S | It was lost without a word |
+| 3 | `ask` fails at once with `AskError = TimedOut \| Gone(reason)` when the actor has ended. **Breaking** | M | It waited for the whole timeout. After a restart it still does, since the request may be in the queue |
+| 4 | `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`. **Breaking** | S | A name with another message type was a panic, which a program cannot handle during a rolling deploy. A result and not a `Fail`, so that it combines with `ask` in one row |
+| 5 | Optional backoff for restarts, which does not block the supervisor | M | A few bad messages used up `maxRestarts` in no time |
 | 6 | Replay a saved schedule as a permanent test | M | A seed stops meaning the same schedule once the program changes. If the schedule no longer fits, say so |
-| 7 | Run the tests without the JDK's `Continuation` in CI | S | It is internal to the JDK. All tests pass without it today, but nothing keeps it so |
+| 7 | Run the tests without the JDK's `Continuation` in CI | S | It is internal to the JDK. All tests pass without it today, but nothing kept it so |
 | 8 | `examples/booking.weft`: seats, payments, cancellation and crashes | M | Tests the items above together. No seat is sold twice, and no reservation leaks |
 
 ## v0.3: Pleasant every day
