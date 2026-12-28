@@ -34,7 +34,7 @@ internal class Hello(val purpose: Purpose, val cluster: String, val id: NodeId, 
     }
 
     companion object {
-        private const val PROTOCOL = 0x57454654_00000005 // "WEFT", version 5
+        private const val PROTOCOL = 0x57454654_00000006 // "WEFT", version 6
 
         fun read(bytes: ByteArray) = Input(bytes).run {
             if (fixed() != PROTOCOL) throw Refused("it runs an incompatible version of Weft", report = true)

@@ -18,7 +18,7 @@ fun supervisor(): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail
     child(counterKey, { counter(0) })
   ])
 
-fun app(): Unit / {Actors, Supervision, Clock, Console, Fail[Timeout]} = {
+fun app(): Unit / {Actors, Supervision, Clock, Console, Fail[AskError]} = {
   val sup = spawn("sup") { supervisor() }
   val c = findChild(sup, counterKey, 1.second)
 
@@ -28,7 +28,7 @@ fun app(): Unit / {Actors, Supervision, Clock, Console, Fail[Timeout]} = {
   Console.println(ask(c, { r -> Get(r) }, 1.second).toString())   // prints 2
 }
 
-fun main(): Unit / {Console, Fail[Timeout]} =
+fun main(): Unit / {Console, Fail[AskError]} =
   Runtime.live.run { app() }
 
 test "counter survives a crash" {

@@ -321,13 +321,13 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
         }
     }
 
-    fun watch(target: RemoteRef, by: ActorCell, toMessage: Any?): Unit = locked {
+    fun watch(target: RemoteRef, by: ActorCell, toMessage: Any?, quiet: Boolean = false): Unit = locked {
         val w = ++watchCount
         val watch = RemoteWatch(target, by, toMessage)
         watches[w] = watch
         when (target.node) {
             id -> tell(w, sys.down(sys.stopped), last = true)
-            in peers -> transport.send(this, target.node, message(Kind.WATCH) { long(w); long(target.id) })
+            in peers -> transport.send(this, target.node, message(Kind.WATCH) { long(w); long(target.id); bool(quiet) })
             else -> tell(w, sys.down(sys.nodeLost), last = true)
         }
         if (w in watches) watch.end = by.onClose {
@@ -342,7 +342,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
         if (last) w.end?.cancel()
     }
 
-    private fun watched(from: NodeId, watch: Long, target: Long) {
+    private fun watched(from: NodeId, watch: Long, target: Long, quiet: Boolean) {
         val known = watchers[from] ?: return
         fun answer(event: Any?, last: Boolean) {
             if (last) known -= watch
@@ -352,7 +352,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
         val a = actors[target] ?: ended[target]
         if (a == null) return answer(sys.down(sys.stopped), true)
         var over = false
-        val w = a.watchedBy { event, last ->
+        val w = a.watchedBy(quiet) { event, last ->
             over = last
             answer(event, last)
         }
@@ -411,7 +411,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
                     locked { arrived(from, to, counted, m) }
                 }
                 Kind.ACCEPTED -> locked { accepted(RemoteRef(from, d.long(), ""), d.long()) }
-                Kind.WATCH -> locked { watched(from, d.long(), d.long()) }
+                Kind.WATCH -> locked { watched(from, d.long(), d.long(), d.bool()) }
                 Kind.UNWATCH -> locked { watchers[from]?.remove(d.long())?.cancel() }
                 Kind.WATCH_EVENT -> {
                     val w = d.long()

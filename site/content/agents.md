@@ -89,7 +89,7 @@ ok    runs out of coffee
 - A `var` can't be used in the body of `fork` or `spawn`. Copy it to a `val` first, or keep the state in an actor's arguments.
 - An actor loops by calling itself with its new state: `Inc(k) -> counter(n + k)`.
 - Durations are methods of `Int`: `100.millis`, `1.second`, `30.minutes`.
-- `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[Timeout]` in the row.
+- `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[AskError]` in the row.
 - `recover` doesn't catch panics, such as division by zero. Check before dividing.
 - Don't `sleep` in tests to wait for something. Use `Runtime.deterministic(seed).run { }`, where time is virtual.
 

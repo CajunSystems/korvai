@@ -459,8 +459,20 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "ReplySlot.ref" to Native { _, a, _ -> (a[0] as ReplySlot).ref },
         "ReplySlot.await" to Native { ctx, a, pos ->
             val slot = a[0] as ReplySlot
-            val answer = slot.ref.receive(ctx.token, slot.left(duration(a[1], pos).nanos), { null }) { some(it) }
-            if (answer == null) perform(failOp, arrayOf(data("Timeout")), ctx, pos) else (answer as DataV).fields[0]
+            val within = duration(a[2], pos).nanos
+            // Whatever an actor sent before it ended is in the slot before the news of its end.
+            val far = remote(a[1], ctx, pos)
+            if (far != null) node(ctx, pos).watch(far, slot.ref, null, quiet = true)
+            else (a[1] as ActorCell).watchedBy(slot.ref, null, quiet = true)
+            var error: Any? = null
+            var answer: Any? = null
+            do {
+                // It may have been restarted with the request still in its mailbox.
+                answer = slot.ref.receive(ctx.token, slot.left(within), { error = data("TimedOut"); null }) { it }
+                val end = (answer as? ActorCell.Event)?.event as DataV?
+                if (end?.ctor?.name == "Down") error = data("Gone", end.fields[0])
+            } while (error == null && end != null)
+            if (error == null) answer else perform(failOp, arrayOf(error), ctx, pos)
         },
 
         "ReplySlot.close" to Native { _, a, _ -> (a[0] as ReplySlot).ref.close(normal) },

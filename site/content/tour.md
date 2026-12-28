@@ -235,7 +235,7 @@ fun main() = {
 ```
 
 - `Actor[M]` is what only the actor can do: `receive`, `self`, `watch`. `Actors` is what anybody can: `send` and `spawn`.
-- `ask` sends a message that carries a `Ref` for the answer, and fails with `Timeout` if none comes in time.
+- `ask` sends a message that carries a `Ref` for the answer, and fails with `TimedOut` if none comes in time, or `Gone(reason)` as soon as the actor has ended.
 - `watch(ref) { event -> message }` turns the end of another actor into a message of your own type.
 - `spawn("store", mailbox = Bounded(1000)) { ... }` bounds the mailbox, and then `send` waits for room.
 

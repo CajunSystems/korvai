@@ -858,8 +858,45 @@ class ActorTest : WeftTest() {
 
     @Test
     fun `ask times out`() = assertEquals(
-        "Timeout", main("val c = spawn(\"c\") { receive() ; receive() }\nprintln(recover({ ask(c, { r -> Get(r) }, 20.millis).toString }) { e -> e.toString })", counter),
+        "TimedOut", main("val c = spawn(\"c\") { receive() ; receive() }\nprintln(recover({ ask(c, { r -> Get(r) }, 20.millis).toString }) { e -> e.toString })", counter),
     )
+
+    @Test
+    fun `ask fails as soon as the actor has ended without an answer`() = run(
+        """
+        type M = Answer(r: Ref[Int]) | Fail1(r: Ref[Int]) | Quit(r: Ref[Int]) | Bye(r: Ref[Int])
+        fun server(): Unit / {Actor[M], Actors, Fail[String]} = match receive() {
+          Answer(r) -> { send(r, 1); server() }
+          Fail1(_) -> fail("no")
+          Quit(_) -> ()
+          Bye(r) -> send(r, 2)
+        }
+        val key: ChildKey[M] = childKey("server")
+        fun attempt[T](to: Ref[T], mk: (Ref[Int]) -> T): Unit / {Actors, Clock, Console} = {
+          val start = Clock.now()
+          val said = recover({ ask(to, mk, 30.seconds).toString }) { e -> e.toString }
+          println(said + (if Clock.now() - start < 1.second { "" } else { " late" }))
+        }
+        fun main() = Runtime.deterministic(1).run {
+          val a = spawn("a") { server() }
+          attempt(a, { r -> Answer(r) })
+          attempt(a, { r -> Fail1(r) })
+          attempt(a, { r -> Answer(r) })
+          attempt(spawn("b") { server() }, { r -> Quit(r) })
+          // What it says before it ends still counts.
+          attempt(spawn("c") { server() }, { r -> Bye(r) })
+          // A supervised actor is not gone, only the request that it failed on.
+          val sup = spawn("sup") { supervise(OneForOne(3, 10.seconds), [child(key, { server() }, decide = { _ -> Restart })]) }
+          val s = findChild(sup, key, 1.second)
+          attempt(s, { r -> Fail1(r) })
+          attempt(s, { r -> Answer(r) })
+        }
+        """, emptyList(),
+    ) { out, err ->
+        assertEquals("1\nGone(Failed(\"no\"))\nGone(Failed(\"no\"))\nGone(Normal)\n2\nTimedOut late\n1\n", out)
+        // Somebody who asks is not somebody who watches.
+        assertEquals("actor 'a' crashed: uncaught failure: \"no\"\n", err)
+    }.let {}
 
     @Test
     fun `receiveWithin gives None on timeout`() = assertEquals("None", main("println(receiveWithin(10.millis).toString)"))
@@ -1537,6 +1574,35 @@ class ClusterTest : WeftTest() {
     )
 
     @Test
+    fun `ask notices that an actor on another node has ended or was lost`() = assertEquals(
+        """[None, Some("Gone(Failed(\"boom\")) Gone(NodeLost) true")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a {
+              spawn("server") { serve() }
+              spawn("quiet") { register(other, { _ -> Lost }); loop { receive() } }
+              Clock.sleep(1.second)
+              crash(a)
+              ""
+            } else {
+              val start = Clock.now()
+              // The server gets this first, so it has ended by the time it could answer.
+              val s = find()
+              send(s, Die)
+              val one = recover({ ask(s, { r -> Ping(1, r) }, 1.minute).toString }) { e -> e.toString }
+              val two = match lookup(other) {
+                Found(q) -> recover({ ask(q, { r -> Ping(1, r) }, 1.minute).toString }) { e -> e.toString }
+                _ -> "not found"
+              }
+              one + " " + two + " " + (Clock.now() - start < 10.seconds).toString
+            }
+            """,
+            "val other: ActorName[P] = actorName(\"other\")",
+        ),
+    )
+
+    @Test
     fun `messages between two actors stay in order`() = main(
         """
         forAllSeeds(100) { seed -> {
@@ -1707,7 +1773,7 @@ class ClusterTest : WeftTest() {
           Lost -> work(n)
         }
         fun start(n: Node): Result / {Cluster} = recover({ Started(spawnOn(n, worker, Job(40, ["x"]))) }) { e -> Not(e) }
-        fun begin(n: Node, k: Int): Ref[P] / {Cluster, Fail[Timeout]} = mapFail({ spawnOn(n, worker, Job(k, [])) }) { _ -> Timeout }
+        fun begin(n: Node, k: Int): Ref[P] / {Cluster, Fail[AskError]} = mapFail({ spawnOn(n, worker, Job(k, [])) }) { _ -> TimedOut }
         type Result = Started(r: Ref[P]) | Not(e: SpawnError)
     """
 
@@ -1968,7 +2034,7 @@ class MailboxTest : WeftTest() {
 
     @Test
     fun `the time limit of ask includes the wait for room`() = assertEquals(
-        "Timeout after 2 seconds: true",
+        "TimedOut after 2 seconds: true",
         det("""
             val a = spawn("a", mailbox = Bounded(1)) { Clock.sleep(1500.millis); val _ = receive(); Clock.sleep(60.seconds) }
             send(a, None)

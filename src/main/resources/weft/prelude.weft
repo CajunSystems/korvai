@@ -220,14 +220,20 @@ pub fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
 extern type ReplySlot[M]
 extern fun replySlot[M](): ReplySlot[M]
 extern fun ReplySlot.ref[M](s: ReplySlot[M]): Ref[M]
-extern fun ReplySlot.await[M](s: ReplySlot[M], within: Duration): M / {Fail[Timeout]}   // since the slot was made
+extern fun ReplySlot.await[M, T](s: ReplySlot[M], from: Ref[T], within: Duration): M / {Fail[AskError]}   // since the slot was made
 extern fun ReplySlot.close[M](s: ReplySlot[M]): Unit
 
-pub fun ask[Req, Res](to: Ref[Req], mk: (Ref[Res]) -> Req, within: Duration): Res / {Actors, Fail[Timeout]} = {
+pub type AskError =
+  | TimedOut              // no answer in time; the actor may still get to the request
+  | Gone(reason: Reason)  // the actor has ended, or its node was lost, without an answer; it may have handled the request
+
+// An actor that is restarted is not gone: the request may still be in its mailbox, so `ask` goes on waiting. One that
+// passes the request on should not end before the answer is sent.
+pub fun ask[Req, Res](to: Ref[Req], mk: (Ref[Res]) -> Req, within: Duration): Res / {Actors, Fail[AskError]} = {
   val reply = replySlot[Res]()
   try {
-    sendWithin(to, mk(reply.ref), within)
-    reply.await(within)
+    mapFail({ sendWithin(to, mk(reply.ref), within) }) { _ -> TimedOut }
+    reply.await(to, within)
   } finally {
     reply.close()
   }
@@ -283,8 +289,8 @@ pub effect Supervision {
 
 record Child[e](spec: ChildSpec[e], ref: AnyRef)
 
-// Fails with Timeout if the supervisor has no such child.
-pub fun findChild[M](sup: Ref[SupervisorMsg], key: ChildKey[M], within: Duration): Ref[M] / {Actors, Fail[Timeout]} =
+// Fails with TimedOut if the supervisor has no such child.
+pub fun findChild[M](sup: Ref[SupervisorMsg], key: ChildKey[M], within: Duration): Ref[M] / {Actors, Fail[AskError]} =
   key.claim(ask(sup, { r -> LookupChild(key.any, r) }, within))
 
 pub fun supervise[e](strategy: Strategy, children: List[ChildSpec[e]])
