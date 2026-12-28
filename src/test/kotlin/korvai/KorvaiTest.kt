@@ -1752,6 +1752,9 @@ class CheckerTest : KorvaiTest() {
             "map counts and gives functions" to """fun t() = { var n = 0; val fs = [1, 2].map { x -> n = n + 1; { k: Int -> x + k } }; scope { fs.forEach { f -> fork { f(1); () }; () } } }""",
             "map counts and gives records with functions" to """fun t() = { var n = 0; val js = ["a", "b"].map { s -> n = n + 1; Job(s, { () }) }; scope { js.forEach { j -> fork { val r = j.run; r() }; () } } }""",
             "fold with a var, gives a function" to """fun t() = { var n = 0; val f = [1, 2].fold({ k: Int -> k }) { g, x -> n = n + 1; { k: Int -> x + k } }; scope { fork { f(1); () }; () } }""",
+            "named arguments in another order, and it counts" to """fun mk[A, e](n: Int = 1, a: A, f: () -> Unit / e): A / e = { f(); a }
+                fun t() = { var n = 0; val g = mk(f = { n = n + 1 }, a = { k: Int -> () }); scope { fork { g(1) }; () } }""",
+            "fold with named arguments counts" to """fun t() = { var n = 0; val g = [1].fold(f = { a, x -> n = n + 1; a }, init = { k: Int -> () }); scope { fork { g(1) }; () } }""",
             "twice counts, gives a function" to """fun t() = { var n = 0; val f = twice { n = n + 1; { k: Int -> k } }; scope { fork { f(1); () }; () } }""",
             "counted at the top of a chain" to """fun t() = { var n = 0; val (_, f) = counted(1) { n = n + 1; { k: Int -> k } }; scope { fork { f(1); () }; () } }""",
             "recover around making a function" to """fun t() = { var n = 0; val f = recover({ n = n + 1; { k: Int -> k } }) { _: String -> { k: Int -> 0 } }; scope { fork { f(1); () }; () } }""",
@@ -1813,6 +1816,10 @@ class CheckerTest : KorvaiTest() {
             "user map by name, parameter comes back" to """fun mymap[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / e = xs.map(f)
                 fun t() = { var n = 0; val fs = mymap([({ n = n + 1 })]) { f -> f }; scope { fs.forEach { f -> fork(f); () } } }""",
             "fold gives an element" to """fun t() = { var n = 0; val f = [({ n = n + 1 })].fold({ () }) { a, x -> x }; scope { fork(f); () } }""",
+            "named arguments in another order, and it gives a counting one" to """fun mk[A, e](n: Int = 1, a: A, f: () -> Unit / e): A / e = { f(); a }
+                fun t() = { var n = 0; val g = mk(f = { () }, a = { k: Int -> n = n + k }); scope { fork { g(1) }; () } }""",
+            "fold gives a named start" to """fun t() = { var n = 0; val g = [1].fold(f = { a, x -> a }, init = { k: Int -> n = n + k }); scope { fork { g(1) }; () } }""",
+            "fold gives an element, with named arguments" to """fun t() = { var n = 0; val g = [({ k: Int -> n = n + k })].fold(f = { a, x -> x }, init = { k: Int -> () }); scope { fork { g(1) }; () } }""",
             "fold gives the start" to """fun t() = { var n = 0; val f = [1].fold({ n = n + 1 }) { a, x -> a }; scope { fork(f); () } }""",
             "filter keeps them" to """fun t() = { var n = 0; val fs = [({ n = n + 1 })].filter { f -> true }; scope { fs.forEach { f -> fork(f); () } } }""",
             "failure carries it to the fallback" to """fun t() = { var n = 0; val f = recover({ fail({ n = n + 1 }) }) { g: () -> Unit -> g }; scope { fork(f); () } }""",

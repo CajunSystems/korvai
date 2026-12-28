@@ -68,6 +68,30 @@ class FormatTest {
     )
 
     @Test
+    fun `declarations of Java`() = assertLayout(
+        """
+        pub extern type Path = "java.nio.file.Path"
+        extern "java.nio.file.Files" {
+          // As a comment.
+          fun readString(p: Path): String / {Java, Fail[JavaError]}
+          pub fun lines(p: Path): List[String]
+            / {Java, Fail[JavaError]} = "readAllLines"
+        }
+        extern "java.lang.Math" { fun abs(x: Int): Int / {Java} }
+        """,
+        """
+        pub extern type Path="java.nio.file.Path"
+          extern   "java.nio.file.Files"{
+        // As a comment.
+        fun readString( p:Path ):String/{ Java,Fail[JavaError] }
+              pub fun lines(p: Path): List [String]
+        / {Java, Fail[JavaError]}="readAllLines"
+          }
+        extern "java.lang.Math"{fun abs(x:Int):Int/{Java}}
+        """,
+    )
+
+    @Test
     fun `lines that go on are further in`() = assertLayout(
         """
         fun f(a: Int)
