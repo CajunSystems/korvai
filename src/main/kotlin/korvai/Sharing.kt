@@ -5,8 +5,9 @@ package korvai
  * clauses must not overlap. Runs on a whole program, once its types are known.
  *
  * Only functions can carry a `var` elsewhere, so this follows where functions go. Of every value it knows the [Atom]s:
- * what a function in it may do. Parameters stand for whatever they are given, as a [Source]. It does not tell apart the
- * calls of a function or the parts of a value, so it can reject a program that is fine, but not the other way round.
+ * what a function in it may do. Parameters stand for whatever they are given, as a [Source]. What a call gives depends
+ * on what that call is given, see [given]. Otherwise it does not tell apart the calls of a function or the parts of a
+ * value, so it can reject a program that is fine, but not the other way round.
  *
  * All that it learns only ever grows, so it goes over the program until there is nothing new.
  */
@@ -34,6 +35,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
         /** Where each function first uses it that is further in than it is. */
         val usedAt = LinkedHashMap<Lambda, Pos>()
+
+        /** If it is a `val` for just that. */
+        var lambda: Lambda? = null
     }
 
     /**
@@ -67,6 +71,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private class Summary {
         val uses = HashSet<Atom>()
         val gives = HashSet<Atom>()
+
+        /** Which of its parameters its result can hold, or what these give when it calls them. */
+        val back = HashSet<Int>()
     }
 
     /**
@@ -80,11 +87,19 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private val sources = HashMap<Pair<Any, Int>, Source>()
     private val locals = HashMap<Any, Local>()
     private val summaries = HashMap<Decl, Summary>()
+
+    /** What the result of each lambda holds. */
+    private val results = HashMap<Lambda, Set<Atom>>()
     private val holders = HashMap<TypeDecl, Boolean>()
     private val frames = ArrayList<Frame>()
     private val errors = LinkedHashMap<Pair<Pos, String>, KorvaiError>()
     private val fail = modules.first().effects.getValue("Fail")
     private var changed = false
+
+    /** What is passed to parameter number [index] at [pos], and the lambda that it is, if that is known. */
+    private class Arg(val holds: Set<Atom>, val index: Int, val pos: Pos, val lambda: Lambda?)
+
+    private fun lambda(e: Expr, s: Scope): Lambda? = e as? Lambda ?: (e as? Name)?.takeIf { it.target == LocalTarget }?.let { s.find(it.name).lambda }
 
     /** The declaration that is being looked at. */
     private var owner = ""
@@ -170,7 +185,11 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         val result = body()
         frames.removeLast()
         summary(d).uses.grow(f.uses)
-        summary(d).gives.grow(result.filter { it !is From })
+        summary(d).gives.grow(result.filter { it !is From || isGlobal(it) })
+        if (d is FunDecl) {
+            val from = result.filterIsInstance<From>()
+            summary(d).back.grow(if (from.any { it.s.of !== d }) d.params.indices.toList() else from.map { it.s.index })
+        }
     }
 
     private fun params(of: Any, ps: List<Param>, types: List<Ty>?): Scope {
@@ -361,6 +380,70 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         return all + all.mapNotNull { a -> (a as? Makes)?.let { Touches(it.v) } }
     }
 
+    /** What an operation gives or is given is known everywhere, and not only in one function. */
+    private fun isGlobal(a: From) = a.s.of is OpDecl
+
+    /** Whether this is a parameter of a lambda that this place is not in. Only a call of that lambda says what it stands for. */
+    private fun isInner(a: Atom) = a is From && a.s.ofLambda && frames.none { it.lambda === a.s.of }
+
+    /** Whether a function can be found in a value of type [t] just by what that is declared as. */
+    private fun mentionsFunction(t: Ty): Boolean = when (val p = prune(t)) {
+        is TFun -> true
+        is TTuple -> p.items.any(::mentionsFunction)
+        is TCon -> p.args.any(::mentionsFunction) || hasFunction(p.decl)
+        else -> false
+    }
+
+    /** The type parameters in [t], those in rows included. */
+    private fun rigids(t: Ty): Set<Rigid> = when (val p = prune(t)) {
+        is Rigid -> setOf(p)
+        is TTuple -> p.items.flatMapTo(HashSet(), ::rigids)
+        is TCon -> p.args.flatMapTo(HashSet(), ::rigids)
+        is TFun -> (p.params + p.result + p.row).flatMapTo(HashSet(), ::rigids)
+        is RExt -> (p.args + p.tail).flatMapTo(HashSet(), ::rigids) + setOfNotNull(p.key as? Rigid)
+        else -> emptySet()
+    }
+
+    /**
+     * What the result of a call of [d] can hold of its [args]. A value of a type parameter cannot be made up: it comes from
+     * an argument that has one, or from what a function that is passed gives. So what such a function only does is not
+     * part of the result. Without a type parameter only [Summary.back] helps.
+     */
+    private fun given(d: FunDecl, args: List<Arg>): Set<Atom> {
+        val type = d.signature
+        val everything = args.flatMapTo(HashSet()) { it.holds }
+        val back = if (d.body == null) args else summary(d).back.let { b -> args.filter { it.index in b } }
+        if (mentionsFunction(type.result)) return back.flatMapTo(HashSet()) { it.holds }
+        val wanted = HashSet(rigids(type.result))
+        val out = HashSet<Atom>()
+        do {
+            val before = wanted.size
+            for (a in args) {
+                val p = prune(type.params[a.index])
+                val from: Set<Atom>
+                if (p !is TFun) from = if (rigids(p).any { it in wanted }) a.holds else emptySet()
+                else {
+                    val passed = p.params.flatMapTo(HashSet(), ::rigids)
+                    val takesFunctions = p.params.any(::mentionsFunction)
+                    if (rigids(p.row).any { it in wanted } || takesFunctions && passed.any { it in wanted }) from = a.holds
+                    else if (rigids(p.result).none { it in wanted }) from = emptySet()
+                    else {
+                        val gives = a.lambda?.let { results[it] }
+                        val inside = gives.orEmpty().filter(::isInner)
+                        // It can give what it is given.
+                        if (gives == null || inside.isNotEmpty()) {
+                            if (takesFunctions || inside.any { (it as From).s.of !== a.lambda }) return everything
+                            wanted += passed
+                        }
+                        from = gives?.minus(inside.toSet()) ?: a.holds
+                    }
+                }
+                if (a in back) out += from
+            }
+        } while (wanted.size > before)
+        return out
+    }
+
     /** What a function is, given what its code uses, its parameters and what its result holds. */
     private fun function(uses: Set<Atom>, params: List<Source>, result: Set<Atom>): Set<Atom> {
         val out = HashSet(uses)
@@ -370,7 +453,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         }
         for (a in result) when (a) {
             is Touches -> if (a !in uses) out += Makes(a.v)
-            is From -> Unit
+            is From -> if (isGlobal(a)) out += a
             else -> out += a
         }
         return out
@@ -393,7 +476,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
             val self = e.target
             val m = e.member
             if (self == null) value(e.resolved!!, e.name, s, e.pos)
-            else if (m is FunMember) known(m.target, listOf(Triple(expr(self, s), 0, self.pos)), e, e.name, s)
+            else if (m is FunMember) known(m.target, listOf(Arg(expr(self, s), 0, self.pos, lambda(self, s))), e, e.name, s)
             else expr(self, s)
         }
         is Lambda -> {
@@ -405,6 +488,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
             }
             val result = expr(e.body, inner)
             frames.removeLast()
+            results[e] = result
             function(f.uses, ps, result)
         }
         is Block -> block(e, Scope(s))
@@ -452,14 +536,16 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         val target = if (member != null) member.target else if (f is Name) f.target else if (self == null) (f as? Select)?.resolved else null
         val args = e.args.mapIndexed { i, a ->
             val at = (e.slots?.get(i) ?: i) + offset
-            Triple(handledBy(target, at) { expr(a.value, s) }, at, a.value.pos)
+            Arg(handledBy(target, at) { expr(a.value, s) }, at, a.value.pos, lambda(a.value, s))
         }
         if (target is OpTarget || (target as? DeclTarget)?.decl.let { it is FunDecl || it is CtorDecl })
-            return known(target!!, if (member != null) listOf(Triple(expr(self!!, s), 0, self.pos)) + args else args, e, "", s)
+            return known(target!!, if (member != null) listOf(Arg(expr(self!!, s), 0, self.pos, lambda(self, s))) + args else args, e, "", s)
         val fn = if (member != null) value(member.target, f.name, s, f.pos) else expr(f, s)
-        (f as? Name)?.takeIf { it.target == LocalTarget }?.let { s.find(it.name).resumes }?.let { op -> args.forEach { (a, _, pos) -> pass(a, source(op, RESULT), pos) } }
-        val parts = listOf(fn to f.pos) + (if (member != null) listOf(expr(self!!, s) to self.pos) else emptyList()) + args.map { it.first to it.third }
+        (f as? Name)?.takeIf { it.target == LocalTarget }?.let { s.find(it.name).resumes }?.let { op -> args.forEach { pass(it.holds, source(op, RESULT), it.pos) } }
+        val parts = listOf(fn to f.pos) + (if (member != null) listOf(expr(self!!, s) to self.pos) else emptyList()) + args.map { it.holds to it.pos }
         meet(parts)
+        val gives = (if (member == null) lambda(f, s) else null)?.let { results[it] }
+        if (gives != null && gives.none(::isInner)) return result(listOf(gives to e.pos), e)
         return result(parts, e)
     }
 
@@ -474,12 +560,12 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     }
 
     /** A call of something declared. [args] are what each holds, which parameter it is for and where it is. */
-    private fun known(t: Target, args: List<Triple<Set<Atom>, Int, Pos>>, e: Expr, name: String, s: Scope): Set<Atom> {
-        val parts = args.map { it.first to it.third }
+    private fun known(t: Target, args: List<Arg>, e: Expr, name: String, s: Scope): Set<Atom> {
+        val parts = args.map { it.holds to it.pos }
         if (t is OpTarget) {
-            args.forEach { (a, i, pos) -> pass(a, source(t.op, i), pos) }
+            args.forEach { pass(it.holds, source(t.op, it.index), it.pos) }
             meet(parts)
-            if (canHold(e.ty) || args.any { it.first.isNotEmpty() }) use(setOf(From(source(t.op, PERFORMED))))
+            if (canHold(e.ty) || args.any { it.holds.isNotEmpty() }) use(setOf(From(source(t.op, PERFORMED))))
             return result(parts, e, setOf(From(source(t.op, RESULT))))
         }
         val d = (t as? DeclTarget)?.decl
@@ -491,10 +577,10 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         }
         val known = summary(d)
         use(known.uses)
-        args.forEach { (a, i, pos) -> pass(a, source(d, i), pos) }
+        args.forEach { pass(it.holds, source(d, it.index), it.pos) }
         // What its code uses counts for clauses too.
         meet(if (known.uses.isEmpty()) parts else parts + (known.uses.toSet() to e.pos))
-        return result(parts, e, known.gives)
+        return result(listOf(given(d, args) to e.pos), e, known.gives)
     }
 
     private fun block(b: Block, s: Scope): Set<Atom> {
@@ -503,7 +589,11 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
             last = emptySet()
             when (st) {
                 is ExprStmt -> last = expr(st.expr, s)
-                is Let -> pattern(st.pattern, expr(st.value, s), s, st.mutable)
+                is Let -> {
+                    pattern(st.pattern, expr(st.value, s), s, st.mutable)
+                    val name = st.pattern as? VarPat
+                    if (name != null && !st.mutable) s.find(name.name).lambda = st.value as? Lambda
+                }
                 is Assign -> s.find(st.name).let { l ->
                     val v = expr(st.value, s)
                     l.holds.grow(v)
