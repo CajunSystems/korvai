@@ -332,8 +332,8 @@ class Checker {
         if (d !is FunDecl || s == null || d.params.isNotEmpty()) return error(d.pos, "'main' must be a function with no parameters")
         val (type, _) = instantiate(s.vars, s.type)
         val (ls, _) = labels(type.row)
-        for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network")
-            error(d.pos, "'main' performs ${l.name}, which has no default handler", "handle ${l.name} inside main")
+        for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network" || l.name == "Gen")
+            error(d.pos, "'main' performs ${l.name}, which has no default handler", if (l.name == "Gen") GEN_HELP else "handle ${l.name} inside main")
     }
 
     // ---- Denied effects ----
@@ -684,7 +684,7 @@ class Checker {
         fun report(problem: Problem) = when (problem) {
             is NotAllowed -> if (problem.key in at.denied) deny(problem.key as EffectDecl) else error(
                 pos, "$what performs ${problem.effect}, but ${at.owner} ${if (declared == "{}") "must be pure" else "allows only $declared"}",
-                "add ${problem.effect} to the row of ${at.owner}, or handle it here",
+                if (at.owner == "a test" && problem.key === prelude.effects["Gen"]) GEN_HELP else "add ${problem.effect} to the row of ${at.owner}, or handle it here",
             )
             is Clash -> {
                 val p = TypePrinter()
@@ -1107,7 +1107,9 @@ class Checker {
         const val MAX_LIMITS = 100
         const val MAX_SIZE = 1_000
 
-        /** Only a cluster has handlers for these. */
-        val NO_DEFAULT = setOf("Cluster", "Network")
+        const val GEN_HELP = "generate inputs in the body of forAllSeeds, as in property \"...\" { forAllSeeds(100) { _ -> ... } }"
+
+        /** Only a cluster has handlers for the first two, and only `forAllSeeds` for the last. */
+        val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
     }
 }

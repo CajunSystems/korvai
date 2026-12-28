@@ -74,9 +74,9 @@ sealed class HandlerNode {
 
 /**
  * The edge of a fiber or runtime. If it [ends], a `fail` that gets here ends the fiber instead of reaching the parent's
- * handlers. If it has a [mailbox] of its own, `Actor` means that one, whatever handles `Actor` outside.
+ * handlers. If it has a [mailbox] or [inputs] of its own, `Actor` or `Gen` means that one, whatever handles it outside.
  */
-class Boundary(outer: HandlerNode?, val ends: Boolean, val mailbox: Boolean) : HandlerNode() {
+class Boundary(outer: HandlerNode?, val ends: Boolean, val mailbox: Boolean, val inputs: Boolean = false) : HandlerNode() {
     init {
         next = outer
     }
@@ -417,7 +417,7 @@ class Resumption(
 /** Performs an operation: the innermost handler of its effect decides what that means. */
 fun perform(op: Op, args: Array<Any?>, ctx: Ctx, pos: Pos): Any? {
     val w = ctx.worker
-    if (!op.isFail) w.sim?.point(op.name, pos)
+    if (!op.isFail && !op.isGen) w.sim?.point(op.name, pos)
     while (true) (w.pending() ?: break).suspend()
     ctx.token.check()
     var n = ctx.handlers
@@ -425,7 +425,7 @@ fun perform(op: Op, args: Array<Any?>, ctx: Ctx, pos: Pos): Any? {
         if (n is Handler && n.def.effect === op.effect) return n.perform(op, args, ctx)
         if (n is Boundary) {
             if (n.ends && op.isFail) throw Failure(args[0])
-            if (n.mailbox && op.isActor) break
+            if (n.mailbox && op.isActor || n.inputs && op.isGen) break
         }
         n = n.next
     }

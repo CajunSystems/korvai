@@ -85,6 +85,16 @@ pub effect Random {
   nextInt(bound: Int): Int   // from 0 up to, not including, bound
 }
 
+// Inputs for a property, which forAllSeeds makes up and, if one fails, makes simpler. The simplest number is the one
+// nearest to 0, and the simplest value of a list the first.
+pub effect Gen {
+  int(from: Int, to: Int): Int   // both ends included
+  bool(): Boolean
+  oneOf[A](values: List[A]): A
+  string(max: Int): String                                       // of at most max characters
+  list[A, e](max: Int, item: () -> A / {Gen | e}): List[A] / e   // of at most max items
+}
+
 pub effect Fiber {
   fork[A, e](body: () -> A / {Fiber | e}): Task[A] / e
   join[A](t: Task[A]): A                 // a panic if t was cancelled
@@ -146,12 +156,13 @@ extern fun DeterministicRuntime.run[A, M, e](
   body: () -> A / {Fiber, Actor[M], Actors, Supervision, Clock, Random | e}
 ): A / e
 
-// Runs the body for seeds 0, 1, 2 and so on. The first failure is reported with its seed and a simplified schedule.
-pub extern fun forAllSeeds[A, E, e](count: Int, body: (Int) -> A / {Fail[E] | e}): Unit / e
+// Runs the body for seeds 0, 1, 2 and so on, each with inputs and a schedule of its own. The first failure is reported
+// with its seed, and with the simplest inputs and schedule found that fail in the same way.
+pub extern fun forAllSeeds[A, E, e](count: Int, body: (Int) -> A / {Fail[E], Gen | e}): Unit / e
 
-// Runs the body with one schedule that a failure of forAllSeeds has printed, and its seed. The body has to be the same.
-// If the program has changed so much that the schedule does not fit any more, a note says so.
-pub extern fun replay[A, E, e](schedule: String, body: (Int) -> A / {Fail[E] | e}): Unit / e
+// Runs the body with one schedule and the inputs that a failure of forAllSeeds has printed, and its seed. The body has
+// to be the same. If the program has changed so much that the schedule does not fit any more, a note says so.
+pub extern fun replay[A, E, e](schedule: String, body: (Int) -> A / {Fail[E], Gen | e}): Unit / e
 
 // ---- Clusters ----
 

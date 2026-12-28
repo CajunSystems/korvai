@@ -1976,6 +1976,132 @@ class LiveWaitTest {
     }
 }
 
+class GenTest : KorvaiTest() {
+    private fun failure(body: String, decls: String = "", count: Int = 1000) =
+        assertFailsWith<Panic> { run("$decls\nfun main() = forAllSeeds($count) { seed -> { $body } }") }.msg
+
+    /** What a failure says about its inputs, without their places. */
+    private fun inputs(message: String) = message.lines().dropWhile { it != "simplest inputs found:" }.drop(1).takeWhile { it.startsWith("  ") }.map { it.trim().substringAfter(" ").trim() }
+
+    private fun found(body: String, decls: String = "") = inputs(failure(body, decls))
+
+    @Test
+    fun `a failure is made as simple as it gets`() {
+        assertEquals(listOf("[5000]"), found("val xs = Gen.list(30) { Gen.int(0, 1_000_000) }; assert(xs.fold(0, { a, x -> a + x }) < 5000)"))
+        assertEquals(listOf("[-1]"), found("val xs = Gen.list(20) { Gen.int(-1000, 1000) }; assert(xs.filter { x -> x < 0 }.size == 0)"))
+        assertEquals(listOf("-123456789"), found("assert(Gen.int(-9000000000000000000, 100) > -123456789)"))
+        assertEquals(listOf("78", "true", "\"\\\"\""), found("val n = Gen.int(5, 900); val b = Gen.bool(); val s = Gen.string(10); assert(!(n > 77 && b && s.contains(\"\\\"\")))"))
+        // Only what is outermost is an input, and what does not matter is the simplest there is.
+        assertEquals(
+            listOf("[[(\"x\", false), (\"x\", false)], [(\"x\", false), (\"x\", false)]]"),
+            found("val xs = Gen.list(8) { Gen.list(8) { (Gen.oneOf([\"x\", \"y\"]), Gen.bool()) } }; assert(xs.filter { ys -> ys.size > 1 }.size < 2)"),
+        )
+    }
+
+    @Test
+    fun `inputs keep to what was asked for`() {
+        run(
+            """
+            fun within(from: Int, to: Int): Unit / {Gen} = { val x = Gen.int(from, to); assert(from <= x && x <= to, x.toString) }
+            fun main() = forAllSeeds(2000) { _ -> {
+              within(-3, 3); within(-3, -1); within(-5, 0); within(0, 0); within(7, 7); within(1, 9000000000000000000); within(-9000000000000000000, -5)
+              assert(Gen.list(3) { Gen.bool() }.size <= 3)
+              assert(Gen.list(0) { Gen.bool() } == [])
+              assert(Gen.string(0) == "")
+              val s = Gen.oneOf(["a", "b"]); assert(s == "a" || s == "b")
+            } }
+            """,
+        )
+        // Both ends and all in between turn up.
+        for (n in listOf(-2, -1, 0, 1, 2)) assertEquals(listOf("$n"), found("assert(Gen.int(-2, 2) != $n)"))
+        assertEquals(listOf("[false, false, false]"), found("assert(Gen.list(3) { Gen.bool() }.size < 3)"))
+    }
+
+    @Test
+    fun `inputs that make no sense are a panic`() {
+        assertContains(failure("Gen.int(5, 1)"), "Gen.int needs a range, but 5 is more than 1")
+        assertContains(failure("Gen.int(-9000000000000000000, 9000000000000000000)"), "the range of Gen.int is too wide")
+        assertContains(failure("val e: List[Int] = []; Gen.oneOf(e)"), "Gen.oneOf needs at least one value")
+        assertContains(failure("Gen.string(-1)"), "the longest length must not be negative, but it is -1")
+    }
+
+    private val cell = """
+        type Msg = Add(n: Int) | Set(n: Int) | Get(r: Ref[Int])
+        fun cell(n: Int): Unit / {Actor[Msg], Actors} = match receive() { Add(k) -> cell(n + k); Set(k) -> cell(k); Get(r) -> { send(r, n); cell(n) } }
+        fun add(c: Ref[Msg], k: Int): Unit / {Actors, Fail[AskError]} = { val n = ask(c, { r -> Get(r) }, 1.second); send(c, Set(n + k)) }
+    """
+
+    // Adding 0 loses nothing, so this takes two numbers, one of them not 0, and fibers in the wrong order.
+    private val lost = """
+        Runtime.deterministic(seed).run {
+          val c = spawn("cell") { cell(0) }
+          val adds = Gen.list(6) { Gen.int(-50, 50) }
+          par(adds) { k -> add(c, k) }
+          val total = ask(c, { r -> Get(r) }, 1.second)
+          assert(total == adds.fold(0, { a, x -> a + x }), "lost: " + total.toString)
+        }
+    """
+
+    @Test
+    fun `inputs and schedule are made simple together, and replayed together`() {
+        val message = failure(lost, cell)
+        assertContains(setOf("[0, 1]", "[1, 0]", "[1, 1]"), inputs(message).single())
+        assertContains(message, "simplest schedule found, with 1 forced choice(s):")
+        val saved = Regex("replay\\((\".*\")\\)").find(message)!!.groupValues[1]
+        fun again(body: String) = assertFailsWith<Panic> { run("$cell\nfun main() = replay($saved) { seed -> { $body } }") }.msg
+        val replayed = again(lost)
+        assertContains(replayed, "the saved schedule failed: lost: ")
+        assertContains(replayed, "\nthe inputs:\n")
+        fun steps(s: String) = s.lines().filter { it.startsWith("  ") }.map { it.replace(Regex("\\d+:\\d+"), "").trim() }
+        assertEquals(steps(message), steps(replayed))
+        assertContains(again(lost.replace("-50, 50", "-40, 50")), "the program has changed since it was saved, so this is another set of inputs:")
+    }
+
+    @Test
+    fun `the message may speak of the inputs, but the failure stays the same one`() {
+        val message = failure("val x = Gen.int(0, 100); if x > 13 { fail(\"no \" + x.toString) }")
+        assertContains(message, "uncaught failure: \"no 14\"")
+        // 1 would fail too, but somewhere else.
+        val other = failure("val x = Gen.int(0, 100); assert(x < 50, \"a\" + x.toString); assert(x < 1 || x > 40, \"b\")")
+        assertContains(setOf("50", "1"), inputs(other).single())
+        assertEquals(if (" a50 " in other) "50" else "1", inputs(other).single())
+        assertContains(failure("type_error()", "type E = A(n: Int) | B\nfun type_error(): Unit / {Gen, Fail[E]} = { val x = Gen.int(0, 100); if x > 30 { fail(A(x)) } else if x > 20 { fail(B) } }"), Regex("A\\(31\\)|B"))
+    }
+
+    @Test
+    fun `fibers and nested runs can draw, whatever handles Gen outside`() {
+        run("fun main() = forAllSeeds(20) { seed -> Runtime.deterministic(seed).run { assert(par([1, 2, 3]) { _ -> Gen.int(1, 5) }.filter { x -> x < 1 }.size == 0) } }")
+        run("fun main() = forAllSeeds(20) { _ -> Runtime.live.run { assert(par([1, 2, 3]) { _ -> Gen.int(1, 5) }.size == 3) } }")
+        // Like a program's own effect, it can be handled, and that does not reach into forAllSeeds.
+        assertEquals(
+            "9",
+            main(
+                """
+                println(handle { forAllSeeds(50) { _ -> assert(Gen.int(1, 5) <= 5) }; Gen.int(1, 9) } with Gen {
+                  int(a, b) -> resume(b); bool() -> resume(true); oneOf(xs) -> resume(panic()); string(n) -> resume(""); list(n, f) -> resume([])
+                }.toString)
+                """,
+                "fun panic[A](): A = { assert(false); panic() }",
+            ),
+        )
+    }
+
+    @Test
+    fun `a program can have its own int, bool, list and string`() = assertEquals(
+        "3 1 s",
+        main("val bool = int(3); println(bool.toString + \" \" + list([1]).toString + \" \" + string())", "fun int(a: Int): Int = a\nfun list(xs: List[Int]): Int = xs.size\nfun string() = \"s\""),
+    )
+
+    @Test
+    fun `there are no inputs outside forAllSeeds`() {
+        val e = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "fun main() = println(Gen.int(1, 2).toString)") }
+        assertContains(e.message!!, "'main' performs Gen, which has no default handler")
+        assertContains(e.errors.single().fix!!, "generate inputs in the body of forAllSeeds")
+        val t = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "property \"p\" { assert(Gen.int(1, 2) > 0) }") }
+        assertContains(t.errors.single().fix!!, "generate inputs in the body of forAllSeeds")
+    }
+}
+
 class CodecTest : KorvaiTest() {
     private object Nowhere : Transport {
         override fun send(from: ClusterNode, to: NodeId, message: ByteArray) = Unit
