@@ -111,8 +111,9 @@ class Resolver(private val module: Module) {
         }
         for (d in module.decls) {
             current = d
-            val extern = d is FunDecl && d.body == null || d is ValDecl && d.value == null || d is TypeDecl && d.ctors.isEmpty()
-            if (extern && module.parent != null) error(d.pos, "only the prelude can declare extern names")
+            val extern = d is FunDecl && d.body == null && d.java == null || d is ValDecl && d.value == null || d is TypeDecl && d.ctors.isEmpty() && d.java == null
+            if (extern && module.parent != null)
+                error(d.pos, "only the prelude can declare extern names; for those of Java, write extern type T = \"a.b.C\" or extern \"a.b.C\" { fun ... }")
             module.uses[d] = LinkedHashSet()
             when (d) {
             is FunDecl -> params(d.params, null).let { s -> d.body?.let { expr(it, s) } }
@@ -278,6 +279,7 @@ class Resolver(private val module: Module) {
         expr(e.body, Scope(s).also { it.isFunction = true })
         val eff = module.effect(e.effect)
         if (eff == null) error(e.pos, "unknown effect '${e.effect}'")
+        else if (eff.ops.isEmpty() && eff.tag.builtin) error(e.pos, "${eff.name} cannot be handled: put what calls Java behind an effect of your own, and handle that")
         else {
             e.decl = eff
             for ((name, cs) in e.clauses.groupBy { it.op }) {

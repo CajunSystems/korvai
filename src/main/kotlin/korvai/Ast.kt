@@ -18,7 +18,11 @@ data class Row(val effects: List<NamedType>, val tail: String?)
 /** `import a.b.{X, y}` takes public names from `a/b.krv`. */
 class Import(val path: List<String>, val names: List<Pair<String, Pos>>, val pos: Pos)
 
-class Param(val name: String, val type: TypeExpr?, val default: Expr?, val pos: Pos) {
+class Param(val name: String, val type: TypeExpr?, default: Expr?, val pos: Pos) {
+    /** The [Checker] gives one to the parameter that stands for the varargs of a Java method. */
+    var default = default
+        internal set
+
     /** Its type, for a lambda's parameter; filled in by the [Checker]. */
     var ty: Ty? = null
 }
@@ -29,10 +33,13 @@ sealed interface Decl {
     val isPub: Boolean
 }
 
-/** [body] is null for an `extern` function, which Kotlin implements. [receiver] is set for built-in methods. */
+/**
+ * [body] is null for an `extern` function, which Kotlin implements, or Java if [java] is set. [receiver] is set for
+ * built-in methods.
+ */
 class FunDecl(
     override val name: String, val receiver: String?, val typeParams: List<String>, val params: List<Param>,
-    val result: TypeExpr?, val row: Row?, val body: Expr?, override val pos: Pos, override val isPub: Boolean,
+    val result: TypeExpr?, val row: Row?, val body: Expr?, override val pos: Pos, override val isPub: Boolean, val java: JavaFun? = null,
 ) : Decl {
     val fullName get() = if (receiver == null) name else "$receiver.$name"
 
@@ -46,10 +53,19 @@ class CtorDecl(override val name: String, val params: List<Param>, val isRecord:
     val tag by lazy { Ctor(name, params.size, type.id, type.shape) }
 }
 
-/** An `extern` type has no constructors. */
+/** The name of a Java class, as written. */
+class JavaName(val name: String, val pos: Pos)
+
+/** What a function in `extern "a.b.C" { ... }` stands for: [member] of the class [owner], or a constructor if that is `new`. */
+class JavaFun(val owner: JavaName, val member: String) {
+    /** Filled in by the [Checker]. */
+    lateinit var call: JavaCall
+}
+
+/** An `extern` type has no constructors. If it stands for a class of Java, [java] says which. */
 class TypeDecl(
     override val name: String, val typeParams: List<String>, val ctors: List<CtorDecl>,
-    override val pos: Pos, override val isPub: Boolean,
+    override val pos: Pos, override val isPub: Boolean, val java: JavaName? = null,
 ) : Decl {
     init {
         ctors.forEach { it.type = this }

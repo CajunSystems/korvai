@@ -15,7 +15,11 @@ class Unwind : Exit(null)
 class Failure(val error: Any?, val pos: Pos) : Exit(null)
 
 /** A bug in the program, such as a failed match. Handlers cannot catch it; supervisors see it. */
-class Panic(val msg: String, val pos: Pos?) : Exit(msg) {
+class Panic(
+    val msg: String, val pos: Pos?,
+    /** Where in Java it comes from, line by line, if it does. */
+    val trace: List<String> = emptyList(),
+) : Exit(msg) {
     fun text() = if (pos == null) msg else "$msg (at $pos)"
 }
 
@@ -184,6 +188,8 @@ data class Ctx(
     val natives: Natives,
     /** Set inside `forAllSeeds`, for the simulations in its body to use. */
     val exploring: Exploration? = null,
+    /** In a deterministic run. A handler around the run is not, even when the run uses it. */
+    val simulated: Boolean = false,
 ) {
     /** A new token each time: inside a `finally` block, a `scope` or a `timeout` has one that can be cancelled. */
     fun masked() = copy(token = CancelToken(null), masked = true)

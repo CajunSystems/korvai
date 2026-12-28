@@ -24,7 +24,7 @@ private const val NATIVE_ARGS = "--initialize-at-run-time=sun.net.InetAddressCac
 val isNative = System.getProperty("org.graalvm.nativeimage.imagecode") != null
 
 /** Tells GraalVM's native-image what [Standalone] looks up by name, as it leaves out whatever seems to be unused. */
-private fun metadata(modules: List<CompiledModule>): String {
+private fun metadata(modules: List<CompiledModule>, java: List<JavaCall>): String {
     val natives = Natives::class.java.name
     val methods = """{"name": "${'$'}constructors", "parameterTypes": []}, """ +
         listOf("\$init", "\$main").joinToString { """{"name": "$it", "parameterTypes": ["$natives"]}""" }
@@ -33,13 +33,23 @@ private fun metadata(modules: List<CompiledModule>): String {
         val fields = if (i == 0) """, "fields": [{"name": "op${'$'}Fail${'$'}fail"}]""" else ""
         """    {"type": "${m.className}", "methods": [$methods]$fields}"""
     }
+    val members = java.flatMap { c -> c.holders.map { it to c } }.groupBy({ it.first }, { it.second })
+    val others = java.flatMap { it.classes }.distinct() - members.keys
     return """{
   "reflection": [
-${types.joinToString(",\n")}
+${(types + members.map { (holder, calls) -> member(holder, calls) } + others.map { """    {"type": "$it"}""" }).joinToString(",\n")}
   ],
   "resources": [{"glob": "${Standalone.MODULES}"}, {"glob": "${Standalone.NAME}"}]
 }
 """
+}
+
+/** The same for the class [holder], of which [calls] use members. */
+private fun member(holder: String, calls: List<JavaCall>): String {
+    val (fields, methods) = calls.partition { it.kind == JavaKind.FIELD }
+    fun list(items: List<String>) = items.distinct().joinToString(", ", "[", "]")
+    val names = list(methods.map { c -> """{"name": "${c.member}", "parameterTypes": ${c.parameterTypes.joinToString(", ", "[", "]") { "\"$it\"" }}}""" })
+    return """    {"type": "$holder", "methods": $names, "fields": ${list(fields.map { """{"name": "${it.member}"}""" })}}"""
 }
 
 /** The `native-image` command of a GraalVM, or null if there is none to be found. */
@@ -86,13 +96,14 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
             n.endsWith(".kotlin_module") || n.endsWith(".kotlin_builtins") || n == "korvai/prelude.krv"
     }
 
-    val modules = inOrder(main, prelude).map { it.compiled }
+    val sources = inOrder(main, prelude)
+    val modules = sources.map { it.compiled }
     val program = modules.map { it.className.replace('.', '/') }
     for ((name, m) in program.zip(modules)) entries["$name.class"] = m.bytes
     shrink(entries, program + Standalone::class.java.name.replace('.', '/'))
     entries[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
     entries[Standalone.NAME] = name.toByteArray()
-    entries["META-INF/native-image/korvai/app/reachability-metadata.json"] = metadata(modules).toByteArray()
+    entries["META-INF/native-image/korvai/app/reachability-metadata.json"] = metadata(modules, sources.flatMap { m -> m.decls.mapNotNull { (it as? FunDecl)?.java?.call } }).toByteArray()
     entries["META-INF/native-image/korvai/app/native-image.properties"] = "Args = $NATIVE_ARGS\n".toByteArray()
 
     val manifest = Manifest()

@@ -278,6 +278,64 @@ ok    counter survives a crash
 
 Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
 
+## Java
+
+A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Java` in its row:
+
+```korvai run
+extern type Path = "java.nio.file.Path"
+extern "java.nio.file.Path" {
+  fun path(first: String, more: List[String]): Path / {Java} = "of"
+  fun getParent(p: Path): Option[Path] / {Java}
+}
+extern "java.nio.file.Files" {
+  fun readString(p: Path): String / {Java, Fail[JavaError]}
+}
+
+fun main() = {
+  println(path("notes.txt").getParent().toString)
+  println(recover({ path("no", ["such", "file"]).readString() }) { e -> "cannot read ${e.message}" })
+}
+```
+
+```output
+None
+cannot read no/such/file
+```
+
+- The Java name stands after `=` if it is not that of the function, and `= "new"` is a constructor.
+- A result that can be `null` is an `Option`; if `null` comes where none is declared, that is a panic. An exception is a failure with `Fail[JavaError]` in the row, and otherwise a panic too.
+- Nothing can handle `Java`, and [deterministic runs](testing.md) cannot call it. Put it behind an effect of your own, which a test can then handle without Java:
+
+```korvai test
+extern "java.lang.System" {
+  fun getenv(name: String): Option[String] / {Java}
+}
+
+effect Env { env(name: String): Option[String] }
+
+fun withEnv[A, e](body: () -> A / {Env, Java | e}): A / {Java | e} =
+  handle body() with Env { env(name) -> resume(getenv(name)) }
+
+fun greeting(): String / {Env} = match env("USER") {
+  Some(name) -> "Hello, ${name}"
+  None       -> "Hello"
+}
+
+fun main() = withEnv { println(greeting()) }
+
+test "greets who is there" {
+  assert(handle greeting() with Env { env(_) -> resume(Some("Ada")) } == "Hello, Ada")
+}
+```
+
+```output
+ok    greets who is there
+1 passed, 0 failed
+```
+
+[Java interop](java.md) has the rest: which overload is meant, how values are converted, and what is not built yet.
+
 ## Modules
 
 One file is one module. What is marked `pub` can be imported, and paths start from the folder of the file you run:

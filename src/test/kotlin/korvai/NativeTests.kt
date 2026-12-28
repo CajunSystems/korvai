@@ -33,6 +33,7 @@ private val NATIVE = listOf(
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */
 private val NOT_NATIVE = mapOf(
     NativeListTest::class to "looks for class files, which an executable does not have",
+    JavaTest::class to "checks declarations against the class files of the JDK, which a native korvai cannot read yet",
 )
 
 /** How many seconds a test can take. Building an executable takes longest. */

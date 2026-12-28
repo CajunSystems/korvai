@@ -123,9 +123,18 @@ ok    every message counts
 1 passed, 0 failed
 ```
 
+## Calling Java
+
+Declare what you call, with Korvai types; [the tour](tour.md#java) shows how. `korvai check` compares it with the class.
+
+- Every such function has `Java` in its row, and `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
+- A result that can be `null` is an `Option`. Without it, `null` is a panic.
+- Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
+- `Java` cannot be handled, and a deterministic run cannot call it. Put it behind an effect of your own, which tests handle.
+
 ## Do not use what is not there
 
-These appear in the draft spec or in similar languages, and are not built: `Channel`, `use`, calling Java, a real `Net` effect (`examples/chat.krv` declares its own), a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `use`, Java libraries other than the JDK, functions of Korvai that Java calls back, a real `Net` effect (`examples/chat.krv` declares its own), a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
 
 ## Where to look
 

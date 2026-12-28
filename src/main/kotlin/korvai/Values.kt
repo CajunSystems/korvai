@@ -39,6 +39,14 @@ class DataV(@JvmField val ctor: Ctor, @JvmField val fields: Array<Any?>) {
     override fun hashCode() = 31 * ctor.name.hashCode() + fields.contentHashCode()
 }
 
+/** An object of Java, which has the `extern` type of the class [type]. */
+class JavaV(@JvmField val value: Any, val type: String) {
+    // What the class says about equality could run anything, and change.
+    override fun equals(other: Any?) = other is JavaV && value === other.value
+    override fun hashCode() = System.identityHashCode(value)
+    override fun toString() = "<$type>"
+}
+
 data object RuntimesV
 
 /** A child's key; every one is different, whatever its name. */
@@ -205,5 +213,6 @@ fun typeName(v: Any?): String = when (v) {
     is EntryV -> "Entry"
     is TaskV -> "Task"
     is Fn -> "a function"
+    is JavaV -> "an object of the Java class ${v.type}"
     else -> v?.javaClass?.simpleName ?: "null"
 }

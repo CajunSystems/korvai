@@ -1,0 +1,308 @@
+package korvai
+
+import java.io.File
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import org.junit.jupiter.api.io.TempDir
+
+/** Calls of Java. */
+class JavaTest : KorvaiTest() {
+    private val builder = """
+        extern type Sb = "java.lang.StringBuilder"
+        extern "java.lang.StringBuilder" {
+          fun sb(): Sb / {Java} = "new"
+          fun append(s: Sb, x: String): Sb / {Java}
+          fun appendInt(s: Sb, x: Int): Sb / {Java} = "append"
+          fun setLength(s: Sb, n: Int): () / {Java}
+          fun done(s: Sb): String / {Java} = "toString"
+        }
+    """.trimIndent() + "\n"
+
+    /** The errors of a function of [owner], after what [types] declares. */
+    private fun error(owner: String, function: String, types: String = ""): String =
+        assertFailsWith<CompileErrors> { Korvai.load("test.krv", "$types\nextern \"$owner\" {\n  $function\n}") }.errors.joinToString("\n") { it.msg }
+
+    private fun bound(owner: String, function: String, types: String = ""): String =
+        ((Korvai.load("test.krv", "$types\nextern \"$owner\" {\n  $function\n}").decls.last() as FunDecl).java!!.call).run { member + descriptor }
+
+    // ---- Calls ----
+
+    @Test
+    fun `methods, static methods, constructors and static fields`() = assertEquals(
+        "a3\n4\n9223372036854775807",
+        main(
+            "println(sb().append(\"a\").appendInt(3).done())\nprintln(max(3, 4).toString)\nprintln(big().toString)",
+            builder + "extern \"java.lang.Math\" { fun max(a: Int, b: Int): Int / {Java} }\nextern \"java.lang.Long\" { fun big(): Int / {Java} = \"MAX_VALUE\" }",
+        ),
+    )
+
+    @Test
+    fun `values of every type go in and out`() = assertEquals(
+        "9.5\n0.0\ntrue\nABC\n2s\nNone\nSome(2s)\n[1, 2]\n1-02\n[Some(\"x\")]\n[None, None]\na",
+        main(
+            """
+            println(abs(-9.5).toString)
+            println(rint(-0.2).toString)
+            println(isEmpty("").toString)
+            println(upper("abc"))
+            println(twice(1.second, 2).toString)
+            val t = tree(emptyMap().put("b", 2.seconds).put("a", 1.second))
+            println(t.get("z").toString)
+            println(t.get("b").toString)
+            println(copyOf([1, 2]).toString)
+            println(format("%d-%02d", [1, 2]))
+            println(copies(1, Some("x")).toString)
+            println(copies(2, None).toString)
+            println(t.firstKey())
+            """,
+            """
+            extern type Tree = "java.util.TreeMap"
+            extern "java.lang.Math" { fun abs(x: Double): Double / {Java}; fun rint(x: Double): Double / {Java} }
+            extern "java.lang.String" {
+              fun isEmpty(s: String): Boolean / {Java}
+              fun upper(s: String): String / {Java} = "toUpperCase"
+              fun format(f: String, xs: List[Int]): String / {Java}
+            }
+            extern "java.time.Duration" { fun twice(d: Duration, n: Int): Duration / {Java} = "multipliedBy" }
+            extern "java.util.TreeMap" {
+              fun tree(m: Map[String, Duration]): Tree / {Java} = "new"
+              fun get(t: Tree, k: String): Option[Duration] / {Java}
+              fun firstKey(t: Tree): String / {Java}
+            }
+            extern "java.util.List" { fun copyOf(xs: List[Int]): List[Int] / {Java} }
+            extern "java.util.Collections" { fun copies(n: Int, x: Option[String]): List[Option[String]] / {Java} = "nCopies" }
+            """,
+        ),
+    )
+
+    @Test
+    fun `varargs can be left out`() = assertEquals(
+        "a a/b/c",
+        main(
+            "println(path(\"a\").text() + \" \" + path(\"a\", [\"b\", \"c\"]).text())",
+            """
+            extern type Path = "java.nio.file.Path"
+            extern "java.nio.file.Path" {
+              fun path(first: String, more: List[String]): Path / {Java} = "of"
+              fun text(p: Path): String / {Java} = "toString"
+            }
+            """,
+        ),
+    )
+
+    @Test
+    fun `objects are the same only if they are one object, and print their class`() = assertEquals(
+        "true false <java.lang.StringBuilder>",
+        main("val a = sb()\nprintln((a == a.append(\"x\")).toString + \" \" + (a == sb()).toString + \" \" + a.toString)", builder),
+    )
+
+    @Test
+    fun `functions of Java are values`() =
+        assertEquals("[1, 2, 2]", main("println([1, 3, 5].map(bits).toString)", "extern \"java.lang.Long\" { fun bits(n: Int): Int / {Java} = \"bitCount\" }"))
+
+    @Test
+    fun `an exception is a failure if the function says so`() = assertEquals(
+        "JavaError([\"java.lang.NumberFormatException\", \"java.lang.IllegalArgumentException\", \"java.lang.RuntimeException\", " +
+            "\"java.lang.Exception\", \"java.lang.Throwable\"], \"For input string: \\\"x\\\"\")",
+        main("println(recover({ parse(\"x\").toString }) { e -> e.toString })", "extern \"java.lang.Long\" { fun parse(s: String): Int / {Java, Fail[JavaError]} = \"parseLong\" }"),
+    )
+
+    @Test
+    fun `other exceptions are panics that show where in Java they come from`() {
+        val e = assertFailsWith<Panic> { main("sb().setLength(-1)", builder) }
+        assertEquals("'setLength' failed, as java.lang.StringBuilder.setLength threw java.lang.StringIndexOutOfBoundsException: String index out of range: -1", e.msg)
+        assertContains(Natives.describe(e), "\n  at java.base/java.lang.StringBuilder.setLength(")
+        assertEquals(emptyList(), e.trace.filter { "korvai" in it || "java.lang.invoke" in it })
+    }
+
+    @Test
+    fun `an Error is a panic even in a function that can fail`() = assertContains(
+        panic(
+            "println(recover({ copies(\"0123456789\", 2147483647) }) { e -> e.toString })",
+            "extern \"java.lang.String\" { fun copies(s: String, n: Int): String / {Java, Fail[JavaError]} = \"repeat\" }",
+        ),
+        "threw java.lang.OutOfMemoryError",
+    )
+
+    @Test
+    fun `null needs an Option`() {
+        val env = "extern \"java.lang.System\" { fun env(n: String): Option[String] / {Java} = \"getenv\"\n fun hard(n: String): String / {Java} = \"getenv\" }"
+        assertEquals("None", main("println(env(\"KORVAI_NOT_SET\").toString)", env))
+        assertEquals("'hard' got null from java.lang.System.getenv, and does not declare an Option there", panic("println(hard(\"KORVAI_NOT_SET\"))", env))
+    }
+
+    @Test
+    fun `what the types of Java do not promise is checked at the call`() {
+        val lie = "extern \"java.util.List\" { fun lie(xs: List[Int]): List[String] / {Java} = \"copyOf\" }"
+        assertEquals("[]", main("println(lie([]).toString)", lie))
+        assertEquals("'lie' got an object of java.lang.Long from java.util.List.copyOf, and declares String there", panic("println(lie([1]).toString)", lie))
+    }
+
+    @Test
+    fun `numbers have to fit`() {
+        val bits = "extern \"java.lang.Integer\" { fun bits(n: Int): Int / {Java} = \"bitCount\" }"
+        assertEquals("32", main("println(bits(-1).toString)", bits))
+        assertEquals("'bits' got 2147483648 for 'n', which is not in the range of Java's int", panic("println(bits(2147483648).toString)", bits))
+    }
+
+    @Test
+    fun `nothing in a deterministic run calls Java, but a handler around it can`() {
+        val max = "extern \"java.lang.Math\" { fun max(a: Int, b: Int): Int / {Java} }\neffect Max { of(a: Int, b: Int): Int }"
+        assertEquals(
+            "a deterministic run cannot call Java, as 'max' does; put it behind an effect of your own, and handle that",
+            panic("println(Runtime.deterministic(1).run { max(1, 2) }.toString)", max),
+        )
+        assertEquals("2", main("println(handle Runtime.deterministic(1).run { of(1, 2) } with Max { of(a, b) -> resume(max(a, b)) }.toString)", max))
+        assertEquals("[2]", main("println(handle Runtime.deterministic(1).run { par([1]) { n -> of(n, 2) } } with Max { of(a, b) -> { val r = resume(max(a, b)); r } }.toString)", max))
+        assertContains(panic("println(Runtime.deterministic(1).run { par([1]) { n -> max(n, 2) } }.toString)", max), "cannot call Java")
+    }
+
+    @Test
+    fun `an object of Java does not get to another node`() = assertEquals(
+        "an object of the Java class java.lang.StringBuilder cannot be sent to another node",
+        assertFailsWith<Panic> {
+            main(
+                "val s = sb()\nprintln(Runtime.deterministic(1).cluster([\"a\", \"b\"]) { me -> {\n  val n = actorName[Sb](\"x\")\n" +
+                    "  if me.name == \"a\" { register(n) { r -> s }; receive(); () } else { Clock.sleep(1.second); match lookup(n) { Found(r) -> send(r, s); _ -> () } }\n} }.toString)",
+                builder,
+            )
+        }.msg.substringAfter("crashed: "),
+    )
+
+    @Test
+    fun `a built program calls Java`(@TempDir dir: File) {
+        val jar = File(dir, "app.jar")
+        buildJar(Korvai.load("test.krv", builder + "fun main() = println(sb().append(\"built\").done())"), Korvai.prelude, jar, "app")
+        val p = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, "-jar", jar.path).redirectErrorStream(true).start()
+        assertEquals("built", p.inputStream.readBytes().decodeToString().lines().filter { !it.startsWith("Picked up") }.joinToString("\n").trim())
+        assertEquals(0, p.waitFor())
+    }
+
+    @Test
+    fun `the classes that a call looks up by name are known`() {
+        // A map from objects to arrays: the X of the key has no class, and the A of the value has one.
+        val call = JavaCall("f\nSTATIC\na.B\nf\n(Ljava/util/Map;)Ljava/util/List;\n\nLXjava.net.URI,\nMXAjava.lang.String,= pA")
+        assertEquals(listOf("java.util.Map", "java.util.List", "java.net.URI", "java.lang.String"), call.classes)
+        assertEquals(emptyList(), JavaCall("f\nSTATIC\na.B\nf\n(I)V\n\nU\nI n").classes)
+    }
+
+    @Test
+    fun `where an inherited member comes from is known`() {
+        fun holders(owner: String, function: String) =
+            (Korvai.load("test.krv", "extern type T = \"$owner\"\nextern \"$owner\" {\n  $function\n}").decls.last() as FunDecl).java!!.call.run { assertEquals(owner, this.owner); holders }
+        assertContains(holders("java.util.ArrayList", "fun toString(t: T): String / {Java}"), "java.util.AbstractCollection")
+        assertContains(holders("java.util.TreeMap", "fun getOrDefault(t: T, k: String, d: Int): Int / {Java}"), "java.util.Map")
+        assertContains(holders("java.util.GregorianCalendar", "fun march(): Int / {Java} = \"MARCH\""), "java.util.Calendar")
+        assertEquals(listOf("java.util.ArrayList"), holders("java.util.ArrayList", "fun list(): T / {Java} = \"new\""))
+    }
+
+    @Test
+    fun `a member is looked up in all that may have it`() {
+        // As in a native executable, which does not find in the first class what an interface gives it. Object has neither.
+        fun call(kind: JavaKind, holder: String, member: String, descriptor: String, args: Array<out Any?>) =
+            JavaCall("f\n$kind\njava.lang.Object,$holder\n$member\n$descriptor\n\n=").handle().invokeWithArguments(args as Any)
+        assertEquals(1, call(JavaKind.METHOD, "java.util.Map", "getOrDefault", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", arrayOf(mapOf("a" to 1), "a", 2)))
+        assertEquals(2, call(JavaKind.FIELD, "java.util.Calendar", "MARCH", "I", arrayOf<Any?>()))
+        assertEquals(3, call(JavaKind.STATIC, "java.lang.Math", "abs", "(I)I", arrayOf<Any?>(-3)))
+        val e = assertFailsWith<NoSuchMethodException> { call(JavaKind.STATIC, "java.lang.Math", "nope", "(I)I", arrayOf<Any?>(-3)) }
+        assertContains(e.message!!, "java.lang.Object.nope")
+    }
+
+    // ---- Which method ----
+
+    @Test
+    fun `the widest method that fits is the one`() {
+        assertEquals("max(JJ)J", bound("java.lang.Math", "fun max(a: Int, b: Int): Int / {Java}"))
+        assertEquals("max(DD)D", bound("java.lang.Math", "fun max(a: Double, b: Double): Double / {Java}"))
+        assertEquals("valueOf(J)Ljava/lang/String;", bound("java.lang.String", "fun valueOf(a: Int): String / {Java}"))
+        assertEquals("append(Ljava/lang/String;)Ljava/lang/StringBuilder;", bound("java.lang.StringBuilder", "fun append(s: Sb, x: String): Sb / {Java}", "extern type Sb = \"java.lang.StringBuilder\""))
+        assertEquals("join(Ljava/lang/CharSequence;Ljava/lang/Iterable;)Ljava/lang/String;", bound("java.lang.String", "fun join(s: String, xs: List[String]): String / {Java}"))
+        assertEquals("of([Ljava/lang/Object;)Ljava/util/List;", bound("java.util.List", "fun of(xs: List[String]): List[String] / {Java}"))
+    }
+
+    @Test
+    fun `inherited methods and nested classes are found`() {
+        assertEquals("hashCode()I", bound("java.nio.file.Path", "fun hashCode(p: P): Int / {Java}", "extern type P = \"java.nio.file.Path\""))
+        // The class that has this one is not public.
+        assertEquals("length()I", bound("java.lang.StringBuilder", "fun length(p: P): Int / {Java}", "extern type P = \"java.lang.StringBuilder\""))
+        assertEquals("getKey()Ljava/lang/Object;", bound("java.util.Map.Entry", "fun getKey(p: P): Int / {Java}", "extern type P = \"java.util.Map.Entry\""))
+    }
+
+    @Test
+    fun `an object can be given where Java wants one of a class that it extends`() = assertEquals(
+        "exists(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z",
+        bound("java.nio.file.Files", "fun exists(p: P, o: List[O]): Boolean / {Java}", "extern type P = \"java.nio.file.Path\"\nextern type O = \"java.nio.file.LinkOption\""),
+    )
+
+    // ---- Errors ----
+
+    @Test
+    fun `classes have to be there and public`() {
+        fun type(name: String) = errors("extern type T = \"$name\"")
+        assertEquals(listOf("1:17 the JDK has no class java.net.Url"), type("java.net.Url"))
+        assertEquals(listOf("1:17 the class java.lang.AbstractStringBuilder is not public"), type("java.lang.AbstractStringBuilder"))
+        assertEquals(listOf("1:17 the class jdk.internal.vm.Continuation is not public"), type("jdk.internal.vm.Continuation"))
+        assertEquals(listOf("1:17 the JDK has no class korvai.Natives"), type("korvai.Natives"))
+        assertEquals(listOf("1:17 the JDK has no class "), type(""))
+        assertEquals("the JDK has no class java.net.Url", error("java.net.Url", "fun f(): Int / {Java}"))
+    }
+
+    @Test
+    fun `methods have to be there and fit`() {
+        assertEquals("java.lang.Math has no public method 'maxx'", error("java.lang.Math", "fun maxx(a: Int): Int / {Java}"))
+        assertEquals("java.lang.Math has no public method 'PIE', and no static field of that name", error("java.lang.Math", "fun pie(): Double / {Java} = \"PIE\""))
+        assertEquals("no method 'max' of java.lang.Math takes (Int)", error("java.lang.Math", "fun max(a: Int): Int / {Java}"))
+        assertEquals("no method 'max' of java.lang.Math takes (Int, Double)", error("java.lang.Math", "fun max(a: Int, b: Double): Int / {Java}"))
+        assertEquals("java.lang.Math has no public constructor", error("java.lang.Math", "fun new(): Int / {Java}"))
+        assertEquals("java.io.InputStream is abstract, so it has no objects of its own", error("java.io.InputStream", "fun new(): S / {Java}", "extern type S = \"java.io.InputStream\""))
+        assertEquals("java.lang.Math.max gives long, which cannot be the String that 'max' gives", error("java.lang.Math", "fun max(a: Int, b: Int): String / {Java}"))
+        assertEquals("java.lang.System.gc gives nothing, which cannot be the Int that 'gc' gives", error("java.lang.System", "fun gc(): Int / {Java}"))
+        assertEquals(
+            "'text' could be two methods of java.lang.Integer: static String toString(int) and String toString()",
+            error("java.lang.Integer", "fun text(n: Int): String / {Java} = \"toString\""),
+        )
+    }
+
+    @Test
+    fun `functions and data cannot be given to Java`() {
+        assertEquals("'f' has the type () -> Unit, which cannot be given to Java", error("java.lang.Thread", "fun startVirtualThread(f: () -> ()): T / {Java}", "extern type T = \"java.lang.Thread\""))
+        assertEquals("'p' has the type P, which cannot be given to Java", error("java.lang.String", "fun valueOf(p: P): String / {Java}", "record P(x: Int)"))
+    }
+
+    @Test
+    fun `the row says that it calls Java and can fail`() {
+        assertEquals("'max' calls Java, which its row does not say", error("java.lang.Math", "fun max(a: Int, b: Int): Int"))
+        assertEquals("a function of Java cannot perform Console", error("java.lang.Math", "fun max(a: Int, b: Int): Int / {Java, Console}"))
+        assertEquals("a function of Java fails with a JavaError and nothing else", error("java.lang.Math", "fun max(a: Int, b: Int): Int / {Java, Fail[String]}"))
+        assertEquals(
+            "java.lang.Thread.sleep can throw java.lang.InterruptedException, which 'sleep' does not say",
+            error("java.lang.Thread", "fun sleep(d: Duration): () / {Java}"),
+        )
+    }
+
+    @Test
+    fun `the effect Java stays in the rows`() {
+        val max = "extern \"java.lang.Math\" { fun max(a: Int, b: Int): Int / {Java} }\n"
+        assertContains(errors(max + "fun f(a: Int): Int / {} = 1 + max(a, 2)").single(), "Java")
+        assertContains(errors(max + "val m: Int = max(1, 2)").single(), "Java")
+        assertContains(errors(max + "fun main() = handle println(max(1, 2).toString) with Java { }").single(), "Java cannot be handled")
+        assertContains(
+            assertFailsWith<CompileErrors> { Korvai.load("test.krv", max + "fun main() = println(max(1, 2).toString)", setOf("Java")) }.errors.single().msg, "Java",
+        )
+        assertEquals(
+            listOf("'main' performs Java:\n  test.krv:2:22: 'main' calls max, which is java.lang.Math.max"),
+            Korvai.why("test.krv", max + "fun main() = println(max(1, 2).toString)", "Java"),
+        )
+    }
+
+    @Test
+    fun `what cannot be declared`() {
+        assertContains(errors("extern type T").single(), "only the prelude can declare extern names")
+        assertContains(errors("extern type T[A] = \"java.util.List\"").single(), "cannot have type parameters")
+        assertContains(errors("pub extern \"java.util.List\" { }").single(), "a class has no 'pub'")
+        assertContains(errors("extern \"java.util.List\" { fun f(x): Int / {Java} }").single(), "'x' needs a type")
+        assertContains(errors("extern \"java.util.List\" { val x: Int }").single(), "expected 'fun'")
+    }
+}

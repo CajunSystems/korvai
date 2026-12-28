@@ -85,6 +85,12 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     private fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
 
+    /** [v] as an `Option`, where null is `None`. */
+    fun option(v: Any?) = if (v == null) none else some(v)
+
+    /** Fails with a `JavaError`. */
+    fun failWith(kinds: List<String>, message: String, ctx: Ctx, pos: Pos) = perform(failOp, arrayOf(data("JavaError", kinds.toPersistentList(), message)), ctx, pos)
+
     override fun down(reason: Any?) = data("Down", reason)
     override val restarted get() = data("Restarted")
     override fun childDown(ref: ActorCell, incarnation: Long, reason: Any?) = data("ChildDown", ref, incarnation, reason)
@@ -147,9 +153,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
     /** The actors that other nodes start on [node], which run with the [handlers]. Until this is closed they can. */
     private fun visitors(node: ClusterNode, handlers: HandlerNode?, pos: Pos, exploring: Exploration? = null): Group {
         val group = Group(CancelToken(null), isScope = false)
+        val simulated = Simulation.current != null
         node.starter = { e, arg ->
             val cell = ActorCell(e.name.substringAfterLast('.'), group, null, this, node, e.bound)
-            val ctx = Ctx(handlers, group.token, group, cell, true, false, node, Worker.current, this, exploring)
+            val ctx = Ctx(handlers, group.token, group, cell, true, false, node, Worker.current, this, exploring, simulated)
             // In one step, or closing the group could come in between.
             locked {
                 if (!group.tryAdd(cell)) null
@@ -165,7 +172,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         val group = Group(CancelToken(parent), isScope = false)
         val cell = ActorCell("main", null, null, this, node)
         try {
-            return body(Ctx(Boundary(outer, ends = outer == null, mailbox = true), group.token, group, cell, true, masked, node, Worker.current, this, exploring))
+            return body(Ctx(Boundary(outer, ends = outer == null, mailbox = true), group.token, group, cell, true, masked, node, Worker.current, this, exploring, Simulation.current != null))
         } finally {
             group.close()
             cell.close(normal)
@@ -289,7 +296,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         cell.start { token ->
             val group = Group(token, isScope = false)
             try {
-                run(Ctx(boundary, token, group, cell, true, false, ctx.node, Worker.current, this, ctx.exploring))
+                run(Ctx(boundary, token, group, cell, true, false, ctx.node, Worker.current, this, ctx.exploring, ctx.simulated))
             } finally {
                 group.close()
             }
@@ -899,7 +906,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
         fun describe(exit: Exit) = when (exit) {
             is Failure -> "uncaught failure: ${brief(exit.error, true, 10_000)}"
-            is Panic -> exit.text()
+            is Panic -> exit.text() + exit.trace.joinToString("") { "\n  $it" }
             is Unwind, is Killed -> "cancelled"
         }
     }

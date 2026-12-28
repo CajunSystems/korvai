@@ -77,7 +77,7 @@ class Parser(private val toks: List<Token>) {
         val out = ArrayList<Decl>()
         while (tok.type != T.EOF) {
             if (accept(";")) continue
-            out += decl()
+            if (at("extern") && toks[p + 1].type == T.STRING) out += javaClass() else out += decl()
             if (tok.type != T.EOF && !tok.newlineBefore && !at(";")) fail("expected a new line before ${tok.describe()}")
         }
         return out
@@ -133,10 +133,18 @@ class Parser(private val toks: List<Token>) {
         }
     }
 
-    /** Declares something that Kotlin implements; only the prelude can. */
+    /** Declares something that Kotlin implements, which only the prelude can, or a class of Java. */
     private fun extern(pub: Boolean): Decl {
         val pos = tok.pos
-        if (accept("type")) return TypeDecl(upper("a type name"), typeParams(), emptyList(), pos, pub)
+        if (tok.type == T.STRING) fail("a class has no 'pub'; write it before the functions in the braces")
+        if (accept("type")) {
+            val name = upper("a type name")
+            val tps = typeParams()
+            if (!at("=")) return TypeDecl(name, tps, emptyList(), pos, pub)
+            if (tps.isNotEmpty()) fail("a type that stands for a Java class cannot have type parameters")
+            next()
+            return TypeDecl(name, tps, emptyList(), pos, pub, javaName("the name of a Java class"))
+        }
         if (accept("val")) {
             val name = if (tok.type == T.UPPER) next().text else lower("a name")
             expect(":")
@@ -151,6 +159,37 @@ class Parser(private val toks: List<Token>) {
         expect(":")
         val result = type(allowRow = false)
         return FunDecl(name, receiver, tps, params, result, if (accept("/")) row() else null, null, pos, pub)
+    }
+
+    private fun javaName(what: String): JavaName {
+        if (tok.type == T.TEMPLATE) noTemplate(what)
+        if (tok.type != T.STRING) fail("expected $what in quotes but found ${tok.describe()}")
+        return next().let { JavaName(it.value as String, it.pos) }
+    }
+
+    /** `extern "a.b.C" { fun f(x: A): B / {Java} = "g" }` */
+    private fun javaClass(): List<FunDecl> {
+        expect("extern")
+        val owner = javaName("the name of a Java class")
+        expect("{")
+        val out = ArrayList<FunDecl>()
+        while (accept(";")) Unit
+        while (!accept("}")) {
+            val pub = accept("pub")
+            val pos = tok.pos
+            if (!accept("fun")) fail("expected 'fun' or '}' but found ${tok.describe()}")
+            val name = lower("a function name")
+            if (at("[")) fail("a function of Java cannot have type parameters")
+            expect("(")
+            val params = commaList(")") { param().also { if (it.type == null) throw KorvaiError(it.pos, "'${it.name}' needs a type, as this is a function of Java") } }
+            expect(":")
+            val result = type(allowRow = false)
+            val row = if (accept("/")) row() else null
+            val member = if (accept("=")) javaName("the name of a Java method").name else name
+            out += FunDecl(name, null, emptyList(), params, result, row, null, pos, pub, JavaFun(owner, member))
+            endOfItem(allowComma = false)
+        }
+        return out
     }
 
     private fun ctor(isRecord: Boolean): CtorDecl {
