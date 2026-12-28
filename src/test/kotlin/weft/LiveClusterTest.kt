@@ -38,6 +38,8 @@ class LiveClusterTest : WeftTest() {
     private fun config(name: String, home: Path, secret: String? = null, listen: Address = local, join: List<Address> = emptyList(), cluster: String = "test", discover: Discovery? = null) =
         ClusterConfig(name, cluster, listen, join, ClusterHome(home, secret), discover)
 
+    private val nodes = java.util.concurrent.CopyOnWriteArrayList<Running>()
+
     private inner class Running(val out: ByteArrayOutputStream, val err: ByteArrayOutputStream, private val end: CompletableFuture<Unit>) {
         /** What it printed, once it has ended. */
         fun output(): String {
@@ -46,7 +48,7 @@ class LiveClusterTest : WeftTest() {
             } catch (e: ExecutionException) {
                 throw e.cause!!
             } catch (e: java.util.concurrent.TimeoutException) {
-                throw AssertionError("still running; printed: $out\n$err", e)
+                throw AssertionError("still running; printed: $out\n$err\nall nodes of this test printed:\n" + nodes.joinToString("\n") { "${it.out}${it.err}" }, e)
             }
             return out.toString().trimEnd()
         }
@@ -65,10 +67,13 @@ class LiveClusterTest : WeftTest() {
                 end.completeExceptionally(e)
             }
         }
-        return Running(out, err, end)
+        return Running(out, err, end).also(nodes::add)
     }
 
-    private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+    /** One that no other node gets by asking for any free port, as those that the system gives out are higher. */
+    private fun freePort() = generateSequence { kotlin.random.Random.nextInt(20_000, 32_000) }.first { port ->
+        runCatching { ServerSocket(port, 1, InetAddress.getByName("127.0.0.1")).close() }.isSuccess
+    }
 
     private val service = """
         record Item(n: Int, tags: Map[String, List[Double]], next: Option[Item])
