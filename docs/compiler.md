@@ -95,6 +95,7 @@ an executable.
 
 - **Size.** The JVM takes 64 KB of code for a function and some 65,000 constants for a module. List literals and strings
   are split up as needed; for anything else that is too large there is an error, from `korvai check` as well.
+- **Captured variables** get to a lambda as parameters of a JVM method, which has room for 255. Beyond that they are in an array.
 - **A full stack** is a panic that ends the actor or program, never the JVM. How deep a program can go depends on what
   the JIT has compiled. The `korvai` script asks for 16 MB; a jar gets the JVM's default unless it is run with `-Xss16m`.
 - **Blocking deep in a recursion** can overflow with about half of the stack free, because suspending a virtual thread

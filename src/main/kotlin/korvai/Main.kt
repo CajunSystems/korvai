@@ -200,14 +200,14 @@ private fun runTests(module: Module, options: Options): Boolean {
 }
 
 /** Why a program cannot be built to [out], as far as that can be told before the long wait. */
-internal fun unwritable(source: File, out: File): String? = when {
+internal fun unwritable(sources: List<File>, out: File): String? = when {
     // Such as the folder of the program's modules.
     out.isDirectory -> "it is a folder"
-    out.exists() && Files.isSameFile(source.toPath(), out.toPath()) -> "it is the program's source"
+    out.exists() && sources.any { Files.isSameFile(it.toPath(), out.toPath()) } -> "it is the program's source"
     else -> null
 }
 
-private fun build(module: Module, options: Options): Boolean {
+private fun build(module: Module, options: Options, sources: List<File>): Boolean {
     if ("main" !in module.values) {
         System.err.println("korvai: ${options.file} has no 'main' function to run")
         return false
@@ -215,7 +215,7 @@ private fun build(module: Module, options: Options): Boolean {
     val name = File(options.file).nameWithoutExtension
     val extension = if (!options.native) ".jar" else if (File.separatorChar == '\\') ".exe" else ""
     val out = File(options.out ?: (name + extension))
-    unwritable(File(options.file), out)?.let {
+    unwritable(sources, out)?.let {
         System.err.println("korvai: cannot write $out: $it; name another file with -o")
         return false
     }
@@ -303,6 +303,7 @@ internal fun replace(f: File, text: String) {
 }
 
 fun main(args: Array<String>) {
+    fixOutput(always = "--json" in args)
     if (args.take(2) == listOf("cluster", "status")) {
         var well = false
         reportingExit { well = ClusterStatus.main(args.drop(2)) }
@@ -324,10 +325,11 @@ fun main(args: Array<String>) {
         exitProcess(2)
     }
     val source = file.readText()
+    val read = arrayListOf(file)
     val sources: Sources = { path ->
         // Module paths start from the folder of the file being run.
         val f = File(file.parentFile ?: File("."), path.joinToString("/") + ".krv")
-        if (f.isFile) f.path to f.readText() else null
+        if (f.isFile) f.path to f.readText().also { read += f } else null
     }
     val ok = try {
         if (options.why != null) {
@@ -361,7 +363,7 @@ fun main(args: Array<String>) {
                 if (options.json) printJson(emptyList())
                 true
             }
-            "build" -> build(module, options)
+            "build" -> build(module, options, read)
             else -> {
                 var passed = false
                 reportingExit { passed = runTests(module, options) } && passed

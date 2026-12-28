@@ -237,7 +237,7 @@ class Group(val token: CancelToken, val isScope: Boolean, /** Those around the s
     }
 
     /** Whether [exit] is the first failure, which cancels the others. */
-    private fun fail(exit: Exit): Boolean {
+    internal fun fail(exit: Exit): Boolean {
         if (failure != null) return false
         failure = exit
         token.cancel()
@@ -480,7 +480,8 @@ class ActorCell(
             running = false
             ended.signalAll()
             when {
-                halting -> false
+                // Nobody asks why it ended, but a crash is a bug all the same.
+                halting -> true
                 supervisor != null -> {
                     supervisor.send(sys.childDown(this, incarnation, why))
                     false

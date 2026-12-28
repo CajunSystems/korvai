@@ -131,22 +131,24 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
         val slot = ActorCell("spawnOn", null, null, sys)
         val n = locked { ++requestCount }
         val m = message(Kind.SPAWN) { long(n); entry(e); value(arg) }
-        locked {
-            val to = peers.firstOrNull { it.name == name } ?: return SpawnProblem.UNREACHABLE
-            transport.send(this, to, m)
-            requests[n] = Request(to, slot)
-        }
         try {
+            val (to, busy) = locked {
+                val to = peers.firstOrNull { it.name == name } ?: return SpawnProblem.UNREACHABLE
+                requests[n] = Request(to, slot)
+                to to transport.busy(to).also { if (it == null) transport.send(this, to, m) }
+            }
+            // If the node is lost before there is room, that is the answer.
+            if (busy != null) sendTo(to, m, busy, by, null)
             return slot.receive(by, null, { null }) { it }!!
         } finally {
             locked { requests -= n }
         }
     }
 
-    private fun spawnAsked(from: NodeId, d: Decoder) {
+    private fun spawnAsked(from: NodeId, d: Decoder, current: () -> Boolean) {
         val n = d.long()
         fun answer(a: Any) = locked {
-            if (from in peers) transport.send(this, from, message(Kind.SPAWNED) {
+            if (from in peers && current()) transport.send(this, from, message(Kind.SPAWNED) {
                 long(n)
                 bool(a is ActorCell)
                 if (a is ActorCell) ref(address(a)) else byte((a as SpawnProblem).ordinal)
@@ -154,7 +156,8 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
         }
         try {
             val e = d.entry()
-            answer(starter?.invoke(e, d.value()) ?: SpawnProblem.UNREACHABLE)
+            val arg = d.value()
+            if (locked(current)) answer(starter?.invoke(e, arg) ?: SpawnProblem.UNREACHABLE)
         } catch (e: Undecodable) {
             answer(SpawnProblem.NO_ENTRY)
         }
@@ -240,14 +243,17 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
             if (to !in peers) return true
             transport.busy(to).takeIf { wait } ?: return true.also { transport.send(this, to, m) }
         }
-        return by.await(busy, timeoutNanos) {
-            if (to in peers) when (transport.busy(to)) {
-                null -> transport.send(this, to, m)
-                busy -> return@await null
-                else -> Unit // a new connection, and what was sent before it may be lost
-            }
-        } != null
+        return sendTo(to, m, busy, by, timeoutNanos)
     }
+
+    /** Sends [m] once the connection that [busy] is of has room. False means that it had none in time. */
+    private fun sendTo(to: NodeId, m: ByteArray, busy: WaitQueue, by: CancelToken, timeoutNanos: Long?): Boolean = by.await(busy, timeoutNanos) {
+        if (to in peers) when (transport.busy(to)) {
+            null -> transport.send(this, to, m)
+            busy -> return@await null
+            else -> Unit // a new connection, and what was sent before it may be lost
+        }
+    } != null
 
     // An actor that is slow must not hold up the others on its node, so the connection never waits for a mailbox. Instead,
     // each node may have a limited number of messages to one actor under way, and hears when they get into its mailbox.
@@ -394,8 +400,12 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     private fun claimed(c: Claim) = message(Kind.CLAIMED) { claim(c) }
     private fun joined(group: ActorNameV, ref: RemoteRef) = message(Kind.JOINED) { name(group); ref(ref) }
 
-    /** Handles a message, or says why it cannot and drops it. */
-    fun receive(from: NodeId, message: ByteArray) {
+    /**
+     * Handles a message, or says why it cannot and drops it. It counts only while the connection that it came through is
+     * the [current] one, which is asked with the lock: [peerLost] has forgotten all that came before.
+     */
+    fun receive(from: NodeId, message: ByteArray, current: () -> Boolean = { true }) {
+        fun apply(change: () -> Unit) = locked { if (current()) change() }
         val d = Decoder(message, this)
         try {
             when (Kind.entries.getOrNull(d.byte()) ?: throw Undecodable("a message of an unknown kind")) {
@@ -405,29 +415,29 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
                     val m = try {
                         d.value()
                     } catch (e: Undecodable) {
-                        if (counted) locked { if (from in peers) accept(from, to, 1) }
+                        if (counted) apply { if (from in peers) accept(from, to, 1) }
                         throw e
                     }
-                    locked { arrived(from, to, counted, m) }
+                    apply { arrived(from, to, counted, m) }
                 }
-                Kind.ACCEPTED -> locked { accepted(RemoteRef(from, d.long(), ""), d.long()) }
-                Kind.WATCH -> locked { watched(from, d.long(), d.long(), d.bool()) }
-                Kind.UNWATCH -> locked { watchers[from]?.remove(d.long())?.cancel() }
+                Kind.ACCEPTED -> apply { accepted(RemoteRef(from, d.long(), ""), d.long()) }
+                Kind.WATCH -> apply { watched(from, d.long(), d.long(), d.bool()) }
+                Kind.UNWATCH -> apply { watchers[from]?.remove(d.long())?.cancel() }
                 Kind.WATCH_EVENT -> {
                     val w = d.long()
                     val last = d.bool()
                     val e = event(from, d.blob())
-                    locked { tell(w, e, last) }
+                    apply { tell(w, e, last) }
                 }
-                Kind.CLAIMED -> locked { heardClaim(d.claim()) }
-                Kind.RELEASED -> locked { claims -= d.claim() }
-                Kind.JOINED -> locked { groups.getOrPut(d.name()) { LinkedHashSet() } += d.ref() }
-                Kind.LEFT -> locked { left(d.name(), d.ref()) }
-                Kind.SPAWN -> spawnAsked(from, d)
+                Kind.CLAIMED -> apply { heardClaim(d.claim()) }
+                Kind.RELEASED -> apply { claims -= d.claim() }
+                Kind.JOINED -> apply { groups.getOrPut(d.name()) { LinkedHashSet() } += d.ref() }
+                Kind.LEFT -> apply { left(d.name(), d.ref()) }
+                Kind.SPAWN -> spawnAsked(from, d, current)
                 Kind.SPAWNED -> {
                     val n = d.long()
                     val a = if (d.bool()) d.ref() else SpawnProblem.entries.getOrNull(d.byte()) ?: throw Undecodable("an unknown answer")
-                    locked { requests[n]?.takeIf { it.to == from }?.answer?.send(a) }
+                    apply { requests[n]?.takeIf { it.to == from }?.answer?.send(a) }
                 }
             }
         } catch (e: Undecodable) {

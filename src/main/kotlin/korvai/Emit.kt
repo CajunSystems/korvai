@@ -100,8 +100,13 @@ private val Local.desc get() = if (inCell) CELL else kind.desc
 /** A lambda with more parameters than this gets them in an array, as [FnN]. */
 private const val MAX_PARAMS = 3
 private val IrFun.takesArray get() = isLambda && params.size > MAX_PARAMS
+
+/** The JVM takes 255 slots of parameters, and the context and three more are needed. Beyond that, captures are in an array. */
+private const val MAX_CAPTURED = 240
+private val IrFun.packs get() = captures.sumOf { if (!it.inCell && (it.kind == Kind.INT || it.kind == Kind.DOUBLE)) 2 else 1 as Int } > MAX_CAPTURED
+private val IrFun.captureDescs get() = if (packs) listOf(OBJECTS) else captures.map { it.desc }
 private val IrFun.desc get() = MethodTypeDesc.of(
-    if (bounces) OBJECT else result.desc, captures.map { it.desc } + CTX + if (takesArray) listOf(OBJECTS) else params.map { it.desc },
+    if (bounces) OBJECT else result.desc, captureDescs + CTX + if (takesArray) listOf(OBJECTS) else params.map { it.desc },
 )
 
 private class Emit(private val module: Module, private val lower: Lower) {
@@ -219,14 +224,21 @@ private class Emit(private val module: Module, private val lower: Lower) {
     /** Emits the code of [fn], or of one of the class's own methods if there is none. */
     private inner class Body(private val b: CodeBuilder, private val fn: IrFun?) {
         private val slots = HashMap<Local, Int>()
-        private val ctx = fn?.let { b.parameterSlot(it.captures.size) } ?: -1
+        private val captured = fn?.captureDescs?.size ?: 0
+        private val ctx = if (fn == null) -1 else b.parameterSlot(captured)
         private val start = b.newLabel()
 
         fun function() {
-            fn!!.captures.forEachIndexed { i, l -> slots[l] = b.parameterSlot(i) }
+            if (fn!!.packs) fn.captures.forEachIndexed { i, l ->
+                b.aload(b.parameterSlot(0)).loadConstant(i).aaload()
+                if (l.inCell) b.checkcast(CELL).astore(slot(l)) else {
+                    convert(Kind.REF, l.kind)
+                    b.storeLocal(l.kind.jvm, slot(l))
+                }
+            } else fn.captures.forEachIndexed { i, l -> slots[l] = b.parameterSlot(i) }
             if (fn.takesArray) fn.params.forEachIndexed { i, l ->
-                define(l) { b.aload(b.parameterSlot(fn.captures.size + 1)).loadConstant(i).aaload() }
-            } else fn.params.forEachIndexed { i, l -> slots[l] = b.parameterSlot(fn.captures.size + 1 + i) }
+                define(l) { b.aload(b.parameterSlot(captured + 1)).loadConstant(i).aaload() }
+            } else fn.params.forEachIndexed { i, l -> slots[l] = b.parameterSlot(captured + 1 + i) }
             b.labelBinding(start)
             b.lineNumber(fn.pos.line)
             tail(fn.body)
@@ -556,14 +568,15 @@ private class Emit(private val module: Module, private val lower: Lower) {
 
         fun lambda(e: ILambda) {
             val f = e.fn
-            e.captured.forEach { b.loadLocal(if (it.inCell) TypeKind.REFERENCE else it.kind.jvm, slot(it)) }
+            if (f.packs) array(OBJECT, e.captured.size) { i -> e.captured[i].let { if (it.inCell) b.aload(slot(it)) else load(it, Kind.REF) } }
+            else e.captured.forEach { b.loadLocal(if (it.inCell) TypeKind.REFERENCE else it.kind.jvm, slot(it)) }
             val n = f.params.size
             // One with many parameters gets them in an array.
             val type = type(if (n > MAX_PARAMS) "korvai.FnN" else "korvai.Fn$n")
             val sam = if (n > MAX_PARAMS) method(OBJECT, CTX, OBJECTS) else MethodTypeDesc.of(OBJECT, listOf(CTX) + List(n) { OBJECT })
             b.invokedynamic(
                 DynamicCallSiteDesc.of(
-                    lambdaFactory, "run", MethodTypeDesc.of(type, f.captures.map { it.desc }), sam,
+                    lambdaFactory, "run", MethodTypeDesc.of(type, f.captureDescs), sam,
                     MethodHandleDesc.ofMethod(DirectMethodHandleDesc.Kind.STATIC, owner(f.owner), f.name, f.desc), sam,
                 ),
             )

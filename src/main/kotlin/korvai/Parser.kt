@@ -324,7 +324,7 @@ class Parser(private val toks: List<Token>) {
             val op = next().text
             val e = unary()
             if (op == "-" && e is Lit && e.value is Long) return Lit(-e.value, pos)
-            if (op == "-" && e is Lit && e.value is Double) return Lit(-e.value, pos)
+            if (op == "-" && e is Lit && e.value is Double) return Lit(oneZero(-e.value), pos)
             return Unary(op, e, pos)
         }
         return if (at("if") || at("match")) headed { postfix(primary()) } else postfix(primary())

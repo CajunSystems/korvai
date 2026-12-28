@@ -185,7 +185,11 @@ class Simulation(seed: Long, private val decisions: Decisions, private val trace
     fun point(what: String, pos: Pos) {
         val me = self()
         lastWoken = null
-        if (++steps > MAX_STEPS) throw Panic("still running after $MAX_STEPS steps", pos)
+        if (++steps > MAX_STEPS) {
+            // Only the whole run can fail with this: a supervisor would go on, or the test would never look at the actor.
+            end(Result.failure(Panic("still running after $MAX_STEPS steps", pos)))
+            throw Killed()
+        }
         val to = next(me)
         if (to !== me) ensureRoom(LOCK_ROOM)
         switch(me, to)

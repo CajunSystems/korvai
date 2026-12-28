@@ -37,6 +37,12 @@ class Checker {
     /** The row of the body of the entry that is being checked, which runs on some node without being in anybody's row. */
     private var entryRow: Ty? = null
 
+    /** Those of the [denied] effects that nobody else handles for the function with that row. */
+    private var entryDenied = emptySet<EffectDecl>()
+
+    /** `Runtime.live.run`, which gives its body the real effects without having them in its row. */
+    private val liveRun get() = prelude.methods["RuntimeStack.run"]
+
     /**
      * Checks [m], whose imports are checked already. An effect with a name in [deny] is an error where nothing in the
      * program handles it: in `main`, in the tests of the file being checked and in entries. A file without `main` is there
@@ -398,6 +404,12 @@ class Checker {
         return if (map.isEmpty()) t else subst(t, map)
     }
 
+    /** Row variables that are performed in forked fibers, so that `Actor` cannot be in them. */
+    private val apart = HashSet<Rigid>()
+
+    /** The rows of forked functions, in which those are looked for once they are known. */
+    private val forked = ArrayList<Ty>()
+
     /** Type parameters that messages have. */
     private val sent = HashSet<Rigid>()
     private val messages = ArrayList<Pair<Ty, Pos>>()
@@ -406,8 +418,16 @@ class Checker {
     private fun checkLimits() {
         for ((t, pos) in messages) unsendable(t)?.let { error(pos, it) }
         messages.clear()
+        fun keepApart(row: Ty) = labels(row).first.fold(false) { any, l -> (l.key is Rigid && apart.add(l.key.declared ?: l.key)) || any }
+        forked.forEach(::keepApart)
+        forked.clear()
         do {
             var changed = false
+            for (u in uses) for ((v, row) in u.vars) if (v in apart) {
+                changed = keepApart(row) || changed
+                if (labels(row).first.any { it.key === prelude.effects["Actor"] })
+                    error(u.pos, "the function passed to ${u.name} uses the actor's mailbox, but ${u.name} runs it in another fiber", "receive in the actor's own body and pass the message on")
+            }
             for (u in uses) for ((v, t) in u.vars) if (v in sent) {
                 val before = sent.size
                 unsendable(t)?.let { error(u.pos, "${u.name} sends messages of this type, but $it") }
@@ -782,7 +802,7 @@ class Checker {
                     inner.bind(p.name, t, false)
                     p.ty = t
                 }
-                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) denied else emptySet(), at.inner(), catches = at.passedOn))
+                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) entryDenied else emptySet(), at.inner(), catches = at.passedOn))
             }
             e is Block -> block(e, w, env, at)
             e is If -> ifExpr(e, w, env, at)
@@ -1075,7 +1095,18 @@ class Checker {
             val (body, mailbox) = c.type.params
             val row = without(denied, (body as TFun).row)
             entryRow = row
+            entryDenied = denied
             c = Callee(c.name, TFun(listOf(TFun(body.params, body.result, row), mailbox), c.type.result, c.type.row), c.params, c.decl)
+        }
+        if (c.decl === liveRun) {
+            val (self, body) = c.type.params
+            val given = labels((body as TFun).row).first.map { it.key }.toSet()
+            entryDenied = denied.filterTo(HashSet()) { it in given }
+            if (entryDenied.isNotEmpty()) {
+                val row = without(entryDenied, body.row)
+                entryRow = row
+                c = Callee(c.name, TFun(listOf(self, TFun(body.params, body.result, row)), c.type.result, c.type.row), c.params, c.decl, c.selfType)
+            }
         }
         // The type that the val is given says what the parameter of the body is.
         if (c.decl === prelude.values["entry"]) valBeingChecked?.takeIf { it.value === e }?.let { unify(c.type.result, vals.getValue(it)) }
@@ -1084,7 +1115,8 @@ class Checker {
             val total = c.type.params.size - offset
             if (slots.size != total || slots.withIndex().any { (i, s) -> i != s.second - offset }) e.slots = IntArray(slots.size) { slots[it].second - offset }
         }
-        if (f is Name && c.decl === prelude.values["actorName"]) later += { f.typeTag = messageStructure((prune(result) as TCon).args[0], f.pos) }
+        if (c.decl === liveRun) at.place?.let { trace?.runs?.add(e.pos to it.since(start)) }
+        if (f is Name && c.decl === prelude.values["actorName"]) later += { (prune(result) as? TCon)?.let { f.typeTag = messageStructure(it.args[0], f.pos) } }
         if (f is Name && c.decl === prelude.values["entry"]) (prune(result) as? TCon)?.let { entry(e, f, it) }
         return result
     }
@@ -1112,11 +1144,15 @@ class Checker {
             val body = prune(c.type.params[0]) as TFun
             if (labels(body.row).first.any { it.key === prelude.effects["Actor"] })
                 error(pos, "a forked fiber cannot use the actor's mailbox", "receive in the actor's own body and pass the message on")
+            else forked += body.row
             if (at.catches && labels(body.row).first.any { it.key === fail })
                 error(pos, "a failure of this fiber goes to its scope, past the handler for Fail that is around the fork", "handle the error inside the fork, or put a scope inside the handler")
         }
-        if (c.decl === prelude.values["race"] && labels(c.type.row).first.any { it.key === prelude.effects["Actor"] })
-            error(pos, "the functions of a race cannot use the actor's mailbox", "use timeout, whose body can receive, or receive in the actor's own body")
+        if (c.decl === prelude.values["race"]) {
+            if (labels(c.type.row).first.any { it.key === prelude.effects["Actor"] })
+                error(pos, "the functions of a race cannot use the actor's mailbox", "use timeout, whose body can receive, or receive in the actor's own body")
+            else forked += c.type.row
+        }
         val result = prune(c.type.result)
         if (op != null && (op.name == "spawn" && startsFiber || op === self) || c.decl === prelude.values["replySlot"] || c.decl === prelude.values["childKey"])
             later += { checkSendable((result as TCon).args[0], pos) }
@@ -1146,7 +1182,8 @@ class Checker {
         val n = c.type.params.size
         val offset = if (c.selfType != null) 1 else 0
         val given = BooleanArray(n)
-        if (offset == 1 && n > 0) given[0] = true
+        if (offset == 1 && n == 0) return null.also { error(pos, "${c.name} takes no arguments, so it cannot be called on a value", "write ${c.name}()") }
+        if (offset == 1) given[0] = true
         val out = ArrayList<Pair<Expr, Int>>()
         args.forEachIndexed { i, a ->
             // One without a name is for the first parameter that is left, so that a lambda can come after named arguments.

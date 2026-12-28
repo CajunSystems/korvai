@@ -559,15 +559,43 @@ class CompilerTest : KorvaiTest() {
     }
 
     @Test
+    fun `a function can use any number of variables from outside`() {
+        val vals = (1..150).joinToString("\n") { "val i$it = $it; val d$it = 0.5; val s$it = \"a\"" }
+        fun all(name: String) = (1..150).joinToString(", ", "[", "]") { "$name$it" }
+        val body = """
+            $vals
+            var n = 0
+            try { println("${'$'}{${all("i")}.fold(0) { a, b -> a + b }}") } finally {
+              n = n + 1
+              println("${'$'}{${all("d")}.fold(0.0) { a, b -> a + b }} ${'$'}{${all("s")}.size} ${'$'}{n}")
+            }
+            val f = ({ k: Int ->
+              n = n + k
+              "${'$'}{${all("i")}.fold(k) { a, b -> a + b }} ${'$'}{${all("d")}.size} ${'$'}{${all("s")}.size} ${'$'}{n}"
+            })
+            println(f(1))
+        """
+        assertEquals("11325\n75.0 150 1\n11326 150 150 2", main(body))
+    }
+
+    @Test
+    fun `there is one zero in literals too`() = assertEquals(
+        "true zero Some(1) Infinity",
+        main("val z = match -0.0 { 0.0 -> \"zero\"; _ -> \"other\" }\nprintln(\"${'$'}{-0.0 == 0.0} ${'$'}{z} ${'$'}{emptyMap().put(-0.0, 1).get(0.0)} ${'$'}{1.0 / -0.0}\")"),
+    )
+
+    @Test
     fun `a build does not replace the program's source`(@org.junit.jupiter.api.io.TempDir dir: File) {
         val source = File(dir, "server").also { it.writeText("fun main() = ()") }
         File(dir, "lib").mkdir()
-        assertEquals("it is the program's source", unwritable(source, source))
-        assertEquals("it is the program's source", unwritable(source, File(dir, "lib/../server")))
-        assertEquals("it is a folder", unwritable(source, File(dir, "lib")))
-        assertEquals(null, unwritable(source, File(dir, "server.jar")))
+        assertEquals("it is the program's source", unwritable(listOf(source), source))
+        assertEquals("it is the program's source", unwritable(listOf(source), File(dir, "lib/../server")))
+        val module = File(dir, "lib/module.krv").also { it.writeText("") }
+        assertEquals("it is the program's source", unwritable(listOf(source, module), module))
+        assertEquals("it is a folder", unwritable(listOf(source), File(dir, "lib")))
+        assertEquals(null, unwritable(listOf(source), File(dir, "server.jar")))
         File(dir, "old").writeText("")
-        assertEquals(null, unwritable(source, File(dir, "old")))
+        assertEquals(null, unwritable(listOf(source), File(dir, "old")))
     }
 
     @Test
@@ -1053,6 +1081,103 @@ class ActorTest : KorvaiTest() {
         // Oneself, too.
         other.watchedBy(other, null)
         other.close(null)
+    }
+
+    @Test
+    fun `a crash is reported even if nobody waits for its actor or body`() {
+        val out = run(
+            """
+            effect Halt { halt(): Unit }
+            fun work(): String / {Halt, Actors, Clock} = {
+              spawn("other") { Clock.sleep(1.second); halt() }
+              try { () } finally { Clock.sleep(2.seconds); assert(false, "in the body") }
+              "finished"
+            }
+            fun main() = {
+              Runtime.deterministic(1).run {
+                spawn("bank") { try { () } finally { Clock.sleep(2.seconds); assert(false, "in the bank") } }
+                Clock.sleep(1.second)
+              }
+              Runtime.deterministic(1).run { println(handle work() with Halt { halt() -> "abandoned" }) }
+            }
+            """, emptyList(),
+        ) { _, err ->
+            assertContains(err, "actor 'bank' crashed: in the bank")
+            assertContains(err, "the body of a handler that did not resume it crashed: in the body")
+        }
+        assertEquals("abandoned", out)
+    }
+
+    @Test
+    fun `an actor never waits for room in its own mailbox`() = assertEquals(
+        "ok",
+        // Others fill it at the same time. When there was a gap between looking and sending, one of the first few hundred rounds would mostly hang.
+        run(
+            """
+            type M = Ended(e: WatchEvent)
+            fun offer(a: Ref[Int], n: Int): Unit / {Actors} = if n > 0 { recover({ sendWithin(a, 0, 0.seconds) }) { _ -> () }; offer(a, n - 1) }
+            fun round(i: Int): Unit / {Actor[M], Actors, Console, Clock} = if i == 0 { println("ok") } else {
+              val a = spawn("selfish", mailbox = Bounded(1)) { send(self(), 1) }
+              watch(a) { e -> Ended(e) }
+              offer(a, 1)
+              match receiveWithin(5.seconds) { None -> println("round ${'$'}{i} hangs"); Some(_) -> round(i - 1) }
+            }
+            fun main() = round(20000)
+            """,
+        ),
+    )
+
+    @Test
+    fun `starting actors on another node waits for room in the connection`() {
+        val sent = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        var room: WaitQueue? = WaitQueue()
+        val wire = object : Transport {
+            override fun send(from: ClusterNode, to: NodeId, message: ByteArray) { sent += message }
+            override fun busy(to: NodeId) = room
+            override fun now() = 0L
+        }
+        val a = ClusterNode(NodeId("a", 1), wire, nobody)
+        val b = NodeId("b", 1)
+        a.peerUp(b)
+        fun start() = java.util.concurrent.CompletableFuture<Any>().also { answer ->
+            kotlin.concurrent.thread(isDaemon = true) { answer.complete(a.spawnOn("b", EntryV("e", "t", null, null), 1L, CancelToken(null))) }
+        }
+        val first = start()
+        Thread.sleep(200)
+        assertEquals(0, sent.size)
+        locked { room.also { room = null }!!.signalAll() }
+        while (sent.isEmpty()) Thread.sleep(5)
+        // One that still waits when the node is lost is not sent at all.
+        val lost = WaitQueue()
+        locked { room = lost }
+        val second = start()
+        Thread.sleep(200)
+        locked { a.peerLost(b); lost.signalAll() }
+        for (r in listOf(first, second)) assertEquals(SpawnProblem.UNREACHABLE, r.get(10, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `what an old connection still has does not count`() {
+        val sent = ArrayList<ByteArray>()
+        val wire = object : Transport {
+            override fun send(from: ClusterNode, to: NodeId, message: ByteArray) { sent += message }
+            override fun now() = 0L
+        }
+        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, nobody) }
+        a.peerUp(b.id)
+        b.peerUp(a.id)
+        val name = ActorNameV("leader", "t")
+        val holder = ActorCell("holder", null, null, nobody, a)
+        assertTrue(a.register(name, holder, null))
+        val claim = sent.single()
+        b.receive(a.id, claim) { false }
+        assertEquals(null, b.lookup(name))
+        b.receive(a.id, claim) { true }
+        assertEquals(a.address(holder), b.lookup(name))
+        holder.close(null)
+        b.receive(a.id, sent.last())
+        assertEquals(null, b.lookup(name))
     }
 
     @Test
@@ -1626,6 +1751,52 @@ class CheckerTest : KorvaiTest() {
     }
 
     @Test
+    fun `a function that receives does not get to another fiber`() {
+        val message = "uses the actor's mailbox, but"
+        val receives = "{ spawn(\"a\") { scope { F({ val m: Int = receive(); () }) }; () }; () }"
+        fun all(decl: String) = rejects(message, "$decl\nfun main() = " + receives.replace("F", "bg"))
+        all("fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { par([1]) { _ -> f() }; () }")
+        all("fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = race([f])")
+        all("fun bg(f) = { fork { f() }; () }")
+        all("fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = other(f)\nfun other[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork(f); () }")
+        ok("fun main() = { spawn(\"a\") { val m: Int = receive(); par([m]) { n -> println(\"${'$'}{n}\") }; val n = receive(); timeout(1.second) { receive() }; () }; () }")
+        ok("fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork(f); () }\nfun main() = scope { bg { spawn(\"a\") { val m: Int = receive(); () }; () } }")
+    }
+
+    @Test
+    fun `denied effects do not hide in a live runtime`() {
+        val stamp = "fun stamp(): Int = Runtime.live.run { Clock.sleep(5.millis); nextInt(10) }\nfun main() = println(\"${'$'}{stamp()}\")"
+        assertEquals(listOf("test 1:45 Clock.sleep performs Clock"), denied(stamp, "Clock"))
+        assertEquals(emptyList(), denied(stamp, "Cluster"))
+        assertEquals("Runtime.live.run at test.krv:1:33 performs Clock:\n  test.krv:1:45: the function calls Clock.sleep", why(stamp, "Clock"))
+        // Simulated time is no clock, and what the program handles around the run is handled.
+        assertEquals(emptyList(), denied(stamp.replace("live", "deterministic(1)"), "Clock"))
+        val handled = "fun main(): Unit / {} = handle Runtime.live.run { println(\"a\") } with Console { println(s) -> resume(()); readLine() -> resume(\"\") }"
+        assertEquals(emptyList(), denied(handled, "Console", "Clock"))
+    }
+
+    @Test
+    fun `a name is in a pattern or clause only once`() {
+        val p = "type P = P(a: Int, b: Int)\neffect Put { put(a: Int, b: Int): Int }\n"
+        rejects("the name 'a' is in this pattern twice", p + "fun f(x: P) = match x { P(a, a) -> a }")
+        rejects("the name 'a' is in this pattern twice", p + "fun f(x: P) = { val (a, P(_, a)) = (1, x); a }")
+        rejects("the clause for 'put' has the name 'a' twice", p + "fun f() = handle put(1, 2) with Put { put(a, a) -> resume(a) }")
+        ok(p + "fun f(x: P) = match (x, x) { (P(_, _), P(a, _)) -> a }\nfun g() = handle put(1, 2) with Put { put(_, _) -> resume(1) }")
+        // It would not be clear which one is meant.
+        val taken = "'resume' is what a handler clause goes on with"
+        rejects(taken, p + "fun f() = handle put(1, 2) with Put { put(resume, b) -> resume(b) }")
+        rejects(taken, p + "fun f() = handle put(1, 2) with Put { put(a, b) -> { val r = resume(1); val resume = { x: Int -> x }; resume(r) } }")
+        rejects(taken, p + "fun f() = handle put(1, 2) with Put { put(a, b) -> { val g = ({ resume: Int -> resume }); resume(g(1)) } }")
+        ok("fun f(resume: Int) = resume")
+    }
+
+    @Test
+    fun `calls with the wrong arguments are errors and nothing worse`() {
+        rejects("answer takes no arguments, so it cannot be called on a value", "fun answer(): Int = 42\nfun main() = println(1.answer().toString)")
+        rejects("actorName takes 1 argument(s) but got 2", "fun main() = {\n  actorName(\"a\", \"b\")\n  ()\n}")
+    }
+
+    @Test
     fun `a var does not get to another fiber through a handler`() {
         val box = "effect Slot { put(f: () -> Unit): Unit; take(): () -> Unit }\n" +
             "fun slot[A, e](body: () -> A / {Slot | e}): A / e = {\n  var f = ({ () })\n" +
@@ -1666,6 +1837,70 @@ class CheckerTest : KorvaiTest() {
         rejects("cannot be a message type", use + "fun main() = { val s = self; use(s()); val f = receive(); f() }")
         rejects("cannot be a message type", use + "test \"t\" { use(self()) }")
         ok("fun main() = { val me = self(); send(me, 1); println(\"${'$'}{receive() + 1}\") }")
+    }
+
+    @Test
+    fun `the first failure counts, also if it is that of the scope's body`() {
+        val source = """
+            fun main() = Runtime.deterministic(1).run { scope {
+              fork { try { () } finally { Clock.sleep(2.seconds); assert(false, "second") } }
+              Clock.sleep(1.second)
+              assert(false, "first")
+            } }
+        """
+        assertEquals("first", assertFailsWith<Panic> { run(source) }.msg)
+    }
+
+    @Test
+    fun `a finally block goes on after joining a task that has failed`() {
+        fun body(use: String) = """
+            Runtime.deterministic(1).run { println(recover({ scope {
+              val t: Task[Int] = fork { Clock.sleep(1.second); fail("boom") }
+              try { Clock.sleep(1.minute); "x" } finally { $use; println("closed") }
+            } }) { e -> e }) }
+        """
+        assertEquals("None\nclosed\nboom", main(body("println(joinOption(t).toString)")))
+        run("fun main() = {\n${body("join(t)")}\n}", emptyList()) { out, err ->
+            assertEquals("boom", out.trimEnd())
+            assertContains(err, "a 'finally' block crashed: joined a task that has failed; use joinOption")
+        }
+        // In a scope of its own, that scope says what is wrong, and only once.
+        run("fun main() = {\n${body("recover({ scope { val u: Task[Int] = fork { fail(\"inner\") }; join(u); () } }) { e -> println(e) }")}\n}", emptyList()) { out, err ->
+            assertEquals("inner\nclosed\nboom", out.trimEnd())
+            assertEquals("", err)
+        }
+    }
+
+    @Test
+    fun `too many steps end the whole run, whoever takes them`() = assertEquals(
+        "still running after 1000000 steps",
+        // `main` never gets to a next step, and a supervisor would start the actor again.
+        panic("Runtime.deterministic(1).run { spawn(\"sup\") { supervise(OneForOne(3, 10.seconds), [child(k, { spin() })]) }; Clock.sleep(1.second) }", "val k: ChildKey[Int] = childKey(\"k\")\nfun spin(): Unit / {Fiber} = { yield(); spin() }"),
+    )
+
+    @Test
+    fun `output is not ASCII`() {
+        val (out, err) = System.out to System.err
+        val bytes = ByteArrayOutputStream()
+        try {
+            System.setOut(PrintStream(bytes, true, Charsets.US_ASCII))
+            fixOutput()
+            kotlin.io.print("h\u00e9")
+            assertEquals("h\u00e9", bytes.toString(Charsets.UTF_8))
+            // Someone chose this one.
+            bytes.reset()
+            System.setOut(PrintStream(bytes, true, Charsets.ISO_8859_1))
+            fixOutput()
+            kotlin.io.print("\u00e9")
+            assertEquals(1, bytes.size())
+            bytes.reset()
+            fixOutput(always = true)
+            kotlin.io.print("\u00e9")
+            assertEquals(2, bytes.size())
+        } finally {
+            System.setOut(out)
+            System.setErr(err)
+        }
     }
 
     @Test

@@ -1,5 +1,6 @@
 package korvai
 
+import java.io.PrintStream
 import java.lang.invoke.MethodHandles
 import java.lang.reflect.InvocationTargetException
 import kotlin.system.exitProcess
@@ -25,6 +26,7 @@ object Standalone {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        fixOutput(always = "--json" in args)
         // For containers, which have the jar but not the korvai command.
         if (args.take(2) == listOf("cluster", "status")) {
             var well = false
@@ -47,6 +49,16 @@ object Standalone {
         classes.forEach { invoke(it, "\$init", natives) }
         invoke(classes.last(), "\$main", natives)
     }
+}
+
+/**
+ * Makes the output UTF-8, as sources are, if it would be ASCII otherwise: that is what the JVM takes when no locale is
+ * set, as in many containers, and it would print a question mark for anything else. JSON is [always] UTF-8.
+ */
+internal fun fixOutput(always: Boolean = false) {
+    fun fixed(s: PrintStream) = if (always || s.charset() == Charsets.US_ASCII) PrintStream(s, false, Charsets.UTF_8) else s
+    System.setOut(fixed(System.out))
+    System.setErr(fixed(System.err))
 }
 
 /** Runs [program] and prints why it failed, if it did. */
