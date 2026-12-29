@@ -1,8 +1,10 @@
 package korvai.rt;
 
 import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
@@ -19,6 +21,8 @@ public final class Live extends Scheduler {
     private volatile int idleCount;
     private final Monitor monitor = new Monitor(this);
     volatile boolean shutdown;
+    /** Those who wait in {@link #run}. Also the lock for {@link #shutdown}, so that none of them is missed. */
+    private final HashSet<CountDownLatch> callers = new HashSet<>();
 
     public Live(int threads, Host host) {
         super(host);
@@ -28,13 +32,23 @@ public final class Live extends Scheduler {
         monitor.thread.start();
     }
 
-    /** Runs {@code body} as the main actor and waits for it and all that it has started. Not for a thread of a runtime. */
+    /**
+     * Runs {@code body} as the main actor and waits for it and all that it has started. Not for a thread of a runtime. If this is
+     * shut down before that, it throws an {@link IllegalStateException}.
+     */
     public Object run(Body body) {
         if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
-        if (shutdown) throw new IllegalStateException("the runtime has been shut down");
         CountDownLatch over = new CountDownLatch(1);
+        synchronized (callers) {
+            if (shutdown) throw new IllegalStateException("the runtime has been shut down");
+            callers.add(over);
+        }
+        AtomicBoolean ended = new AtomicBoolean();
         Root root = new Root(this) {
-            @Override void over(Worker w) { over.countDown(); }
+            @Override void over(Worker w) {
+                ended.set(true);
+                over.countDown();
+            }
         };
         root.start(null, null, body);
         boolean interrupted = false;
@@ -48,7 +62,11 @@ public final class Live extends Scheduler {
                 root.region().cancel(null);
             }
         }
+        synchronized (callers) {
+            callers.remove(over);
+        }
         if (interrupted) Thread.currentThread().interrupt();
+        if (!ended.get()) throw new IllegalStateException("the runtime was shut down before the program had ended");
         if (root.exit() != null) throw root.exit();
         return root.value();
     }
@@ -108,9 +126,12 @@ public final class Live extends Scheduler {
         return false;
     }
 
-    /** Stops the threads. What still runs is dropped where it is. */
+    /** Stops the threads. What still runs is dropped where it is, and whoever waits for it in {@link #run} is told. */
     public void shutdown() {
-        shutdown = true;
+        synchronized (callers) {
+            shutdown = true;
+            for (CountDownLatch c : callers) c.countDown();
+        }
         for (LiveWorker w : workers) LockSupport.unpark(w.thread);
         LockSupport.unpark(monitor.thread);
     }

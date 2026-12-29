@@ -735,6 +735,24 @@ class RuntimeSchedulerTest : RuntimeTest() {
         assertFailsWith<IllegalStateException> { rt.run(body { }) }
     }
 
+    @Test
+    fun `whoever runs a program hears that the runtime was shut down, whenever that was`() {
+        repeat(300) { i ->
+            val rt = Live(2, TestHost())
+            val started = CountDownLatch(1)
+            var problem: Throwable? = null
+            val t = Thread {
+                problem = runCatching { rt.run(body { started.countDown(); forever() }) }.exceptionOrNull()
+            }.apply { isDaemon = true; start() }
+            // Sometimes while it runs, and otherwise at any time around the start.
+            if (i % 3 == 0) started.await() else repeat(i * 20) { Thread.onSpinWait() }
+            rt.shutdown()
+            t.join(10_000)
+            assertTrue(!t.isAlive, "still waits, in round $i")
+            assertTrue(problem is IllegalStateException, "$problem")
+        }
+    }
+
     /** Not a tail call: {@code 1 + count(n - 1)}, which waits [every] so many calls and at the end. */
     private class Count(val n: Int, val every: Int, val nanos: Long = 1) : Body {
         override fun run(cx: Ctx): Any? {
