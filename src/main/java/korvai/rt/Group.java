@@ -23,6 +23,8 @@ final class Group {
     /** The one that waits for the rest at the end. */
     private final Fiber owner;
     final boolean isScope;
+    /** Those around it. */
+    final Node handlers;
     final Members actors = new Members();
     @SuppressWarnings("unused")
     private volatile int live;
@@ -30,10 +32,11 @@ final class Group {
     private volatile Object outcome;
     volatile boolean closed;
 
-    Group(Region region, Fiber owner, boolean isScope) {
+    Group(Region region, Fiber owner, boolean isScope, Node handlers) {
         this.region = region;
         this.owner = owner;
         this.isScope = isScope;
+        this.handlers = handlers;
     }
 
     Object outcome() { return outcome; }

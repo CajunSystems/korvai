@@ -280,7 +280,7 @@ Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is 
 
 ## Java
 
-A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Java` in its row:
+A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Blocking` in its row, or `Java` if it never waits for anything, which only a [list of classes](java.md) can have:
 
 ```korvai run
 extern type Path = "java.nio.file.Path"
@@ -289,7 +289,7 @@ extern "java.nio.file.Path" {
   fun getParent(p: Path): Option[Path] / {Java}
 }
 extern "java.nio.file.Files" {
-  fun readString(p: Path): String / {Java, Fail[JavaError]}
+  fun readString(p: Path): String / {Blocking, Fail[JavaError]}
 }
 
 fun main() = {
@@ -305,7 +305,7 @@ cannot read no/such/file
 
 - The Java name stands after `=` if it is not that of the function, and `= "new"` is a constructor.
 - A result that can be `null` is an `Option`; if `null` comes where none is declared, that is a panic. An exception is a failure with `Fail[JavaError]` in the row, and otherwise a panic too.
-- Nothing can handle `Java`, and [deterministic runs](testing.md) cannot call it. Put it behind an effect of your own, which a test can then handle without Java:
+- Nothing can handle `Java` and `Blocking`, and [deterministic runs](testing.md) cannot call Java. Put it behind an effect of your own, which a test can then handle without Java:
 
 ```korvai test
 extern "java.lang.System" {

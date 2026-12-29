@@ -51,6 +51,7 @@ built orders.jar and orders-libs, which it needs next to it
 $ java -jar orders.jar
 ```
 
+- Functions of a library have the effect `Blocking`, not `Java`.
 - Several jars are separated by `:`, or by `;` on Windows. `lib/*` means all jars in the folder `lib`; put it in quotes, so that the shell leaves it alone. The option can be given several times.
 - `korvai build` copies the jars to a folder next to the program's own, and `--native` puts them into the executable.
 - The exit code is 2 if one of them is not there or not a jar.

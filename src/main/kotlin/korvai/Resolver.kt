@@ -18,6 +18,10 @@ class Module(
     private val onFibers by lazy { CompiledModule(this, Platform.FIBERS) }
     fun compiled(platform: Platform) = if (platform == Platform.THREADS) compiled else onFibers
 
+    private val forThreads by lazy { Lower(this, Platform.THREADS).also { it.lower() } }
+    private val forFibers by lazy { Lower(this, Platform.FIBERS).also { it.lower() } }
+    fun lowered(platform: Platform) = if (platform == Platform.THREADS) forThreads else forFibers
+
     /** Built-in methods by receiver type and name. */
     val methods = HashMap<String, FunDecl>()
 

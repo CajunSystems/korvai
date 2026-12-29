@@ -176,7 +176,7 @@ pub extern fun actorName[M](name: String): ActorName[M]
 // top-level val, so that every node with the same program has it too. Only the effects with default handlers are there.
 pub extern type Entry[A, M]
 pub extern fun entry[A, M, T, E](
-  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Java},
+  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Java, Blocking},
   mailbox: Mailbox = Unbounded
 ): Entry[A, M]
 
@@ -221,8 +221,10 @@ extern fun DeterministicRuntime.cluster[A, M, e](
 
 // ---- Java ----
 
-// What the functions declared in extern "..." { } have in their rows. It has no operations, and nothing can handle it.
+// What the functions declared in extern "..." { } have in their rows: Java if they never wait for anything, which only
+// some of the JDK can have, and otherwise Blocking. Neither has operations, and nothing can handle them.
 pub effect Java { }
+pub effect Blocking { }
 
 // An exception: the names of its class and of those that it extends, and its message, or "" if it has none.
 pub record JavaError(kinds: List[String], message: String)

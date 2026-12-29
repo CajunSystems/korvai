@@ -1,9 +1,15 @@
 package korvai.rt;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.function.Function;
+import korvai.Decisions;
 import korvai.Exit;
+import korvai.Exploration;
 import korvai.Failure;
+import korvai.Killed;
 import korvai.Panic;
+import korvai.Pos;
 import korvai.Unwind;
 
 /** {@code scope}, {@code race}, {@code timeout} and {@code finally}. */
@@ -30,6 +36,23 @@ public final class Regions {
     /** Runs {@code body} as the main actor of a runtime inside this one, and waits for it and all that it has started. */
     public static Object runtime(Ctx cx, Body body) { return new Inner(body).start(cx); }
 
+    /** The same for a deterministic run, which this fiber runs by itself. */
+    public static Object deterministic(Ctx cx, long seed, Body body, Pos pos) { return run(cx, seed, sim -> body, pos); }
+
+    /** The same for {@code body} on each of the nodes of a cluster, which are called {@code names}. */
+    public static Object cluster(Ctx cx, long seed, List<String> names, Object body, Pos pos) {
+        if (names.isEmpty() || new HashSet<>(names).size() != names.size()) throw new Panic("a cluster needs one or more nodes with different names", pos, List.of());
+        return run(cx, seed, sim -> c -> new Nodes.Simulated(sim, names, body, pos).start(c), pos);
+    }
+
+    private static Object run(Ctx cx, long seed, Function<Sim, Body> body, Pos pos) {
+        if (cx.fiber.rt instanceof Sim) throw new Panic("a deterministic run cannot start another one", pos, List.of());
+        Exploration x = Node.inputs(cx.env.handlers());
+        Sim sim = new Sim(cx.fiber.rt.host, seed, x == null ? new Decisions() : x.getDecisions());
+        if (x != null && x.getTrace()) sim.trace();
+        return new Deterministic(sim, x, body.apply(sim)).start(cx);
+    }
+
     /** {@code cleanup} always runs, and cancelling does not interrupt it. */
     public static Object tryFinally(Ctx cx, Body body, Body cleanup) { return new Finally(body, cleanup).start(cx); }
 
@@ -47,6 +70,8 @@ public final class Regions {
         // A bug counts even if nobody waits for the result any more.
         if (exit instanceof Panic) throw exit;
         cx.check();
+        // A task's failure becomes the scope's own, so handlers around the scope get to see it.
+        if (exit instanceof Failure f) throw Operations.failure(cx, f.getError(), f.getPos());
         if (exit != null) throw exit;
         return result;
     }
@@ -89,7 +114,7 @@ public final class Regions {
                     outer = cx.env;
                     if (isScope) {
                         Region r = new Region(parent == null ? outer.region() : parent, cx.fiber).link();
-                        group = new Group(r, cx.fiber, true);
+                        group = new Group(r, cx.fiber, true, outer.handlers());
                         cx.env = outer.in(r, group);
                     } else group = outer.group();
                     at = 1;
@@ -104,6 +129,8 @@ public final class Regions {
                     }
                 }
                 case 1 -> {   // the body has ended
+                    if (x instanceof Aborted a) throw a.keep(cx, this);
+                    if (x instanceof Killed) throw x;
                     cx.depth = depth;
                     result = v;
                     at = 2;
@@ -207,12 +234,17 @@ public final class Regions {
 
         @Override Object go(Ctx cx, Object v, Exit x) {
             if (at++ == 0) {
-                v = new Scope(c -> new Limited().start(c), null, Join.NONE, false, true).start(cx);
+                try {
+                    v = new Scope(c -> new Limited().start(c), null, Join.NONE, false, true).start(cx);
+                } catch (Aborted a) {
+                    x = a;
+                }
                 if (cx.unwinding) {
                     cx.push(this);
                     return null;
                 }
             }
+            if (x instanceof Aborted a) throw a.keepWith(cx, this);
             if (x != null) throw x;
             End around = (End) v;
             if (around.exit() != null) return leave(cx, null, around.exit());
@@ -229,12 +261,17 @@ public final class Regions {
                     limit = new Region(cx.env.region(), cx.fiber).link();
                     Forked.forkNow(cx, c -> new Alarm(limit).start(c));
                     // If it is done after all, a result is not thrown away: it may be a message that nobody else gets.
-                    v = new Scope(body, limit, Join.REST, false, true).start(cx);
+                    try {
+                        v = new Scope(body, limit, Join.REST, false, true).start(cx);
+                    } catch (Aborted a) {
+                        x = a;
+                    }
                     if (cx.unwinding) {
                         cx.push(this);
                         return null;
                     }
                 }
+                if (x instanceof Aborted a) throw a.keepWith(cx, this);
                 limit.close();
                 if (x != null) throw x;
                 cx.env.group().region.cancel(cx.worker);
@@ -287,6 +324,9 @@ public final class Regions {
                     return null;
                 }
             }
+            // The clause comes first, whichever block this is in.
+            if (x instanceof Aborted a) throw a.keep(cx, this);
+            if (x instanceof Killed) throw x;
             if (at == 1) {
                 at = 2;
                 result = v;
@@ -296,6 +336,8 @@ public final class Regions {
                 cx.env = outer.masked(cx.fiber);
                 try {
                     call(cx, cleanup);
+                } catch (Aborted a) {
+                    throw a.keep(cx, this);
                 } catch (Throwable t) {
                     x = Exits.of(t);
                 }
@@ -332,14 +374,76 @@ public final class Regions {
                 cx.check();
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
-                root = new Root(cx.fiber.rt);
-                root.start(cx.worker, outer.region(), body);
+                root = new Root(cx.fiber.rt, outer.actor().node);
+                root.start(cx.worker, outer.region(), outer.handlers(), body);
                 Wait w = root.until(Actor.Phase.CLOSED, cx.fiber);
-                if (w != null) return pause(cx, w);
+                if (w != null) {
+                    w.hidden = true;
+                    return pause(cx, w);
+                }
             }
             cx.env = outer;
             if (x != null) throw x;
             return leave(cx, root.value(), root.exit());
+        }
+    }
+
+    private static final class Deterministic extends Machine {
+        /** How many tasks to run before others get to see whether they want a turn. */
+        private static final int SLICE = 128;
+
+        private final Sim sim;
+        /** Who wants to know what has happened, or null. */
+        private final Exploration by;
+        private final Body body;
+        private Env outer;
+        private boolean cancelled;
+
+        Deterministic(Sim sim, Exploration by, Body body) {
+            this.sim = sim;
+            this.by = by;
+            this.body = body;
+        }
+
+        private final Wait answer = new Wait() {
+            @Override boolean ready() { return !sim.isStuck(); }
+            @Override Object take(Ctx cx) { return null; }
+        };
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            if (at++ == 0) {
+                cx.check();
+                outer = cx.env;
+                cx.env = outer.masked(cx.fiber);
+                sim.start(outer.handlers(), body);
+                // Its tasks need the whole stack.
+                cx.push(this);
+                return cx.goOn(null, null);
+            }
+            while (x == null) {
+                sim.driver = cx.fiber;
+                // Only between two tasks, as nothing outside may change anything while one runs.
+                if (outer.region().cancelled && !cancelled) {
+                    cancelled = true;
+                    sim.cancel();
+                }
+                try {
+                    if (sim.drive(SLICE)) break;
+                } catch (Throwable t) {
+                    x = Exits.of(t);
+                    break;
+                }
+                if (sim.isStuck()) return pause(cx, answer);
+                if (cx.point()) {
+                    cx.defer(c -> null);
+                    cx.push(this);
+                    return null;
+                }
+            }
+            cx.env = outer;
+            if (sim.events() != null) by.happened(sim.events());
+            if (x != null) throw x;
+            return leave(cx, sim.root().value(), sim.root().exit());
         }
     }
 }

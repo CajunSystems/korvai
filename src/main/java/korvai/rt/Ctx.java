@@ -1,5 +1,6 @@
 package korvai.rt;
 
+import korvai.Exit;
 import korvai.Pos;
 import korvai.Unwind;
 
@@ -33,36 +34,55 @@ public final class Ctx {
     /** Operations until others get a turn. */
     int budget;
 
-    /** The frames, innermost first. Callers push theirs after their callees, so they go to the end. */
-    private Frame head, tail;
-    private int frames;
+    /** The frames. */
+    Chain chain = new Chain();
+    /** About how many have been added since they were last counted. */
+    int grown;
+    /** Unwinding only up to the {@code handle} of this one, for an operation. */
+    Handler target;
+    /** Unwinding only to go on with other frames, which get one of these. */
+    private boolean goes;
+    private Object goValue;
+    private Throwable goThrown;
+    /** {@link #wait} may be over already. */
+    boolean again;
     /** Where the last operation was performed. */
     Pos at;
 
     Ctx(Fiber fiber) { this.fiber = fiber; }
 
-    public void push(Frame f) {
-        if (head == null) head = f; else tail.next = f;
-        tail = f;
-        frames++;
-    }
+    public void push(Frame f) { chain.push(f); }
 
     // ---- Operations ----
 
-    /** Before each operation: whether others have to go first. Then it has to be {@link #defer deferred}. */
-    boolean point() { return PAUSES || --budget < 0 && worker.letOthers(this); }
+    /**
+     * Before each operation: whether others have to go first. Then it has to be {@link #defer deferred}. {@code what} is an
+     * {@code Op} or a name, for the report about a deterministic run, or null.
+     */
+    boolean point(Object what, Pos pos) {
+        if (fiber.wanted || --budget < 0 && worker.letOthers(this, what, pos)) return true;
+        if (!PAUSES) return false;
+        worker.pausesAnyway(this, what);
+        return true;
+    }
+
+    boolean point() { return point(null, null); }
 
     /** Performs {@code op} once it is this fiber's turn again. It must not come to another {@link #point}. */
-    Object defer(Body op) {
+    Object defer(Object what, Pos pos, Body op) {
         unwinding = true;
         yields = true;
-        Pos pos = at;
         push(new Frame() {
-            @Override public Object resume(Ctx cx, Object v) { return op.run(cx); }
+            @Override public Object resume(Ctx cx, Object v) {
+                cx.worker.performs(cx, what, pos);
+                return op.run(cx);
+            }
             @Override public Pos pos() { return pos; }
         });
         return null;
     }
+
+    Object defer(Body op) { return defer(null, at, op); }
 
     void check() {
         if (env.region().cancelled) throw new Unwind();
@@ -71,6 +91,27 @@ public final class Ctx {
     Object pause(Wait w) {
         unwinding = true;
         wait = w;
+        return null;
+    }
+
+    /** Waits for something that this fiber has waited for before. */
+    Object waitAgain(Wait w) {
+        again = true;
+        return pause(w);
+    }
+
+    /** Leaves the body of {@code h}, which has been told the operation that this is for. */
+    Object leaveFor(Handler h) {
+        unwinding = true;
+        target = h;
+        return null;
+    }
+
+    /** Leaves the stack, and goes on with the first of the frames, as if what it waits for had come to this. */
+    Object goOn(Object value, Throwable thrown) {
+        unwinding = goes = true;
+        goValue = value;
+        goThrown = thrown;
         return null;
     }
 
@@ -85,17 +126,36 @@ public final class Ctx {
 
     /**
      * Resumes all frames, each with what the one inside it came to. If one pauses, those not yet resumed go behind the frames
-     * that it leaves, and this returns with {@link #unwinding} set. That takes the same time however many they are.
+     * that it leaves, and this returns with {@link #unwinding} set. That takes the same time however many they are. It may be set
+     * before this too, for something that does not make the fiber wait.
      */
-    Object resume(Object value, Throwable thrown) {
-        Frame f = head, last = tail;
-        int rest = frames;
-        head = tail = null;
-        frames = 0;
-        while (f != null) {
+    Object run(Object value, Throwable thrown) {
+        for (;;) {
+            if (unwinding) {
+                assert thrown == null;
+                if (target != null) {
+                    Handler h = target;
+                    target = null;
+                    h.left(chain.cut(h));
+                    chain.pushFirst(h);
+                } else if (goes) {
+                    goes = false;
+                    value = goValue;
+                    thrown = goThrown;
+                    goValue = goThrown = null;
+                    Exit x = overflow();
+                    if (x != null) thrown = x;
+                } else return null;
+                unwinding = false;
+            }
+            Frame f = chain.head, last = chain.tail;
+            if (f == null) {
+                if (thrown != null) throw sneaky(thrown);
+                return value;
+            }
             Frame next = f.next;
             f.next = null;
-            rest--;
+            chain.head = chain.tail = null;
             depth = 0;
             try {
                 value = thrown == null ? f.resume(this, value) : f.resumeThrow(this, Code.at(thrown, f.pos()));
@@ -105,46 +165,56 @@ public final class Ctx {
             } catch (Throwable t) {
                 thrown = Code.at(t, f.pos());
             }
-            if (unwinding) {
-                assert thrown == null;
-                if (next != null) {
-                    push(next);
-                    tail = last;
-                    frames += rest - 1;
-                }
-                return null;
+            // Otherwise a clause that ends in `resume` would leave one of these for each operation.
+            if (unwinding && next instanceof Handler.End e && e.isSpent(fiber)) {
+                Frame n = next.next;
+                next.next = null;
+                next = n;
             }
-            f = next;
+            if (next != null) chain.link(next, last);
         }
-        if (thrown != null) throw sneaky(thrown);
-        return value;
-    }
-
-    /** Goes on after {@link #tooDeep}, now that the stack is empty. */
-    Object deepen() {
-        assert wait == null && !yields;
-        unwinding = false;
-        return resume(null, frames > MAX_FRAMES ? Exits.panic("stack overflow") : null);
     }
 
     /**
-     * For a caller that cannot pause, of something that has left the stack because it was too deep: goes on with that here, where
-     * it is not as deep. All frames there are belong to it, as those of whoever has paused before are with {@link #resume}.
+     * After each time that the stack was left: null, or a panic to go on with if there are too many frames. It counts them only now
+     * and then, as {@link #depth} says about how many have been added.
+     */
+    Exit overflow() {
+        grown += depth;
+        if (grown < MAX_FRAMES) return null;
+        grown = 0;
+        return chain.isLongerThan(MAX_FRAMES) ? Exits.panic("stack overflow") : null;
+    }
+
+    /**
+     * For a caller that cannot pause, of something that has left the stack all the same, because it was too deep or for a handler:
+     * goes on with that here. All frames there are belong to it, as those of whoever has paused before are with {@link #run}.
      */
     public Object finish() {
-        for (;;) {
-            if (wait != null || yields) {
-                wait = null;
-                yields = unwinding = false;
-                head = tail = null;
-                frames = 0;
-                throw new AssertionError("something paused that cannot do so by its type");
-            }
-            Object v = deepen();
+        for (Exit x = null;; ) {
+            Object v = run(null, x);
             if (!unwinding) {
                 depth = MAX_DEPTH / 2;   // nobody knows any more
                 return v;
             }
+            Wait w = wait;
+            // An operation that is handled in here gives nobody a turn.
+            yields = unwinding = again = false;
+            wait = null;
+            if (w != null) {
+                if (!w.hidden) {
+                    chain = new Chain();
+                    throw new AssertionError("something paused that cannot do so by its type");
+                }
+                try {
+                    worker.await(fiber, w);
+                    w.take(this);
+                } catch (Exit e) {
+                    x = e;
+                    continue;
+                }
+            }
+            x = overflow();
         }
     }
 
@@ -153,14 +223,13 @@ public final class Ctx {
      * call must not touch them.
      */
     Object aside(Fn fn, Object a, Pos pos) {
-        boolean unwinding = this.unwinding, yields = this.yields;
+        boolean unwinding = this.unwinding, yields = this.yields, again = this.again;
         Wait wait = this.wait;
-        Frame head = this.head, tail = this.tail;
-        int frames = this.frames, depth = this.depth;
-        this.unwinding = this.yields = false;
+        Chain chain = this.chain;
+        int depth = this.depth;
+        this.unwinding = this.yields = this.again = false;
         this.wait = null;
-        this.head = this.tail = null;
-        this.frames = 0;
+        this.chain = new Chain();
         if (unwinding) this.depth = 0;
         try {
             Object v = Code.force(fn.enter1(this, a, pos), this);
@@ -168,10 +237,9 @@ public final class Ctx {
         } finally {
             this.unwinding = unwinding;
             this.yields = yields;
+            this.again = again;
             this.wait = wait;
-            this.head = head;
-            this.tail = tail;
-            this.frames = frames;
+            this.chain = chain;
             this.depth = depth;
         }
     }

@@ -63,7 +63,10 @@ handler returns, until a `scope` says so.
 either. `./gradlew check` runs every test on both.
 
 The compiler can also make code for the runtime that is to replace this one, which only tests use so far:
-see [what step 2 did](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#14-what-step-2-did).
+see [what step 2 did](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#14-what-step-2-did),
+[step 3](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#15-what-step-3-did) for handlers,
+[step 6](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#18-what-step-6-did) for its interpreter, and
+[step 8](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#20-what-step-8-did) for clusters.
 
 Milliseconds for a warm run on the development container, one sample each, so only the rough ratios mean anything:
 
@@ -82,6 +85,8 @@ Milliseconds for a warm run on the development container, one sample each, so on
 that class runs. For libraries it reads the jars that `--class-path` names. What it finds becomes a `JavaCall`: the class, the method with its type, and a plan of a few letters for how each value is
 converted. Compiled code keeps that as a constant of text and calls it like the functions of the prelude that Kotlin
 implements, and so does the interpreter. The first call looks the method up as a method handle.
+
+`QuickJava` has the list of what can have the effect `Java`, for `JavaBinder` and for the runtime `korvai.rt`, which gives all other calls a thread.
 
 The jar tells `native-image` about these classes and methods, so they work in native executables too. An object of Java is a `JavaV`
 at run time, so that nothing mistakes a `String` or `List` that a program treats as opaque for one of Korvai's.

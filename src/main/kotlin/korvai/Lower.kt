@@ -182,11 +182,13 @@ class Lower(private val module: Module, private val platform: Platform) {
     fun value(f: IrFun) = bridge(f, f.name, f.params.size, f.pos) { ICall(f, it, f.pos) }
 
     private fun extern(d: FunDecl, args: List<Ir>, pos: Pos): Ir {
-        if (platform == Platform.FIBERS && (d.java != null || d.fullName !in Fibers.functions)) throw NotYet("'${d.fullName}'", pos)
-        return if (d.java == null) ICallNative(d.fullName, args, pos, pauses(d.signature.row)) else ICallJava(d.java.call, args, pos)
+        return if (d.java == null) ICallNative(d.fullName, args, pos, pauses(d.signature.row) || d.fullName in RUNS) else ICallJava(d.java.call, args, pos)
     }
-    private fun irFun(d: FunDecl) = funs[d] ?: home(d).compiled(platform).lower.funs.getValue(d)
-    private fun default(p: Param, home: Module) = defaults[p] ?: home.compiled(platform).lower.defaults.getValue(p)
+
+    private fun perform(op: OpDecl, args: List<Ir>, pos: Pos) = IPerform(op, home(op.effect).name, args, pos)
+
+    private fun irFun(d: FunDecl) = funs[d] ?: home(d).lowered(platform).funs.getValue(d)
+    private fun default(p: Param, home: Module) = defaults[p] ?: home.lowered(platform).defaults.getValue(p)
 
     // ---- Expressions ----
 
@@ -231,8 +233,8 @@ class Lower(private val module: Module, private val platform: Platform) {
     }
 
     private fun value(t: Target, name: String, pos: Pos): Ir = when (t) {
-        LocalTarget -> IGet(fn.find(name) ?: throw NotYet("handlers that resume a failure", pos))
-        is OpTarget -> bridge(t.op, t.op.name, t.op.params.size, pos) { IPerform(t.op, home(t.op.effect).name, it, pos) }
+        LocalTarget -> IGet(fn.find(name)!!)
+        is OpTarget -> bridge(t.op, t.op.name, t.op.params.size, pos) { perform(t.op, it, pos) }
         is DeclTarget -> when (val d = t.decl) {
             is FunDecl -> if (d.body == null) bridge(d, d.name, d.params.size, pos) { extern(d, it, pos) } else value(irFun(d))
             is CtorDecl -> if (d.params.isEmpty()) INew(d, home(d).name, emptyList())
@@ -265,13 +267,14 @@ class Lower(private val module: Module, private val platform: Platform) {
         }
         fun make(args: List<Ir>): Ir = when (t) {
             LocalTarget -> error("unreachable")
-            is OpTarget -> IPerform(t.op, home(t.op.effect).name, args, pos)
+            is OpTarget -> perform(t.op, args, pos)
             is DeclTarget -> when (val d = t.decl) {
                 is FunDecl -> if (d.body == null) extern(d, args + extra, pos) else ICall(irFun(d), args, pos)
                 else -> INew(d as CtorDecl, home(d).name, args)
             }
         }
-        if (params == null) return ICallValue(value(t, name, pos), args, pos, pausing)
+        // What `resume` goes on with pauses the clause, whatever that does by its type.
+        if (params == null) return ICallValue(value(t, name, pos), args, pos, pausing || name == "resume")
         if (slots == null && args.size == params.size) return make(args)
 
         // Arguments are evaluated as written, then the defaults, which may use the parameters before them.
@@ -364,12 +367,11 @@ class Lower(private val module: Module, private val platform: Platform) {
     private fun rowOf(f: Expr) = (f.ty?.let(::prune) as? TFun)?.let { pauses(it.row) } != false
 
     private fun handle(e: Handle): Ir {
-        if (platform == Platform.FIBERS && !(e.decl.tag.builtin && e.effect == "Fail")) throw NotYet("handlers for ${e.effect}", e.pos)
-        val body = lambda(emptyList(), emptyList(), e.body)
+        // The body can pause for the operations of the effect itself, even if nothing else around it can.
+        val body = lambda(emptyList(), emptyList(), e.body, mayPause = fn.mayPause || e.decl.canPause)
         val clauses = e.def.clauses.map { def ->
             val c = e.clauses.first { it.op == def.op.name }
-            if (platform == Platform.FIBERS) lambda(c.params, emptyList(), c.body)
-            else if (def.tailResumptive) lambda(c.params, emptyList(), c.body, returns = true) else lambda(c.params + "resume", emptyList(), c.body)
+            if (def.tailResumptive) lambda(c.params, emptyList(), c.body, returns = true) else lambda(c.params + "resume", emptyList(), c.body, mayPause = true)
         }
         val ret = e.returnClause?.let { lambda(it.params, emptyList(), it.body) }
         return IHandle(e.def, body, clauses, ret, e.pos).also {
@@ -379,13 +381,13 @@ class Lower(private val module: Module, private val platform: Platform) {
         }
     }
 
-    private companion object {
+    companion object {
         /** Functions of the prelude that [Platform.FIBERS] has a faster one for. */
         val REPLACED = setOf("ask")
 
         /** How many items of a list one method makes. */
-        const val MAX_ITEMS = 256
-        const val MAX_PAUSING_ITEMS = 16
+        private const val MAX_ITEMS = 256
+        private const val MAX_PAUSING_ITEMS = 16
 
         /** `resume` in a tail-resumptive clause, whose result is what it resumes with. */
         val RETURN = Local("resume", Kind.REF)

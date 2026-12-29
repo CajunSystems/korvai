@@ -58,11 +58,10 @@ val fallbackTest = testVariant("fallbackTest", "Runs the tests without the JDK's
     systemProperty("korvai.fallback", "true")
 }
 
-// The new runtime does not have everything yet: tests that need more are skipped, and say what for.
 val fibersTest = testVariant("fibersTest", "Runs the tests on the new runtime, korvai.rt.") {
     systemProperty("korvai.fibers", "true")
-    // Clusters come last, and the others do not run programs in this process.
-    exclude("korvai/LiveCluster*", "korvai/rt/*", "korvai/Shrink*")
+    // These do not run programs.
+    exclude("korvai/rt/*", "korvai/Shrink*")
 }
 
 // Otherwise a program pauses only where it has to wait, and hardly any code that goes on after a pause would run.
@@ -72,7 +71,19 @@ val pausesTest = testVariant("pausesTest", "Runs the tests on the new runtime, p
     systemProperty("korvai.rt.depth", "3")
     exclude(fibersTest.get().excludes)
 }
-tasks.check { dependsOn(interpreterTest, fallbackTest, fibersTest, pausesTest) }
+
+// The same two, on the interpreter.
+val fibersInterpreterTest = testVariant("fibersInterpreterTest", "Runs the tests on the new runtime and its interpreter.") {
+    systemProperties(fibersTest.get().systemProperties)
+    systemProperty("korvai.interpret", "true")
+    exclude(fibersTest.get().excludes)
+}
+val pausesInterpreterTest = testVariant("pausesInterpreterTest", "The same as pausesTest, on the interpreter.") {
+    systemProperties(pausesTest.get().systemProperties)
+    systemProperty("korvai.interpret", "true")
+    exclude(fibersTest.get().excludes)
+}
+tasks.check { dependsOn(interpreterTest, fallbackTest, fibersTest, pausesTest, fibersInterpreterTest, pausesInterpreterTest) }
 
 // ---- The new runtime, korvai.rt ----
 

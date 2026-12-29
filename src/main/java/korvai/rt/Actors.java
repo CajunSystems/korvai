@@ -1,5 +1,6 @@
 package korvai.rt;
 
+import korvai.RemoteRef;
 import kotlin.Unit;
 
 /** What actors can do. All of these are effect operations: a fiber may have to let others go first, and notices here that it is cancelled. */
@@ -34,13 +35,15 @@ public final class Actors {
     }
 
     private static Actor mailbox(Ctx cx) {
-        if (cx.env.ownsMailbox()) return cx.env.actor();
+        // The body of a handler may have been resumed by another fiber.
+        Actor a = cx.env.actor();
+        if (cx.env.ownsMailbox() && a == cx.fiber) return a;
         throw Exits.panic("a forked fiber cannot receive; only the actor's own body reads its mailbox");
     }
 
     public static Object self(Ctx cx) { return cx.point() ? cx.defer(Actors::selfNow) : selfNow(cx); }
 
-    private static Object selfNow(Ctx cx) {
+    static Object selfNow(Ctx cx) {
         cx.check();
         return cx.env.actor();
     }
@@ -48,15 +51,17 @@ public final class Actors {
     // ---- Sending ----
 
     /** Waits for room if the mailbox is full and {@link OnFull#BLOCK blocks}. */
-    public static Object send(Ctx cx, Ref to, Object message) {
+    public static Object send(Ctx cx, Recipient to, Object message) {
         return cx.point() ? cx.defer(c -> sendNow(c, to, message)) : sendNow(cx, to, message);
     }
 
-    static Object sendNow(Ctx cx, Ref to, Object message) {
+    static Object sendNow(Ctx cx, Recipient to, Object message) {
         cx.check();
+        RemoteRef far = ClusterNode.far(to, cx);
+        if (far != null) return ClusterNode.of(cx).send(cx, far, message, -1);
         // Whoever has to end before a `finally` block has room may be waiting for the block itself.
         if (!(to instanceof Actor a) || a.bounded == null || cx.env.masked()) {
-            to.deliver(message, cx);
+            ((Ref) to).deliver(message, cx);
             return Unit.INSTANCE;
         }
         Wait w = a.offer(message, cx, a == cx.env.actor() && cx.env.ownsMailbox());
@@ -64,14 +69,16 @@ public final class Actors {
     }
 
     /** Whether the message was sent in time, as a {@link Boolean}. */
-    public static Object sendWithin(Ctx cx, Ref to, Object message, long nanos) {
+    public static Object sendWithin(Ctx cx, Recipient to, Object message, long nanos) {
         return cx.point() ? cx.defer(c -> sendWithinNow(c, to, message, nanos)) : sendWithinNow(cx, to, message, nanos);
     }
 
-    static Object sendWithinNow(Ctx cx, Ref to, Object message, long nanos) {
+    static Object sendWithinNow(Ctx cx, Recipient to, Object message, long nanos) {
         cx.check();
+        RemoteRef far = ClusterNode.far(to, cx);
+        if (far != null) return ClusterNode.of(cx).send(cx, far, message, Math.max(nanos, 0));
         if (!(to instanceof Actor a) || a.bounded == null || cx.env.masked()) {
-            to.deliver(message, cx);
+            ((Ref) to).deliver(message, cx);
             return true;
         }
         Bounded.Sender s = a.offer(message, cx, false);
@@ -82,7 +89,7 @@ public final class Actors {
     }
 
     /** The answer, or an {@link AskError}. */
-    public static Object ask(Ctx cx, Ref to, Actor.Map request, long nanos) {
+    public static Object ask(Ctx cx, Recipient to, Actor.Map request, long nanos) {
         return cx.point() ? cx.defer(c -> Ask.ask(c, to, request, nanos)) : Ask.ask(cx, to, request, nanos);
     }
 
@@ -100,8 +107,8 @@ public final class Actors {
         cx.check();
         if (onFull != null && capacity < 1) throw Exits.panic("a mailbox needs a capacity of at least 1");
         Bounded b = onFull == null ? null : new Bounded((int) Math.min(capacity, Integer.MAX_VALUE), onFull);
-        Actor a = new Actor(cx.fiber.rt, name, cx.env.group(), supervisor, b);
-        a.launch(cx.worker, null, body);
+        Actor a = new Actor(cx.fiber.rt, name, cx.env.group(), supervisor, b, cx.env.actor().node);
+        a.launch(cx.worker, null, cx.env.handlers(), body);
         return a;
     }
 
@@ -140,7 +147,7 @@ public final class Actors {
 
     static Object restartNow(Ctx cx, Actor child, Body body) {
         cx.check();
-        child.restart(cx.worker, body);
+        child.restart(cx.worker, cx.env.handlers(), body);
         return Unit.INSTANCE;
     }
 

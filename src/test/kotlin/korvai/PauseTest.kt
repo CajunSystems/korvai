@@ -9,6 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 
 /** Functions that go on after they have waited, which on the new runtime means that they return and come back (Pause.kt). */
 class PauseTest : KorvaiTest() {
@@ -16,12 +17,12 @@ class PauseTest : KorvaiTest() {
     fun `a wait a thousand calls deep`() = assertEquals(
         "1007",
         // The interpreter's own calls fill the stack before that.
-        main("send(self(), 7)\nprintln(${if (INTERPRET) "(900 + deep(100))" else "deep(1000)"}.toString)", "fun deep(n: Int): Int / {Actor[Int], Clock} = if n == 0 { Clock.sleep(1.millis); receive() } else { 1 + deep(n - 1) }"),
+        main("send(self(), 7)\nprintln(${if (INTERPRET && !FIBERS) "(900 + deep(100))" else "deep(1000)"}.toString)", "fun deep(n: Int): Int / {Actor[Int], Clock} = if n == 0 { Clock.sleep(1.millis); receive() } else { 1 + deep(n - 1) }"),
     )
 
     @Test
     fun `deeper than any stack if it waits`() {
-        if (!FIBERS) return
+        assumeTrue(FIBERS, "the old runtime needs the stack for this")
         assertEquals("300000", main("println(deep(300000).toString)", "fun deep(n: Int): Int / {Clock} = if n == 0 { Clock.sleep(1.millis); 0 } else { 1 + deep(n - 1) }"))
     }
 
@@ -213,5 +214,23 @@ class PauseTest : KorvaiTest() {
             "val xs = [${(1..300).joinToString { "nap($it)" }}]\nprintln(\"\${xs.size} \${xs.fold(0) { a, x -> a + x }}\")",
             "fun nap(x: Int): Int / {Fiber} = { yield(); x }",
         ),
+    )
+
+    @Test
+    fun `the interpreter needs no stack for long expressions`() {
+        assumeTrue(FIBERS && INTERPRET, "the others keep what is not done yet on the stack, or in one method")
+        val decls = "fun nap(x: Int): Int / {Fiber} = { yield(); x }"
+        val n = 1000
+        // The checker does need some for this one.
+        assertEquals("200", main("println((${List(200) { "nap(1)" }.joinToString(" + ")}).toString)", decls))
+        assertEquals("$n", main("println([${List(n) { "nap(1)" }.joinToString()}].size.toString)", decls))
+        assertEquals("$n", main("var i = 0\n${"i = i + nap(1)\n".repeat(n)}println(i.toString)", decls))
+        assertEquals("$n", main("println((match nap($n) { ${(0..n).joinToString("; ") { "x if x == $it -> nap(x)" }}; _ -> 0 }).toString)", decls))
+    }
+
+    @Test
+    fun `the interpreter has all operations that compiled code calls`() = assertEquals(
+        Korvai.prelude.effects.values.filter { it.tag.builtin }.flatMap { e -> e.ops.map { "${e.name}.${it.name}" } }.toSet(),
+        FiberInterpreter.OPERATIONS.keys,
     )
 }

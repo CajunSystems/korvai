@@ -7,10 +7,10 @@ class Root extends Actor {
     private Object value;
     private Exit exit;
 
-    Root(Scheduler rt) { super(rt, "main", null, null, null); }
+    Root(Scheduler rt, ClusterNode node) { super(rt, "main", null, null, null, node); }
 
-    /** {@code parent} is what it is cancelled with, or null. */
-    final void start(Worker from, Region parent, Body body) { launch(from, parent, body); }
+    /** {@code parent} is what it is cancelled with, or null, and {@code handlers} are those around the runtime. */
+    final void start(Worker from, Region parent, Node handlers, Body body) { launch(from, parent, handlers, body); }
 
     /** It has ended, with all that it had started. */
     void over(Worker w) { }

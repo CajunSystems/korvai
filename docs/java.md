@@ -1,13 +1,14 @@
 # Java interop
 
 **Partly built.** A program can call the classes of the JDK and of libraries, as described under *Declarations*, *Types*, *`null` and exceptions*, *The
-effect `Java`* and *Blocking and cancellation*. A native `korvai` that checks such programs, and Korvai from Java, are still a design, see
+effects `Java` and `Blocking`* and *Blocking and cancellation*. A native `korvai` that checks such programs, and Korvai from Java, are still a design, see
 [the steps](#in-which-steps). "Measured" marks what was tried on JDK 25 while writing the design.
 
 ## In short
 
 - A program **declares** the Java it calls, with Korvai types. `korvai check` compares that with the class file.
-- Every such function has the effect `Java` in its row. **Nothing can handle `Java`**, so it cannot be hidden either.
+- Every such function has the effect `Blocking` in its row, or `Java` if it is known not to wait for anything. **Nothing can handle them**, so they cannot
+  be hidden either.
 - `null` and exceptions show in the declared type: `Option` and `Fail[JavaError]`. Where they do not, they are panics.
 - A program puts Java behind an effect of its own. Tests handle that effect without Java.
 - Java calling back into Korvai waits for a later version.
@@ -40,20 +41,20 @@ extern "java.net.http.HttpResponse" {
   fun body(r: Response): String / {Java}
 }
 extern "java.net.http.HttpClient" {
-  fun newHttpClient(): HttpClient / {Java}
-  fun sendRequest(c: HttpClient, r: Request, h: BodyHandler): Response / {Java, Fail[JavaError]} = "send"
+  fun newHttpClient(): HttpClient / {Blocking}
+  fun sendRequest(c: HttpClient, r: Request, h: BodyHandler): Response / {Blocking, Fail[JavaError]} = "send"
 }
 
 pub record Page(status: Int, text: String)
 pub type Answer = Got(page: Page) | Broken(error: JavaError)
 pub effect Http { get(url: String): Answer }
 
-fun fetch(c: HttpClient, url: String): Page / {Java, Fail[JavaError]} = {
+fun fetch(c: HttpClient, url: String): Page / {Java, Blocking, Fail[JavaError]} = {
   val r = c.sendRequest(newBuilder(uri(url)).build(), ofString())
   Page(r.statusCode(), r.body())
 }
 
-pub fun withHttp[A, e](body: () -> A / {Http, Java | e}): A / {Java | e} = {
+pub fun withHttp[A, e](body: () -> A / {Http, Java, Blocking | e}): A / {Java, Blocking | e} = {
   val client = newHttpClient()
   handle body() with Http {
     get(url) -> resume(recover({ Got(fetch(client, url)) }) { e -> Broken(e) })
@@ -129,17 +130,36 @@ pub record JavaError(kinds: List[String], message: String)   // the exception's 
 It is plain data, so it can be matched, and sent to other nodes. One `Fail` per row still holds:
 [`mapFail`](https://cajunsystems.github.io/korvai/errors/) turns it into the program's own error.
 
-## The effect `Java`
+## The effects `Java` and `Blocking`
 
-- **`main` and tests have it by default**, like `Console`, and entries can have it too. `korvai check --deny Java` rules
-  it out in all three, and `korvai why Java` shows the way to it.
-- **It has no operations and cannot be handled.** A handler for an effect without operations would be empty, and would
+A row says which kind of call it is:
+
+| | For | How it runs on the [new runtime](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) |
+| --- | --- | --- |
+| `Java` | What never waits: for a file, the network, a lock or another thread | At once, on a thread that other fibers need too |
+| `Blocking` | All else | On a thread of its own, while the fiber waits as it does for a message |
+
+- **`korvai check` decides what can have `Java`**, by a list of the JDK's classes ([`QuickJava.kt`](https://github.com/CajunSystems/korvai/blob/main/src/main/kotlin/korvai/QuickJava.kt)): `Math`, `String`,
+  `StringBuilder`, the number types, `java.math`, `java.time`, the collections, `Optional`, the atomics, regular expressions, `URI`, `Path`, `Base64`, `Charset`, and
+  what makes an HTTP request or reads a response. Their static fields can have it too. Without the ones in there that do wait, such as `Path.toRealPath` and `UUID.randomUUID`.
+- **For all others `Java` is an error**, also if the author knows better. A call that waits on every one of the few threads would stop the whole program.
+- **`Blocking` is always allowed.** On the new runtime it costs a call about 40 µs if the program does nothing else, as threads have to be woken, and about 1 µs if many
+  fibers do it.
+- **An object can be of a class that extends one on the list**, and wait where that does not. This is looked at when the call is made, and it then runs like
+  `Blocking`.
+- **The old runtime, which programs use until the new one is complete,** has a thread for each fiber, so there both run as [below](#blocking-and-cancellation).
+
+For both:
+
+- **`main` and tests have it by default**, like `Console`, and entries can have it too. `korvai check --deny Java --deny Blocking` rules
+  them out in all three, and `korvai why Blocking` shows the way to one.
+- **They have no operations and cannot be handled.** A handler for an effect without operations would be empty, and would
   only hide that a function calls Java.
 - **There is no way to mark a call as pure.** That would be a way around `--deny`. What pure code needs, such as `sqrt`,
   belongs in the prelude.
-- **In a deterministic run it is a panic**, as `readLine` is. A clause of a handler *around* the run can call Java:
+- **In a deterministic run they are a panic**, as `readLine` is. A clause of a handler *around* the run can call Java:
   it belongs to the outside.
-- **Top-level `val`s cannot call it.** Create a client in `main`, and hold it in a handler or an actor.
+- **Top-level `val`s cannot call Java.** Create a client in `main`, and hold it in a handler or an actor.
 
 The roadmap said "not allowed in deterministic runs unless a handler replaces it". A handler for `Java` as a whole
 would get names and untyped values, so the program's own effect is what gets replaced.
@@ -163,7 +183,7 @@ with a plain call that blocks for 400 ms:
 | Another fiber performs an operation whose clause goes on after `resume`, while the fiber that the handler was set up in blocks | **401 ms for that operation** |
 | A scope that cancels the blocked fiber after 50 ms | **401 ms** |
 
-The last two have to be short. So a Java call works like this:
+The last two have to be short. So a Java call works like this on the old runtime. The first two hold for the new one too, and the others are what `Java` and `Blocking` decide there:
 
 1. **Cancelling interrupts the thread.** The fiber then ends as cancelled, whatever the call returned or threw. Its interrupt flag
    does not reach later calls. A `finally` block is not interrupted, as everywhere.
@@ -199,13 +219,16 @@ interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native 
   understands. `korvai build` removes nothing from that folder, so jars from earlier builds stay until you delete them.
 - **Libraries see the JDK and each other, and nothing of Korvai.** They have a class loader of their own, both in `korvai run` and in a built
   program, so a library can bring another version of Kotlin's library. It is also the one that they find as the context class loader.
+- **What a library's class does needs `Blocking`,** as only classes of the JDK are known never to wait. In a program with libraries, calls with
+  `Java` that sort or compare what a collection holds run as if they had `Blocking` too, since that may be an object of a library.
 - **Libraries are not shrunk**, since they may look up classes by name. A native executable has room for only one version of a class. So if a
   library comes with Kotlin's, `app.jar` has all of the version that Korvai uses, which comes first there.
 - **A library in a native executable** has to tell `native-image` itself what it looks up by name. Many do.
 
 ## Korvai from Java
 
-**Not built yet.**
+**Not built yet**, except for what it needs of the new runtime: `Live.start` runs a function of Korvai for a thread of Java and gives a
+`CompletableFuture`. A thread of the runtime cannot call it, since it must not wait.
 
 `korvai build --library` makes a jar with a Java class for each module and a static method for each `pub` function that Java can call:
 
@@ -234,6 +257,7 @@ interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native 
 | Smaller jars (done) | Libraries stay whole, and so does Kotlin's library if one of them needs it |
 | New: `Bytes` in the prelude | Files and sockets need it. An opaque `byte[]` can only be passed on |
 | New: `sqrt`, `pow` and the like in the prelude | So that arithmetic does not need `Java` |
+| The runtime rewrite, step 7 | Done. `Java` was one effect for all calls before, so a declaration of one that may wait has to say `Blocking` now |
 
 ## In which steps
 

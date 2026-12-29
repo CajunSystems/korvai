@@ -13,29 +13,17 @@ import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
-import org.junit.jupiter.api.extension.ExtendWith
-import org.junit.jupiter.api.extension.ExtensionContext
-import org.junit.jupiter.api.extension.TestExecutionExceptionHandler
-import org.opentest4j.TestAbortedException
+import org.junit.jupiter.api.Assumptions.assumeTrue
 
-/** For the runtime korvai.rt, which has to pass every test that uses only what it has already. */
+/** For the runtime korvai.rt, which has to pass the same tests. */
 internal val FIBERS = System.getProperty("korvai.fibers") != null
 
 /** Both engines have to pass every test. */
 internal val INTERPRET = isNative || System.getProperty("korvai.interpret") != null
 
 internal fun program(module: Module, host: Host = Host()) =
-    if (FIBERS) OnFibers(module, Korvai.prelude, host) else Korvai.program(module, host, INTERPRET)
+    if (!FIBERS) Korvai.program(module, host, INTERPRET) else if (INTERPRET) FiberInterpreter(module, Korvai.prelude, host) else OnFibers(module, Korvai.prelude, host)
 
-/** Skips tests that need something that the new runtime does not have yet. */
-class NotYetSkips : TestExecutionExceptionHandler {
-    override fun handleTestExecutionException(context: ExtensionContext, throwable: Throwable) {
-        generateSequence(throwable) { it.cause }.take(20).firstOrNull { it is NotYet }?.let { throw TestAbortedException(it.message) }
-        throw throwable
-    }
-}
-
-@ExtendWith(NotYetSkips::class)
 abstract class KorvaiTest {
     /** Runs a program and returns what it printed. */
     protected fun run(source: String, input: List<String> = emptyList()): String = run(source, input) { _, _ -> }
@@ -50,9 +38,6 @@ abstract class KorvaiTest {
         check(out.toString(), err.toString())
         return out.toString().trimEnd()
     }
-
-    /** What follows needs [what], and is skipped on the new runtime. */
-    protected fun needs(what: String) { if (FIBERS) throw NotYet(what, null) }
 
     protected fun main(body: String, decls: String = "") = run("$decls\nfun main() = {\n$body\n}")
 
@@ -266,7 +251,6 @@ class HandlerTest : KorvaiTest() {
 
     @Test
     fun `abort runs finally blocks innermost first, after the clause`() {
-        needs("clauses that run before 'finally' blocks")
         assertEquals(
             "clause\ninner\nouter\nrecovered x",
             main(
@@ -292,6 +276,48 @@ class HandlerTest : KorvaiTest() {
             "effect Ctl { stop(): Nothing; save(n: Int): Unit }",
         ),
     )
+
+    @Test
+    fun `a body that was given up does not come to its return clause`() = assertEquals(
+        // The `finally` block ends a `handle` in there with a value, after which the body could go on.
+        "asked\nover\n1",
+        main(
+            """
+            val r = handle {
+              handle {
+                try { p(1) } finally { println("over"); q(2); () }
+              } with Q { q(n) -> n }
+            } with P { p(n) -> { println("asked"); n }; return n -> { println("not this"); n } }
+            println(r.toString)
+            """,
+            "effect P { p(n: Int): Int }\neffect Q { q(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `nothing in the body can hide that a clause has crashed`() {
+        val decls = "effect P { p(n: Int): Int }"
+        for (clause in listOf("resume(1 / n)", "{ Clock.sleep(1.millis); resume(1 / n) }", "if n == 0 { 1 / n } else { resume(n) }")) assertEquals(
+            "division by zero",
+            // The failure of the block does not count, as the timeout has come first, and the timeout gives a value.
+            panic("handle { timeout(2.millis) { try { Clock.sleep(1.minute) } finally { p(0); () } }; println(\"not this\") } with P { p(n) -> $clause; return _ -> 1 }", decls),
+        )
+    }
+
+    @Test
+    fun `an operation in a timeout that its handler gives up is not a timeout`() = assertEquals(
+        "7",
+        main(
+            "println((handle { val r = timeout(1.minute) { p(7) }; println(\"not this\"); 1 } with P { p(n) -> n }).toString)",
+            "effect P { p(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `clauses that go on after resume without an end`() {
+        assumeTrue(FIBERS, "the old runtime runs out of memory")
+        assertEquals("stack overflow", panic("handle ticks(0) with Tick { tick() -> { val r = resume(1); r } }", "effect Tick { tick(): Int }\nfun ticks(n: Int): Unit / {Tick} = ticks(n + tick())"))
+    }
 
     @Test
     fun `a clause performs effects in the handlers outside its own`() = assertEquals(
@@ -525,14 +551,16 @@ class CompilerTest : KorvaiTest() {
 
     @Test
     fun `a full stack is a panic, whatever filled it`() {
+        // The interpreter of the new runtime gets as deep, and takes longer for it.
+        val (often, step) = if (INTERPRET && FIBERS) 20 to 5_000 else 200 to 500
         val out = main(
             """
             [0, 1, 2, 3].forEach { kind -> {
               var died = 0
               var i = 0
-              count(if kind == 3 { 10 } else { 200 }, { n -> {
+              count(if kind == 3 { ${often / 20} } else { $often }, { n -> {
                 val sink = spawn("sink") { drain(0) }
-                val a = spawn("w") { if kind == 3 { flood(sink, n * 40) } else { once(kind, 1000 + n * 500) }; () }
+                val a = spawn("w") { if kind == 3 { flood(sink, n * 40) } else { once(kind, 1000 + n * $step) }; () }
                 watch(a) { e -> match e { Down(Crashed(_)) -> 1; _ -> 0 } }
                 died = died + receive()
               } })
@@ -552,7 +580,8 @@ class CompilerTest : KorvaiTest() {
               else { plain(k, { handle emit(1) with Gen { emit(n) -> { val r = resume(n); r } } }) } }
             """,
         )
-        assertEquals("true\ntrue\ntrue\ntrue", out)
+        // On the new runtime only the recursion without an end is too deep.
+        assertEquals(if (FIBERS) "false\nfalse\nfalse\ntrue" else "true\ntrue\ntrue\ntrue", out)
     }
 
     @Test
@@ -597,7 +626,8 @@ class CompilerTest : KorvaiTest() {
             fun deep(k: Int): Int / {Clock} = if k == 0 { Clock.sleep(1.millis); 0 } else { 1 + deep(k - 1) }
             """,
         )
-        assertEquals("true", out)
+        // On the new runtime they do not need the stack.
+        assertEquals(if (FIBERS) "false" else "true", out)
     }
 
     @Test
@@ -719,6 +749,123 @@ class SharedHandlerTest : KorvaiTest() {
         }
         effect Ask { ask1(): Int }
     """
+
+    @Test
+    fun `a fiber is asked for two of its handlers at once`() = assertEquals(
+        "0",
+        main(
+            """
+            var wrong = 0
+            count(100, { seed -> Runtime.deterministic(seed).run {
+              var x = 0
+              var y = 0
+              handle handle par([1, 2, 3, 4]) { i -> if i % 2 == 0 { a() } else { b() } } with B { b() -> { x = x + 1; resume(x) } } with A { a() -> { y = y + 1; resume(y) } }
+              if x != 2 || y != 2 { wrong = wrong + 1 }
+            } })
+            println(wrong.toString)
+            """,
+            """
+            effect A { a(): Int }
+            effect B { b(): Int }
+            fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
+            """,
+        ),
+    )
+
+    @Test
+    fun `a body moves from fiber to fiber while something in it waits`() = assertEquals(
+        // What the inner body waits for wakes the first fiber that had it.
+        "0",
+        main(
+            """
+            var wrong = 0
+            count(100, { seed -> Runtime.deterministic(seed).run {
+              if once() != [3, 3, 3] { wrong = wrong + 1 }
+            } })
+            println(wrong.toString)
+            """,
+            """
+            effect P { p(): Int }
+            effect Q { q(): Int }
+            fun once(): List[Int] / {Fiber, Clock} =
+              handle handle par([1, 2, 3]) { _ -> scope { val a = fork { p() }; val b = fork { q() }; join(a) + join(b) + p() } }
+                with P { p() -> scope { val t = fork { resume(1) }; join(t) } }
+                with Q { q() -> scope { val t = fork { resume(1) }; join(t) } }
+            fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
+            """,
+        ),
+    )
+
+    @Test
+    fun `other fibers go on with a body whose inner handler is in its clause`() = assertEquals(
+        // The clause of the inner handler performs p while its own body waits for `resume`, and another fiber takes over both.
+        "again 5\n2\n6",
+        main(
+            """
+            println((handle {
+              handle { try { q(1) } finally { q(5); () } } with Q { q(n) -> { if n == 5 { println("again 5") }; p(n) } }
+            } with P { p(n) -> scope { val t = fork { resume(n + 1) }; join(t) } }).toString)
+            println((handle {
+              handle q(1) + p(2) with Q { q(n) -> try { resume(n + p(1)) } finally { p(0); () } }
+            } with P { p(n) -> scope { val t = fork { resume(n + 1) }; join(t) } }).toString)
+            """,
+            "effect P { p(n: Int): Int }\neffect Q { q(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `a fiber can end the body while that is in a finally block`() = assertEquals(
+        // The block goes on to its end, and the clause's result counts.
+        "started\ngiven up\nended\n5",
+        main(
+            """
+            println((handle scope {
+              val t = fork { Clock.sleep(20.millis); p(5) }
+              timeout(1.millis) { try { Clock.sleep(1.minute) } finally { println("started"); Clock.sleep(60.millis); println("ended") } }
+              println("not this")
+              join(t)
+            } with P { p(n) -> { println("given up"); n } }).toString)
+            """,
+            "effect P { p(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `clauses of every kind for twenty fibers at once`() = assertEquals(
+        "(40, 230) (40, 230) (40, 230) (16, 44) 24 500 true",
+        main(
+            """
+            var a = 0
+            val ra = handle total(20) with Add { add(n) -> { a = a + n; resume(1) }; end(n) -> n }
+            var b = 0
+            val rb = handle total(20) with Add { add(n) -> { val r = resume(1); b = b + n; r }; end(n) -> n }
+            var c = 0
+            val rc = handle total(20) with Add { add(n) -> { c = c + n; Clock.sleep(1.millis); resume(1) }; end(n) -> n }
+            var d = 0
+            val rd = handle total(8) with Add { add(n) -> { d = d + n; scope { val t = fork { resume(1) }; join(t) } }; end(n) -> n }
+            var e = 0
+            val re = handle {
+              handle sum(par(upTo(12)) { n -> add(n) + out(n) }) with Add { add(n) -> { val r = resume(out(1)); r }; end(n) -> n }
+            } with Out { out(n) -> { e = e + 1; scope { val t = fork { resume(1) }; join(t) } } }
+            val rf = handle sum(par(upTo(20)) { n -> try { if n == 7 { end(500) } else { add(n) } } finally { add(1); () } })
+              with Add { add(n) -> resume(1); end(n) -> n }
+            var opened = 0
+            var closed = 0
+            handle timeout(5.millis) { par(upTo(20)) { n -> { add(0); try { Clock.sleep(1.minute) } finally { end(0); () } } } } with Add {
+              add(n) -> { opened = opened + 1; resume(1) }
+              end(n) -> { closed = closed + 1; resume(1) }
+            }
+            println("${'$'}{(ra, a)} ${'$'}{(rb, b)} ${'$'}{(rc, c)} ${'$'}{(rd, d)} ${'$'}{re} ${'$'}{rf} ${'$'}{opened == closed}")
+            """,
+            """
+            effect Add { add(n: Int): Int; end(n: Int): Int }
+            effect Out { out(n: Int): Int }
+            fun upTo(n: Int): List[Int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].filter { x -> x <= n }
+            fun sum(xs: List[Int]): Int = xs.fold(0) { a, b -> a + b }
+            fun total(n: Int): Int / {Add, Fiber, Clock} = sum(par(upTo(n)) { i -> { if i % 3 == 0 { Clock.sleep(1.millis) }; add(i) + add(1) } })
+            """,
+        ),
+    )
 
     @Test
     fun `clauses that change a var through a function take turns`() = assertEquals(
@@ -2292,7 +2439,6 @@ class CheckerTest : KorvaiTest() {
         rejects(rejected, "fun main() = recover({ scope { mapFail({ fork { fail(1) }; () }) { n -> \"b\" } } }) { _ -> () }")
         rejects(rejected, "fun main() = scope { handle { fork { fail(\"a\") }; () } with Fail { fail(_) -> () } }")
         val bg = "fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork { f() }; () }"
-        needs("handlers that a forked fiber can tell apart")
         // Not seen before it happens. The Int that the outer handler expects must not be a String.
         val hidden = "recover({ scope { recover({ bg { fail(\"a\") } }) { s -> println(s) }; if 1 > 2 { fail(1) } } }) { n -> println(\"${'$'}{n + 1}\") }"
         assertEquals("a forked fiber failed inside a handler for Fail that is inside its scope: uncaught failure: \"a\"", panic(hidden, bg))
@@ -2619,6 +2765,115 @@ class SimulationTest : KorvaiTest() {
         ),
     )
 
+    private val outside = """
+        effect T { t(n: Int): Int }
+        fun work(): String / {T, Fiber, Clock, Console} = scope {
+          val f = fork { try { Clock.sleep(1.minute); 1 } finally { println("cleanup f") } }
+          val r = try { t(1) + t(2) } finally { println("cleanup main") }
+          cancel(f)
+          "work ${'$'}{r}"
+        }
+        fun order(): String / {T, Fiber, Actor[String], Actors} = {
+          val me = self()
+          scope { ["a", "b", "c"].forEach { x -> fork { [1, 2, 3].forEach { n -> { t(n); send(me, x) } } } } }
+          [1, 2, 3, 4, 5, 6, 7, 8, 9].map({ _ -> receive() }).fold("") { a, b -> a + b }
+        }
+    """
+
+    @Test
+    fun `a handler around a run can do anything with it`() {
+        fun handled(clause: String) = main("println(recover({ handle Runtime.deterministic(1).run { work() } with T { t(n) -> $clause } }) { e -> \"failed \" + e })", outside)
+        val cleanup = "cleanup main\ncleanup f\n"
+        assertEquals(cleanup + "work 3", handled("{ Clock.sleep(1.millis); resume(n) }"))
+        assertEquals(cleanup + "after 2\nafter 1\nwork 30!!", handled("{ val r = resume(n * 10); println(\"after \" + n.toString); r + \"!\" }"))
+        assertEquals(cleanup + "gave up", handled("if n == 2 { \"gave up\" } else { resume(n) }"))
+        assertEquals("clause\n" + cleanup + "failed bad", handled("{ if n == 2 { println(\"clause\"); fail(\"bad\") }; resume(n) }"))
+        assertContains(assertFailsWith<Panic> { handled("resume(1 / (n - 2))") }.msg, "division by zero")
+    }
+
+    @Test
+    fun `how long a handler around a run takes changes nothing in it`() {
+        assumeTrue(FIBERS, "the old runtime counts the sleep of a clause as the run's own")
+        assertEquals(
+            "true true 45 180",
+            main(
+                """
+                fun same(xs: List[String]): Boolean = xs.fold(true) { all, x -> all && Some(x) == xs.first }
+                val slow = [0, 3, 1, 0, 2].map { k -> handle Runtime.deterministic(5).run { order() } with T { t(n) -> { Clock.sleep((k * n % 4).millis); resume(n) } } }
+                var k = 0
+                val turns = [1, 2, 3, 4, 5].map { _ -> handle Runtime.deterministic(5).run { order() } with T { t(n) -> { k = k + 1; yield(); resume(k) } } }
+                // One fiber has the handler, and each run is in another.
+                var all = 0
+                handle par([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) { seed -> Runtime.deterministic(seed).run { order() } } with T { t(n) -> { all = all + 1; resume(n) } }
+                println("${'$'}{same(slow)} ${'$'}{same(turns)} ${'$'}{k} ${'$'}{all}")
+                """.replace("fun same(xs: List[String]): Boolean = xs", "val same = { xs: List[String] -> xs").replace("== xs.first }\n", "== xs.first } }\n"),
+                outside,
+            ),
+        )
+    }
+
+    @Test
+    fun `cancelling reaches a run`() {
+        assumeTrue(FIBERS, "the old runtime goes on to the end of it")
+        assertEquals(
+            "cleanup\ntrue",
+            main("val r = timeout(30.millis) { Runtime.deterministic(1).run { try { spin(900000) } finally { println(\"cleanup\") } } }\nprintln((r == None).toString)",
+                "fun spin(n: Int): Int / {Clock} = if n == 0 { 1 } else { pure(3000); Clock.sleep(1.millis); spin(n - 1) }\nfun pure(n: Int): Int = if n == 0 { 0 } else { pure(n - 1) }"),
+        )
+    }
+
+    @Test
+    fun `a run cannot resume the body of a handler around it`() {
+        assumeTrue(FIBERS, "the old runtime calls it a deadlock")
+        assertContains(panic("handle p(1) with P { p(n) -> Runtime.deterministic(1).run { resume(n) } }", "effect P { p(n: Int): Int }"), "a deterministic run cannot resume the body")
+        // And the other way round, which the old runtime can do.
+        assertContains(
+            panic(
+                "handle mid() with O { o(f) -> resume(7) }",
+                """
+                effect O { o(f: () -> Int / {Fiber, Clock, O}): Int }
+                effect I { i(): Int }
+                fun body(): Int / {I, O} = i() + 1
+                fun go(): Int / {O, Fiber, Clock} = handle body() with I { i() -> o({ resume(5) }) }
+                fun mid(): Int / {O, Fiber, Clock} = handle Runtime.deterministic(1).run { go() } with O { o(f) -> { val r = f(); resume(r) } }
+                """,
+            ),
+            "the body of a handler in a deterministic run cannot be resumed outside of it",
+        )
+    }
+
+    @Test
+    fun `a runtime in a function whose type does not say so`() {
+        val depth = if (FIBERS) 1500 else 100   // the interpreter needs far more stack
+        val decls = """
+            fun live(n: Int): Int = Runtime.live.run { val xs = par([1, 2, 3]) { i -> { Clock.sleep(1.millis); i * n } }; xs.fold(0) { a, b -> a + b } }
+            fun det(n: Int): Int = Runtime.deterministic(n).run { val xs = par([1, 2, 3]) { i -> { Clock.sleep(1.minute); i * n } }; xs.fold(0) { a, b -> a + b } }
+            fun apply(f: () -> Int): Int = f() + 1
+            fun deep(n: Int, f: () -> Int): Int = if n == 0 { f() } else { deep(n - 1, f) + 0 }
+        """
+        val body = """
+            println("${'$'}{live(1)} ${'$'}{det(1)} ${'$'}{apply({ live(2) })} ${'$'}{apply({ det(2) })} ${'$'}{deep($depth, { live(3) + det(3) })}")
+            println("${'$'}{[1, 2].map { n -> live(n) + det(n) }}")
+            // Many more at once than there are threads, and each needs others to run meanwhile.
+            println(par(upTo(60)) { n -> apply({ live(n) }) + apply({ det(n) }) }.fold(0) { a, b -> a + b }.toString)
+        """
+        val upTo = "fun upTo(n: Int): List[Int] = if n == 0 { [] } else { upTo(n - 1).append(n) }"
+        assertEquals("6 6 13 13 36\n[12, 24]\n22080", main(body, decls + upTo))
+        // The same inside a deterministic run, which has one thread only.
+        assertEquals(
+            "6 13 18\n[6, 12]\n11040",
+            det(
+                """
+                println("${'$'}{live(1)} ${'$'}{apply({ live(2) })} ${'$'}{deep($depth, { live(3) })}")
+                println("${'$'}{[1, 2].map { n -> live(n) }}")
+                println(par(upTo(60)) { n -> apply({ live(n) }) }.fold(0) { a, b -> a + b }.toString)
+                """,
+                decls + upTo,
+            ),
+        )
+        assertContains(panic("Runtime.deterministic(1).run { println(apply({ Runtime.live.run { receive() + 1 } }).toString) }", decls), "deadlock")
+    }
+
     @Test
     fun `a failing seed is reported, replayed and simplified`() {
         val source = """
@@ -2763,7 +3018,7 @@ class LifetimeTest : KorvaiTest() {
 
     @Test
     fun `a function out of a record is not followed, so there it is a panic`() = assertEquals(
-        "Down(Crashed(\"the handler for Log has already returned\"))",
+        "Down(Crashed(\"the handler for Log has already returned${if (FIBERS) " (at test.krv:6:55)" else ""}\"))",
         run(
             decls + """
             record Starter[e](go: () -> Ref[String] / e)
@@ -2891,6 +3146,61 @@ class GenTest : KorvaiTest() {
     fun `an error with a constructor is told apart by it`() {
         assertContains(failure("type_error()", "type E = A(n: Int) | B\nfun type_error(): Unit / {Gen, Fail[E]} = { val x = Gen.int(0, 100); if x > 30 { fail(A(x)) } else if x > 20 { fail(B) } }"), Regex("A\\(31\\)|B"))
     }
+
+    @Test
+    fun `the same failure is found whichever way the program runs`() {
+        // Compiled or not, on both runtimes, and with a pause at every operation.
+        val message = failure(lost, cell)
+        // Without the JDK's continuations, the old runtime has more to decide: when the body of a handler and its clauses take turns.
+        val last = if (!FIBERS && System.getProperty("korvai.fallback") != null) 17 else 10
+        assertEquals("2:0=1/2,1=1/101,2=1/2,$last=1/2", Regex("replay\\(\"(.*)\"\\)").find(message)!!.groupValues[1])
+        assertEquals(message, failure(lost, cell))
+    }
+
+    @Test
+    fun `a report says if there was no time to look for the simplest failure`() {
+        fun report(seconds: Int) = assertFailsWith<Panic> {
+            for (a in forAllSeeds(listOf(1L), seconds)) if (a.exploration.number(0, 1_000_000, Pos("t.krv", 1, 1)) >= 0) a.exit = Panic("no", null)
+        }.msg
+        val note = "the search was stopped after 0 seconds, so there may be a simpler one"
+        assertContains(report(0).lines(), note)
+        assertFalse("the search was stopped" in report(60))
+    }
+
+    @Test
+    fun `a failure in an item, or in a handler around it all`() = assertEquals(
+        "item 1\nitem 1\nclause\n303\n0 0 7\n0 1 7\n1 0 7\n1 1 7",
+        main(
+            """
+            forAllSeeds(2) { _ -> println(recover({ Gen.list(3) { if Gen.int(0, 9) >= 0 { fail("item") } else { 1 } }.toString }) { e: String -> e } + " " + Gen.int(1, 1).toString) }
+            println(recover({ handle forAllSeeds(5) { s -> { o(s); () } } with O { o(n) -> if n == 2 { fail("clause") } else { resume(n) } }; "no" }) { e: String -> e })
+            println((handle { forAllSeeds(5) { s -> { o(s); () } }; 0 } with O { o(n) -> if n == 3 { n } else { val r = resume(n); r + 100 } }).toString)
+            forAllSeeds(2) { s -> forAllSeeds(2) { t -> println("${'$'}{s} ${'$'}{t} ${'$'}{Gen.int(7, 7)}") } }
+            """,
+            "effect O { o(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `cancelling ends a search`() {
+        assumeTrue(FIBERS, "the old runtime tries all seeds first")
+        for (body in listOf("pure(1000); ()", "Runtime.deterministic(s).run { Clock.sleep(1.second) }")) assertEquals(
+            "None",
+            main("println((timeout(30.millis) { forAllSeeds(1_000_000_000) { s -> { $body } } }).toString)", "fun pure(n: Int): Int = if n == 0 { 0 } else { pure(n - 1) }"),
+        )
+    }
+
+    @Test
+    fun `a property in a function whose type does not say that it waits`() = assertEquals(
+        "ok",
+        main(
+            "prop(); apply({ prop() }); println(\"ok\")",
+            """
+            fun prop(): Unit = forAllSeeds(5) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) }; Runtime.live.run { Clock.sleep(1.millis) } } }
+            fun apply(f: () -> Unit): Unit = f()
+            """,
+        ),
+    )
 
     @Test
     fun `fibers and nested runs can draw, whatever handles Gen outside`() {
@@ -3173,6 +3483,88 @@ class ClusterTest : KorvaiTest() {
             """,
         ),
     )
+
+    @Test
+    fun `nothing of a crashed node goes on, wherever it waits`() = assertEquals(
+        """[None, Some("[]")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a {
+              spawn("sleeper") { try { Clock.sleep(60.minutes) } finally { println("cleanup 1") }; receive() == 1 }
+              scope {
+                fork { try { recover({ ask(spawn("mute") { receive(); receive() == Mute }, { _ -> Mute }, 60.minutes) }) { _ -> Mute } } finally { println("cleanup 2") } }
+                inside().toString
+              }
+            } else {
+              Clock.sleep(1.second)
+              crash(a)
+              Clock.sleep(120.minutes)
+              "[]"
+            }
+            """,
+            """
+            type Q = Mute
+            // Its type does not say that it waits, so the fiber has to keep its stack.
+            fun inside(): Int = Runtime.live().run { Clock.sleep(60.minutes); 1 }
+            """,
+        ),
+    )
+
+    @Test
+    fun `a cancelled cluster cleans up on every node that is there`() {
+        assumeTrue(FIBERS, "the old runtime does not")
+        val out = main(
+            """
+            val done = race([
+              { Runtime.deterministic(1).cluster(["a", "b", "c"]) { me -> {
+                if me == c { crash(c) }
+                try { loop { Clock.sleep(1.second) } } finally { println(me.name) }
+              } }; Some(1) },
+              { Clock.sleep(50.millis); None },
+            ])
+            println(done.toString)
+            """,
+            lib,
+        )
+        assertEquals("None", out.lines().last())
+        assertEquals(listOf("None", "a", "b"), out.lines().sorted())
+    }
+
+    @Test
+    fun `no failure of nodes and connections leaves anybody waiting`() {
+        run(
+            """
+            type P = Ping(n: Int, r: Ref[Int]) | Die | Lost | Ended(e: WatchEvent)
+            val name: ActorName[P] = actorName("p")
+            val all: ActorName[P] = actorName("all")
+            val w: Entry[Int, P] = entry({ k -> { joinGroup(all); serve(k) } }, mailbox = Bounded(3))
+            fun serve(k: Int): Unit / {Actor[P], Actors, Fail[String]} = match receive() { Ping(n, r) -> { send(r, n + k); serve(k) }; Die -> fail("boom"); Lost -> serve(k + 1); Ended(_) -> serve(k) }
+            fun pick(ns: List[Node]): Node / {Random} = match ns.drop(nextInt(ns.size)).first() { Some(n) -> n; None -> Node("a") }
+            fun act(i: Int, ns: List[Node]): Unit / {Random, Cluster, Network, Actors, Clock, Actor[P], Fiber} = if i > 0 {
+              match nextInt(9) {
+                0 -> partition(pick(ns), pick(ns))
+                1 -> heal(pick(ns), pick(ns))
+                2 -> if nextInt(6) == 0 { crash(pick(ns)) }
+                3 -> { recover({ val r = spawnOn(pick(ns), w, i); watch(r) { e -> Ended(e) }; () }) { _ -> () } }
+                4 -> { register(name, { _ -> Lost }); () }
+                5 -> match lookup(name) { Found(r) -> { val t = Clock.now(); recover({ ask(r, { to -> Ping(1, to) }, 5.seconds); () }) { _ -> () }; assert(Clock.now() - t < 5001.millis, "late") }; _ -> () }
+                6 -> members(all).forEach { r -> send(r, if nextInt(4) == 0 { Die } else { Lost }) }
+                7 -> { timeout(300.millis, { members(all).forEach { r -> recover({ ask(r, { to -> Ping(1, to) }, 10.seconds) }) { _ -> 0 } } }); () }
+                _ -> { receiveWithin(500.millis); () }
+              }
+              act(i - 1, ns)
+            }
+            fun main() = {
+              forAllSeeds(200) { seed -> {
+                val ns = [Node("a"), Node("b"), Node("c")]
+                val out = Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> { act(25, ns); me.name } }
+                assert(out.size == 3, "size")
+              } }
+            }
+            """,
+        )
+    }
 
     @Test
     fun `a partition is noticed on both sides and heals`() = assertEquals(

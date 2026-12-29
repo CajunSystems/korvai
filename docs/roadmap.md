@@ -74,14 +74,14 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 | --- | --- | --- | --- |
 | 0 | A spike: what the compiler would generate, written by hand, to check the numbers first | S | [Done](runtime-rewrite.md#12-what-step-0-found). The numbers are within their [limits](runtime-rewrite.md#13-what-step-1-did) |
 | 1 | The core of the runtime, `korvai.rt`: tasks, mailboxes, timers, scopes, cancelling, supervision, a deterministic mode | L | [Done](runtime-rewrite.md#13-what-step-1-did) |
-| 2 | The compiler: which functions can pause, and code that pauses and resumes them | L | [Written](runtime-rewrite.md#14-what-step-2-did). Beside the old one, which programs use until step 9 |
-| 3 | Handlers as plain objects in the context, and `resume` as a chain of frames | L | Next |
-| 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | |
-| 5 | `forAllSeeds`, shrinking, `replay` and faults on it | M | |
-| 6 | The interpreter | M to L | Needs a decision: pausable, or only for code that cannot pause |
-| 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | Needs a decision: which one is the default |
-| 8 | Sockets and clusters without a thread each | M | |
-| 9 | Remove the old runtime, and measure | M | |
+| 2 | The compiler: which functions can pause, and code that pauses and resumes them | L | [Done](runtime-rewrite.md#14-what-step-2-did). Beside the old one, which programs use until step 9 |
+| 3 | Handlers as plain objects in the context, and `resume` as a chain of frames | L | [Done](runtime-rewrite.md#15-what-step-3-did). No slower anywhere, and about 8 times faster where a clause goes on after `resume` |
+| 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | [Done](runtime-rewrite.md#16-what-step-4-did). With `Runtime.deterministic`, which their tests need |
+| 5 | `forAllSeeds`, shrinking and `replay` on it | M | [Done](runtime-rewrite.md#17-what-step-5-did). Faults need simulated clusters, so they come with step 8 |
+| 6 | The interpreter | M to L | [Done](runtime-rewrite.md#18-what-step-6-did). It can pause anywhere, so every test still runs on two engines |
+| 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | [Done](runtime-rewrite.md#19-what-step-7-did). `Java` only for what is known not to block. With an entry point for Java |
+| 8 | Sockets and clusters without a thread each, simulated ones and faults too | M | [Written](runtime-rewrite.md#20-what-step-8-did). An `ask` between two nodes takes about a third of the time |
+| 9 | Remove the old runtime, and measure | M | Next |
 
 ## Mutation in the row
 
@@ -109,7 +109,7 @@ have to return `(Int) -> Int / {Mutation}`.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Call Java through a `Java` effect | L | In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
+| 1 | Call Java through the effects `Java` and `Blocking` | L | In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
 | 2 | Call Korvai from Java | M | Only `pub` functions whose effects have default handlers |
 | 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry. Names jars too |
 | 4 | A version policy for the language and the JDK | S | |

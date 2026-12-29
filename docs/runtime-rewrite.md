@@ -152,7 +152,8 @@ A function **can pause** if a call in it can, transitively, reach a pausing oper
 | `Blocking` calls (new, section 4.7), I/O operations | yes |
 | `send` to an unbounded or drop-on-full mailbox, `spawn`, `fork`, `self` | yes: see section 13 |
 | an operation of a user-defined effect | yes, unless every handler that can handle it ends each clause in `resume` (usually unknown statically: treat as yes) |
-| `Fail`, `Java` (non-blocking) | no |
+| `Fail` | no |
+| `Java` (non-blocking) | yes: see section 19 |
 
 **Rules:**
 
@@ -367,8 +368,8 @@ Semantics are unchanged (`docs/semantics.md`, "Fibers" and "The limits of cancel
 - **`Java`**: calls that don't block, run inline on the worker.
 - **`Blocking`**: calls that may block, run on the blocking pool while the task pauses.
 
-The checker enforces it; `korvai check --deny Blocking` lists where blocking happens. Which externs default to which
-is a decision for the maintainers (section 10).
+The checker enforces it; `korvai check --deny Blocking` lists where blocking happens. A row always says which one it is, and
+only known classes can have `Java` (section 19).
 
 **Java calling Korvai** (roadmap v0.5): an entry point starts a task and waits for it on a `CompletableFuture`. It
 must be called from a thread that isn't a worker. That check is outside fibers, so `Thread.currentThread()` is fine
@@ -407,8 +408,7 @@ The same runtime with one worker:
 
 ### 4.10 The interpreter
 
-The tree-walking interpreter has to pause at the same points. There are two options; this is a decision for the
-maintainers (section 10):
+**Decided: the pausable one** (section 18). The tree-walking interpreter has to pause at the same points. There were two options:
 
 - **Pausable interpreter.** Make it an explicit-stack machine (CEK style), whose state is the frame chain. Most work,
   keeps two engines.
@@ -507,14 +507,16 @@ Hand-written frames stand in for compiled code.
 ### Step 4: concurrency semantics
 
 **Deliverable:** `fork`, `join`, `par`, `scope`, `race`, `timeout`, `spawn`, supervision and restarts with backoff,
-`ask`, `lookup` and bounded mailboxes, all on the new runtime.
+`ask` and bounded mailboxes, and `Runtime.deterministic(seed).run`, which most of their tests use, all on the new
+runtime. (`lookup` belongs to clusters, so it comes with step 8.)
 
 **Acceptance:** every test for `docs/semantics.md` passes, including `ActorTest` (29 cases), and `examples/booking.krv`
 passes.
 
 ### Step 5: deterministic runs
 
-**Deliverable:** `forAllSeeds`, shrinking, `replay`, fault injection, all on the runtime's deterministic mode.
+**Deliverable:** `forAllSeeds`, shrinking and `replay`, all on `Runtime.deterministic`, which step 4 has brought. (Fault
+injection breaks simulated clusters, so it comes with them, in step 8.)
 
 **Acceptance:**
 
@@ -540,6 +542,7 @@ inside `Blocking` while other actors keep running on one worker.
 ### Step 8: I/O and cluster
 
 **Deliverable:** the selector driver; `LiveCluster` and `ClusterHome` on it, with no `Thread.sleep` loops on workers.
+Also simulated clusters (`DeterministicRuntime.cluster`) on `Sim`, with the faults that step 5 left out: lost nodes and a broken network.
 
 **Acceptance:** the cluster tests pass. Some of them write to the system temp folder, so run them on a normal
 machine.
@@ -615,7 +618,8 @@ These come from bugs found while building spindle. Assert them where possible.
 
 1. **Default for Java externs:** `Blocking` (safe; a cheap call pays a hand-off) or `Java` (fast; a mistake stalls a
    worker). Or a list of known-safe classes (`java.lang.Math`, `String`, collections) that default to `Java`.
-2. **Interpreter scope:** fully pausable, or only for code that can't pause (4.10).
+   **Decided in step 7:** a list, and only what is on it can be `Java`. All else has to say `Blocking`.
+2. **Interpreter scope:** fully pausable, or only for code that can't pause (4.10). **Decided in step 6:** fully pausable.
 3. **Specializing row-polymorphic functions** (4.2): only if step 2's measurements show the fast-path check matters.
 4. **Bounded mailboxes by default?** Today the default is unbounded. Cheap pausing makes `Block` affordable.
 
@@ -783,6 +787,15 @@ needs. [`Emit.kt`](../src/main/kotlin/korvai/Emit.kt) makes the two copies of a 
 | ping_pong | 49 | 53 | 1,573 |
 | ask | 208 | 183 | 11,147 |
 
+On the M4 Pro (14 cores, JDK 25) at commit `2f2e472`, the range of the medians of three runs. The machine was slower that day than for section 13: the code
+of step 1, measured again, took 27 for ping_pong and 87 for `ask`.
+
+| | By hand, 14 workers | By hand, 1 worker | Compiled | Compiled, old runtime | Limit |
+|---|---|---|---|---|---|
+| ping_pong | 27 | 27 to 29 | 31 to 32 | 621 to 697 | 60 |
+| ask | 87 to 93 | 87 to 90 | 105 to 110 | 12,585 to 12,678 | 150 |
+| spawn | 186 to 193 | 79 to 82 | | | 500, with a message and a reply |
+
 ### What differs from the design
 
 1. **A function pauses if its row lets it and something in it can** (4.2). The second part keeps the checks out of functions with a row variable that only compute.
@@ -798,8 +811,344 @@ needs. [`Emit.kt`](../src/main/kotlin/korvai/Emit.kt) makes the two copies of a 
 
 ### What later steps have to know
 
-- **Step 3:** `Fail` is an exception that `Operations.handleFail` catches, for now. So a clause runs after the `finally` blocks of the body, and must run before them.
-  And nobody notices a `fork` under a handler for `Fail` inside its scope. Both have a test that is skipped (`needs` in `KorvaiTest.kt`).
+- **Step 3:** `Fail` was an exception that a `handle` caught, so its clause ran after the `finally` blocks of the body and not before them. Section 15 has what
+  replaced that.
 - **Step 5 to 8:** `Fibers.functions` and `Fibers.effects` list what there is. The compiler refuses all else with `NotYet`.
 - **Diagnostics:** a panic of the runtime has the position of the call that paused, but not yet the chain of frames (4.3).
 - A frame is used again after it has been resumed, so nothing may resume it twice.
+
+## 15. What step 3 did
+
+Handlers work on the new runtime, those of programs for built-in effects too. `Env` has the list of handlers around the code that runs (`Node`), and a performed
+operation looks for the first one for its effect there. [`Handler.java`](../src/main/java/korvai/rt/Handler.java) is both an installed handler and the frame of its
+`handle`.
+
+| Clause | What performing the operation does |
+|---|---|
+| Ends in `resume` in every case | Calls the clause, on the stack |
+| Any other | Takes the frames up to the `handle` out of the chain, as a `Resumption`, and runs the clause in place of the `handle`. `resume` puts them back |
+| `Fail` | Throws to the `handle`. Frames that have to clean up are kept, and run after the clause |
+| Of a handler whose clauses take turns, performed in another fiber | Asks the fiber that the body belongs to (`Request`), and waits for the answer |
+
+`Coroutine.java` is still there. The old runtime needs it, and `korvai` uses that until step 9.
+
+### Numbers
+
+Milliseconds for a warm run on the machine of section 12, the median of 9 after 16 to warm up. The old runtime used the JDK's continuations.
+
+| | Old | New |
+|---|---|---|
+| 200,000 operations on a state handler | 2.9 | 2.9 |
+| 200,000 operations whose clause is `resume(n + 1)` | 3.2 | 2.0 |
+| 50,000 operations whose clause goes on after `resume` | 53 | 6.4 |
+| 200,000 operations whose clause resumes in one branch only | 119 | 15 |
+| 200,000 operations whose clause calls a function value | 169 | 6.8 |
+| 100,000 times `recover`, half of which fail | 140 | 14 |
+
+A state handler took 6.5 at first, because a task whose turn is over woke another worker, which then took it away from its caches. Now it just goes on if
+nothing else waits for that worker. ping_pong, `ask` and spawn take as long as before.
+
+### How it was checked
+
+- **The existing tests** for handlers run on the new runtime, and none is skipped.
+- **Random programs** full of handlers print the same on both runtimes:
+  [`RandomHandlersTest.kt`](../src/test/kotlin/korvai/RandomHandlersTest.kt). About 2,000 larger ones did too, before this was a test. That found most of the mistakes
+  that now have a test of their own.
+- **Twenty fibers at once** with clauses of each kind, for races, also with a pause at every operation.
+
+### What sections 12 to 14 had left open
+
+- **An operation in a `finally` block** whose clause goes on after `resume`: the clause cannot be cancelled while the block runs. After the `handle` that is
+  as it was before.
+- **A body that its handler has given up** can still perform operations in its `finally` blocks, also with that handler. Such a clause can resume, but what it
+  gives does not count, and neither does the `return` clause.
+- **Clauses that take turns** run in the fiber that the body belongs to, even while that one waits for something else.
+- **`resume` called in another fiber** moves the body there, with the handlers in it. From then on that fiber answers for them. Such a body cannot `receive`, like
+  any forked fiber.
+- **A `fail`** runs the clause first and then the `finally` blocks. Without a handler it ends the fiber.
+- **A `fork` under a handler for `Fail` inside its scope** is a panic if that fiber fails, as before.
+
+### What differs from the design
+
+1. **Clauses do not run on the stack of the operation** unless they are called directly. The body leaves the stack first, so clauses that go on after
+   `resume` can be nested as deep as the heap lets them. Up to a million frames, that is: more are a panic, `stack overflow`.
+2. **Three things differ from the old runtime** on purpose. A fiber that was started by a `finally` block of a body that was given up can perform operations; it
+   was cut off before. Code of such a body does not go on after a `handle` or `timeout` in it. And if a runtime inside another fails, its `finally` blocks run
+   before the handlers for `Fail` around it get to know.
+
+### What later steps have to know
+
+- **Step 4:** most of it is there, since steps 1 to 3 needed it. `fibersTest` says what is still skipped.
+- **Step 5:** `LiveWorker` lets a task go on if nobody waits. `Sim` must not, as each operation is a choice there.
+- **Step 9:** compiled code finds handlers through `korvai.rt.Handler` only, so `Coroutine.java` can go with the old runtime.
+
+## 16. What step 4 did
+
+Fibers, actors, supervision and bounded mailboxes already worked, as steps 1 to 3 needed them. What was missing was `Runtime.deterministic(seed).run`: about 65 of
+the 96 tests that were still skipped use it. So that has moved here from step 5.
+
+A deterministic run ([`Sim.java`](../src/main/java/korvai/rt/Sim.java)) has no thread. It is an object on the heap, and the fiber that calls it runs its tasks one
+after the other. After 128 of them it lets others have the worker, if they want it.
+
+| | What happens |
+|---|---|
+| A handler around the run gets an operation from inside | The run stands still until it has the answer, so how long that takes changes nothing. Clauses that only compute are called directly |
+| The fiber that has the run is cancelled | The run is cancelled between two of its tasks, and its `finally` blocks run |
+| Every fiber in it waits | Its clock jumps to the next timer. Without one, it is a deadlock, and a panic |
+
+### Mistakes from before that this found
+
+`examples/booking.krv` hung, and its test had been skipped so far. The last of these came up in a new random test.
+
+- **A handler's request was forgotten** if a fiber was asked for two of its handlers at once, one inside the other. Whoever had asked waited for ever.
+- **A wake got lost** if a body moved on to a third fiber while something in it waited. What it waited for woke the first one, which passed that on to the
+  second only. Now each fiber that has had a body wakes the one that has it.
+- **`Runtime.live.run` in a function without effects** was an internal error. Such a runtime handles all that waits inside it, so the function's type does not say
+  that it pauses. The compiler now knows what comes to such a call (`runs` in [`Pause.kt`](../src/main/kotlin/korvai/Pause.kt)). If a function value hides it, the call
+  keeps its stack and blocks its thread, and another worker takes over meanwhile. In a deterministic run the other tasks run on top of it.
+
+### How it was checked
+
+- **The existing tests**: none for this step is skipped any more. `fibersTest` skips only what needs `forAllSeeds` or `replay` (step 5), Java (step 7) and clusters
+  (step 8).
+- **The examples** `booking.krv` and `race.krv` with a plain loop over the seeds instead of `forAllSeeds`: 2,000 evenings of `booking.krv` hold what it promises, and
+  `race.krv` finds its planted race. The programs in [`semantics.md`](semantics.md) print what they should.
+- **Random programs** in which several fibers share handlers that are inside each other, with 40 schedules each and live. They know how often each handler has to be
+  used. About 2,400 of them were right, with 2, 4 and 14 workers and with a pause at every operation. 961 ran on the old runtime too.
+
+### Numbers
+
+Milliseconds for a warm run on the machine of section 12, the median of 5.
+
+| | Old | New |
+|---|---|---|
+| 2,000 deterministic runs of an evening in `booking.krv` | 1,502 | 86 |
+
+Handlers, ping_pong, `ask` and spawn take as long as after step 3.
+
+### What differs from the old runtime
+
+1. **The same seed gives another schedule**, but still the same one each time.
+2. **Cancelling reaches a run.** Before, a `timeout` around one waited for its end.
+3. **A sleep in a handler around a run** takes real time, and not that of the run.
+4. **To `resume` the body of a handler from inside a deterministic run** is a panic that says so. It was reported as a deadlock.
+5. **Runs do not need a stack of their own**, so a hundred in actors with a deep recursion each no longer crash some of them.
+
+### What later steps have to know
+
+- **Step 5:** `Sim` takes a `Decisions`, as `forAllSeeds` needs it. The program's `Random` has a generator of its own, so another schedule does not change what it
+  draws. The list of events for a report and lost nodes are still missing. The two examples can use `forAllSeeds` again in `ExamplesTest`.
+- **Step 7:** what blocks a thread can use `LiveWorker.await` and `Live.blocks`, which start another worker if too few are left.
+
+## 17. What step 5 did
+
+`forAllSeeds`, `replay` and the effect `Gen` work on the new runtime, with shrinking and the same reports as before.
+
+- **One search for both runtimes.** What to run next, how to make a failure simpler and what the report says is in
+  [`Exploration.kt`](../src/main/kotlin/korvai/Exploration.kt), as an iterator that gives one attempt after the other. So the new runtime can pause in the middle of a
+  search, and the old one uses the same code.
+- **Inputs come through the handlers around the code.** An attempt puts an entry for `Gen` there
+  ([`Properties.java`](../src/main/java/korvai/rt/Properties.java)). Fibers, actors and runtimes inside find it like any handler, and a failure goes no further than that.
+- **Faults are not here.** The effect for them breaks simulated clusters, and those are part of step 8.
+
+### How it was checked
+
+- **The existing tests** for properties, inputs, shrinking and replays pass on the new runtime, and so do the properties of `booking.krv` and `race.krv` as they are.
+  What `fibersTest` still skips is Java (step 7) and clusters (step 8).
+- **One failure on every engine:** a test finds the same simplest schedule on the old runtime, compiled and interpreted, and on the new one with and without a
+  pause at every operation. Only the old runtime without the JDK's continuations finds another one, as before: it has more to decide there.
+- **250 random programs with random saved schedules** gave the same report, step by step, on one worker, on four, and with a pause at every operation.
+
+### Numbers
+
+Milliseconds on the machine of section 12, the third run in one process.
+
+| | Old | New |
+|---|---|---|
+| The property of `booking.krv`, 2,000 seeds | 2,471 | 107 |
+| The property of `race.krv`, which fails and is made simple | 25 | 5 |
+
+### What differs from the old runtime
+
+1. **Cancelling ends a search.** Before, a `timeout` around `forAllSeeds` waited until all seeds had been tried.
+2. **`ask` is called `ask`** in the report about a schedule, and not `sendWithin`.
+3. **The body of a handler inside a deterministic run cannot be resumed outside of it**, as when a clause gives its `resume` to an operation that is handled around
+   the run. That is a panic. The old runtime could do it. (The panic came with step 4, but it spoke of the opposite case.)
+
+On both runtimes, a report now says if the five seconds to look for a simpler failure were not enough.
+
+A thread that `Runtime.live.run` blocks inside a pure function now ends with the program. It stayed until the process ended.
+
+### What later steps have to know
+
+- **Step 8:** a node that is lost has to drop its fibers without running their `finally` blocks, which `Sim` cannot do yet. `Exploration.Event` has room for the
+  node only in the name of the fiber, as before.
+- **Step 9:** `Exploration.kt` stays, and `Simulation.kt` goes.
+
+## 18. What step 6 did
+
+[`FiberInterpreter.kt`](../src/main/kotlin/korvai/FiberInterpreter.kt) runs programs on the new runtime without compiling them, and can pause anywhere. Programs use the old
+interpreter until step 9, like everything else.
+
+- **A call keeps what it still has to do in an object** (`Run`), and not on the stack. That object is also the frame that the runtime resumes, so
+  there is nothing to save when something pauses.
+- **It never asks what can pause.** The compiler tells that from types. Here any call may, so the two engines check each other in this too.
+- **It walks the syntax tree**, as the old one does, and shares only variables and patterns with it. It uses the first half of the compiler (`Lower.kt`) for one thing: to say
+  before a program runs that it needs something of a later step.
+
+### A mistake from step 3 that this found
+
+A clause that takes turns, and that the fiber with the body calls itself, is a plain call inside the body. While it waited for something, that fiber could start
+a clause of a handler *inside* that body, for another fiber. This put the body aside, and with it the clause that was not done. Then
+
+- the other clause could use the outer handler as well, so two of its clauses ran at once and a change to a `var` got lost,
+- or the first one ended in another fiber, and whoever waited for a turn waited forever, or a failure in the clause went to the wrong place.
+
+Now a handler inside waits until such a clause is done. That is what the old runtime does, and what the new one did already if another fiber had performed the
+operation. So a clause that takes turns cannot wait for a fiber that needs a handler in its body: that is a deadlock, as on the old runtime. Only without the
+JDK's continuations, where each body has a thread of its own, did the old one get through that.
+
+A failure also went to the wrong place if clauses do not take turns. They still do not wait for each other, but the failure now goes to its own `handle`.
+
+### How it was checked
+
+- **The existing tests** run on it: `./gradlew fibersInterpreterTest`, and `pausesInterpreterTest` with a pause at every operation and a stack that is full after three
+  calls. They skip what `fibersTest` skips: Java (step 7) and clusters (step 8). Both are part of `check` and of CI.
+- **500 random programs with random saved schedules** gave the same report, step by step, compiled, interpreted, and interpreted with a pause at every operation. A
+  smaller test of this kind stays.
+- **9,500 random programs in which fibers share handlers**, 42 runs of each, on both engines with and without those pauses. These found the mistake above. The programs now
+  also have clauses that wait between reading and writing a `var`, and clauses that use another handler while the body goes on in another fiber.
+
+### Numbers
+
+Milliseconds on the machine of section 12, the median of the last 9 of 25 runs in one process.
+
+| | Old interpreter | New | Compiled, new runtime |
+|---|---|---|---|
+| `fib(24)`, only calls | 16 | 30 | 1.4 |
+| 200,000 operations of a state handler | 40 | 63 | 2.8 |
+| A clause that goes on after `resume` | 202 | 99 | 18 |
+| `println` | 216 | 128 | 8 |
+| Failures that are caught | 245 | 122 | 17 |
+
+So it is up to 2 times slower where nothing pauses, and about 2 times faster where handlers do. That is what a native `korvai run` will be like after step 9. The mistake's
+fix changes nothing that can be measured in compiled code.
+
+### What differs from the old interpreter
+
+1. **Recursion goes as deep as in compiled code**, and long expressions need no stack.
+2. **A `finally` block, `ask` and a deterministic schedule** are those of the new runtime, as sections 15 to 17 say.
+
+### What later steps have to know
+
+- **Steps 7 and 8:** a new operation needs an entry in `FiberInterpreter.OPERATIONS`, and a test fails without it. Calls of Java have to be added in `function`.
+- **Step 9:** `Interpreter.kt` goes, but `Env` and `match` in it stay. The check with `Lower` goes too.
+- **Native executables have not been tried** with the new runtime, as in section 13. The interpreter itself looks up nothing by name.
+
+## 19. What step 7 did
+
+Programs on the new runtime can call Java, compiled and interpreted. Programs still use the old runtime until step 9, but the checker already has the new rules, so
+declarations have to change now.
+
+- **Two effects.** `Java` is for calls that never wait, and `Blocking` for all others. Both are there by default in `main` and tests, entries can have them, and nothing can
+  handle them.
+- **Only what is known can have `Java`** (decision 1 in section 10). [`QuickJava.kt`](../src/main/kotlin/korvai/QuickJava.kt) has the classes, less their few methods that do
+  wait. For anything else `korvai check` says that it needs `Blocking`. If in doubt a class is not on the list: that costs microseconds, and a mistake would cost a worker.
+- **The list is about classes, but a call gets objects.** One of a class that extends `Random` may do anything, and so may the `hashCode` of an object that is put in a
+  `HashSet`: that of a `java.net.URL` asks the network. So a call with `Java` looks at the classes of what it is given, and runs like `Blocking` if one is unknown.
+- **A blocking call has a virtual thread**, as section 4.5 says, while its fiber waits. Cancelling interrupts it and waits for its end.
+- **Java can start programs:** `Live.start` gives a `CompletableFuture`. Cancelling that cancels the program, and it is done only when the program's `finally` blocks are. A
+  worker cannot call it, and what the caller wants done afterwards does not run on one either.
+
+### How it was checked
+
+- **The tests for Java run on the new runtime**, compiled, interpreted, and with a pause at every operation: all of them except the one that needs a cluster.
+- **The example at the top of [`java.md`](java.md) is a test** now, with a server on the same machine.
+- **One worker:** an actor answers 200 messages there while another one waits in a blocking call. And four times as many fibers as there are processors wait in calls while
+  another goes on.
+- **The list:** a test looks up every class on it, and others try what waits in these classes.
+
+### Numbers
+
+On the machine of section 12, the last of 9 runs in one process, for each call.
+
+| | Old runtime | New, compiled | New, interpreted |
+|---|---|---|---|
+| `Math.max`, `Java` | 0.03 µs | 0.05 µs | 0.3 µs |
+| `StringBuilder.append` or `setLength`, `Java` | 0.7 µs | 0.15 µs | 0.2 µs |
+| `Long.parseLong` declared as `Blocking`, one fiber that does nothing else | 0.8 µs | **42 µs** | 45 µs |
+| The same in 32 fibers | 1.0 µs | 1.1 µs | not measured |
+| `Files.readString` of the README, one fiber | 11 µs | **59 µs** | not measured |
+
+The two slow ones put threads to sleep and wake them for each call. As soon as there is more to do, few of them sleep.
+
+### What differs from the design
+
+1. **Functions with `Java` in their row can pause.** Such a call can turn out to block, and a loop of them has to let others go first.
+2. **There is no pool with a size.** Each call gets a new virtual thread, and the JDK decides how many of them run at once.
+3. **Functions still cannot be passed to Java**, so the rule about lambdas in 4.7 has nothing to check yet. Callbacks are for later ([`java.md`](java.md#not-in-the-first-version)).
+
+### What later steps have to know
+
+- **Step 8:** the one Java test that is skipped sends an object to another node. (It runs now.)
+- **Step 9:** `isInstant` in `JavaCall` and `foreign` in `Runtime.kt` go. A program that reads many small files one after another gets slower then, as the last row shows.
+  **Decided:** measure that in real programs first. If it matters, let a worker that has nothing to do after a blocking call look for work for up to 20 µs before it
+  sleeps, but not on a single processor. In a test of the hand-off alone that took 3 µs instead of 23. Threads that are used again and look for work too took 0.2 µs, but
+  then an interrupt that comes late could reach the next call.
+- **v0.5, `korvai build --library`:** its methods can call `Live.start`, and need a way to keep a `Live` between calls.
+- **v0.5, libraries on the class path** (done): none of their classes is on the list, so all their calls are `Blocking`, also cheap ones. If a program has
+  libraries, what sorts or compares the contents of a collection runs like `Blocking` too, as an object of a library can wait in `compareTo`. A call that blocks
+  sets the context class loader of its thread, which has to be a thread that no other program gets.
+
+## 20. What step 8 did
+
+The new runtime has clusters, simulated and live. With that it does everything the old one does, and no test is skipped any more for something that it lacks. Programs still
+use the old runtime until step 9.
+
+- **The driver** ([`Driver.java`](../src/main/java/korvai/rt/Driver.java)) is what section 4.5 describes: a worker without work waits in a `Selector` instead of parking, if
+  no other worker does. Busy workers look there at every 61st task, and so does `Monitor` every millisecond while anything runs. A program without a cluster has no driver.
+- **Connections are tasks** ([`Connection.java`](../src/main/java/korvai/rt/Connection.java)). TLS, the handshake, heartbeats and frames are one state machine that never waits,
+  where the old runtime has two threads per connection and one per call. Only looking up a name and deleting the files of dead nodes run on virtual threads.
+- **[`ClusterNode.java`](../src/main/java/korvai/rt/ClusterNode.java) is one node**, simulated or live: names, groups, watching, `spawnOn` and flow control. It has a lock of
+  its own. Fibers that wait for it pause.
+- **Simulated clusters run on `Sim`**, with `partition`, `heal` and `crash`. A node that crashes loses its fibers where they are, and none of their `finally` blocks runs.
+- **The protocol is the same**, so nodes on the old and the new runtime can be in one cluster.
+- **A node has two main actors**, one in the other. What other nodes start belongs to the outer one, so it ends after the program and before the node leaves.
+
+### How it was checked
+
+- **All tests for clusters run on the new runtime**, compiled, interpreted, and with a pause at every operation. Those with processes of their own do too.
+- **Random failures:** three nodes do random things, `partition`, `heal` and `crash` among them, and nobody may wait for longer than its time limit. 4,000 seeds passed on both
+  engines and on the old runtime, and 200 are a test now.
+- **A cluster with one node on each runtime**, both ways round.
+- **A node whose processors all compute without an effect** for longer than the 5 seconds after which a silent node is given up.
+- **The live tests again and again** for a minute while three of the four processors were busy.
+
+### Numbers
+
+Two nodes in one process, on a machine with 4 processors, the last of 3 rounds.
+
+| | Old runtime | New |
+|---|---|---|
+| One `ask` after another | 166 µs each | 53 µs each |
+| 100 fibers with 500 `ask`s each | 2,734 ms | 202 ms |
+| 500,000 small messages to one actor | 1,465 ms | 398 ms |
+| 200 messages of 1 MB, the whole program | 2.2 s | 2.1 s |
+| Two nodes that do nothing | 9 ms of processor time a second | 6 ms |
+
+Sending and asking within one node costs what it did before this step.
+
+### What differs from the design and from the old runtime
+
+1. **`Monitor` runs the connections if every worker is stuck** in code without effects. The old runtime has threads for them. Without this such a node was given up after
+   5 seconds.
+2. **A cluster that is cancelled cleans up:** the `finally` blocks on its nodes run, which they do not on the old runtime.
+3. **An `ask` watches the actor on the other node only after 2 ms** without an answer, as most answers come sooner. In a simulation it does so at once.
+
+### What step 9 has to know
+
+- **These go with the old runtime:** `LiveCluster.kt` but for `Address`, `ClusterConfig` and `Discovery`, and `ClusterNode` and the network in `Cluster.kt`. `Channel` in
+  `Handshake.kt` stays, as `korvai cluster status` uses it. `Codec.kt` knows a node only as a `Directory`.
+- **`Recipient` can go** and `RemoteRef` be a `Ref`. It is there so that jars for the old runtime do not get the new one too.
+- **`NodeMain` in the tests** stands in for `korvai run --node`.
+- **Native executables have still not been tried**, now with sockets and TLS too.

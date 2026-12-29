@@ -2,6 +2,8 @@ package korvai.rt;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.ArrayList;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * What a scheduler runs. {@link #poll} does what it can and says whether the task is over (READY), waits for a {@link #wake}
@@ -27,8 +29,53 @@ abstract class Task {
 
     final boolean isScheduled() { return state == SCHEDULED; }
 
+    final boolean isRunning() {
+        int s = state;
+        return s == RUNNING || s == NOTIFIED;
+    }
+
+    /** The thread that is in {@link #block}. */
+    private volatile Thread blocked;
+
+    /** Blocks the thread that runs this until {@code w} is ready, or {@code live} is shut down. Gives whether it is ready. */
+    final boolean block(Wait w, Live live) {
+        blocked = Thread.currentThread();
+        for (;;) {
+            // Whoever wakes this from now on finds it running, and then wakes the thread.
+            STATE.compareAndSet(this, NOTIFIED, RUNNING);
+            if (w.ready() || live.shutdown) break;
+            Thread.interrupted();   // or parking would end at once, again and again
+            LockSupport.park(w);
+        }
+        blocked = null;
+        // It may have been woken for something else too.
+        STATE.compareAndSet(this, RUNNING, NOTIFIED);
+        return w.ready();
+    }
+
+    /** Who else to wake, as they have taken over something from this one. Almost always null. */
+    private volatile Handler.Forward[] forwards;
+
+    /** From now on {@code f} is woken whenever this is. Two handlers of this fiber can move at once. */
+    final synchronized void forwardTo(Handler.Forward f) {
+        Handler.Forward[] old = forwards;
+        ArrayList<Handler.Forward> all = new ArrayList<>();
+        if (old != null) for (Handler.Forward o : old) if (o.to != null && o != f) all.add(o);
+        all.add(f);
+        forwards = all.toArray(new Handler.Forward[0]);
+    }
+
     /** Asks for a poll, from any thread and any number of times. {@code from} is the worker that the caller runs on, or null. */
     final void wake(Worker from) {
+        Handler.Forward[] others = forwards;
+        if (others != null) for (Handler.Forward f : others) {
+            Task to = f.to;
+            if (to != null && to != this) to.wakeOnly(from);
+        }
+        wakeOnly(from);
+    }
+
+    private void wakeOnly(Worker from) {
         for (;;) {
             int s = state;
             if (s == IDLE) {
@@ -37,7 +84,11 @@ abstract class Task {
                     return;
                 }
             } else if (s == RUNNING) {
-                if (STATE.compareAndSet(this, RUNNING, NOTIFIED)) return;
+                if (STATE.compareAndSet(this, RUNNING, NOTIFIED)) {
+                    Thread t = blocked;
+                    if (t != null) LockSupport.unpark(t);
+                    return;
+                }
             } else return;
         }
     }

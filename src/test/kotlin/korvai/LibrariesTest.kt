@@ -12,11 +12,9 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
-import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 
 /** Programs that use jars which `--class-path` names. */
-@ExtendWith(NotYetSkips::class)
 class LibrariesTest {
     @TempDir
     lateinit var dir: File
@@ -58,16 +56,16 @@ class LibrariesTest {
         extern type Shape = "shapes.Shape"
         extern type Square = "shapes.Square"
         extern "shapes.Square" {
-          fun square(a: Double): Square / {Java} = "new"
-          fun bigger(a: Square, b: Square): Shape / {Java}
+          fun square(a: Double): Square / {Blocking} = "new"
+          fun bigger(a: Square, b: Square): Shape / {Blocking}
         }
-        extern "shapes.Shape" { fun about(s: Shape): String / {Java} }
-        extern "shapes.Finder" { fun all(): List[String] / {Java} }
+        extern "shapes.Shape" { fun about(s: Shape): String / {Blocking} }
+        extern "shapes.Finder" { fun all(): List[String] / {Blocking} }
         extern type Class = "java.lang.Class"
         extern "java.lang.Class" {
           // Looks where the class that calls it is from.
-          fun forName(name: String): Class / {Java, Fail[JavaError]}
-          fun getSimpleName(c: Class): String / {Java}
+          fun forName(name: String): Class / {Blocking, Fail[JavaError]}
+          fun getSimpleName(c: Class): String / {Blocking}
         }
         fun main() = {
           println(bigger(square(2.0), square(3.0)).about())
@@ -129,7 +127,7 @@ class LibrariesTest {
     @Test
     fun `a library can bring its own version of Kotlin's`() {
         val old = jar("old.jar", mapOf("kotlin/KotlinVersion.java" to "package kotlin; public class KotlinVersion { public static String mine() { return \"0.1\"; } }"))
-        val source = "extern \"kotlin.KotlinVersion\" { fun mine(): String / {Java} }\nfun main() = println(mine())"
+        val source = "extern \"kotlin.KotlinVersion\" { fun mine(): String / {Blocking} }\nfun main() = println(mine())"
         assertEquals("0.1", run(source, old))
         val app = File(dir, "app.jar")
         buildJar(load(source, old), Korvai.prelude, app, "app")
@@ -147,7 +145,7 @@ class LibrariesTest {
         // The platform class loader gets this one from that for applications.
         "BLOCK",
         run(
-            "extern type Kind = \"com.sun.source.tree.Tree.Kind\"\nextern \"com.sun.source.tree.Tree.Kind\" {\n  fun block(): Kind / {Java} = \"BLOCK\"\n  fun name(k: Kind): String / {Java}\n}\n" +
+            "extern type Kind = \"com.sun.source.tree.Tree.Kind\"\nextern \"com.sun.source.tree.Tree.Kind\" {\n  fun block(): Kind / {Blocking} = \"BLOCK\"\n  fun name(k: Kind): String / {Blocking}\n}\n" +
                 "fun main() = println(block().name())",
             shapes(),
         ),
@@ -161,10 +159,55 @@ class LibrariesTest {
         assertEquals(before, Thread.currentThread().contextClassLoader)
         // Nor does a program without libraries that runs next.
         val source = "extern type T = \"java.lang.Thread\"\nextern type L = \"java.lang.ClassLoader\"\n" +
-            "extern \"java.lang.Thread\" {\n  fun current(): T / {Java} = \"currentThread\"\n  fun loader(t: T): L / {Java} = \"getContextClassLoader\"\n}\n" +
-            "extern \"java.lang.ClassLoader\" { fun toString(l: L): String / {Java} }\nfun main() = println(current().loader().toString())"
+            "extern \"java.lang.Thread\" {\n  fun current(): T / {Blocking} = \"currentThread\"\n  fun loader(t: T): L / {Blocking} = \"getContextClassLoader\"\n}\n" +
+            "extern \"java.lang.ClassLoader\" { fun toString(l: L): String / {Blocking} }\nfun main() = println(current().loader().toString())"
         assertEquals(before.toString(), run(source))
         assertContains(run(source, shapes), "korvai.LibraryLoader")
+    }
+
+    @Test
+    fun `calls that run code of a library never have a worker's thread`() {
+        // The threads of workers are not virtual, and on the old runtime there are none.
+        val slow = jar(
+            "slow.jar",
+            mapOf(
+                "slow/S.java" to "package slow; public class S implements Comparable<S> { static boolean ok = true; static void look() { ok &= Thread.currentThread().isVirtual(); } " +
+                    "public S() { look(); } public int compareTo(S s) { look(); return 0; } public boolean equals(Object o) { look(); return true; } public int hashCode() { look(); return 1; } " +
+                    "public static java.util.ArrayList<Object> list() { return new java.util.ArrayList<>(java.util.List.of(new S(), new S())); } " +
+                    "public static java.util.TreeMap<Object, Object> map() { return new java.util.TreeMap<>((a, b) -> { look(); return 0; }); } " +
+                    "public static boolean ok() { look(); return ok; } }",
+            ),
+        )
+        val source = """
+            extern type S = "slow.S"
+            extern type L = "java.util.ArrayList"
+            extern type M = "java.util.TreeMap"
+            extern type C = "java.util.Comparator"
+            extern "slow.S" {
+              fun s(): S / {Blocking} = "new"
+              fun list(): L / {Blocking}
+              fun map(): M / {Blocking}
+              fun ok(): Boolean / {Blocking}
+            }
+            extern "java.util.ArrayList" {
+              fun sort(l: L, c: Option[C]): () / {Java}
+              fun contains(l: L, s: S): Boolean / {Java}
+              fun size(l: L): Int / {Java}
+            }
+            extern "java.util.TreeMap" { fun containsKey(m: M, k: String): Boolean / {Java}
+              fun put(m: M, k: String, v: String): Option[String] / {Java} }
+            fun main() = {
+              val l = list()
+              l.sort(None)
+              println(l.contains(s()).toString)
+              println(l.size().toString)
+              val m = map()
+              m.put("a", "b")
+              println(m.containsKey("c").toString)
+              println(ok().toString)
+            }
+        """.trimIndent()
+        assertEquals("true\n2\ntrue\ntrue", run(source, slow))
     }
 
     @Test
@@ -190,10 +233,10 @@ class LibrariesTest {
             ),
             using = listOf(shapes),
         )
-        val source = "extern type O = \"java.lang.Object\"\nextern \"more.M\" { fun name(): String / {Java}\n fun fine(): Int / {Java} }\nfun main() = { println(fine().toString); println(name()) }"
+        val source = "extern type O = \"java.lang.Object\"\nextern \"more.M\" { fun name(): String / {Blocking}\n fun fine(): Int / {Blocking} }\nfun main() = { println(fine().toString); println(name()) }"
         assertEquals("1\nSquare 4.0", run(source, more, shapes))
         assertContains(assertFailsWith<Panic> { run(source, more) }.msg, "java.lang.NoClassDefFoundError: shapes/Square")
-        val typed = "extern type S = \"java.lang.Object\"\nextern \"more.M\" { fun shape(): Option[S] / {Java} }\nfun main() = println(shape().toString)"
+        val typed = "extern type S = \"java.lang.Object\"\nextern \"more.M\" { fun shape(): Option[S] / {Blocking} }\nfun main() = println(shape().toString)"
         assertEquals("None", run(typed, more, shapes))
         assertEquals("'shape' cannot call more.M.shape, as there is no class shapes.Shape", assertFailsWith<Panic> { run(typed, more) }.msg)
     }

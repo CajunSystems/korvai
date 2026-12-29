@@ -10,16 +10,18 @@ import kotlin.concurrent.withLock
 sealed class Exit(message: String?) : RuntimeException(message, null, false, false)
 
 /** The computation was cancelled or its handler discarded it. Only `finally` blocks see this. */
-class Unwind : Exit(null)
+open class Unwind : Exit(null)
 
 /** `fail(error)` that no handler in the fiber caught; it ends the fiber. */
 class Failure(val error: Any?, val pos: Pos) : Exit(null)
 
 /** A bug in the program, such as a failed match. Handlers cannot catch it; supervisors see it. */
-class Panic(
+class Panic @JvmOverloads constructor(
     val msg: String, val pos: Pos?,
     /** Where in Java it comes from, line by line, if it does. */
     val trace: List<String> = emptyList(),
+    /** [msg] says itself where the problem is, so it needs no [pos]. */
+    val isReport: Boolean = false,
 ) : Exit(msg) {
     fun text() = if (pos == null) msg else "$msg (at $pos)"
 }

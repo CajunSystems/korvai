@@ -1,13 +1,14 @@
 package korvai.rt;
 
 import java.util.concurrent.locks.LockSupport;
+import korvai.Pos;
 
 /**
  * Helps the tasks of a worker that is busy with a single one for long, as code without effects cannot be made to stop. What is
  * in its queue others steal anyway. This adds what is in its slot to the queue for all, and fires its timers. It takes nothing
  * from the worker, which goes on as if this did not exist: a task's state decides who gets to run it.
  */
-final class Monitor implements Runnable {
+final class Monitor extends Worker implements Runnable {
     private static final long INTERVAL = 1_000_000;
 
     private final Live live;
@@ -15,37 +16,70 @@ final class Monitor implements Runnable {
     private volatile boolean asleep;
 
     Monitor(Live live) {
+        super(live);
         this.live = live;
-        thread = new Thread(this, "korvai-monitor");
+        thread = new Thread(null, this, "korvai-monitor", LiveWorker.STACK);
         thread.setDaemon(true);
     }
 
     @Override public void run() {
-        long[] seen = new long[live.workers.length];
-        Task[] handed = new Task[seen.length];
         while (!live.shutdown) {
             // While all are idle there is nothing to do, and no reason to keep a processor from sleeping.
             asleep = true;
-            while (live.allIdle() && !live.shutdown) LockSupport.park(this);
+            while (live.allIdle() && !live.shutdown) {
+                // The last one to park may have found this at the driver. Another one that wakes up takes it.
+                Driver d = live.driver;
+                if (d != null && !d.isTaken()) live.notifyParked();
+                Thread.interrupted();   // or parking would end at once, again and again
+                if (timers.isEmpty()) LockSupport.park(this);
+                else {
+                    timers.advance();
+                    if (!timers.isEmpty()) LockSupport.parkNanos(this, timers.nextDeadline() - System.nanoTime());
+                }
+            }
             asleep = false;
+            Thread.interrupted();
             LockSupport.parkNanos(this, INTERVAL);
-            for (int i = 0; i < seen.length; i++) {
-                LiveWorker w = live.workers[i];
+            // Whoever waited there may have found something that takes long.
+            Driver d = live.driver;
+            if (d != null) LiveWorker.look(d, null);
+            if (!timers.isEmpty()) timers.advance();
+            boolean allStuck = true;
+            for (LiveWorker w : live.workers) {
                 long polls = w.polls();
-                boolean stuck = (polls & 1) == 1 && polls == seen[i];
-                seen[i] = polls;
+                boolean stuck = (polls & 1) == 1 && polls == w.seen;
+                w.seen = polls;
                 if (!stuck) {
-                    handed[i] = null;
+                    allStuck = false;
+                    w.handed = null;
                     continue;
                 }
                 w.timers.fireFor();
                 Task t = w.slot();
-                if (t == null || t == handed[i] || !t.isScheduled()) continue;
-                handed[i] = t;
+                if (t == null || t == w.handed || !t.isScheduled()) continue;
+                w.handed = t;
                 live.inject(t);
             }
+            // Other nodes must not think that this one is gone.
+            if (allStuck && d != null) for (Job j : live.jobs) if (j.isScheduled()) j.run(this);
         }
     }
+
+    // ---- As a worker, for a job at a time ----
+
+    private final Timers timers = new Timers(this);
+
+    @Override void schedule(Task t) { live.inject(t); }
+    @Override void yielded(Task t) { live.inject(t); }
+    @Override long now() { return System.nanoTime(); }
+    @Override long date() { return System.currentTimeMillis() * 1_000_000; }
+    @Override void arm(Timer t, long nanos) { timers.arm(t, nanos); }
+    @Override void disarm(Timer t) { timers.disarm(t); }
+    @Override void disarmRemotely(Timer t) { timers.disarmRemotely(t); }
+    // It never runs a fiber.
+    @Override int budget() { throw new AssertionError(); }
+    @Override boolean letOthers(Ctx cx, Object what, Pos pos) { throw new AssertionError(); }
+    @Override void await(Fiber f, Wait w) { throw new AssertionError(); }
 
     void workerWoken() {
         if (asleep) LockSupport.unpark(thread);

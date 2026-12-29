@@ -4,6 +4,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.SplittableRandom;
 import java.util.concurrent.locks.LockSupport;
+import korvai.Pos;
+import korvai.Unwind;
 
 /**
  * One thread of {@link Live}. It looks for work in its slot, in its own queue, in the queue for all and in those of others, and
@@ -27,8 +29,13 @@ final class LiveWorker extends Worker implements Runnable {
     private int slotPolls, tick;
     private boolean searching;
     volatile boolean notified;
+    /** It waits in {@link Driver} instead of parking, or is about to. */
+    volatile boolean driving;
     /** Odd while a task runs. For {@link Monitor}. */
     private long polls;
+    // What Monitor saw last.
+    long seen;
+    Task handed;
 
     private static final class WorkerThread extends Thread {
         WorkerThread(Runnable r, String name) { super(null, r, name, STACK); }
@@ -55,6 +62,7 @@ final class LiveWorker extends Worker implements Runnable {
             if (searching) stopSearching();
             POLLS.setOpaque(this, polls + 1);
             t.run(this);
+            Thread.interrupted();   // is not meant for the next task
             POLLS.setOpaque(this, polls + 1);
         }
     }
@@ -62,6 +70,8 @@ final class LiveWorker extends Worker implements Runnable {
     private Task next() {
         if (++tick % INJECTOR_INTERVAL == 0) {
             if (!timers.isEmpty()) timers.advance();
+            Driver d = live.driver;
+            if (d != null) look(d, this);
             Task t = live.injector.poll();
             if (t != null) return t;
         }
@@ -87,8 +97,33 @@ final class LiveWorker extends Worker implements Runnable {
         live.notifyParked();
     }
 
+    @Override void await(Fiber f, Wait w) {
+        if (w.ready()) return;
+        // Others steal what is in the queue, and Monitor sees to the timers.
+        Task t = slot;
+        SLOT.setOpaque(this, null);
+        if (t != null) live.inject(t);
+        live.blocks();
+        try {
+            if (f.block(w, live)) return;
+            // Nobody waits for this program any more. The next operation gives up the turn, for good.
+            f.cx.budget = 0;
+            throw new Unwind();
+        } finally {
+            live.goesOn();
+        }
+    }
+
     @Override int budget() { return BUDGET; }
-    @Override boolean letOthers(Ctx cx) { return true; }
+
+    /** Not if nobody waits here. The task would only wake another worker, which then takes it away from its caches. */
+    @Override boolean letOthers(Ctx cx, Object what, Pos pos) {
+        if (slot != null || !local.isEmpty() || !live.injector.isEmpty() || live.shutdown || !timers.isEmpty() && timers.advance()) return true;
+        cx.budget = BUDGET;
+        POLLS.setOpaque(this, polls + 2);   // it is not stuck
+        return false;
+    }
+
     @Override long now() { return System.nanoTime(); }
     @Override long date() { return System.currentTimeMillis() * 1_000_000; }
     @Override void arm(Timer t, long nanos) { timers.arm(t, nanos); }
@@ -143,8 +178,18 @@ final class LiveWorker extends Worker implements Runnable {
         }
         live.addIdle(this);
         if (live.hasWork() && live.removeIdle(this)) return;
-        while (!notified) {
+        Driver d = live.driver;
+        if (d != null && d.take()) {
+            try {
+                driving = true;
+                if (drive(d, timed, deadline)) return;
+            } finally {
+                driving = false;
+                d.release();
+            }
+        } else while (!notified) {
             if (live.shutdown) return;
+            Thread.interrupted();   // or parking would end at once, again and again
             if (!timed) {
                 LockSupport.park(live);
                 continue;
@@ -156,6 +201,34 @@ final class LiveWorker extends Worker implements Runnable {
         }
         notified = false;
         searching = true;   // whoever woke it has counted it already
+    }
+
+    /** Waits for sockets too. True if there is something to do, and false if somebody has woken this for that. */
+    private boolean drive(Driver d, boolean timed, long deadline) {
+        while (!notified) {
+            if (live.shutdown) return true;
+            Thread.interrupted();   // or this would not wait
+            long left = timed ? deadline - System.nanoTime() : -1;
+            if (!timed || left > 0) d.poll(this, left);
+            // Who was woken for a socket is here, or others have stolen it already.
+            if ((slot != null || timed && System.nanoTime() >= deadline) && live.removeIdle(this)) return true;
+        }
+        return false;
+    }
+
+    /** Wakes those whose sockets are ready, unless somebody else sees to that. */
+    static void look(Driver d, Worker by) {
+        if (!d.take()) return;
+        try {
+            d.poll(by, 0);
+        } finally {
+            d.release();
+        }
+    }
+
+    /** After {@link #notified} was set. */
+    void unpark() {
+        if (driving) live.driver.wakeup(); else LockSupport.unpark(thread);
     }
 
     private static final VarHandle SLOT = Handles.of(MethodHandles.lookup(), "slot", Task.class);

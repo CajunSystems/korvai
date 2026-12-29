@@ -10,12 +10,9 @@ import java.util.IdentityHashMap
 enum class Platform {
     /** Fibers are virtual threads, see Runtime.kt. */
     THREADS,
-    /** Fibers are tasks of `korvai.rt`. Not everything works there yet. */
+    /** Fibers are tasks of `korvai.rt`. */
     FIBERS,
 }
-
-/** The program uses something that [Platform.FIBERS] does not have yet. */
-class NotYet(what: String, pos: Pos?) : RuntimeException("the new runtime does not have $what yet" + if (pos == null) "" else " (at $pos)")
 
 /** Whether something whose effects are [row] can pause. All operations of the prelude's effects can, so that others get a turn. */
 fun pauses(row: Ty): Boolean {
@@ -24,16 +21,17 @@ fun pauses(row: Ty): Boolean {
     return tail is Var && !tail.open || ls.any { it.key !is EffectDecl || it.key.canPause }
 }
 
-private val EffectDecl.canPause get() = !(tag.builtin && name in setOf("Fail", "Java"))
+val EffectDecl.canPause get() = !(tag.builtin && name == "Fail")
 
 /**
  * Whether this very call can pause, in a function that can. Calling a function includes the tail calls that it leaves to its
  * caller.
  */
-fun IrFun.pausesAt(e: Ir): Boolean = mayPause && when (e) {
+fun IrFun.pausesAt(e: Ir): Boolean = runsAt(e) || mayPause && when (e) {
     is ICall -> e.fn.pausable
     is ICallValue -> e.pauses
     is ICallNative -> e.pauses
+    is ICallJava -> true
     is IPerform -> e.op.effect.canPause
     is IHandle -> e.body.fn.pausable || e.clauses.any { it.fn.pausable } || e.ret?.fn?.pausable == true
     is ITryFinally -> e.body.fn.pausable || e.cleanup.fn.pausable
@@ -41,10 +39,31 @@ fun IrFun.pausesAt(e: Ir): Boolean = mayPause && when (e) {
     else -> false
 }
 
+/** What runs a runtime inside the function that calls it, or a body that may do so. That handles all that waits in there, so no row shows it. */
+val RUNS = setOf("RuntimeStack.run", "DeterministicRuntime.run", "DeterministicRuntime.cluster", "forAllSeeds", "replay")
+
+/**
+ * Whether [e] comes to one of [RUNS]. Only a function value can still hide that, or a function that is known by its type alone. Then
+ * whoever calls it waits without giving up its stack (`Worker.await`).
+ */
+private fun runsAt(e: Ir): Boolean = when (e) {
+    is ICall -> e.fn.runs
+    is ICallNative -> e.name in RUNS
+    is IHandle -> e.body.fn.runs || e.clauses.any { it.fn.runs } || e.ret?.fn?.runs == true
+    is ITryFinally -> e.body.fn.runs || e.cleanup.fn.runs
+    is IConcat -> e.parts.any { it.fn.runs }
+    else -> false
+}
+
 /** Finds out which of [functions] are [IrFun.pausable]. The others that they call are known. */
 fun findPausable(functions: List<IrFun>) {
     do {
         var changed = false
+        for (f in functions) if (!f.runs && any(f.body, ::runsAt)) {
+            f.runs = true
+            f.pausable = true
+            changed = true
+        }
         for (f in functions) if (!f.pausable && f.mayPause && any(f.body, f::pausesAt)) {
             f.pausable = true
             changed = true

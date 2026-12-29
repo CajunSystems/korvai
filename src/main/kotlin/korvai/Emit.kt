@@ -20,9 +20,8 @@ import java.lang.constant.MethodHandleDesc
 import java.lang.constant.MethodTypeDesc
 
 /** One module as a JVM class: a static method per function, and static fields for what its declarations stand for. */
-class CompiledModule(private val module: Module, platform: Platform) {
+class CompiledModule(module: Module, platform: Platform) {
     val className = className(module.name)
-    val lower = Lower(module, platform)
     val bytes: ByteArray
 
     /** The classes of the module's constructors, by name. */
@@ -35,8 +34,7 @@ class CompiledModule(private val module: Module, platform: Platform) {
     val classes get() = data + frames + (className to bytes)
 
     init {
-        lower.lower()
-        val emit = Emit(module, lower, platform)
+        val emit = Emit(module, module.lowered(platform), platform)
         bytes = try {
             emit.emit()
         } catch (e: IllegalArgumentException) {
@@ -88,6 +86,7 @@ private val FRAME = type("korvai.rt.Frame")
 private val CODE = type("korvai.rt.Code")
 private val LISTS = type("korvai.rt.Lists")
 private val OPERATIONS = type("korvai.rt.Operations")
+private val RT_HANDLER = type("korvai.rt.Handler")
 
 /** What has the same name in both runtimes, `korvai` and `korvai.rt`. */
 private fun both(name: String) = listOf(type("korvai.$name"), type("korvai.rt.$name"))
@@ -146,7 +145,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
         ConstantDescs.CD_MethodType, ConstantDescs.CD_MethodHandle, ConstantDescs.CD_MethodType,
     )
     private val posConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "pos", POS, STRING, INT, INT)
-    private val javaConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "java", NATIVE, STRING)
+    private val javaConstant = ConstantDescs.ofConstantBootstrap(if (fibers) FIBERS else PROGRAM, if (fibers) "fiberJava" else "java", NATIVE, STRING)
     private val nativeConstant = if (fibers) ConstantDescs.ofConstantBootstrap(FIBERS, "fiberNative", NATIVE) else ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
 
     private fun owner(module: String) = type(CompiledModule.className(module))
@@ -173,7 +172,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             is ValDecl -> cb.withField(field(d), OBJECT, ACC_PUBLIC or ACC_STATIC)
             else -> Unit
         }
-        if (!fibers) lower.handlers.forEach { cb.withField(handlerField(it), HANDLER, constant) }
+        lower.handlers.forEach { cb.withField(handlerField(it), HANDLER, constant) }
         cb.withMethodBody("<clinit>", method(VOID), ACC_STATIC) { constants(it) }
         cb.withMethodBody("\$init", method(VOID, NATIVES), ACC_PUBLIC or ACC_STATIC) { vals(it) }
         cb.withMethodBody("\$tests", method(FN.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->
@@ -344,7 +343,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             }
             else -> Unit
         }
-        if (!fibers) for (h in lower.handlers) {
+        for (h in lower.handlers) {
             val def = h.def
             b.new_(HANDLER).dup().getstatic(owner(h.owner), field(h.effect), EFFECT)
             b.loadConstant(if (def.serial) 1 else 0).loadConstant(if (def.local) 1 else 0)
@@ -750,11 +749,18 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     b.lineNumber(e.pos.line)
                     if (fibers) {
                         val effect = e.op.effect
-                        if (!(effect.tag.builtin && effect.name in Fibers.effects)) throw NotYet("the effect ${effect.name}", e.pos)
                         b.aload(ctx)
-                        e.args.forEach { emit(it, Kind.REF) }
-                        pos(e.pos)
-                        b.invokestatic(OPERATIONS, e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
+                        if (effect.tag.builtin) {
+                            e.args.forEach { emit(it, Kind.REF) }
+                            pos(e.pos)
+                            b.invokestatic(OPERATIONS, if (effect.name == "Gen") "gen" + e.op.name.replaceFirstChar(Char::uppercase) else e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
+                        } else {
+                            b.getstatic(owner(e.owner), field(e.op), OP)
+                            if (e.args.size > 1) objects(e.args) else e.args.forEach { emit(it, Kind.REF) }
+                            pos(e.pos)
+                            val args = if (e.args.size > 1) listOf(OBJECTS) else e.args.map { OBJECT }
+                            b.invokestatic(RT_HANDLER, "perform", MethodTypeDesc.of(OBJECT, listOf(CTX, OP) + args + POS))
+                        }
                         if (fn!!.pausesAt(e)) called(e, Kind.REF, e.pos)
                     } else {
                         b.getstatic(owner(e.owner), field(e.op), OP)
@@ -765,24 +771,18 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     }
                     convert(Kind.REF, want)
                 }
-                is IHandle -> if (fibers) {
-                    lambda(e.body)
-                    lambda(e.clauses.single())
-                    if (e.ret == null) b.aconst_null() else lambda(e.ret)
-                    b.aload(ctx)
-                    pos(e.pos)
-                    b.invokestatic(OPERATIONS, "handleFail", method(OBJECT, FN, FN, FN, CTX, POS))
-                    if (e !== last) force()
-                    called(e, Kind.REF, e.pos)
-                    convert(Kind.REF, want)
-                } else {
+                is IHandle -> {
                     b.getstatic(self, handlerField(e), HANDLER)
                     lambda(e.body)
                     array(FN, e.clauses.size) { lambda(e.clauses[it]) }
                     if (e.ret == null) b.aconst_null() else lambda(e.ret)
                     b.aload(ctx)
                     pos(e.pos)
-                    b.invokestatic(EFFECTS, "handle", method(OBJECT, HANDLER, FN, FN.arrayType(), FN, CTX, POS))
+                    b.invokestatic(if (fibers) RT_HANDLER else EFFECTS, "handle", method(OBJECT, HANDLER, FN, FN.arrayType(), FN, CTX, POS))
+                    if (fibers) {
+                        if (e !== last) force()
+                        called(e, Kind.REF, e.pos)
+                    }
                     convert(Kind.REF, want)
                 }
                 is ITryFinally -> {
@@ -830,7 +830,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             objects(args)
             pos(at)
             b.invokeinterface(NATIVE, "invoke", method(OBJECT, CTX, OBJECTS, POS))
-            if (e is ICallNative && e.pauses) called(e, Kind.REF, at)
+            if (e is ICallNative && e.pauses || e is ICallJava && fn?.pausesAt(e) == true) called(e, Kind.REF, at)
             convert(Kind.REF, want)
         }
 

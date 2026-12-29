@@ -1,5 +1,7 @@
 package korvai.rt;
 
+import korvai.Ctor;
+import korvai.EntryV;
 import korvai.Exit;
 
 /** What the runtime needs from the program it runs: the values of the prelude's types, and where to report crashes. */
@@ -19,6 +21,15 @@ public interface Host {
     Object none();
     /** The error of {@code sendWithin}. */
     Object timeout();
+
+    // For clusters.
+
+    /** What the prelude's {@code constructor} makes of {@code fields}. */
+    Object data(String constructor, Object... fields);
+    /** The program's constructor of that type and name, or null. */
+    Ctor constructor(String type, String name);
+    /** The program's entry of that name, or null. */
+    EntryV entry(String name);
 
     void println(String line);
     /** Waits until there is one. Stops if it is interrupted. */

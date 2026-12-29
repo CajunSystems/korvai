@@ -1,0 +1,206 @@
+package korvai.rt;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.Callable;
+import korvai.Exit;
+import korvai.Pos;
+import korvai.Unwind;
+import kotlinx.collections.immutable.ExtensionsKt;
+
+/** What runs on the nodes of a cluster. */
+public final class Nodes {
+    private Nodes() { }
+
+    /** A program that runs as a node of its own: {@code start} joins the cluster and may block. */
+    public static Body program(ClusterNode node, Callable<?> start, Body body) { return cx -> new Main(node, start, body).start(cx); }
+
+    /**
+     * The body of the outer one of two main actors. Actors that other nodes start belong to it, and the program is a runtime
+     * inside of it, so they end once the program has.
+     */
+    private static final class Main extends Machine {
+        private final ClusterNode node;
+        private final Callable<?> start;
+        private final Body body;
+
+        Main(ClusterNode node, Callable<?> start, Body body) {
+            this.node = node;
+            this.start = start;
+            this.body = body;
+        }
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            if (x != null) throw x;
+            if (at == 0) {
+                at = 1;
+                Scheduler rt = cx.fiber.rt;
+                Group group = cx.env.group();
+                Node handlers = cx.env.handlers();
+                node.starter = (e, arg, by) -> {
+                    String name = e.getName();
+                    Actor a = new Actor(rt, name.substring(name.lastIndexOf('.') + 1), group, null, Operations.mailbox(e.getMailbox()), node);
+                    return ClusterNode.launch(a, by, handlers, c -> Code.force(((Fn) e.getBody()).enter1(c, arg, e.getPos()), c));
+                };
+                if (start != null) Blocking.callNow(cx, start);
+                if (cx.unwinding) {
+                    cx.push(this);
+                    return null;
+                }
+            }
+            if (at == 1) {
+                at = 2;
+                v = Regions.runtime(cx, body);
+                if (cx.unwinding) {
+                    cx.push(this);
+                    return null;
+                }
+            }
+            return v;
+        }
+    }
+
+    /** What the nodes of a simulated cluster have come to. This is the body of the main actor of the run, which is on none of them. */
+    static final class Simulated extends Machine {
+        private final Sim sim;
+        private final List<String> names;
+        private final Fn body;
+        private final Pos pos;
+        private Env outer;
+        private Fiber fiber;
+        private Network network;
+        private final HashMap<ClusterNode, Object> results = new HashMap<>();
+        private final HashSet<ClusterNode> closed = new HashSet<>();
+        private final ArrayList<Fiber> done = new ArrayList<>();
+        private Exit failure;
+
+        Simulated(Sim sim, List<String> names, Object body, Pos pos) {
+            this.sim = sim;
+            this.names = names;
+            this.body = (Fn) body;
+            this.pos = pos;
+        }
+
+        /** Something has happened that somebody may wait for. */
+        void changed(Worker by) {
+            for (Fiber f : done) f.wake(by);
+            fiber.wake(by);
+        }
+
+        private final Wait end = new Wait() {
+            @Override boolean ready() { return failure != null || network.nodes.stream().allMatch(n -> closed.contains(n) || network.isCrashed(n)); }
+            @Override Object take(Ctx cx) { return null; }
+        };
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            if (at++ == 0) {
+                outer = cx.env;
+                fiber = cx.fiber;
+                sim.cluster = this;
+                network = new Network(sim, names);
+                for (ClusterNode n : network.nodes) new Root(sim, n) {
+                    @Override void over(Worker w) {
+                        fail(exit());
+                        closed.add(n);
+                        changed(w);
+                    }
+                }.start(cx.worker, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
+                // To be cancelled is to wait until the nodes are.
+                cx.env = outer.masked(cx.fiber);
+                return pause(cx, end);
+            }
+            cx.env = outer;
+            if (x != null) throw x;
+            if (failure != null) throw failure;
+            cx.check();
+            Host h = sim.host;
+            return ExtensionsKt.toPersistentList(network.nodes.stream().map(n -> results.containsKey(n) ? h.some(results.get(n)) : h.none()).toList());
+        }
+
+        private void fail(Exit x) { if (failure == null && x != null && !(x instanceof Unwind)) failure = x; }
+
+        Network network() { return network; }
+
+        /** The body on one node, which stays until all of them have returned. */
+        private final class OnNode extends Machine {
+            private final ClusterNode node;
+            OnNode(ClusterNode node) { this.node = node; }
+
+            private final Wait all = new Wait() {
+                @Override boolean ready() { return failure != null || network.nodes.stream().allMatch(n -> results.containsKey(n) || network.isCrashed(n)); }
+                @Override Object take(Ctx cx) { return null; }
+            };
+
+            @Override Object go(Ctx cx, Object v, Exit x) {
+                if (at == 0) {
+                    at = 1;
+                    try {
+                        v = Code.call(cx, body, sim.host.data("Node", node.name()), pos);
+                    } catch (Throwable t) {
+                        x = Exits.of(Code.at(Exits.of(t), pos));
+                    }
+                    if (cx.unwinding) {
+                        cx.push(this);
+                        return null;
+                    }
+                }
+                if (x != null) {
+                    // It counts at once, before its actors have ended.
+                    fail(x);
+                    changed(cx.worker);
+                    throw x;
+                }
+                if (at == 1) {
+                    at = 2;
+                    results.put(node, v);
+                    done.add(cx.fiber);
+                    changed(cx.worker);
+                    return pause(cx, all);
+                }
+                return null;
+            }
+
+            @Override public Pos pos() { return pos; }
+        }
+    }
+
+    // ---- The effect Network ----
+
+    private static Simulated cluster(Ctx cx) {
+        Simulated c = cx.fiber.rt instanceof Sim s ? s.cluster : null;
+        if (c == null) throw Exits.panic("this is not running in a simulated cluster");
+        return c;
+    }
+
+    private static ClusterNode node(Simulated c, String name) {
+        ClusterNode n = c.network.node(name);
+        if (n == null) throw Exits.panic("there is no node '" + name + "'");
+        return n;
+    }
+
+    static void partition(Ctx cx, String a, String b) {
+        Simulated c = cluster(cx);
+        c.network.partition(node(c, a), node(c, b));
+    }
+
+    static void heal(Ctx cx, String a, String b) {
+        Simulated c = cluster(cx);
+        c.network.heal(node(c, a), node(c, b), cx.worker);
+    }
+
+    private static final Wait NEVER = new Wait() {
+        @Override boolean ready() { return false; }
+        @Override Object take(Ctx cx) { throw new AssertionError(); }
+    };
+
+    /** Gives {@code v}, unless the caller is on that node. */
+    static Object crash(Ctx cx, String name, Object v) {
+        Simulated c = cluster(cx);
+        ClusterNode n = node(c, name);
+        c.network.crash(n);
+        c.changed(cx.worker);
+        return cx.fiber.dropped ? cx.pause(NEVER) : v;
+    }
+}

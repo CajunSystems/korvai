@@ -8,6 +8,7 @@ import korvai.Decisions
 import korvai.Exit
 import korvai.Failure
 import korvai.Panic
+import korvai.Pos
 import korvai.Unwind
 import korvai.rt.OnFull.BLOCK
 import korvai.rt.OnFull.DROP_NEWEST
@@ -524,11 +525,13 @@ class RuntimeActorTest : RuntimeTest() {
     fun `an answer that comes too late, or twice, disturbs nobody`() = gives(listOf(TimedOut, 1, 2)) {
         val s = spawn("s") {
             val late = receive() as Get
-            sleep(10)
+            receive()   // the time is up
             repeat(2) { send(late.to, 0) }
             repeat(2) { val g = receive() as Get; repeat(2) { send(g.to, g.n) } }
         }
-        listOf(ask(s, 3) { Get(0, it) }, ask(s, 5000) { Get(1, it) }, ask(s, 5000) { Get(2, it) })
+        val first = ask(s, 3) { Get(0, it) }
+        send(s, "late")
+        listOf(first, ask(s, 5000) { Get(1, it) }, ask(s, 5000) { Get(2, it) })
     }
 
     @Test
@@ -711,6 +714,53 @@ class RuntimeSchedulerTest : RuntimeTest() {
     }
 
     @Test
+    fun `actors answer on the only worker while another one waits in a blocking call`() {
+        val answered = java.util.concurrent.CountDownLatch(1)
+        val r = live(1) { r ->
+            scope {
+                val echo = spawn("echo") { repeat(200) { (receive() as Pair<*, *>).let { (from, n) -> send(from, n) } } }
+                val me = self()
+                spawn("sleeper") { send(me, blocking { answered.await(); "went on" }) }
+                repeat(200) { n -> send(echo, me to n); receive() }
+                r.say("answered")
+                answered.countDown()
+                r.say(receive())
+            }
+        }
+        assertEquals(listOf<Any?>("answered", "went on"), r.out)
+    }
+
+    @Test
+    fun `Java can start programs and go on, and what comes after them may block`() {
+        val rt = Live(1, TestHost())
+        val both = rt.start(body { sleep(5); 1 }).thenCombine(rt.start(body { 2 })) { a, b ->
+            // On a worker this would throw.
+            rt.run(body { a as Int + b as Int })
+        }
+        assertEquals(3, both.get(10, java.util.concurrent.TimeUnit.SECONDS))
+        val e = assertFailsWith<java.util.concurrent.ExecutionException> { rt.start(body { error("no") }).get(10, java.util.concurrent.TimeUnit.SECONDS) }
+        assertTrue(e.cause is Panic, "${e.cause}")
+        assertFailsWith<Panic> { rt.run(body { rt.start(body { }) }) }
+        rt.shutdown()
+        assertFailsWith<IllegalStateException> { rt.start(body { }) }
+    }
+
+    @Test
+    fun `cancelling what Java has started waits for its finally blocks`() {
+        val rt = Live(1, TestHost())
+        val said = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val running = java.util.concurrent.CountDownLatch(1)
+        val program = rt.start(body { ensuring({ sleep(20); said += "cleaned" }) { running.countDown(); forever() } })
+        running.await()
+        assertTrue(program.cancel(true))
+        assertTrue(assertFailsWith<java.util.concurrent.ExecutionException> { program.get(10, java.util.concurrent.TimeUnit.SECONDS) }.cause is Unwind)
+        assertEquals(listOf("cleaned"), said.toList())
+        val left = rt.start(body { forever() })
+        rt.shutdown()
+        assertTrue(assertFailsWith<java.util.concurrent.ExecutionException> { left.get(10, java.util.concurrent.TimeUnit.SECONDS) }.cause is IllegalStateException)
+    }
+
+    @Test
     fun `a blocking call is interrupted, and its end waited for`() {
         val r = live(2) { r ->
             r.say(timeout(20) {
@@ -739,6 +789,84 @@ class RuntimeSchedulerTest : RuntimeTest() {
         assertFailsWith<Panic> { rt.run(body { rt.run(body { }) }) }
         rt.shutdown()
         assertFailsWith<IllegalStateException> { rt.run(body { }) }
+    }
+
+    @Test
+    fun `a thread that is blocked by a runtime in a pure function ends with the program`() {
+        val rt = Live(2, TestHost())
+        val never = object : Wait() {
+            override fun ready() = false
+            override fun take(cx: Ctx) = null
+        }
+        val t = Thread { runCatching { rt.run { cx -> cx.worker.await(cx.fiber, never) } } }.apply { isDaemon = true; start() }
+        val end = System.nanoTime() + 10_000_000_000
+        // One more has started in its place by then.
+        while (rt.workers.size < 3 && System.nanoTime() < end) Thread.sleep(1)
+        assertEquals(3, rt.workers.size)
+        rt.shutdown()
+        t.join(10_000)
+        for (w in rt.workers) {
+            w.thread.join(10_000)
+            assertTrue(!w.thread.isAlive, "${w.thread.name} is still there")
+        }
+    }
+
+    /** A thread with this flag cannot park. It would go round and round at full speed instead. */
+    private fun losesInterrupt(t: Thread) {
+        t.interrupt()
+        val end = System.nanoTime() + 5_000_000_000
+        while (t.isInterrupted && System.nanoTime() < end) Thread.sleep(1)
+        assertTrue(!t.isInterrupted, "${t.name} still has the interrupt")
+    }
+
+    @Test
+    fun `an interrupt does not keep an idle runtime busy`() {
+        val rt = Live(2, TestHost())
+        rt.run(body { })
+        for (t in rt.workers.map { it.thread } + rt.monitor.thread) losesInterrupt(t)
+        assertEquals("goes on", rt.run(body { sleep(1); "goes on" }))
+        rt.shutdown()
+    }
+
+    @Test
+    fun `an interrupt does not keep a blocked worker busy, nor end its wait`() {
+        val rt = Live(1, TestHost())
+        val over = AtomicInteger()
+        val blocked = CountDownLatch(1)
+        lateinit var fiber: Fiber
+        lateinit var thread: Thread
+        val wait = object : Wait() {
+            override fun ready() = over.get() != 0
+            override fun take(cx: Ctx) = null
+        }
+        var result: Any? = null
+        val t = Thread {
+            result = rt.run { cx ->
+                fiber = cx.fiber
+                thread = Thread.currentThread()
+                blocked.countDown()
+                cx.worker.await(cx.fiber, wait)
+                over.get()
+            }
+        }.apply { isDaemon = true; start() }
+        assertTrue(blocked.await(10, TimeUnit.SECONDS))
+        losesInterrupt(thread)
+        over.set(7)
+        fiber.wake(null)
+        t.join(10_000)
+        assertEquals(7, result)
+        rt.shutdown()
+    }
+
+    @Test
+    fun `a task does not get the interrupt of the one before`() {
+        val rt = Live(1, TestHost())
+        assertEquals(false, rt.run(body {
+            Thread.currentThread().interrupt()
+            sleep(1)
+            Thread.currentThread().isInterrupted
+        }))
+        rt.shutdown()
     }
 
     @Test
@@ -843,6 +971,79 @@ class RuntimeSchedulerTest : RuntimeTest() {
         assertTrue(done.await(30, TimeUnit.SECONDS))
         assertEquals(kept, Members.oldestFirst(all.close()).toSet())
     }
+
+    /** A node that calls [join], if that is not null. */
+    private fun node(join: korvai.Address?, body: (Live, LiveCluster) -> Unit) {
+        val folder = java.nio.file.Files.createTempDirectory("korvai")
+        val rt = Live(2, TestHost())
+        val home = korvai.ClusterHome(folder, "0123456789abcdef".repeat(2))
+        val cluster = LiveCluster(korvai.ClusterConfig("a", "test", korvai.Address("127.0.0.1", 0), listOfNotNull(join), home, null), rt)
+        try {
+            cluster.start()
+            body(rt, cluster)
+        } finally {
+            cluster.stop()
+            rt.shutdown()
+            folder.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `calls to an address that cannot be leave nothing behind`() = node(korvai.Address("127.0.0.1", 70_000)) { rt, _ ->
+        Thread.sleep(500)   // for some more calls
+        assertEquals(emptyList<Any>(), rt.jobs.filterIsInstance<Connection>())
+    }
+
+    @Test
+    fun `a caller that is gone at once leaves nothing behind`() = node(null) { rt, cluster ->
+        val c = java.nio.channels.SocketChannel.open()
+        c.close()
+        assertFailsWith<java.io.IOException> { cluster.connection(c, null) }
+        assertEquals(emptyList<Any>(), rt.jobs.filterIsInstance<Connection>())
+    }
+
+    @Test
+    fun `a member cannot pass on an address that cannot be`() = node(null) { _, cluster ->
+        for (port in listOf(-1L, 0L, 70_000L, (1L shl 32) + 80)) {
+            val e = korvai.Encoder(cluster.node())
+            e.string("127.0.0.1")
+            e.long(port)
+            assertFailsWith<korvai.Undecodable>("$port") { cluster.heardOf(e.toByteArray(), null) }
+        }
+    }
+
+    @Test
+    fun `a call that comes too late leaves nothing behind`() = node(null) { rt, cluster ->
+        cluster.stop()
+        val c = java.nio.channels.SocketChannel.open()
+        c.configureBlocking(false)
+        assertFailsWith<java.io.IOException> { cluster.connection(c) { _, _ -> } }
+        assertEquals(emptyList<Any>(), rt.jobs.filterIsInstance<Connection>())
+        assertEquals(false, c.isOpen)
+    }
+
+    @Test
+    fun `a socket can be closed while the driver looks at it`() {
+        val driver = Driver()
+        val current = java.util.concurrent.atomic.AtomicReference<java.nio.channels.Pipe.SourceChannel?>()
+        val over = java.util.concurrent.atomic.AtomicBoolean()
+        val closer = kotlin.concurrent.thread { while (!over.get()) current.getAndSet(null)?.close() }
+        try {
+            val end = System.nanoTime() + 1_000_000_000
+            while (System.nanoTime() < end) {
+                val pipe = java.nio.channels.Pipe.open()
+                pipe.sink().write(java.nio.ByteBuffer.wrap(byteArrayOf(1)))
+                driver.want(driver.add(pipe.source()) { _, _ -> }, java.nio.channels.SelectionKey.OP_READ)
+                current.set(pipe.source())
+                driver.poll(null, 0)
+                pipe.sink().close()
+            }
+        } finally {
+            over.set(true)
+            closer.join()
+            driver.close()
+        }
+    }
 }
 
 class RuntimeSimTest : RuntimeTest() {
@@ -865,6 +1066,21 @@ class RuntimeSimTest : RuntimeTest() {
     }
 
     private fun run(seed: Long, d: Decisions) = Run(TestHost()).also { r -> Sim(r.host, seed, d).run(body { program(r) }) }
+
+    @Test
+    fun `a pause before something without a name takes nothing out of the trace`() {
+        val sim = Sim(TestHost(), 1, Decisions()).apply { trace() }
+        val pos = Pos("t.krv", 1, 1)
+        sim.run { cx ->
+            for (what in listOf("a", null, "b")) {
+                assertTrue(!cx.worker.letOthers(cx, what, pos))
+                cx.worker.pausesAnyway(cx, what)
+                cx.worker.performs(cx, what, pos)
+            }
+            null
+        }
+        assertEquals(listOf("a", "b"), sim.events().map { it.what })
+    }
 
     @Test
     fun `the same seed makes the same choices, a hundred times`() {

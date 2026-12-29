@@ -8,6 +8,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import org.opentest4j.TestAbortedException
 import korvai.rt.RuntimeActorTest
 import korvai.rt.RuntimeFiberTest
 import korvai.rt.RuntimeRaceTest
@@ -47,7 +48,7 @@ private val NOT_NATIVE = mapOf(
     LibrariesTest::class to "the same, and an executable cannot load the classes of libraries",
     *listOf(
         RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
-        RuntimeStressTest::class,
+        RuntimeStressTest::class, RandomHandlersTest::class,
     ).map { it to "tests korvai.rt, which korvai does not use yet" }.toTypedArray(),
 )
 
@@ -132,6 +133,7 @@ fun main(args: Array<String>) {
     val classes = NATIVE.map { it.java }.filter { c -> args.isEmpty() || args.any { it in c.simpleName } }
     var passed = 0
     var failed = 0
+    var skipped = 0
     for (c in classes) {
         val methods = c.methods.sortedBy { it.name }
         for (m in methods.filter { it.isAnnotationPresent(Test::class.java) && it.name !in NEED_A_JVM }) {
@@ -146,15 +148,20 @@ fun main(args: Array<String>) {
                 failed++
                 println("FAIL  ${c.simpleName}: ${m.name}\nnot done after $LIMIT seconds, at\n${thread.stackTrace.take(12).joinToString("\n")}")
             } catch (e: ExecutionException) {
-                failed++
                 val why = (e.cause as? InvocationTargetException)?.targetException ?: e.cause!!
-                println("FAIL  ${c.simpleName}: ${m.name}\n${why.stackTraceToString().lines().take(30).joinToString("\n").take(3000)}")
+                if (why is TestAbortedException) {
+                    skipped++
+                    println("skipped  ${c.simpleName}: ${m.name}: ${why.message}")
+                } else {
+                    failed++
+                    println("FAIL  ${c.simpleName}: ${m.name}\n${why.stackTraceToString().lines().take(30).joinToString("\n").take(3000)}")
+                }
             } finally {
                 methods.filter { it.isAnnotationPresent(AfterTest::class.java) }.forEach { it.invoke(test) }
                 dir.deleteRecursively()
             }
         }
     }
-    println("$passed passed, $failed failed")
+    println("$passed passed, $failed failed, $skipped skipped")
     exitProcess(if (failed == 0) 0 else 1)
 }

@@ -2,10 +2,14 @@ package korvai.rt;
 
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
@@ -15,21 +19,30 @@ import java.util.concurrent.locks.LockSupport;
  * by which at most half of them search at once and nobody is woken while somebody searches.
  */
 public final class Live extends Scheduler {
-    final LiveWorker[] workers;
+    /** Changes only if there are more, see {@link #blocks}. */
+    volatile LiveWorker[] workers;
+    private final int threads;
+    private int blocked;
     final ConcurrentLinkedQueue<Task> injector = new ConcurrentLinkedQueue<>();
     private final AtomicInteger searchers = new AtomicInteger();
     private final ArrayDeque<LiveWorker> idle = new ArrayDeque<>();
     private volatile int idleCount;
     private final SecureRandom random = new SecureRandom();
-    private final Monitor monitor = new Monitor(this);
+    final Monitor monitor = new Monitor(this);
     volatile boolean shutdown;
-    /** Those who wait in {@link #run}. Also the lock for {@link #shutdown}, so that none of them is missed. */
-    private final HashSet<CountDownLatch> callers = new HashSet<>();
+    /** Null until something needs it. */
+    volatile Driver driver;
+    /** Those that are not over. */
+    final Set<Job> jobs = ConcurrentHashMap.newKeySet();
+    /** Those that have not ended. Also the lock for {@link #shutdown}, so that none of them is missed. */
+    private final HashSet<Started> programs = new HashSet<>();
 
     public Live(int threads, Host host) {
         super(host);
-        workers = new LiveWorker[threads];
+        this.threads = threads;
+        LiveWorker[] workers = new LiveWorker[threads];
         for (int i = 0; i < threads; i++) workers[i] = new LiveWorker(this, i);
+        this.workers = workers;
         for (LiveWorker w : workers) w.thread.start();
         monitor.thread.start();
     }
@@ -38,39 +51,47 @@ public final class Live extends Scheduler {
      * Runs {@code body} as the main actor and waits for it and all that it has started. Not for a thread of a runtime. If this is
      * shut down before that, it throws an {@link IllegalStateException}.
      */
-    public Object run(Body body) {
-        if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
-        CountDownLatch over = new CountDownLatch(1);
-        synchronized (callers) {
-            if (shutdown) throw new IllegalStateException("the runtime has been shut down");
-            callers.add(over);
-        }
-        AtomicBoolean ended = new AtomicBoolean();
-        Root root = new Root(this) {
-            @Override void over(Worker w) {
-                ended.set(true);
-                over.countDown();
-            }
-        };
-        root.start(null, null, body);
+    public Object run(Body body) { return run(body, null); }
+
+    /** The same on a node of a cluster, which may be null. */
+    public Object run(Body body, ClusterNode node) {
+        CompletableFuture<Object> program = start(body, node);
         boolean interrupted = false;
-        for (;;) {
-            try {
-                over.await();
-                break;
+        try {
+            for (;;) try {
+                return program.get();
             } catch (InterruptedException e) {
-                // As for whoever cancels a fiber: it has to end by itself, `finally` blocks included.
                 interrupted = true;
-                root.region().cancel(null);
+                program.cancel(true);
             }
+        } catch (ExecutionException e) {
+            throw Ctx.sneaky(e.getCause());
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        synchronized (callers) {
-            callers.remove(over);
+    }
+
+    /**
+     * For code of Java that calls the program: starts {@code body} as {@link #run} does, without waiting for it. To cancel what this gives is
+     * to cancel the program, and it is done only once that has ended.
+     */
+    public CompletableFuture<Object> start(Body body) { return start(body, null); }
+
+    private CompletableFuture<Object> start(Body body, ClusterNode node) {
+        if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
+        Started program = new Started(this, node);
+        synchronized (programs) {
+            if (shutdown) throw new IllegalStateException("the runtime has been shut down");
+            programs.add(program);
         }
-        if (interrupted) Thread.currentThread().interrupt();
-        if (!ended.get()) throw new IllegalStateException("the runtime was shut down before the program had ended");
-        if (root.exit() != null) throw root.exit();
-        return root.value();
+        program.start(body);
+        return program;
+    }
+
+    void ended(Started program) {
+        synchronized (programs) {
+            programs.remove(program);
+        }
     }
 
     @Override long random(long bound) { return random.nextLong(bound); }
@@ -78,6 +99,27 @@ public final class Live extends Scheduler {
     @Override void inject(Task t) {
         injector.add(t);
         notifyParked();
+    }
+
+    /** A worker is about to block its thread. There are as many others as ever, if need be with a new one, which then stays. */
+    synchronized void blocks() {
+        LiveWorker[] all = workers;
+        if (all.length - ++blocked < threads) {
+            LiveWorker w = new LiveWorker(this, all.length);
+            LiveWorker[] more = Arrays.copyOf(all, all.length + 1);
+            more[all.length] = w;
+            workers = more;
+            w.thread.start();
+        }
+        notifyParked();
+    }
+
+    synchronized void goesOn() { blocked--; }
+
+    /** For something that has a socket. */
+    synchronized Driver driver() {
+        if (driver == null) driver = new Driver();
+        return driver;
     }
 
     /** Wakes an idle worker if there is new work and nobody searches for it already. */
@@ -88,11 +130,17 @@ public final class Live extends Scheduler {
             if (searchers.get() != 0) return;
             w = idle.pollLast();
             if (w == null) return;
+            // Whoever waits for sockets can stay there, if there is another.
+            if (w.driving && !idle.isEmpty()) {
+                LiveWorker other = idle.pollLast();
+                idle.addLast(w);
+                w = other;
+            }
             idleCount = idle.size();
             searchers.incrementAndGet();   // it starts out searching
         }
         w.notified = true;
-        LockSupport.unpark(w.thread);
+        w.unpark();
         monitor.workerWoken();
     }
 
@@ -130,13 +178,17 @@ public final class Live extends Scheduler {
         return false;
     }
 
-    /** Stops the threads. What still runs is dropped where it is, and whoever waits for it in {@link #run} is told. */
+    /** Stops the threads. What still runs is dropped where it is, and whoever waits for it is told. */
     public void shutdown() {
-        synchronized (callers) {
+        List<Started> left;
+        synchronized (programs) {
             shutdown = true;
-            for (CountDownLatch c : callers) c.countDown();
+            left = List.copyOf(programs);
         }
+        for (Started p : left) p.completeExceptionally(new IllegalStateException("the runtime was shut down before the program had ended"));
         for (LiveWorker w : workers) LockSupport.unpark(w.thread);
         LockSupport.unpark(monitor.thread);
+        Driver d = driver;
+        if (d != null) d.close();
     }
 }

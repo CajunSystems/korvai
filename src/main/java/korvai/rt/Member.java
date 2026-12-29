@@ -6,6 +6,9 @@ class Member {
     volatile boolean over;
     Member next;
 
+    /** Whether whoever listens learns why an actor has failed, so that it need not be reported. */
+    boolean watches() { return false; }
+
     /** Something has happened to the actor that this listens to. */
     void hear(Actor a, Actor.Sign sign, Worker from) { }
 }

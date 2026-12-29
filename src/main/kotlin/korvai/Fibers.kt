@@ -2,27 +2,32 @@ package korvai
 
 import java.lang.invoke.MethodHandles
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import korvai.rt.Actor
 import korvai.rt.Code
 import korvai.rt.Fn
+import korvai.rt.Foreign
 import korvai.rt.Lists
 import korvai.rt.Live
 import korvai.rt.Native
+import korvai.rt.Nodes
 import korvai.rt.Operations
+import korvai.rt.Properties
 import korvai.rt.Regions
+import kotlinx.collections.immutable.toPersistentList
 
-/** A program compiled for the runtime `korvai.rt`, which does not have everything yet: docs/runtime-rewrite.md says what comes when. */
+/** A program compiled for the runtime `korvai.rt`. */
 class OnFibers(private val main: Module, prelude: Module, host: Host) : Program {
     private val entry: Class<*>
     private val fibers: Fibers
     private val tests: Array<*>
 
     init {
-        if (host.cluster != null) throw NotYet("clusters", null)
         val modules = inOrder(main, prelude).map { it.compiled(Platform.FIBERS) }
         val loader = FiberLoader(modules.flatMap { it.classes.entries }.associate { it.toPair() })
         val classes = modules.map { Class.forName(it.className, true, loader) }
-        fibers = Fibers((classes.first().getMethod("\$constructors").invoke(null) as Array<*>).map { it as Ctor }, host)
+        val ctors = classes.map { m -> (m.getMethod("\$constructors").invoke(null) as Array<*>).map { it as Ctor } }
+        fibers = Fibers(ctors.first(), ctors.flatten(), host, main.libraries.loader)
         loader.fibers = fibers
         fibers.running { classes.forEach { invoke(it, "\$init", fibers) } }
         entry = classes.last()
@@ -48,10 +53,29 @@ private class FiberLoader(classes: Map<String, ByteArray>) : ProgramLoader(class
 fun fiberNative(lookup: MethodHandles.Lookup, name: String, type: Class<*>): Native =
     (lookup.lookupClass().classLoader as FiberLoader).fibers.extern(name.replace('-', '.'))
 
-/** What [Natives] is for the other runtime: the functions of the prelude that are not written in Korvai, and the world outside. */
-class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
+/** What calls the Java method that [call] describes. */
+@Suppress("UNUSED_PARAMETER")
+fun fiberJava(lookup: MethodHandles.Lookup, name: String, type: Class<*>, call: String): Native =
+    (lookup.lookupClass().classLoader as FiberLoader).fibers.java(JavaCall(call))
+
+/**
+ * What [Natives] is for the other runtime: the functions of the prelude that are not written in Korvai, and the world outside. [all] are
+ * the constructors of the whole program, those of the [prelude] included.
+ */
+class Fibers(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, private val libraries: LibraryLoader? = null) : korvai.rt.Host {
     private val library = Library(prelude)
-    private val natives = library.functions.mapValues { (_, f) -> Native { _, a, pos -> f(a, pos) } } + waiting
+    private val byType = all.associateBy { it.type to it.name }
+
+    /** Complete once the program's top-level vals have their values. */
+    private val entries = ConcurrentHashMap<String, EntryV>()
+    private val natives = library.functions.mapValues { (_, f) -> Native { _, a, pos -> f(a, pos) } } + waiting + mapOf(
+        "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
+        "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
+        "entry" to Native { _, a, pos ->
+            if (a.size == 2) throw Panic("entry must be called directly", pos)
+            EntryV(a[2] as String, a[3] as String, a[0], Operations.limit(a[1]), pos).also { entries[it.name] = it }
+        },
+    )
 
     /** While something runs. */
     private var live: Live? = null
@@ -71,9 +95,53 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
     // ---- For compiled code ----
 
     fun root(body: Fn, pos: Pos): Any? = live!!.run(Code.body(body, pos))
-    fun main(body: Fn, pos: Pos) { root(body, pos) }
+
+    /** Runs the program's main function. */
+    fun main(body: Fn, pos: Pos) {
+        val cluster = host.cluster?.let { korvai.rt.LiveCluster(it, live!!) }
+        if (cluster == null) {
+            root(body, pos)
+            return
+        }
+        // Without this the node would leave its file behind when it is interrupted.
+        val hook = Thread(cluster::stop)
+        Runtime.getRuntime().addShutdownHook(hook)
+        try {
+            val join = {
+                cluster.start()
+                report("node ${cluster.node().name()} of cluster ${host.cluster.cluster} listens on ${cluster.address()}")
+            }
+            live!!.run(Nodes.program(cluster.node(), join, Code.body(body, pos)), cluster.node())
+        } finally {
+            cluster.stop()
+            try {
+                Runtime.getRuntime().removeShutdownHook(hook)
+            } catch (_: IllegalStateException) {
+                // It is running already.
+            }
+        }
+    }
     fun externVal(name: String): Any? = if (name == "Runtime") RuntimesV else error("extern val $name is not implemented")
     fun extern(name: String): Native = natives[name] ?: error("extern fun $name is not implemented")
+
+    fun java(call: JavaCall): Native {
+        val option = library::option
+        return Native { cx, args, pos ->
+            Operations.java(cx, call.name, call.refusal, {
+                val given = call.given(args, libraries, option, pos)
+                object : Foreign {
+                    private val blocks = call.blocks || !QuickJava.isQuickOn(call.kind, args) || libraries != null && !QuickJava.isQuickWithLibraries(call.member, args)
+                    override fun blocks() = blocks
+                    // One that blocks has a thread of its own, and others are on one that is not only for this program.
+                    override fun call() = if (blocks) call.callBlocking(given, option, pos) else call.call(given, option, pos)
+                    override fun failure(e: Throwable): Any {
+                        val (kinds, message) = call.failure(e, pos)
+                        return library.data("JavaError", kinds.toPersistentList(), message)
+                    }
+                }
+            }, pos)
+        }
+    }
 
     // ---- For the runtime ----
 
@@ -89,6 +157,10 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
     override fun none() = library.none
     override fun timeout() = library.data("Timeout")
 
+    override fun data(constructor: String, vararg fields: Any?) = library.data(constructor, *fields)
+    override fun constructor(type: String, name: String) = byType[type to name]
+    override fun entry(name: String) = entries[name]
+
     override fun println(line: String) = host.out.println(line)
     override fun readLine(): String {
         val line = ArrayBlockingQueue<List<String?>>(1)
@@ -100,9 +172,6 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
     override fun describe(exit: Exit) = Natives.describe(exit)
 
     companion object {
-        /** The built-in effects that `Operations` has. */
-        val effects = setOf("Console", "Fail", "Clock", "Random", "Fiber", "Actor", "Actors", "Supervision")
-
         /** The functions that may pause, or that call the program. */
         private val waiting = mapOf(
             "List.map" to Native { cx, a, pos -> Lists.map(cx, a[0], a[1], pos) },
@@ -114,12 +183,11 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
             "race" to Native { cx, a, pos -> Operations.race(cx, a[0], pos) },
             "timeLimit" to Native { cx, a, pos -> Operations.timeLimit(cx, a[0], a[1], pos) },
             "RuntimeStack.run" to Native { cx, a, pos -> Regions.runtime(cx, Code.body(a[1], pos)) },
+            "DeterministicRuntime.run" to Native { cx, a, pos -> Regions.deterministic(cx, (a[0] as SeedV).seed, Code.body(a[1], pos), pos) },
+            "DeterministicRuntime.cluster" to Native { cx, a, pos -> Regions.cluster(cx, (a[0] as SeedV).seed, (a[1] as List<*>).map { string(it, pos) }, a[2], pos) },
             "ask" to Native(Operations::ask),
             "boot" to Native(Operations::boot),
             "Boot.decide" to Native(Operations::decide),
         )
-
-        /** All that there is for [Platform.FIBERS]. */
-        val functions = Library(emptyList()).functions.keys + waiting.keys
     }
 }
