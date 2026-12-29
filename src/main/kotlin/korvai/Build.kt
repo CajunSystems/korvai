@@ -20,9 +20,6 @@ private const val RUNTIME = "/korvai/runtime.jar"
  */
 private const val NATIVE_ARGS = "--initialize-at-run-time=sun.net.InetAddressCachePolicy"
 
-/** Whether this is a native executable, which cannot load classes that were compiled after it was built. */
-val isNative = System.getProperty("org.graalvm.nativeimage.imagecode") != null
-
 /** Tells GraalVM's native-image what [Standalone] looks up by name, as it leaves out whatever seems to be unused. */
 private fun metadata(modules: List<CompiledModule>, java: List<JavaCall>): String {
     val natives = Natives::class.java.name

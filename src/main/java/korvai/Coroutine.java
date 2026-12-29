@@ -39,7 +39,7 @@ final class Coroutine {
     }
 
     /** The JDK's code for continuations does not survive an overflow. */
-    private static final int ROOM = 64;
+    private static final int ROOM = 4;
 
     private static boolean available() {
         try {
