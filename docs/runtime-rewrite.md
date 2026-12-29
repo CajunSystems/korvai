@@ -1092,6 +1092,9 @@ The two slow ones put threads to sleep and wake them for each call. As soon as t
 
 - **Step 8:** the one Java test that is skipped sends an object to another node.
 - **Step 9:** `isInstant` in `JavaCall` and `foreign` in `Runtime.kt` go. A program that reads many small files one after another gets slower then, as the last row shows.
+  **Decided:** measure that in real programs first. If it matters, let a worker that has nothing to do after a blocking call look for work for up to 20 µs before it
+  sleeps, but not on a single processor. In a test of the hand-off alone that took 3 µs instead of 23. Threads that are used again and look for work too took 0.2 µs, but
+  then an interrupt that comes late could reach the next call.
 - **v0.5, `korvai build --library`:** its methods can call `Live.start`, and need a way to keep a `Live` between calls.
 - **v0.5, libraries on the class path:** none of their classes is on the list, so all their calls are `Blocking`, also cheap ones.
   And `contains`, `sort` and the like of a collection must not be `Java` any more if it can hold their objects, as those can wait in `equals` or `compareTo`.
