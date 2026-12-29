@@ -2857,7 +2857,7 @@ class CodecTest : KorvaiTest() {
     @Test
     fun `data of a compiled program survives the trip, and a field of the wrong type is noticed`() {
         val prelude = Korvai.prelude
-        val module = Korvai.load("test.krv", shapes)
+        val module = Korvai.load("test.krv", "$shapes\nrecord Mixed(d: Double, b: Boolean, i: Int)")
         val modules = inOrder(module, prelude).map { it.compiled }
         val loader = ProgramLoader(modules.flatMap { it.classes.entries }.associate { it.toPair() })
         val natives = nativesFor(modules.map { Class.forName(it.className, true, loader) }, Host())
@@ -2871,8 +2871,12 @@ class CodecTest : KorvaiTest() {
         assertEquals(v, back)
         assertEquals(v.hashCode(), back.hashCode())
         assertTrue(back !is DataN)
-        val wrong = encode(DataN(box, arrayOf("one", dot)), n)
-        assertContains(assertFailsWith<Undecodable> { Decoder(wrong, n).value() }.message!!, "a field of Box has a value of the wrong type")
+        val mixed = n.constructor("Mixed", "Mixed")!!
+        assertEquals("Mixed(-1.5, true, 7)", show(Decoder(encode(DataV(mixed, arrayOf(-1.5, true, 7L)), n), n).value()))
+        for (fields in listOf(arrayOf<Any?>(1L, true, 7L), arrayOf<Any?>(1.5, "true", 7L), arrayOf<Any?>(1.5, true, 7.0))) {
+            val wrong = encode(DataN(mixed, fields), n)
+            assertContains(assertFailsWith<Undecodable> { Decoder(wrong, n).value() }.message!!, "a field of Mixed has a value of the wrong type")
+        }
     }
 
     @Test
@@ -3648,7 +3652,7 @@ class MailboxTest : KorvaiTest() {
     )
 }
 
-/** Compiled code has a class for each constructor, with unboxed fields, unless there are too many of them. */
+/** Compiled code has a class for each constructor, with unboxed fields. */
 class DataTest : KorvaiTest() {
     private val decls = "record R(i: Int, d: Double, b: Boolean, s: String, o: Option[Int])\ntype T = Leaf | Node(l: T, v: Int, r: T)"
 
