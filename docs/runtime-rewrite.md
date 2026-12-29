@@ -659,8 +659,8 @@ which spindle's hand-written state machines take 10 to 27 ns where they take 42 
 
 - **ping_pong passes** even on this slower machine, and costs what a state machine written by hand does.
 - **ask is not settled.** It is over the limit here and under the 300 ns at which to stop. Of its 190 ns, 27 are for reading the clock once.
-  The code by hand has no timer and does not hear when the actor ends; the spike does both. **It takes a run on the M4 Pro to say
-  whether it passes.**
+  The code by hand has no timer and does not hear when the actor ends; the spike does both. On the M4 Pro
+  [it passes](#13-what-step-1-did).
 - **Each frame between a function and its `receive` costs about 9 ns per pause**: with 10 more calls in between, a ping_pong message
   takes 89 ns.
 - **An operation whose clause goes on after `resume`** takes about 95 ns, in a chain of 50,000. Today it is 1,640 ns by the table in `compiler.md`.
@@ -724,6 +724,17 @@ The runtime is in [`src/main/java/korvai/rt/`](../src/main/java/korvai/rt/). No 
 | ping_pong, one thread | 42 to 47 | 38 to 42 |
 | ask, all cores | 196 | 155 to 183 |
 | ask, one thread | 174 to 193 | 152 to 194 |
+
+On the M4 Pro (14 cores, JDK 25), which the limits are for, at commit `910d52e`. The range is that of the medians of three runs:
+
+| | 14 workers | 1 worker | Limit |
+|---|---|---|---|
+| ping_pong | 18 to 21 | 18 to 19 | 60 |
+| ask | 59 to 61 | 58 to 62 | 150 |
+| spawn | 143 to 154 | 56 to 58 | |
+
+The limit for spawn, 500 ns, includes a message and a reply, which `runtimeBench` leaves out. How many cores were busy was not measured
+there. `runtimeBench` prints it since then: 1.0 for ping_pong and `ask` on the machine of section 12.
 
 ### What differs from the design
 

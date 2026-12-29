@@ -1,15 +1,21 @@
 package korvai.rt
 
+import com.sun.management.OperatingSystemMXBean
+import java.lang.management.ManagementFactory
 import kotlin.system.exitProcess
 
 /** The two benchmarks that docs/runtime-rewrite.md has limits for: `./gradlew runtimeBench`. */
 fun main() {
+    val os = ManagementFactory.getPlatformMXBean(OperatingSystemMXBean::class.java)
     for (threads in listOf(Runtime.getRuntime().availableProcessors(), 1)) {
         val rt = Live(threads, TestHost())
         fun measure(name: String, n: Long, per: Int, program: Body) {
             repeat(5) { rt.run(program) }
+            val cpu = os.processCpuTime
+            val start = System.nanoTime()
             val times = List(5) { val t = System.nanoTime(); rt.run(program); (System.nanoTime() - t) / (n * per) }.sorted()
-            println("$name, $threads threads: ${times[2]} ns (${times.first()} to ${times.last()})")
+            val busy = (os.processCpuTime - cpu).toDouble() / (System.nanoTime() - start)
+            println("$name, $threads threads: ${times[2]} ns (${times.first()} to ${times.last()}), %.1f cores busy".format(busy))
         }
         val rounds = 2_000_000L
         measure("ping_pong", rounds, 2, body {
