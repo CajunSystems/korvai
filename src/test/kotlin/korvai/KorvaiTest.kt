@@ -9,6 +9,7 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
@@ -1209,6 +1210,23 @@ class ActorTest : KorvaiTest() {
         sender.join()
         assertTrue(sent)
         assertTrue(receiver.join(Duration.ofSeconds(5)), "the first actor was never woken")
+        assertEquals(1, got)
+    }
+
+    @Test
+    fun `an executable gives others some time before it waits`() {
+        val cell = ActorCell("a", null, null, nobody)
+        // The fastest of them, as any one can take long for other reasons.
+        val took = (1..100).minOf {
+            val start = System.nanoTime()
+            assertFalse(cell.receiveSoon(CancelToken(null)) { })
+            System.nanoTime() - start
+        }
+        // A JVM only yields a few times, which can be over at once.
+        if (isNative) assertTrue(took >= 10_000, "it took $took ns")
+        cell.tell(1, Worker.current)
+        var got: Any? = null
+        assertTrue(cell.receiveSoon(CancelToken(null)) { got = it })
         assertEquals(1, got)
     }
 
