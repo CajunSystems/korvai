@@ -613,6 +613,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     // A call that could come back here gives up its frame first.
                     e.fn in fn!!.mutual -> tailCall(e.pos, e.args) { lambda(lower.value(e.fn)) }
                     else -> {
+                        last = e
                         invoke(e)
                         val kind = if (e.fn.bounces) Kind.REF else e.fn.result
                         if (fibers && e.fn.pausable) {

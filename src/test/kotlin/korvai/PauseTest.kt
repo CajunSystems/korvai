@@ -1,8 +1,14 @@
 package korvai
 
+import java.lang.classfile.ClassFile
+import java.lang.classfile.Instruction
+import java.lang.classfile.Opcode
+import java.lang.classfile.instruction.ConstantInstruction
+import java.lang.classfile.instruction.FieldInstruction
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Functions that go on after they have waited, which on the new runtime means that they return and come back (Pause.kt). */
 class PauseTest : KorvaiTest() {
@@ -176,6 +182,29 @@ class PauseTest : KorvaiTest() {
             """,
         ),
     )
+
+    @Test
+    fun `the depth of the stack goes down as often as it goes up`() {
+        if (isNative) return // which has no class files to look at
+        val module = Korvai.load(
+            "test.krv",
+            """
+            fun nap(n: Int): Int / {Fiber} = { yield(); n }
+            fun last(n: Int): Int / {Fiber} = nap(n)
+            fun value[e](f: () -> Int / e): Int / e = 1 + f()
+            fun main() = { val a = last(1) + nap(2); println((value({ last(a) }) + value({ 1 })).toString) }
+            """,
+        )
+        var calls = 0
+        for (m in inOrder(module, Korvai.prelude)) for (method in ClassFile.of().parse(m.compiled(Platform.FIBERS).bytes).methods()) {
+            val code = method.code().orElse(null)?.filterIsInstance<Instruction>().orEmpty()
+            val steps = code.windowed(3).filter { (_, _, i) -> i is FieldInstruction && i.opcode() == Opcode.PUTFIELD && i.name().stringValue() == "depth" }
+                .map { ((it[0] as ConstantInstruction).constantValue() as Number).toInt() }
+            assertEquals(0, steps.sum(), method.methodName().stringValue())
+            calls += steps.count { it > 0 }
+        }
+        assertTrue(calls > 0)
+    }
 
     @Test
     fun `long lists of what has waited`() = assertEquals(
