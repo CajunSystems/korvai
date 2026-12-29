@@ -36,6 +36,27 @@ class Op(val effect: EffectTag, val name: String, val index: Int) {
     val isGen = effect.builtin && effect.name == "Gen"
 }
 
+/**
+ * One clause of a handler, for operation [op]. Its function takes the operation's arguments. One that is not
+ * [tailResumptive] takes `resume` after them; one that is returns what it resumes with.
+ */
+class ClauseDef(
+    val op: Op,
+    /** Every path ends in `resume(x)` or a failure, and `resume` is used in no other way. */
+    val tailResumptive: Boolean,
+    /** Calls nothing that could block or perform an effect. */
+    val simple: Boolean,
+    val pos: Pos,
+)
+
+/** A `handle ... with` as written. [clauses] are in the order of the effect's operations. */
+class HandlerDef(
+    val effect: EffectTag,
+    /** A clause assigns a `var` from outside itself, or a function that it calls may, so clauses must not overlap when the body forks. */
+    val serial: Boolean,
+    val clauses: Array<ClauseDef>,
+)
+
 // ---- Data ----
 
 class TupleV(@JvmField val items: Array<Any?>) {
@@ -88,7 +109,7 @@ class JavaV(@JvmField val value: Any, val type: String) {
 
 data object RuntimesV
 
-/** A value of the runtime `korvai.rt` that programs cannot look into. */
+/** A value of the runtime that programs cannot look into. */
 interface Opaque {
     /** What it is printed as. */
     val shown: String
@@ -97,7 +118,6 @@ interface Opaque {
 
 /** A child's key; every one is different, whatever its name. */
 class ChildKeyV(val name: String)
-class BootV(val start: Any?, val decide: Any?, val bound: Bound?)
 class RuntimeStackV(val name: String)
 
 /** `Runtime.deterministic(seed)`. */
@@ -106,85 +126,9 @@ class SeedV(val seed: Long)
 /** A `var` that a function captures, which other fibers may see. */
 class Cell(@Volatile @JvmField var value: Any?)
 
-// ---- Functions ----
+// ---- For compiled code ----
 
-/**
- * A function value. `enter` performs a call up to the function's own tail call, which it returns as a [TailCall]
- * instead of making; [force] then makes it. So tail calls never grow the stack, whoever they call.
- */
-interface Fn {
-    fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos): Any?
-    fun enter0(ctx: Ctx, pos: Pos): Any? = enter(ctx, emptyArray(), pos)
-    fun enter1(ctx: Ctx, a: Any?, pos: Pos): Any? = enter(ctx, arrayOf(a), pos)
-    fun enter2(ctx: Ctx, a: Any?, b: Any?, pos: Pos): Any? = enter(ctx, arrayOf(a, b), pos)
-    fun enter3(ctx: Ctx, a: Any?, b: Any?, c: Any?, pos: Pos): Any? = enter(ctx, arrayOf(a, b, c), pos)
-}
-
-// Compiled functions by number of parameters; the compiled code itself is `run`.
-
-fun interface Fn0 : Fn {
-    fun run(ctx: Ctx): Any?
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx)
-    override fun enter0(ctx: Ctx, pos: Pos) = run(ctx)
-}
-
-fun interface Fn1 : Fn {
-    fun run(ctx: Ctx, a: Any?): Any?
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args[0])
-    override fun enter1(ctx: Ctx, a: Any?, pos: Pos) = run(ctx, a)
-}
-
-fun interface Fn2 : Fn {
-    fun run(ctx: Ctx, a: Any?, b: Any?): Any?
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args[0], args[1])
-    override fun enter2(ctx: Ctx, a: Any?, b: Any?, pos: Pos) = run(ctx, a, b)
-}
-
-fun interface Fn3 : Fn {
-    fun run(ctx: Ctx, a: Any?, b: Any?, c: Any?): Any?
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args[0], args[1], args[2])
-    override fun enter3(ctx: Ctx, a: Any?, b: Any?, c: Any?, pos: Pos) = run(ctx, a, b, c)
-}
-
-fun interface FnN : Fn {
-    fun run(ctx: Ctx, args: Array<Any?>): Any?
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args)
-}
-
-class TailCall(@JvmField val fn: Fn, @JvmField val args: Array<Any?>, @JvmField val pos: Pos)
-
-fun force(v: Any?, ctx: Ctx): Any? {
-    var r = v
-    while (r is TailCall) r = r.fn.enter(ctx, r.args, r.pos)
-    return r
-}
-
-/** For compiled code. */
-fun tailCall(fn: Fn, args: Array<Any?>, pos: Pos) = TailCall(fn, args, pos)
 fun listOf(items: Array<Any?>): Any = persistentListOf(*items)
-fun concat(parts: Array<Fn>, ctx: Ctx, pos: Pos): Any =
-    persistentListOf<Any?>().builder().also { all -> parts.forEach { all.addAll(call(it, ctx, pos) as PersistentList<*>) } }.build()
-
-fun call(fn: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter0(ctx, pos), ctx)
-fun call(fn: Any?, a: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter1(ctx, a, pos), ctx)
-fun call(fn: Any?, a: Any?, b: Any?, ctx: Ctx, pos: Pos): Any? = force((fn as Fn).enter2(ctx, a, b, pos), ctx)
-
-/** A function implemented in Kotlin. */
-fun interface Native {
-    operator fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any?
-}
-
-class NativeFn(private val run: Native) : Fn {
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = run(ctx, args, pos)
-}
-
-class CtorFn(private val ctor: Ctor) : Fn {
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = DataV(ctor, args)
-}
-
-class OpFn(private val op: Op) : Fn {
-    override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos) = perform(op, args, ctx, pos)
-}
 
 // ---- Printing ----
 
@@ -238,11 +182,7 @@ private fun plain(v: Any?, nested: Boolean): String = when (v) {
         v.nanos % 1_000_000 == 0L -> "${v.nanos / 1_000_000}ms"
         else -> "${v.nanos}ns"
     }
-    is ActorCell -> "Ref(${v.node?.let { it.name + "/" } ?: ""}${v.name})"
     is EntryV -> "Entry(${v.name})"
-    is RemoteRef -> "Ref(${v.node.name}/${v.name})"
-    is TaskV -> "Task"
-    is Fn -> "<function>"
     is Opaque -> v.shown
     else -> v.toString()
 }
@@ -258,10 +198,7 @@ fun typeName(v: Any?): String = when (v) {
     is DataV -> v.ctor.name
     is PersistentList<*> -> "List"
     is PersistentMap<*, *> -> "Map"
-    is ActorCell, is RemoteRef -> "Ref"
     is EntryV -> "Entry"
-    is TaskV -> "Task"
-    is Fn -> "a function"
     is Opaque -> v.typeName
     is JavaV -> "an object of the Java class ${v.type}"
     else -> v?.javaClass?.simpleName ?: "null"

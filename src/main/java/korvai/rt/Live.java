@@ -23,6 +23,8 @@ public final class Live extends Scheduler {
     volatile LiveWorker[] workers;
     private final int threads;
     private int blocked;
+    /** A worker without anything else to do is in {@link Worker#tryCall such a call}. */
+    private volatile boolean calling;
     final ConcurrentLinkedQueue<Task> injector = new ConcurrentLinkedQueue<>();
     private final AtomicInteger searchers = new AtomicInteger();
     private final ArrayDeque<LiveWorker> idle = new ArrayDeque<>();
@@ -103,18 +105,39 @@ public final class Live extends Scheduler {
 
     /** A worker is about to block its thread. There are as many others as ever, if need be with a new one, which then stays. */
     synchronized void blocks() {
-        LiveWorker[] all = workers;
-        if (all.length - ++blocked < threads) {
-            LiveWorker w = new LiveWorker(this, all.length);
-            LiveWorker[] more = Arrays.copyOf(all, all.length + 1);
-            more[all.length] = w;
-            workers = more;
-            w.thread.start();
-        }
+        blocked++;
+        replace();
         notifyParked();
     }
 
     synchronized void goesOn() { blocked--; }
+
+    private void replace() {
+        LiveWorker[] all = workers;
+        if (all.length - blocked >= threads) return;
+        LiveWorker w = new LiveWorker(this, all.length);
+        LiveWorker[] more = Arrays.copyOf(all, all.length + 1);
+        more[all.length] = w;
+        workers = more;
+        w.thread.start();
+    }
+
+    /** The same for a worker that has nothing in its queue, unless another one is blocked already: every call would need one more. */
+    synchronized boolean tryCall() {
+        if (blocked != 0) return false;
+        blocked = 1;
+        replace();
+        calling = true;
+        return true;
+    }
+
+    void called() {
+        synchronized (this) {
+            blocked--;
+            calling = false;
+        }
+        monitor.workerWoken();
+    }
 
     /** For something that has a socket. */
     synchronized Driver driver() {
@@ -170,7 +193,8 @@ public final class Live extends Scheduler {
         return true;
     }
 
-    boolean allIdle() { return idleCount == workers.length; }
+    /** Nobody needs {@link Monitor}, also not the worker that only waits for a call. */
+    boolean allIdle() { return idleCount + (calling ? 1 : 0) == workers.length; }
 
     boolean hasWork() {
         if (!injector.isEmpty()) return true;

@@ -25,10 +25,8 @@ private fun metadata(modules: List<CompiledModule>, java: List<JavaCall>): Strin
     val natives = Natives::class.java.name
     val methods = """{"name": "${'$'}constructors", "parameterTypes": []}, """ +
         listOf("\$init", "\$main").joinToString { """{"name": "$it", "parameterTypes": ["$natives"]}""" }
-    val types = modules.mapIndexed { i, m ->
-        // The runtime needs the prelude's Fail for its own errors.
-        val fields = if (i == 0) """, "fields": [{"name": "op${'$'}Fail${'$'}fail"}]""" else ""
-        """    {"type": "${m.className}", "methods": [$methods]$fields}"""
+    val types = modules.map { m ->
+        """    {"type": "${m.className}", "methods": [$methods]}"""
     }
     val members = java.flatMap { c -> c.holders.map { it to c } }.groupBy({ it.first }, { it.second })
     val others = java.flatMap { it.classes }.distinct() - members.keys
@@ -107,7 +105,6 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     manifest.mainAttributes.apply {
         this[Attributes.Name.MANIFEST_VERSION] = "1.0"
         this[Attributes.Name.MAIN_CLASS] = Standalone::class.java.name
-        this[Attributes.Name("Add-Exports")] = "java.base/jdk.internal.vm"
     }
     JarOutputStream(out.outputStream().buffered()).use { jar ->
         fun put(name: String, write: () -> Unit) {

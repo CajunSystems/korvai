@@ -1,6 +1,7 @@
 package korvai
 
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.PrintStream
 import java.time.Duration
 import kotlin.random.Random
@@ -11,34 +12,29 @@ import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.assertThrows
 
-/**
- * Runs random programs full of handlers on both runtimes, which must print the same. Each has only one fiber that does something at
- * a time, so there is only one thing that it can print.
- */
+/** Runs random programs full of handlers. */
 class RandomHandlersTest : KorvaiTest() {
+    /**
+     * Each of these has only one fiber that does something at a time, so there is only one thing that it can print. What that is comes
+     * from the runtime that Korvai had first, whose handlers ran on stacks of their own.
+     */
     @Test
-    fun `both runtimes agree`() {
-        assumeTrue(FIBERS, "compares the new runtime with the old one, so only one of them has to run it")
-        var ran = 0
-        for (seed in 0 until 240) {
+    fun `random programs print what they always have`() {
+        val expected = File("src/test/resources/korvai/random-handlers.txt").readText().split(Regex("(?m)^## ")).drop(1).associate { it.substringBefore('\n').toInt() to it.substringAfter('\n') }
+        assertTrue(expected.size > 200)
+        for ((seed, lines) in expected) {
             val source = RandomHandlers(seed).program(3 + seed % 3)
-            // What it makes does not always have a type.
-            val module = try { Korvai.load("test.krv", source) } catch (_: CompileErrors) { continue }
-            val expected = output(Korvai::program, module)
-            val got = output({ m, h, _ -> program(m, h) }, module)
-            if (got != expected) throw AssertionError("seed $seed prints\n$got\ninstead of\n$expected\n\n$source")
-            ran++
+            val got = output(::program, Korvai.load("test.krv", source))
+            if (got != lines) throw AssertionError("seed $seed prints\n$got\ninstead of\n$lines\n\n$source")
         }
-        assertTrue(ran > 200, "only $ran programs were valid")
     }
 
     @Test
     fun `many fibers share many handlers`() {
-        assumeTrue(FIBERS, "tests the new runtime")
         for (seed in 0 until 60) {
             val source = SharedHandlers(seed).program()
             val got = try {
-                output({ m, h, _ -> program(m, h) }, Korvai.load("test.krv", source))
+                output(::program, Korvai.load("test.krv", source))
             } catch (e: Throwable) {
                 throw AssertionError("seed $seed: $e\n\n$source", e)
             }
@@ -102,7 +98,6 @@ class RandomHandlersTest : KorvaiTest() {
 
     @Test
     fun `a clause that takes turns cannot wait for a fiber that needs a handler in its body`() {
-        assumeTrue(FIBERS || System.getProperty("korvai.fallback") == null, "there each body has a thread of its own, so it can")
         val e = assertThrows<Panic> {
             main(
                 """
@@ -120,7 +115,7 @@ class RandomHandlersTest : KorvaiTest() {
 
     @Test
     fun `a schedule is the same run on both engines`() {
-        assumeTrue(FIBERS && !INTERPRET, "compares the engines of the new runtime, so only one of them has to run it")
+        assumeTrue(!INTERPRET, "compares the engines, so only one of them has to run it")
         for (seed in 0 until 60) {
             val random = Random(seed)
             val choices = (0 until 60).filter { random.nextInt(3) > 0 }.joinToString(",") { "$it=${random.nextInt(5)}/9" }
@@ -128,19 +123,19 @@ class RandomHandlersTest : KorvaiTest() {
             val main = """fun main() = replay("$seed:$choices") { seed -> Runtime.deterministic(seed).run { once(); assert(false) } }"""
             val source = SharedHandlers(seed).program().substringBefore("fun main()") + main
             val module = Korvai.load("test.krv", source)
-            val expected = output({ m, h, _ -> OnFibers(m, Korvai.prelude, h) }, module)
-            val got = output({ m, h, _ -> FiberInterpreter(m, Korvai.prelude, h) }, module)
+            val expected = output({ m, h -> Compiled(m, Korvai.prelude, h) }, module)
+            val got = output({ m, h -> Interpreter(m, Korvai.prelude, h) }, module)
             assertTrue("fork" in expected, expected)
             if (got != expected) throw AssertionError("seed $seed gives\n$got\ninterpreted, and compiled\n$expected\n\n$source")
         }
     }
 
-    private fun output(program: (Module, Host, Boolean) -> Program, module: Module): String {
+    private fun output(program: (Module, Host) -> Program, module: Module): String {
         val bytes = ByteArrayOutputStream()
         val out = PrintStream(bytes, true)
         assertTimeoutPreemptively(Duration.ofSeconds(20), {
             try {
-                program(module, Host(out, out), false).runMain()
+                program(module, Host(out, out)).runMain()
             } catch (e: Exit) {
                 out.println(Natives.describe(e))
             }
@@ -153,7 +148,7 @@ private class RandomHandlers(seed: Int) {
     private val random = Random(seed)
     private var names = 0
 
-    /** How many `finally` blocks are around this. The old runtime cuts off the operations of a fiber that was forked in one. */
+    /** How many `finally` blocks are around this. The runtime that made the expected lines cut off the operations of a fiber that was forked in one. */
     private var cleanups = 0
 
     fun program(depth: Int): String {

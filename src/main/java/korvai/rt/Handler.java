@@ -95,6 +95,12 @@ public final class Handler extends Frame {
         from = direct = null;
     }
 
+    /** Whether another fiber could need {@code h} or one around it. Not for {@code Fail}, which stays in its fiber, unless its body has moved. */
+    static boolean canBeAsked(Handler h) {
+        for (; h != null; h = h.enclosing()) if (h.node.effect != FAIL || h.forward != null) return true;
+        return false;
+    }
+
     /** The next handler that the owner has to serve. */
     Handler enclosing() { return outer.within(); }
 
@@ -550,6 +556,7 @@ public final class Handler extends Frame {
         forward.to = f;
         owner.forwardTo(forward);
         owner = f;
+        f.hasOthers = true;
     }
 
     static void adopt(Chain frames, Fiber f) {

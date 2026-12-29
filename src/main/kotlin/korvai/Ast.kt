@@ -181,9 +181,6 @@ class TryFinally(val body: Expr, val cleanup: Expr, override val pos: Pos) : Exp
 class Clause(val op: String, val params: List<String>, val body: Expr, val pos: Pos) {
     /** See [ClauseDef.tailResumptive]. */
     var tailResumptive = false
-
-    /** See [ClauseDef.waits]. */
-    var waits = false
 }
 class Handle(
     val body: Expr, val effect: String, val effectArgs: List<TypeExpr>, val clauses: List<Clause>,
@@ -194,13 +191,13 @@ class Handle(
     /** See [HandlerDef.serial]. */
     var serial = false
 
-    /** The opposite of [HandlerDef.local]. */
+    /** `resume` is not only called by the clauses themselves, but also by functions or handled computations in them. */
     var resumeEscapes = false
 
     val def by lazy {
-        HandlerDef(decl.tag, serial, !resumeEscapes, decl.ops.map { op ->
+        HandlerDef(decl.tag, serial, decl.ops.map { op ->
             val c = clauses.first { it.op == op.name }
-            ClauseDef(op.tag, c.tailResumptive, c.tailResumptive && isSimple(c.body), c.waits, c.pos)
+            ClauseDef(op.tag, c.tailResumptive, c.tailResumptive && isSimple(c.body), c.pos)
         }.toTypedArray())
     }
 }

@@ -181,8 +181,15 @@ final class Connection extends Job {
                     return Poll.READY;
                 }
             }
-            if (more) return Poll.YIELD;
             long now = System.nanoTime(), limit = deadline();
+            // Also if there is always more to read: the other side hears nothing of that.
+            boolean beats = phase == Phase.LINKED && !saidGoodbye;
+            if (beats && now >= said + HEARTBEAT) {
+                said = now;
+                queue.add(new Out(Frame.HEARTBEAT, new byte[0]));
+                return Poll.YIELD;
+            }
+            if (more) return Poll.YIELD;
             if (now >= limit && gaveUp != heard) {
                 // Something may have come in while this whole process stood still.
                 gaveUp = heard;
@@ -190,15 +197,7 @@ final class Connection extends Job {
                 return Poll.YIELD;
             }
             if (now >= limit) throw new SocketTimeoutException(phase == Phase.CONNECTING ? "Connect timed out" : "Read timed out");
-            if (phase == Phase.LINKED && !saidGoodbye) {
-                if (now >= said + HEARTBEAT) {
-                    said = now;
-                    queue.add(new Out(Frame.HEARTBEAT, new byte[0]));
-                    return Poll.YIELD;
-                }
-                limit = Math.min(limit, said + HEARTBEAT);
-            }
-            wakeAt(w, limit);
+            wakeAt(w, beats ? Math.min(limit, said + HEARTBEAT) : limit);
             return Poll.PENDING;
         } catch (Refused e) {
             if (phase == Phase.LINKED || first.isEmpty() && sending == null) {

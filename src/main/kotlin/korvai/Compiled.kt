@@ -1,5 +1,7 @@
 package korvai
 
+import korvai.rt.Fn
+
 /** A loaded program, ready to run. */
 interface Program {
     fun runMain()
@@ -18,18 +20,18 @@ class Compiled(private val main: Module, prelude: Module, host: Host) : Program 
         val classes = modules.map { Class.forName(it.className, true, loader) }
         natives = nativesFor(classes, host)
         loader.natives = natives
-        classes.forEach { invoke(it, "\$init", natives) }
+        natives.running { classes.forEach { invoke(it, "\$init", natives) } }
         entry = classes.last()
         tests = entry.getMethod("\$tests").invoke(null) as Array<*>
     }
 
     override fun runMain() {
         if ("main" !in main.values) throw Panic("there is no 'main' function", null)
-        invoke(entry, "\$main", natives)
+        natives.running { invoke(entry, "\$main", natives) }
     }
 
     override fun runTest(t: TestDecl) {
-        natives.root(tests[main.tests.indexOf(t)] as Fn, t.pos)
+        natives.running { natives.root(tests[main.tests.indexOf(t)] as Fn, t.pos) }
     }
 }
 

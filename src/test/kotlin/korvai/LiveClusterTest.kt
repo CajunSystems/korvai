@@ -42,9 +42,9 @@ class LiveClusterTest : KorvaiTest() {
 
     private inner class Running(val out: ByteArrayOutputStream, val err: ByteArrayOutputStream, private val end: CompletableFuture<Unit>) {
         /** What it printed, once it has ended. */
-        fun output(): String {
+        fun output(seconds: Long = 20): String {
             try {
-                end.get(20, TimeUnit.SECONDS)
+                end.get(seconds, TimeUnit.SECONDS)
             } catch (e: ExecutionException) {
                 throw e.cause!!
             } catch (e: java.util.concurrent.TimeoutException) {
@@ -54,14 +54,14 @@ class LiveClusterTest : KorvaiTest() {
         }
     }
 
-    private fun start(source: String, config: ClusterConfig, make: (Module, Host) -> Program = ::program): Running {
+    private fun start(source: String, config: ClusterConfig): Running {
         val module = Korvai.load("test.krv", source)
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
         val end = CompletableFuture<Unit>()
         thread(isDaemon = true) {
             try {
-                make(module, Host(PrintStream(out, true), PrintStream(err, true), cluster = config)).runMain()
+                program(module, Host(PrintStream(out, true), PrintStream(err, true), cluster = config)).runMain()
                 end.complete(Unit)
             } catch (e: Throwable) {
                 end.completeExceptionally(e)
@@ -125,28 +125,28 @@ class LiveClusterTest : KorvaiTest() {
         // Without effects, so that nobody can make them stop. With as many as there are processors nothing else runs there.
         val source = """
             fun spin(n: Int, x: Int): Int = if n == 0 { x } else { spin(n - 1, (x * 31 + n) % 1000003) }
-            fun long(n: Int): Int / {Clock} = {
+            fun all(n: Int): Unit / {Fiber} = scope { ${List(Runtime.getRuntime().availableProcessors()) { it }}.forEach { i -> fork { spin(n, i) } } }
+            // Until it has taken 6.5 seconds once. How often it has to go round for that cannot be told in advance.
+            fun long(n: Int): Unit / {Clock, Fiber} = {
               val start = Clock.now()
-              spin(n, 1)
-              if Clock.now() - start < 100.millis { long(n * 5 / 4) } else { n * 65 }
+              all(n)
+              val took = (Clock.now() - start)
+              if took < 6500.millis { long(if took < 300.millis { n * 2 } else if took < 450.millis { n * 22 } else if took < 600.millis { n * 16 } else { n * 3 / 2 }) }
             }
             fun wait(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(5.millis); wait(n) }
             fun main() = {
               wait(2)
               val start = Clock.now()
-              if node() == Node("a") {
-                val n = long(1000)
-                scope { ${List(Runtime.getRuntime().availableProcessors()) { it }}.forEach { i -> fork { spin(n, i) } } }
-              } else {
-                wait(1)
-                println(if Clock.now() - start > 5500.millis { "to the end" } else { "given up after " + (Clock.now() - start).toString })
-              }
+              if node() == Node("a") { long(1000) } else { wait(1) }
+              println((Clock.now() - start).toString)
             }
         """
         val a = start(source, config("a", home))
         val b = start(source, config("b", home))
-        assertEquals("to the end", b.output())
-        assertEquals("", a.output())
+        val gone = b.output(60).removeSuffix("ms").toLong()
+        val done = a.output().removeSuffix("ms").toLong()
+        // It would have been given up after 5 seconds of the 6.5.
+        assertTrue(gone > done - 1000, "a was done after $done ms, but given up after $gone")
     }
 
     @Test
@@ -155,28 +155,6 @@ class LiveClusterTest : KorvaiTest() {
         withServer("""val m = emptyMap().put("x", [1.5]); println(recover({ Some(ask(s, { r -> Get(Item(1, m, None), r) }, 5.seconds)) }, { _ -> None }).toString)""")
 
     )
-
-    @Test
-    fun `the old and the new runtime can be in one cluster`() {
-        org.junit.jupiter.api.Assumptions.assumeTrue(FIBERS, "once is enough")
-        val old = { m: Module, h: Host -> Korvai.program(m, h, INTERPRET) }
-        val main = client("""
-            spawn("watcher") {
-              watch(s) { d -> d.toString }
-              count(s, 1)
-              println(recover({ ask(s, { r -> Total(r) }, 15.seconds) }, { _ -> 0 - 1 }).toString)
-              send(s, Crash)
-              println(receive())
-            }
-            Clock.sleep(2.seconds)
-        """)
-        for ((one, other) in listOf(old to ::program, ::program to old)) {
-            val home = folder()
-            val a = start(server, config("a", home), one)
-            assertEquals("570110\nDown(Failed(\"boom\"))", start(main, config("b", home), other).output())
-            assertEquals("", a.output())
-        }
-    }
 
     @Test
     fun `messages arrive in order`() {
@@ -536,6 +514,33 @@ class LiveClusterTest : KorvaiTest() {
             assertEquals("", a.output())
             assertTrue("keep up" !in "${a.err}${b.err}", "${a.err}${b.err}")
         }
+    }
+
+    @Test
+    fun `a node that is sent more than it can take is not given up`() {
+        // For longer than a node may be silent. It always has more to read, and answers nothing.
+        val home = folder()
+        val source = """
+            val sink: Entry[Int, String] = entry({ _ -> drop() })
+            fun drop(): Unit / {Actor[String]} = { receive(); drop() }
+            fun twice(s: String, n: Int): String = if n == 0 { s } else { twice(s + s, n - 1) }
+            fun many(to: Ref[String], text: String, end: Duration): Unit / {Actors, Clock} = if Clock.now() < end { send(to, text); many(to, text, end) }
+            fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(1.millis); await(n) }
+            fun main() = {
+              await(2)
+              if node() == Node("a") { await(1) } else {
+                val s = spawnOn(Node("a"), sink, 0)
+                val text = twice("x", 10)
+                val end = Clock.now() + 7.seconds
+                scope { [1, 2, 3, 4].forEach { _ -> fork { many(s, text, end) } } }
+                println(nodes().size.toString)
+              }
+            }
+        """
+        val a = start(source, config("a", home))
+        val b = start(source, config("b", home))
+        assertEquals("2", b.output())
+        assertEquals("", a.output())
     }
 
     @Test

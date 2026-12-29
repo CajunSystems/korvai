@@ -1,7 +1,7 @@
 package korvai
 
-/** Turns the declarations of a checked module into [Ir], for code that runs on [platform]. */
-class Lower(private val module: Module, private val platform: Platform) {
+/** Turns the declarations of a checked module into [Ir]. */
+class Lower(private val module: Module) {
     val functions = ArrayList<IrFun>()
     val vals = ArrayList<Pair<ValDecl, ILambda?>>()
     val tests = ArrayList<ILambda>()
@@ -78,8 +78,7 @@ class Lower(private val module: Module, private val platform: Platform) {
             is ValDecl, is TestDecl, is CtorDecl -> Unit
         }
         for ((d, f) in funs) {
-            if (platform == Platform.FIBERS && module.name == "prelude" && d.name in REPLACED) f.also { it.body = ICallNative(d.name, it.params.map(::IGet), d.pos, true) }.let(functions::add)
-            else function(f, d.body!!)
+            function(f, d.body!!)
         }
         for (d in module.decls) when (d) {
             is FunDecl -> d.params.forEach(::lowerDefault)
@@ -129,7 +128,7 @@ class Lower(private val module: Module, private val platform: Platform) {
         for ((f, gs) in calls) f.mutual = gs.filter { g -> g !== f && reach[g]?.contains(f) == true }.toSet()
         do {
             var changed = false
-            for ((f, gs) in calls) if (!f.bounces && (f.mutual.isNotEmpty() || gs.any { it !== f && it.bounces } || tails(f.body).any { it is ICallValue || it is IHandle && platform == Platform.FIBERS })) {
+            for ((f, gs) in calls) if (!f.bounces && (f.mutual.isNotEmpty() || gs.any { it !== f && it.bounces } || tails(f.body).any { it is ICallValue || it is IHandle })) {
                 f.bounces = true
                 changed = true
             }
@@ -187,8 +186,8 @@ class Lower(private val module: Module, private val platform: Platform) {
 
     private fun perform(op: OpDecl, args: List<Ir>, pos: Pos) = IPerform(op, home(op.effect).name, args, pos)
 
-    private fun irFun(d: FunDecl) = funs[d] ?: home(d).lowered(platform).funs.getValue(d)
-    private fun default(p: Param, home: Module) = defaults[p] ?: home.lowered(platform).defaults.getValue(p)
+    private fun irFun(d: FunDecl) = funs[d] ?: home(d).lowered.funs.getValue(d)
+    private fun default(p: Param, home: Module) = defaults[p] ?: home.lowered.defaults.getValue(p)
 
     // ---- Expressions ----
 
@@ -215,7 +214,7 @@ class Lower(private val module: Module, private val platform: Platform) {
 
     private fun list(e: ListExpr): Ir {
         // Each call that pauses has code that saves all items before it.
-        val max = if (platform == Platform.FIBERS && fn.mayPause && !e.items.all(::isPlain)) MAX_PAUSING_ITEMS else MAX_ITEMS
+        val max = if (fn.mayPause && !e.items.all(::isPlain)) MAX_PAUSING_ITEMS else MAX_ITEMS
         if (e.items.size <= max) return IListOf(e.items.map(::expr))
         val size = generateSequence(max) { it * max }.first { it.toLong() * max >= e.items.size }
         return IConcat(e.items.chunked(size).map { lambda(emptyList(), emptyList(), ListExpr(it, it[0].pos)) }, e.pos)
@@ -382,9 +381,6 @@ class Lower(private val module: Module, private val platform: Platform) {
     }
 
     companion object {
-        /** Functions of the prelude that [Platform.FIBERS] has a faster one for. */
-        val REPLACED = setOf("ask")
-
         /** How many items of a list one method makes. */
         private const val MAX_ITEMS = 256
         private const val MAX_PAUSING_ITEMS = 16

@@ -1,9 +1,7 @@
 package korvai.rt;
 
-import korvai.Opaque;
-
 /** Where a message can go right here: to an actor, or as the answer to an {@link Ask}. */
-public interface Ref extends Recipient, Opaque {
+public interface Ref extends Recipient {
     /** Never waits. {@code from} is the worker that the caller runs on, or null. */
     void deliver(Object message, Ctx from);
 

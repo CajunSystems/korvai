@@ -223,6 +223,8 @@ class Checker {
             val s = funs.getValue(d)
             checkParamDefaults(d.params, s.type.params, scopeOf(s.vars))
             if (d.body != null) body(d, d.body, s.type, scopeOf(s.vars))
+            // It can send to whatever it is given, as `ask` does.
+            else any(s.type) { t -> if (isCon(t, "Ref")) checkSendable((t as TCon).args[0], d.pos); false }
         }
         finish()
     }
@@ -1171,7 +1173,7 @@ class Checker {
             else forked += c.type.row
         }
         val result = prune(c.type.result)
-        if (op != null && (op.name == "spawn" && startsFiber || op === self) || c.decl === prelude.values["replySlot"] || c.decl === prelude.values["childKey"])
+        if (op != null && (op.name == "spawn" && startsFiber || op === self) || c.decl === prelude.values["childKey"])
             later += { checkSendable((result as TCon).args[0], pos) }
         if (c.decl === prelude.values["scope"] || c.decl === prelude.values["race"] || c.decl === prelude.values["timeout"])
             later += { if (any(result) { isCon(it, "Task") }) error(pos, "a Task cannot leave the scope that created it", "join it inside the scope, or end the scope with () if the result is not needed") }

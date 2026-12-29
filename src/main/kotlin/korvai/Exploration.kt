@@ -162,7 +162,7 @@ class Exploration private constructor(
     }
 }
 
-// ---- forAllSeeds and replay, for both runtimes ----
+// ---- forAllSeeds and replay ----
 
 /** The decisions for one run of the body of `forAllSeeds` or `replay`. Whoever runs it says in [exit] how it failed, if it did. */
 class Attempt(val seed: Long, val exploration: Exploration) {
