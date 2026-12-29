@@ -37,6 +37,9 @@ fun toExit(t: Throwable, pos: Pos? = null): Exit {
     }
 }
 
+/** Whether this is a native executable, which cannot load classes that were compiled after it was built. */
+val isNative = System.getProperty("org.graalvm.nativeimage.imagecode") != null
+
 // ---- Cancellation and blocking ----
 
 /** Guards all fiber and actor state. Never held while Korvai code runs. */
@@ -50,17 +53,19 @@ inline fun <A> locked(block: () -> A): A {
 
 /**
  * The same, for what runs only a few frames below an [ensureRoom] of [REGION_ROOM], as whatever has a region does. That
- * one is enough: 256 calls take longer than all the rest of what most of this does.
+ * one is enough, and even this takes longer than much of what it is for.
  */
 inline fun <A> lockedInRoom(block: () -> A): A = runtimeLock.withLock(block)
 
 /**
- * Overflows the stack now if [frames] small frames do not fit. An overflow inside the JDK's locks and conditions can
+ * Overflows the stack now if [frames] large frames do not fit. An overflow inside the JDK's locks and conditions can
  * leave them broken, with a thread that nobody will ever wake, so nothing that uses them may start on a full stack.
  */
-fun ensureRoom(frames: Int): Int = if (frames == 0) 0 else 1 + ensureRoom(frames - 1)
+fun ensureRoom(frames: Int) {
+    StackRoom.ensure(frames)
+}
 
-const val LOCK_ROOM = 256
+const val LOCK_ROOM = 13
 
 /** For what has to clean up after itself, which must not fail once it has begun. */
 const val REGION_ROOM = 2 * LOCK_ROOM
@@ -738,8 +743,11 @@ class ActorCell(
     }
 
     private companion object {
-        /** How often others may run before a thread waits. More than this gained little on 4 cores. */
-        const val YIELDS = 4
+        /**
+         * How often others may run before a thread waits. More than this gained little on 4 cores, and takes time from those
+         * that compute. An executable gets through its turns faster than through the work that an answer takes.
+         */
+        val YIELDS = if (isNative) 16 else 8
 
         /** Stands for null, which the queue does not take. */
         val NULL = Any()
