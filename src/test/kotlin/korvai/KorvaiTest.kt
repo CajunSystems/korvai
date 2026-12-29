@@ -2431,6 +2431,24 @@ class SimulationTest : KorvaiTest() {
     }
 
     @Test
+    fun `resuming very often inside of a resume does not change a run`() {
+        val decls = """
+            effect Tick { tick(n: Int): Unit }
+            fun ticks(n: Int): Unit / {Tick} = if n > 0 { tick(n); ticks(n - 1) }
+            fun received(n: Int): String / {Actor[String]} = if n == 0 { "" } else { val x = receive(); x + received(n - 1) }
+            fun order() = {
+              val me = self()
+              scope { ["a", "b", "c"].forEach { x -> fork {
+                handle ticks(200) with Tick { tick(n) -> { if n % 20 == 0 { send(me, x) }; val u = resume(()); u } }
+              } } }
+              received(30)
+            }
+        """
+        assertEquals(1, (1..5).map { det("println(order())", decls, seed = 7) }.toSet().size)
+        assertEquals(5, (1..5).map { det("println(order())", decls, seed = it) }.toSet().size)
+    }
+
+    @Test
     fun `seeds explore different interleavings`() = assertEquals(
         6,
         main(
