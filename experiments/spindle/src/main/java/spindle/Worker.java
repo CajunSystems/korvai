@@ -16,8 +16,12 @@ final class Worker extends Thread {
     static final int MAX_LIFO_POLLS = 3;
     static final int INJECTOR_INTERVAL = 61;
 
+    /** As Korvai's `-Xss16m`: what {@link Ctx#MAX_DEPTH} calls have to fit into. */
+    static final long STACK = 16 << 20;
+
     final Spindle rt;
     final LocalQueue local = new LocalQueue();
+    final Timers timers = new Timers(this);
     private final SplittableRandom rnd;
     private Task lifo;
     private int lifoPolls, tick;
@@ -25,7 +29,7 @@ final class Worker extends Thread {
     volatile boolean notified;
 
     Worker(Spindle rt, int index) {
-        super("spindle-" + index);
+        super(null, null, "spindle-" + index, STACK);
         this.rt = rt;
         this.rnd = new SplittableRandom(index * 0x9E3779B97F4A7C15L);
         setDaemon(true);
@@ -47,6 +51,7 @@ final class Worker extends Thread {
 
     private Task next() {
         if (++tick % INJECTOR_INTERVAL == 0) {
+            if (!timers.isEmpty()) timers.advance();
             Task t = rt.injector.poll();
             if (t != null) return t;
         }
@@ -112,11 +117,25 @@ final class Worker extends Thread {
             searching = false;
             rt.stopSearching();
         }
+        boolean timed = !timers.isEmpty();
+        long deadline = 0;
+        if (timed) {
+            if (timers.advance()) return;   // a timer woke a task: it is in the LIFO slot or the queue
+            timed = !timers.isEmpty();
+            if (timed) deadline = timers.nextDeadline();
+        }
         rt.addIdle(this);
         if (rt.hasWork() && rt.removeIdle(this)) return;
         while (!notified) {
             if (rt.shutdown) return;
-            LockSupport.park(rt);
+            if (!timed) {
+                LockSupport.park(rt);
+                continue;
+            }
+            long left = deadline - System.nanoTime();
+            if (left > 0) LockSupport.parkNanos(rt, left);
+            else if (rt.removeIdle(this)) return;   // the next round fires what is due
+            else Thread.onSpinWait();               // a notifier has just picked us, and says so in a moment
         }
         notified = false;
         searching = true;   // whoever woke us counted us as a searcher

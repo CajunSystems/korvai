@@ -10,7 +10,7 @@ import java.util.concurrent.locks.LockSupport;
  * slot, work-stealing, a global injector, and Tokio's rules for waking idle workers (at most half the
  * workers search at once, and a worker is woken only when no one is already searching).
  *
- * <p>There is no I/O reactor or timer wheel. The benchmarks do no I/O and use no timeouts, so those parts
+ * <p>There is no I/O reactor. The benchmarks do no I/O, so that part
  * would never run. In Tokio, one parked worker blocks in epoll/kqueue instead of a plain park.
  */
 public final class Spindle {

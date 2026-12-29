@@ -22,5 +22,7 @@ def run = { String name, String main, List<String> extraJvm ->
 run('stress', 'bench.SpindleStress', ['-ea:spindle...'])   // with the double-poll assertion in Task.run
 // MODE=default ./gradlew bench           spindle with hand-written state machines
 run('bench', 'bench.SpindleBench', oneCarrier)
+// MODE=default ./gradlew spike           spindle with code as Korvai's compiler would generate it
+run('spike', 'bench.SpikeBench', oneCarrier)
 // MODE=default ./gradlew fiberBench      spindle with direct-style actors on JDK continuations
 run('fiberBench', 'bench.SpindleFiberBench', oneCarrier)

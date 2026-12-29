@@ -3,7 +3,7 @@
 **For:** a coding agent working in CajunSystems/korvai, starting from `main` at `acda89a`.
 **With it:** [`experiments/spindle/`](../experiments/spindle/), the scheduler prototype this design builds on (see its `README.md`). Its `context/` folder has
 the profiling notes and the Korvai benchmark program this document cites, so you don't need the `actor-perf` repository.
-**Status:** a design; nothing here is implemented in Korvai yet. Korvai is early, so **breaking changes are allowed**,
+**Status:** step 0 is written, see [what it found](#12-what-step-0-found); nothing here is implemented in Korvai yet. Korvai is early, so **breaking changes are allowed**,
 to the language, the runtime and the generated code. Where a choice belongs to the maintainers, it says so (section 10).
 
 ## 0. How to use this document
@@ -635,3 +635,70 @@ These come from bugs found while building spindle. Assert them where possible.
 - Kotlin's coroutine code generation (state machine with a label per pausing call), for comparison. Its continuation
   is allocated eagerly; 4.3 allocates lazily.
 - Dmitry Vyukov's intrusive MPSC node-based queue: the mailbox.
+
+## 12. What step 0 found
+
+The code is in [`experiments/spindle/`](../experiments/spindle/): `bench/Compiled.java` is what the compiler would generate, and
+`Coro`, `Ctx`, `Frame`, `Handler`, `Ask`, `Timers` and `Sleep` are the runtime that it needs.
+
+### Numbers
+
+On a development container: 4 cores of a Xeon at 2.1 GHz, JDK 25.0.5. Nanoseconds per message, request or actor, the median of 5 runs
+(3 for Korvai, 2 to 3 for the hand-written code), with cores kept busy in brackets. The limits of step 0 are for an Apple M4 Pro, on
+which spindle's hand-written state machines take 10 to 27 ns where they take 42 to 110 ns here.
+
+| | Korvai `acda89a` | spindle, written by hand | The spike | Limit on the M4 Pro |
+|---|---|---|---|---|
+| ping_pong, all cores | 1,577 (3.7) | 42 (1.0) | 41 to 46 (1.1) | 60 |
+| ping_pong, one thread | 807 | 43 | 42 to 47 | 60 |
+| ask, all cores | 6,004 (3.3) | 110 (1.0) | 196 (1.0) | 150 |
+| ask, one thread | 3,348 | 111 | 174 to 193 | 150 |
+| pairs, all cores | 333 | 23 to 42 | 32 to 76 | |
+| spawn, all cores | 6,580 | 461 | 472 to 492 | |
+| fan_in, all cores | 314 | 206 | 218 to 230 | |
+
+- **ping_pong passes** even on this slower machine, and costs what a state machine written by hand does.
+- **ask is not settled.** It is over the limit here and under the 300 ns at which to stop. Of its 190 ns, 27 are for reading the clock once.
+  The code by hand has no timer and does not hear when the actor ends; the spike does both. **It takes a run on the M4 Pro to say
+  whether it passes.**
+- **Each frame between a function and its `receive` costs about 9 ns per pause**: with 10 more calls in between, a ping_pong message
+  takes 89 ns.
+- **An operation whose clause goes on after `resume`** takes about 95 ns, in a chain of 50,000. Today it is 1,640 ns by the table in `compiler.md`.
+- In allocation profiles of `ask` and `ping_pong`, frames do not show at all.
+- **The stress test passes** with assertions: 60 s each at 1, 14 and 64 workers, and at 64 workers with only C2 and with `-Xcomp`. That
+  makes 12,113 scenarios.
+
+```bash
+MODE=default BENCH=ping_pong,ask ./build.sh spike
+```
+
+### What has to change in the design
+
+1. **A worker that computes for long holds up others.** This was not so with virtual threads, and has to be solved in step 1. An actor that
+   sends a message and then computes for a second delays the receiver by that second, though other workers are idle: the
+   receiver is in the LIFO slot, from which nobody can steal. The timers of that worker are late as well: a `sleep(20 ms)` took 1,000 ms.
+   Loops that only `send` are the same, as `send` does not pause. Stealing from the slot is not enough, as nobody is woken for it, and
+   waking somebody for each message would cost what the slot saves. Proposed: a monitor thread, as in Go, that hands on the slot,
+   the queue and the due timers of any worker that has been in one poll for longer than a millisecond or so.
+2. **The chain of frames needs both ends** (4.3). Callers push after their callees, so `cx.top` would be the outermost frame, but
+   resuming starts with the innermost. With both ends, putting a chain back that has paused again takes the same time however long it is.
+3. **Resuming has to look for handlers** (4.4). After a pause, a `handle` is a frame on the heap and no longer on the JVM's stack. An
+   operation then unwinds to the loop that resumes frames, which has to stop at that handler's frame. The stress test found this.
+4. **The wheel of 512 slots does not fit `ask`** (4.5). A timeout of 5 s would always be in the sorted overflow. The spike has Tokio's wheel of 6 levels
+   with 64 slots each, where everything takes constant time.
+5. **Timers get cancelled by other workers** (4.5), as tasks move. The wheel belongs to its worker, so others put the timer in a list that the
+   worker empties before it looks at the wheel.
+6. **`ask` has to hear when the actor ends** (4.5), or it could not say `Gone`. Messages to the actor for that would be two per `ask`. The spike keeps a
+   lock-free list of askers at the actor, which costs one CAS per `ask`; the actor drops old ones now and then.
+7. **A pause because of a deep stack need not go through the scheduler** (4.8). The task goes on at once from an empty stack. So it is not
+   a step in a deterministic run, and both engines may do it at different depths.
+8. **`finally` has to be compiled as a `catch`**, since a function also returns when it pauses. A tail call needs no frame.
+
+Spindle had one mistake, which only shows on x86: `LocalQueue.push` published a task with a release store, although rule 7.4 needs a volatile
+one, so an idle worker could miss work that it might have stolen.
+
+### What it leaves open
+
+- Which `masked` a clause has that goes on after `resume`, if the operation came from a `finally`. The spike restores that of the `handle`.
+- Operations in the `finally` blocks of a body that its handler has given up. The spike has them only if they do not unwind.
+- `serial` handlers, `resume` from another fiber, bounded mailboxes and supervision, which are for steps 1 and 3.

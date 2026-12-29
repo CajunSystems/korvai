@@ -71,8 +71,8 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 
 | | Step | Size | State |
 | --- | --- | --- | --- |
-| 0 | A spike: what the compiler would generate, written by hand, to check the numbers first | S | In progress |
-| 1 | The core of the runtime, `korvai.rt`: tasks, mailboxes, timers, scopes, cancelling, supervision, a deterministic mode | L | |
+| 0 | A spike: what the compiler would generate, written by hand, to check the numbers first | S | [Written](runtime-rewrite.md#12-what-step-0-found). `ask` still has to be measured on the machine that its limit is for |
+| 1 | The core of the runtime, `korvai.rt`: tasks, mailboxes, timers, scopes, cancelling, supervision, a deterministic mode | L | Next. It also has to keep an actor that computes for long from holding up others |
 | 2 | The compiler: which functions can pause, and code that pauses and resumes them | L | |
 | 3 | Handlers as plain objects in the context, and `resume` as a chain of frames | L | |
 | 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | |

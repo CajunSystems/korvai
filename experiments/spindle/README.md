@@ -5,7 +5,11 @@ A Tokio-style task scheduler for the JVM, in about 500 lines of Java with no dep
 virtual-thread scheduler? (It's the scheduler.) It is the starting point for the Korvai runtime rewrite described in
 [`docs/runtime-rewrite.md`](../../docs/runtime-rewrite.md).
 
-It's a prototype: correct under the stress test below, but with no I/O, no timers and no blocking-call pool.
+It's a prototype: correct under the stress test below, but with no I/O and no blocking-call pool.
+
+**Since then it has grown a spike**, step 0 of that document: tasks that run code as Korvai's compiler would generate it, with timers, `ask`,
+cancelling and handlers. The document says [what came out](../../docs/runtime-rewrite.md#12-what-step-0-found). The rest of this page, apart from
+the tables of files and scenarios, is about spindle as it was before.
 
 ## Build and run
 
@@ -29,6 +33,12 @@ MODE=default ./build.sh bench
 ```bash
 MODE=single ./build.sh fiberBench
 ```
+
+```bash
+MODE=default ./build.sh spike
+```
+
+`DEPTH=10` puts the `receive` of the ponger 10 calls further in, and `EMIT=50000` measures operations on a handler instead.
 
 **With Gradle** (no wrapper is included; use any recent Gradle):
 
@@ -68,6 +78,12 @@ Output is CSV: `framework,mode,bench,messages,median_ms,min_ms,max_ms,msgs_per_s
 | `spindle/Fiber.java` | A direct-style actor: its body calls `receive()` and runs as a JDK continuation. |
 | `bench/SpindleBench.java` | The five benchmark scenarios with `Actor`s, the ask loop as a hand-written state machine. |
 | `bench/SpindleFiberBench.java` | The same scenarios with `Fiber`s. |
+| `spindle/Coro.java` | A fiber with a mailbox that runs compiled code: starts it, and resumes its frames. `send` and `receive`. |
+| `spindle/Ctx.java`, `Frame.java`, `Wait.java` | What compiled code gets passed, what a paused function leaves behind, and what a paused task waits for. |
+| `spindle/Handler.java` | A handler whose clauses do not end in `resume`. |
+| `spindle/Timers.java`, `Sleep.java`, `Ask.java` | A timer wheel per worker, and the two that use it. |
+| `bench/Compiled.java` | What the compiler would make of `context/bench.krv` and a few more functions, written by hand. |
+| `bench/SpikeBench.java` | The five scenarios with that code. |
 | `bench/SpindleStress.java` | Randomized stress test. |
 | `bench/Harness.java` | Shared by the benches: environment variables, sizes, timing, CSV. From `actor-perf`. |
 | `results/` | Benchmark results from `actor-perf` (see below), and `tokio_bench.rs.txt`, the Tokio baseline those were compared against. |
@@ -168,6 +184,11 @@ race-prone path and checks exact delivery:
 | `askStorm` | Up to 64 concurrent askers on one counter | the replies sum to 1 + 2 + … + n |
 | `idleWakeups` | An outside thread sends, waits, and sleeps so the workers park | no lost wake-ups (a hang fails it) |
 | `spawnTree` | Wide, deep trees of spawned actors: overflow into the injector | the leaf count |
+| `pingPongs` | Compiled pairs that pause some calls in | both ends finish |
+| `askTimers` | Asks with timers: answered, never answered, the actor ends, or answer and timer race | each ends in exactly one way, never too early, and the replies sum up |
+| `cancels` | Cancelling tasks that wait inside a `try`, whose `finally` waits as well | each cleanup runs once, to its end |
+| `deep` | Recursion up to 200,000 deep that pauses at the bottom | the result |
+| `handlers` | Clauses that go on after `resume` or do not resume, over a body that waits, and is cancelled | the result, and that the body's cleanup runs once and first |
 
 A scenario still unfinished after 30 s fails as a hang. Results:
 
@@ -201,9 +222,10 @@ hand-written state machines.
 
 ## Known gaps
 
-- No I/O reactor, no timer wheel, no pool for blocking calls.
+- No I/O reactor, no pool for blocking calls.
+- A task that runs for long holds up the one in the LIFO slot and the timers of its worker, even if others are idle.
 - A handler that blocks the thread stalls its whole worker.
-- No supervision, no bounded mailboxes, no cancellation.
+- No supervision, no bounded mailboxes.
 - Default-mode `spawn` keeps 13 cores busy for about 3 µs of CPU per actor: woken workers search, find nothing, and
   park, again and again (Tokio's rule "the last searcher wakes another" with short bursts). Worth tuning.
 - Noisy rows (most spindle rows vary 1.1–1.5× between fastest and slowest sample): single-mode `spawn` (up to 4×) and

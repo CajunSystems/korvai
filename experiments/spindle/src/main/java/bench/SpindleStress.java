@@ -5,9 +5,16 @@ import java.util.List;
 import java.util.SplittableRandom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import spindle.Actor;
+import spindle.Ask;
+import spindle.Coro;
+import spindle.Ctx;
+import spindle.Frame;
 import spindle.Oneshot;
 import spindle.Spindle;
 import spindle.Task;
@@ -226,23 +233,217 @@ public final class SpindleStress {
         }).tell(depth);
     }
 
+    // The rest runs compiled code (Compiled.java): direct style, pausing by unwinding.
+
+    Coro coro(Compiled.Body body, Consumer<Throwable> ended) {
+        return new Coro(rt) {
+            @Override protected void body(Ctx cx) { body.run(cx); }
+            @Override protected void ended(Throwable t) { ended.accept(t); }
+        };
+    }
+
+    // 6. Pairs that ping-pong with a pausing call some levels in. Both ends have to finish.
+    void pingPongs() throws InterruptedException {
+        int pairs = 1 + rnd.nextInt(300), depth = rnd.nextInt(6);
+        long rounds = 1 + rnd.nextInt(2000);
+        CountDownLatch done = new CountDownLatch(2 * pairs);
+        AtomicReference<Throwable> err = new AtomicReference<>();
+        Consumer<Throwable> ended = t -> { if (t != null) err.set(t); done.countDown(); };
+        for (int i = 0; i < pairs; i++) {
+            Coro[] pinger = new Coro[1];
+            Coro ponger = coro(cx -> Compiled.deepPongLoop(cx, pinger[0], depth), ended);
+            pinger[0] = coro(cx -> Compiled.pinger(cx, ponger, rounds, (m, from) -> {}), ended);
+            pinger[0].tell(Compiled.Go.I);
+        }
+        String what = "pingPongs(pairs=" + pairs + ", rounds=" + rounds + ", depth=" + depth + ")";
+        await(done, what);
+        check(err.get() == null, what + ": " + err.get());
+        checks++;
+    }
+
+    /** What one asker has seen. Only it writes this, and it is read once the asker has ended. */
+    static final class Tally { long ok, sum, timedOut, gone, early; }
+
+    // fun asker(c, n) = { repeat n: recover({ tally(ask(c, { r -> Incr(r) }, d)) }) { e -> tally(e) } }
+    static final class F_asker extends Frame {
+        final Coro c;
+        final long n, nanos;
+        final Tally tally;
+        long i, start;
+        F_asker(Coro c, long n, long nanos, Tally tally) { this.c = c; this.n = n; this.nanos = nanos; this.tally = tally; }
+        @Override public Object resume(Ctx cx, Object v) { return go(cx, v, null); }
+        @Override public Object resumeThrow(Ctx cx, Throwable t) { return go(cx, null, t); }
+        Object go(Ctx cx, Object v, Throwable at) {
+            for (;;) {
+                try {
+                    if (at != null) throw Ctx.sneaky(at);
+                    if (v != null) { tally.ok++; tally.sum += (Long) v; i++; }
+                    if (i == n) return Compiled.UNIT;
+                    start = System.nanoTime();
+                    v = Ask.ask(cx, c, Compiled.INCR, nanos);
+                    if (cx.unwinding) { cx.push(this); return null; }
+                } catch (Ctx.Failure f) {
+                    at = null;
+                    v = null;
+                    i++;
+                    if (f.error == Ask.Error.GONE) tally.gone++;
+                    else {
+                        tally.timedOut++;
+                        if (System.nanoTime() - start < nanos) tally.early++;
+                    }
+                }
+            }
+        }
+    }
+
+    // 7. Asks with a timer each. The actor answers all of them, or none, or ends after some, or is about as slow as the
+    //    timeout, so that answer and timer race. An ask must end in exactly one way, and never time out early.
+    void askTimers() throws InterruptedException {
+        int askers = 1 + rnd.nextInt(64), mode = rnd.nextInt(4);
+        long each = 1 + rnd.nextInt(mode == 0 ? 10_000 : mode == 1 ? 10 : 200);
+        long total = askers * each, answers = mode == 1 ? 0 : mode == 2 ? rnd.nextLong(total) : total;
+        long nanos = mode == 1 ? 1 + rnd.nextInt(5_000_000) : mode == 3 ? 1 + rnd.nextInt(1_500_000) : 60 * Compiled.SECOND;
+        long[] count = {0};
+        Coro counter = coro(cx -> new Frame() {
+            @Override public Object resume(Ctx cx, Object m) {
+                for (;; m = Coro.receive(cx)) {
+                    if (cx.unwinding) { cx.push(this); return null; }
+                    if (m == null) continue;
+                    if (mode == 1) continue;
+                    if (mode == 3 && (count[0] & 7) == 0) for (long t = System.nanoTime(); System.nanoTime() - t < 100_000; ) Thread.onSpinWait();
+                    if (count[0] == answers) return Compiled.UNIT;   // without an answer to this one
+                    Coro.send(cx, ((Compiled.Incr) m).replyTo(), ++count[0]);
+                }
+            }
+        }.resume(cx, null), t -> { if (t != null && !(t instanceof Ctx.Unwind)) t.printStackTrace(); });
+        CountDownLatch done = new CountDownLatch(askers);
+        Tally[] ts = new Tally[askers];
+        for (int a = 0; a < askers; a++) {
+            Tally t = ts[a] = new Tally();
+            rt.spawn(coro(cx -> new F_asker(counter, each, nanos, t).go(cx, null, null), e -> { if (e != null) e.printStackTrace(); else done.countDown(); }));
+        }
+        String what = "askTimers(askers=" + askers + ", each=" + each + ", mode=" + mode + ", nanos=" + nanos + ")";
+        await(done, what);
+        Tally all = new Tally();
+        for (Tally t : ts) { all.ok += t.ok; all.sum += t.sum; all.timedOut += t.timedOut; all.gone += t.gone; all.early += t.early; }
+        String got = what + ": ok=" + all.ok + " timedOut=" + all.timedOut + " gone=" + all.gone + " early=" + all.early + " sum=" + all.sum;
+        check(all.ok + all.timedOut + all.gone == total && all.early == 0, got);
+        if (mode != 3) {
+            check(all.ok == answers && all.sum == answers * (answers + 1) / 2, got);
+            check(mode == 1 ? all.timedOut == total : all.timedOut == 0, got);
+        } else check(all.gone == 0, got);
+        checks++;
+        counter.cancel();
+    }
+
+    // 8. Cancelling a task that waits in a `try`, from other threads and at any time. Its cleanup runs once and to its end,
+    //    although it waits as well.
+    void cancels() throws InterruptedException {
+        int n = 1 + rnd.nextInt(500);
+        boolean cancel = rnd.nextInt(4) != 0;
+        int messages = cancel ? rnd.nextInt(50) : 1 + rnd.nextInt(49);
+        AtomicInteger cleaned = new AtomicInteger(), wrong = new AtomicInteger();
+        CountDownLatch done = new CountDownLatch(n);
+        List<Coro> cs = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            int[] once = {0};
+            Coro c = coro(cx -> Compiled.guarded(cx, (m, from) -> {
+                once[0]++;
+                cleaned.incrementAndGet();
+                long got = ((Compiled.Cleaned) m).received();
+                if (cancel ? got > messages + 1 : got != messages + 1) wrong.incrementAndGet();
+            }), t -> {
+                if (once[0] != 1 || t != null && !(cancel && t instanceof Ctx.Unwind)) wrong.incrementAndGet();
+                done.countDown();
+            });
+            c.tell(Compiled.Ping.I);   // so that it is inside the `try` before it can be cancelled
+            cs.add(c);
+        }
+        Thread sender = Thread.ofPlatform().start(() -> {
+            for (int k = 1; k < messages; k++) for (Coro c : cs) c.tell(Compiled.Ping.I);
+            if (messages > 0) for (Coro c : cs) c.tell(Compiled.Quit.I);
+        });
+        if (cancel) {
+            if (rnd.nextBoolean()) Thread.sleep(0, rnd.nextInt(500_000));
+            for (Coro c : cs) c.cancel();
+        }
+        String what = "cancels(n=" + n + ", cancel=" + cancel + ", messages=" + messages + ")";
+        await(done, what);
+        sender.join();
+        check(cleaned.get() == n && wrong.get() == 0, what + ": cleaned " + cleaned.get() + ", wrong " + wrong.get());
+        checks++;
+    }
+
+    // 9. Recursion far deeper than the JVM's stack, that pauses at the bottom.
+    void deep() throws InterruptedException {
+        long n = rnd.nextInt(200_000);
+        CountDownLatch done = new CountDownLatch(1);
+        Object[] out = {null};
+        Coro c = coro(cx -> Compiled.sumMain(cx, n, (m, from) -> out[0] = m), t -> { if (t != null) out[0] = t; done.countDown(); });
+        if (rnd.nextBoolean()) rt.spawn(c);
+        c.tell(7L);
+        await(done, "deep(" + n + ")");
+        check(Long.valueOf(7 + n * (n + 1) / 2).equals(out[0]), "deep(" + n + ") gave " + out[0]);
+        checks++;
+    }
+
+    // 10. Handlers whose clause goes on after `resume`, or does not resume, or is cancelled, over a body that also waits
+    //     for messages and so moves between workers.
+    void handlers() throws InterruptedException {
+        int n = 1 + rnd.nextInt(100), mode = rnd.nextInt(3);
+        long ops = 1 + rnd.nextInt(1000), every = 1 + rnd.nextInt(20), waits = ops / every;
+        long stop = mode == 1 ? rnd.nextLong(ops) : -1;
+        AtomicInteger wrong = new AtomicInteger();
+        CountDownLatch done = new CountDownLatch(n);
+        List<Coro> cs = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            int[] closed = {0};
+            Object[] got = {null};
+            cs.add(coro(cx -> Compiled.emitMain(cx, ops, every, stop, () -> closed[0]++, (m, from) -> {
+                if (closed[0] == 1) got[0] = m;   // the body's cleanup comes first
+            }), t -> {
+                long last = mode == 1 ? stop : ops, sum = last * (last - 1) / 2 - (mode == 1 ? 1 : 0);
+                boolean finished = t == null && Long.valueOf(sum).equals(got[0]), cancelled = t instanceof Ctx.Unwind && got[0] == null;
+                // If it waits at all, its last message is missing. Otherwise it may be over before it is cancelled.
+                boolean ok = mode != 2 ? finished : cancelled || waits == 0 && finished;
+                if (!ok || closed[0] != 1) wrong.incrementAndGet();
+                done.countDown();
+            }));
+        }
+        for (Coro c : cs) rt.spawn(c);
+        for (long k = mode == 2 ? 1 : 0; k < waits; k++) for (Coro c : cs) c.tell(Compiled.Ping.I);
+        if (mode == 2) {
+            if (rnd.nextBoolean()) Thread.sleep(rnd.nextInt(3), rnd.nextInt(1_000_000));
+            for (Coro c : cs) c.cancel();
+        }
+        String what = "handlers(n=" + n + ", ops=" + ops + ", every=" + every + ", mode=" + mode + ")";
+        await(done, what);
+        check(wrong.get() == 0, what + ": " + wrong.get() + " wrong");
+        checks++;
+    }
+
     public static void main(String[] args) throws Exception {
         int workers = Integer.parseInt(args[0]);
         int seconds = Integer.parseInt(args[1]);
         long seed = args.length > 2 ? Long.parseLong(args[2]) : System.nanoTime();
         SpindleStress s = new SpindleStress(workers, seed);
         long end = System.nanoTime() + seconds * 1_000_000_000L;
-        int[] runs = new int[5];
-        String[] names = {"mesh", "fanIn", "askStorm", "idleWakeups", "spawnTree"};
+        int[] runs = new int[10];
+        String[] names = {"mesh", "fanIn", "askStorm", "idleWakeups", "spawnTree", "pingPongs", "askTimers", "cancels", "deep", "handlers"};
         try {
             while (System.nanoTime() < end) {
-                int k = s.rnd.nextInt(5);
+                int k = s.rnd.nextInt(runs.length);
                 switch (k) {
                     case 0 -> s.mesh();
                     case 1 -> s.fanIn();
                     case 2 -> s.askStorm();
                     case 3 -> s.idleWakeups();
-                    default -> s.spawnTree();
+                    case 4 -> s.spawnTree();
+                    case 5 -> s.pingPongs();
+                    case 6 -> s.askTimers();
+                    case 7 -> s.cancels();
+                    case 8 -> s.deep();
+                    default -> s.handlers();
                 }
                 runs[k]++;
             }
@@ -251,7 +452,7 @@ public final class SpindleStress {
             System.exit(1);
         }
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < 5; i++) sb.append(' ').append(names[i]).append('=').append(runs[i]);
+        for (int i = 0; i < runs.length; i++) sb.append(' ').append(names[i]).append('=').append(runs[i]);
         System.out.println("PASS workers=" + workers + " seed=" + seed + " scenarios=" + s.checks + sb);
         System.exit(0);
     }

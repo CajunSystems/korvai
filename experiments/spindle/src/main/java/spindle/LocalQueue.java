@@ -28,7 +28,9 @@ final class LocalQueue {
             long tl = tail, h = head;
             if (tl - h < CAP) {
                 buf[(int) tl & MASK] = t;
-                TAIL.setRelease(this, tl + 1);
+                // Volatile, not release: notifyParked() reads the idle count next, and a worker that parks does the two the
+                // other way round. On x86 a release store may still be in the store buffer when that read happens.
+                tail = tl + 1;
                 return;
             }
             // Full: claim the older half and move it, plus t, to the injector.
