@@ -53,7 +53,8 @@ object QuickJava {
 
     /** Whether `Java` is enough for a function that is this member. */
     fun isQuick(kind: JavaKind, owner: String, member: String, descriptor: String): Boolean = when {
-        kind == JavaKind.FIELD -> true
+        // Reading one can run the class's initializer, which can do anything.
+        kind == JavaKind.FIELD -> isValue(owner) || owner in HOLDERS
         owner == "java.lang.System" -> member in OF_SYSTEM
         // These wait for other threads, which do parts of the work.
         member.startsWith("parallel") -> false

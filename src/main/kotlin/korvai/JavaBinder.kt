@@ -153,6 +153,7 @@ internal class JavaBinder(private val prelude: Module) {
         val found = m.first ?: m.second
         if (found == null) {
             if (type.params.isEmpty() && name != "new") field(owner, name)?.let { t ->
+                checkQuick(d, type, JavaKind.FIELD, owner, name, descriptor(t))
                 return call(d, JavaKind.FIELD, owner, name, descriptor(t), fails, result(d, type, t, target), emptyList(), blocks(type))
             }
             if (all.isEmpty()) throw JavaMismatch(if (name == "new") "$shownOwner has no public constructor" else "$shownOwner has no public method '$name'" + if (type.params.isEmpty()) ", and no static field of that name" else "")
@@ -167,10 +168,7 @@ internal class JavaBinder(private val prelude: Module) {
         val checked = found.throws.firstOrNull { !JavaClasses.isA(it, "java.lang.RuntimeException") && !JavaClasses.isA(it, "java.lang.Error") }
         if (checked != null && !fails) throw JavaMismatch("$target can throw ${JavaCall.shown(checked)}, which '${d.name}' does not say", "add Fail[JavaError] to its row")
         val descriptor = found.model.methodType().stringValue()
-        if (!blocks(type) && !QuickJava.isQuick(found.kind, owner.name, name, descriptor)) throw JavaMismatch(
-            "$target may block, so '${d.name}' needs Blocking in its row and not Java",
-            "Java is only for what never waits, such as the methods of Math, String, collections and java.time",
-        )
+        checkQuick(d, type, found.kind, owner, name, descriptor)
         val plan = if (found.kind == JavaKind.NEW && isJava(type.result) == null) null else result(d, type, found.result, target)
         if (plan == null) throw JavaMismatch("'new' gives a $shownOwner, but '${d.name}' gives ${TypePrinter().show(type.result)}", "declare extern type T = \"$shownOwner\" and let it give a T")
         // One that stands for the varargs can be left out.
@@ -181,6 +179,13 @@ internal class JavaBinder(private val prelude: Module) {
 
     private fun call(d: FunDecl, kind: JavaKind, owner: JavaClasses.Info, member: String, descriptor: String, fails: Boolean, result: String, params: List<String>, blocks: Boolean) =
         JavaCall((listOf(d.name, kind.name, holders(owner, kind, member, descriptor), member, descriptor, listOfNotNull("fails".takeIf { fails }, "blocks".takeIf { blocks }).joinToString(" "), result) + params).joinToString("\n"))
+
+    private fun checkQuick(d: FunDecl, type: TFun, kind: JavaKind, owner: JavaClasses.Info, member: String, descriptor: String) {
+        if (!blocks(type) && !QuickJava.isQuick(kind, owner.name, member, descriptor)) throw JavaMismatch(
+            "${JavaCall.shown(owner.name)}.$member may block, so '${d.name}' needs Blocking in its row and not Java",
+            "Java is only for what never waits, such as the methods of Math, String, collections and java.time",
+        )
+    }
 
     private fun blocks(type: TFun) = labels(type.row).first.any { it.key === prelude.effects["Blocking"] }
 

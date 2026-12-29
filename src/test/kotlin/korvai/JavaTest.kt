@@ -199,7 +199,7 @@ class JavaTest : KorvaiTest() {
             (Korvai.load("test.krv", "extern type T = \"$owner\"\nextern \"$owner\" {\n  $function\n}").decls.last() as FunDecl).java!!.call.run { assertEquals(owner, this.owner); holders }
         assertContains(holders("java.util.ArrayList", "fun toString(t: T): String / {Blocking}"), "java.util.AbstractCollection")
         assertContains(holders("java.util.TreeMap", "fun getOrDefault(t: T, k: String, d: Int): Int / {Java}"), "java.util.Map")
-        assertContains(holders("java.util.GregorianCalendar", "fun march(): Int / {Java} = \"MARCH\""), "java.util.Calendar")
+        assertContains(holders("java.util.GregorianCalendar", "fun march(): Int / {Blocking} = \"MARCH\""), "java.util.Calendar")
         assertEquals(listOf("java.util.ArrayList"), holders("java.util.ArrayList", "fun list(): T / {Java} = \"new\""))
     }
 
@@ -422,6 +422,7 @@ class JavaTest : KorvaiTest() {
             "java.lang.System" to "fun gc(): () / {Java}",
             "java.util.Arrays" to "fun parallelSort(xs: List[String]): () / {Java}",
             "java.math.BigInteger" to "fun parallelMultiply(a: T, b: T): T / {Java}",
+            "java.io.File" to "fun separator(): String / {Java}",
             "java.util.UUID" to "fun randomUUID(): T / {Java}",
             "java.nio.file.Path" to "fun toRealPath(t: T, o: List[O]): T / {Java, Fail[JavaError]}",
             "java.util.ArrayList" to "fun toString(t: T): String / {Java}",

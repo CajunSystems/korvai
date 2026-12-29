@@ -141,7 +141,7 @@ A row says which kind of call it is:
 
 - **`korvai check` decides what can have `Java`**, by a list of the JDK's classes ([`QuickJava.kt`](https://github.com/CajunSystems/korvai/blob/main/src/main/kotlin/korvai/QuickJava.kt)): `Math`, `String`,
   `StringBuilder`, the number types, `java.math`, `java.time`, the collections, `Optional`, the atomics, regular expressions, `URI`, `Path`, `Base64`, `Charset`, and
-  what makes an HTTP request or reads a response. Static fields can have it too. Without the ones in there that do wait, such as `Path.toRealPath` and `UUID.randomUUID`.
+  what makes an HTTP request or reads a response. Their static fields can have it too. Without the ones in there that do wait, such as `Path.toRealPath` and `UUID.randomUUID`.
 - **For all others `Java` is an error**, also if the author knows better. A call that waits on every one of the few threads would stop the whole program.
 - **`Blocking` is always allowed.** On the new runtime it costs a call about 40 µs if the program does nothing else, as threads have to be woken, and about 1 µs if many
   fibers do it.
