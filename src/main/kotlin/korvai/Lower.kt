@@ -64,17 +64,6 @@ class Lower(private val module: Module) {
 
     private fun bind(name: String, kind: Kind, mutable: Boolean = false) = Local(name, kind, mutable).also { fn.scope.names[name] = it }
 
-    private fun kind(t: Ty?): Kind {
-        val c = prune(t ?: return Kind.REF) as? TCon ?: return Kind.REF
-        if (c.decl.pos.file != Natives.PRELUDE) return Kind.REF
-        return when (c.decl.name) {
-            "Int" -> Kind.INT
-            "Double" -> Kind.DOUBLE
-            "Boolean" -> Kind.BOOL
-            else -> Kind.REF
-        }
-    }
-
     // ---- Declarations ----
 
     fun lower() {
@@ -197,7 +186,7 @@ class Lower(private val module: Module) {
         is Call -> call(e)
         is Select -> when (val m = e.member) {
             null -> value(e.resolved!!, e.name, e.pos)
-            is FieldMember -> IField(expr(e.target!!), m.index)
+            is FieldMember -> IField(expr(e.target!!), m.ctor, home(m.ctor).name, m.index)
             is FunMember -> callKnown(m.target, listOf(expr(e.target!!)), null, true, e.name, e.pos)
         }
         is Lambda -> lambda(e.params.map { it.name }, e.params.map { it.ty }, e.body)
@@ -284,6 +273,7 @@ class Lower(private val module: Module) {
         is IConst -> when (e.value) { is Long -> Kind.INT; is Double -> Kind.DOUBLE; is Boolean -> Kind.BOOL; else -> Kind.REF }
         is IGet -> e.local.kind
         is ICall -> e.fn.result
+        is IField -> kind(e.ctor.paramTypes[e.index])
         else -> Kind.REF
     }
 
@@ -324,10 +314,11 @@ class Lower(private val module: Module) {
     private fun steps(p: Pattern, v: Local, mutable: Boolean): List<Step> {
         val out = ArrayList<Step>()
         fun visit(p: Pattern, v: Local) {
-            fun parts(ps: List<Pattern>, ofTuple: Boolean) = ps.forEachIndexed { i, q ->
-                if (q is VarPat) out += Take(bind(q.name, kind(q.ty), mutable), v, i, ofTuple)
-                else if (q !is WildPat) Local("part", Kind.REF).let {
-                    out += Take(it, v, i, ofTuple)
+            fun owner(c: CtorDecl?) = if (c == null) "" else home(c).name
+            fun parts(ps: List<Pattern>, ctor: CtorDecl?) = ps.forEachIndexed { i, q ->
+                if (q is VarPat) out += Take(bind(q.name, kind(q.ty), mutable), v, i, ctor, owner(ctor))
+                else if (q !is WildPat) Local("part", kind(ctor?.paramTypes?.get(i))).let {
+                    out += Take(it, v, i, ctor, owner(ctor))
                     visit(q, it)
                 }
             }
@@ -335,10 +326,10 @@ class Lower(private val module: Module) {
                 is WildPat -> Unit
                 is VarPat -> out += Rename(bind(p.name, v.kind, mutable), v)
                 is LitPat -> out += TestLit(v, p.value)
-                is TuplePat -> parts(p.items, true)
+                is TuplePat -> parts(p.items, null)
                 is CtorPat -> {
                     if (p.onAny || p.ctor.type.ctors.size > 1) out += TestCtor(v, p.ctor, home(p.ctor).name)
-                    parts(p.args, false)
+                    parts(p.args, p.ctor)
                 }
             }
         }
@@ -366,5 +357,17 @@ class Lower(private val module: Module) {
 
         /** `resume` in a tail-resumptive clause, whose result is what it resumes with. */
         val RETURN = Local("resume", Kind.REF)
+    }
+}
+
+/** How a value of type [t] is held. */
+fun kind(t: Ty?): Kind {
+    val c = prune(t ?: return Kind.REF) as? TCon ?: return Kind.REF
+    if (c.decl.pos.file != Natives.PRELUDE) return Kind.REF
+    return when (c.decl.name) {
+        "Int" -> Kind.INT
+        "Double" -> Kind.DOUBLE
+        "Boolean" -> Kind.BOOL
+        else -> Kind.REF
     }
 }

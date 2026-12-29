@@ -170,7 +170,8 @@ class Checker {
 
     private fun declareCtor(c: CtorDecl, d: TypeDecl) {
         val rs = rigids(d.typeParams)
-        ctors[c] = Scheme(rs, TFun(paramTypes(c.params, scopeOf(rs)), TCon(d, rs.map { it.asType() }), REmpty), c.params)
+        c.paramTypes = paramTypes(c.params, scopeOf(rs))
+        ctors[c] = Scheme(rs, TFun(c.paramTypes, TCon(d, rs.map { it.asType() }), REmpty), c.params)
     }
 
     private fun declareOp(op: OpDecl, d: EffectDecl) {
@@ -1056,7 +1057,7 @@ class Checker {
         val rec = t.decl.ctors.singleOrNull()?.takeIf { it.isRecord } ?: return null
         val i = rec.params.indexOfFirst { it.name == e.name }
         if (i < 0) return null
-        e.member = FieldMember(i)
+        e.member = FieldMember(i, rec)
         val s = ctors.getValue(rec)
         return subst(s.type.params[i], s.vars.zip(t.args).toMap())
     }

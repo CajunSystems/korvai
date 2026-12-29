@@ -2855,6 +2855,31 @@ class CodecTest : KorvaiTest() {
     private fun natives() = Natives(Korvai.prelude.ctors.values.map { it.tag }, emptyList(), Korvai.prelude.effects.getValue("Fail").op("fail")!!.tag, Host())
 
     @Test
+    fun `data of a compiled program survives the trip, and a field of the wrong type is noticed`() {
+        val prelude = Korvai.prelude
+        val module = Korvai.load("test.krv", "$shapes\nrecord Mixed(d: Double, b: Boolean, i: Int)")
+        val modules = inOrder(module, prelude).map { it.compiled }
+        val loader = ProgramLoader(modules.flatMap { it.classes.entries }.associate { it.toPair() })
+        val natives = nativesFor(modules.map { Class.forName(it.className, true, loader) }, Host())
+        val n = ClusterNode(NodeId("a", 1), Nowhere, natives)
+        val box = n.constructor("Shape", "Box")!!
+        val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
+        var v = DataV(box, arrayOf(Long.MIN_VALUE, dot))
+        repeat(1000) { v = DataV(box, arrayOf(it.toLong(), v)) }
+        assertTrue(v !is DataN)
+        val back = Decoder(encode(v, n), n).value()
+        assertEquals(v, back)
+        assertEquals(v.hashCode(), back.hashCode())
+        assertTrue(back !is DataN)
+        val mixed = n.constructor("Mixed", "Mixed")!!
+        assertEquals("Mixed(-1.5, true, 7)", show(Decoder(encode(DataV(mixed, arrayOf(-1.5, true, 7L)), n), n).value()))
+        for (fields in listOf(arrayOf<Any?>(1L, true, 7L), arrayOf<Any?>(1.5, "true", 7L), arrayOf<Any?>(1.5, true, 7.0))) {
+            val wrong = encode(DataN(mixed, fields), n)
+            assertContains(assertFailsWith<Undecodable> { Decoder(wrong, n).value() }.message!!, "a field of Mixed has a value of the wrong type")
+        }
+    }
+
+    @Test
     fun `another version of a type is noticed`() {
         val v = encode(example(node(shapes)), node(shapes))
         assertContains(assertFailsWith<Undecodable> { Decoder(v, node("fun main() = ()")).value() }.message!!, "of type Shape is unknown")
@@ -3625,4 +3650,55 @@ class MailboxTest : KorvaiTest() {
             }.toString) }
         """, "val slow: ActorName[Int] = actorName(\"slow\")\nval quick: ActorName[Int] = actorName(\"quick\")").lines().toSet(),
     )
+}
+
+/** Compiled code has a class for each constructor, with unboxed fields. */
+class DataTest : KorvaiTest() {
+    private val decls = "record R(i: Int, d: Double, b: Boolean, s: String, o: Option[Int])\ntype T = Leaf | Node(l: T, v: Int, r: T)"
+
+    @Test
+    fun `fields of every kind can be shown, taken and compared`() = assertEquals(
+        "R(1, 2.5, true, \"x\", Some(7))\n1 2.5 true x Some(7)\ntrue false false",
+        main(
+            """
+            val r = R(1, 2.5, true, "x", Some(7))
+            println(r.toString)
+            println("${'$'}{r.i} ${'$'}{r.d} ${'$'}{r.b} ${'$'}{r.s} ${'$'}{r.o}")
+            println("${'$'}{r == R(1, 2.5, true, "x", Some(7))} ${'$'}{r == R(2, 2.5, true, "x", Some(7))} ${'$'}{r == R(1, 2.5, false, "x", Some(7))}")
+            """,
+            decls,
+        ),
+    )
+
+    @Test
+    fun `patterns look into fields of every kind`() = assertEquals(
+        "zero\nfalse 2.5\nleft 3\nleaf",
+        main(
+            """
+            for1(R(0, 1.0, true, "", None))
+            for1(R(1, 2.5, false, "", None))
+            println(match Node(Node(Leaf, 3, Leaf), 4, Leaf) { Node(Node(_, n, Leaf), 4, _) -> "left ${'$'}{n}"; _ -> "other" })
+            println(match Leaf { Node(_, _, _) -> "node"; Leaf -> "leaf" })
+            """,
+            decls + "\nfun for1(r: R): Unit / {Console} = println(match r { R(0, _, _, _, _) -> \"zero\"; R(_, d, false, _, None) -> \"false ${'$'}{d}\"; _ -> \"other\" })",
+        ),
+    )
+
+    @Test
+    fun `equal data is the same key, however it was made`() = assertEquals(
+        "true true",
+        main("val xs = [1, 2].map { n -> Node(Leaf, n, Leaf) }\nprintln(\"${'$'}{xs.first == Some(Node(Leaf, 1, Leaf))} ${'$'}{emptyMap().put(Node(Leaf, 1, Leaf), 5).get(orLeaf(xs.first)) == Some(5)}\")", decls + "\nfun orLeaf(o: Option[T]): T = match o { Some(x) -> x; None -> Leaf }"),
+    )
+
+    @Test
+    fun `a constructor can have as many parameters as there can be, of the kind that takes most room`() {
+        val wide = "Wide(${(1..100).joinToString { "$it.5" }})"
+        assertEquals(
+            "102.0 true false",
+            main(
+                "val w = $wide\nval sum = match w { Wide(${(1..100).joinToString { "p$it" }}) -> p1 + p100; Slim -> 0.0 }\nprintln(\"${'$'}{sum} ${'$'}{w == $wide} ${'$'}{w == Slim}\")",
+                "type W = Slim | Wide(${(1..100).joinToString { "p$it: Double" }})",
+            ),
+        )
+    }
 }

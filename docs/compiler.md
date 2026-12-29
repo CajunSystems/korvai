@@ -1,6 +1,6 @@
 # The compiler
 
-Every module becomes one class, written with the JDK's ClassFile API. `korvai run` and `korvai test` compile in memory;
+Every module becomes a class, and so does each constructor of its types, written with the JDK's ClassFile API. `korvai run` and `korvai test` compile in memory;
 `korvai build` puts the same classes in a jar with the runtime. The compiler has no optimiser of its own. It aims for
 code that the JIT handles well.
 
@@ -8,12 +8,13 @@ code that the JIT handles well.
 | --- | --- |
 | Zero | There is one: a `Double` that the JVM makes `-0.0` becomes `0.0`, so `==`, `<=`, patterns and maps agree |
 | Top-level function | A static method, called directly |
-| `Int`, `Double`, `Boolean` | `long`, `double`, `boolean` in parameters, results and locals; boxed in data, collections and lambdas |
+| `Int`, `Double`, `Boolean` | `long`, `double`, `boolean` in parameters, results, locals and fields of that type; boxed in tuples, collections, lambdas and fields of a type parameter |
+| Constructor | A final class with a field for each parameter; one object if it has none. The interpreter has an array instead |
 | Lambda | A static method that takes its captures, made into an object by `LambdaMetafactory` |
 | `var` captured by a lambda | A `Cell`; other variables are plain locals |
 | Tail call of itself | A loop |
 | Tail call of a function value, or in a cycle of functions | Returns the call to its caller, which makes it. No stack, but an allocation |
-| `match` | Tests in order |
+| `match` | Tests in order, with `instanceof` for constructors |
 
 ## Handlers
 

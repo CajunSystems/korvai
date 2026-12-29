@@ -49,6 +49,9 @@ class FunDecl(
 
 class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos) : Decl {
     lateinit var type: TypeDecl
+
+    /** The types of its parameters, filled in by the [Checker]. */
+    lateinit var paramTypes: List<Ty>
     override val isPub get() = type.isPub
     val tag by lazy { Ctor(name, params.size, type.id, type.shape) }
 }
@@ -161,7 +164,7 @@ class Select(var target: Expr?, val name: String, override val pos: Pos) : Expr(
 }
 
 sealed interface Member
-class FieldMember(val index: Int) : Member
+class FieldMember(val index: Int, val ctor: CtorDecl) : Member
 class FunMember(val target: Target) : Member
 
 class Lambda(val params: List<Param>, val body: Expr, override val pos: Pos) : Expr()
