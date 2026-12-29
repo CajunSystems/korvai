@@ -60,6 +60,7 @@ final class LiveWorker extends Worker implements Runnable {
             if (searching) stopSearching();
             POLLS.setOpaque(this, polls + 1);
             t.run(this);
+            Thread.interrupted();   // is not meant for the next task
             POLLS.setOpaque(this, polls + 1);
         }
     }
@@ -175,6 +176,7 @@ final class LiveWorker extends Worker implements Runnable {
         if (live.hasWork() && live.removeIdle(this)) return;
         while (!notified) {
             if (live.shutdown) return;
+            Thread.interrupted();   // or parking would end at once, again and again
             if (!timed) {
                 LockSupport.park(live);
                 continue;

@@ -24,8 +24,12 @@ final class Monitor implements Runnable {
         while (!live.shutdown) {
             // While all are idle there is nothing to do, and no reason to keep a processor from sleeping.
             asleep = true;
-            while (live.allIdle() && !live.shutdown) LockSupport.park(this);
+            while (live.allIdle() && !live.shutdown) {
+                Thread.interrupted();   // or parking would end at once, again and again
+                LockSupport.park(this);
+            }
             asleep = false;
+            Thread.interrupted();
             LockSupport.parkNanos(this, INTERVAL);
             for (LiveWorker w : live.workers) {
                 long polls = w.polls();

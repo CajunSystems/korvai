@@ -44,6 +44,7 @@ abstract class Task {
             // Whoever wakes this from now on finds it running, and then wakes the thread.
             STATE.compareAndSet(this, NOTIFIED, RUNNING);
             if (w.ready() || live.shutdown) break;
+            Thread.interrupted();   // or parking would end at once, again and again
             LockSupport.park(w);
         }
         blocked = null;
