@@ -742,6 +742,26 @@ class RuntimeSchedulerTest : RuntimeTest() {
     }
 
     @Test
+    fun `a thread that is blocked by a runtime in a pure function ends with the program`() {
+        val rt = Live(2, TestHost())
+        val never = object : Wait() {
+            override fun ready() = false
+            override fun take(cx: Ctx) = null
+        }
+        val t = Thread { runCatching { rt.run { cx -> cx.worker.await(cx.fiber, never) } } }.apply { isDaemon = true; start() }
+        val end = System.nanoTime() + 10_000_000_000
+        // One more has started in its place by then.
+        while (rt.workers.size < 3 && System.nanoTime() < end) Thread.sleep(1)
+        assertEquals(3, rt.workers.size)
+        rt.shutdown()
+        t.join(10_000)
+        for (w in rt.workers) {
+            w.thread.join(10_000)
+            assertTrue(!w.thread.isAlive, "${w.thread.name} is still there")
+        }
+    }
+
+    @Test
     fun `whoever runs a program hears that the runtime was shut down, whenever that was`() {
         repeat(300) { i ->
             val rt = Live(2, TestHost())

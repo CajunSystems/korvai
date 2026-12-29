@@ -55,25 +55,34 @@ public final class Ctx {
 
     // ---- Operations ----
 
-    /** Before each operation: whether others have to go first. Then it has to be {@link #defer deferred}. */
-    boolean point() {
-        if (fiber.wanted || --budget < 0 && worker.letOthers(this)) return true;
+    /**
+     * Before each operation: whether others have to go first. Then it has to be {@link #defer deferred}. {@code what} is an
+     * {@code Op} or a name, for the report about a deterministic run, or null.
+     */
+    boolean point(Object what, Pos pos) {
+        if (fiber.wanted || --budget < 0 && worker.letOthers(this, what, pos)) return true;
         if (!PAUSES) return false;
         worker.pausesAnyway(this);
         return true;
     }
 
+    boolean point() { return point(null, null); }
+
     /** Performs {@code op} once it is this fiber's turn again. It must not come to another {@link #point}. */
-    Object defer(Body op) {
+    Object defer(Object what, Pos pos, Body op) {
         unwinding = true;
         yields = true;
-        Pos pos = at;
         push(new Frame() {
-            @Override public Object resume(Ctx cx, Object v) { return op.run(cx); }
+            @Override public Object resume(Ctx cx, Object v) {
+                cx.worker.performs(cx, what, pos);
+                return op.run(cx);
+            }
             @Override public Pos pos() { return pos; }
         });
         return null;
     }
+
+    Object defer(Body op) { return defer(null, at, op); }
 
     void check() {
         if (env.region().cancelled) throw new Unwind();
@@ -197,8 +206,13 @@ public final class Ctx {
                     chain = new Chain();
                     throw new AssertionError("something paused that cannot do so by its type");
                 }
-                worker.await(fiber, w);
-                w.take(this);
+                try {
+                    worker.await(fiber, w);
+                    w.take(this);
+                } catch (Exit e) {
+                    x = e;
+                    continue;
+                }
             }
             x = overflow();
         }

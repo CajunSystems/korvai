@@ -42,7 +42,7 @@ public final class Actors {
 
     public static Object self(Ctx cx) { return cx.point() ? cx.defer(Actors::selfNow) : selfNow(cx); }
 
-    private static Object selfNow(Ctx cx) {
+    static Object selfNow(Ctx cx) {
         cx.check();
         return cx.env.actor();
     }

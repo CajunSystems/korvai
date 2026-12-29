@@ -4,6 +4,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.SplittableRandom;
 import java.util.concurrent.locks.LockSupport;
+import korvai.Pos;
+import korvai.Unwind;
 
 /**
  * One thread of {@link Live}. It looks for work in its slot, in its own queue, in the queue for all and in those of others, and
@@ -98,7 +100,10 @@ final class LiveWorker extends Worker implements Runnable {
         if (t != null) live.inject(t);
         live.blocks();
         try {
-            f.block(w);
+            if (f.block(w, live)) return;
+            // Nobody waits for this program any more. The next operation gives up the turn, for good.
+            f.cx.budget = 0;
+            throw new Unwind();
         } finally {
             live.goesOn();
         }
@@ -107,7 +112,7 @@ final class LiveWorker extends Worker implements Runnable {
     @Override int budget() { return BUDGET; }
 
     /** Not if nobody waits here. The task would only wake another worker, which then takes it away from its caches. */
-    @Override boolean letOthers(Ctx cx) {
+    @Override boolean letOthers(Ctx cx, Object what, Pos pos) {
         if (slot != null || !local.isEmpty() || !live.injector.isEmpty() || live.shutdown || !timers.isEmpty() && timers.advance()) return true;
         cx.budget = BUDGET;
         POLLS.setOpaque(this, polls + 2);   // it is not stuck

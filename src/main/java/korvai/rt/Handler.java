@@ -22,7 +22,7 @@ import korvai.Unwind;
  * operation, or at once if it waits.
  */
 public final class Handler extends Frame {
-    static final String FAIL = "Fail", ACTOR = "Actor";
+    static final String FAIL = "Fail", ACTOR = "Actor", GEN = "Gen";
 
     private final HandlerDef def;
     private final Fn[] clauses;
@@ -182,7 +182,7 @@ public final class Handler extends Frame {
     public static Object perform(Ctx cx, Op op, Pos pos) {
         Handler h = of(cx, op);
         int i = op.getIndex();
-        if (cx.point()) return h.defer(cx, i, pos, NOTHING);
+        if (cx.point(op, pos)) return h.defer(cx, i, pos, NOTHING);
         Fn simple = h.simple(cx, i);
         if (simple == null) return h.performNow(cx, i, NOTHING, pos);
         try {
@@ -195,7 +195,7 @@ public final class Handler extends Frame {
     public static Object perform(Ctx cx, Op op, Object a, Pos pos) {
         Handler h = of(cx, op);
         int i = op.getIndex();
-        if (cx.point()) return h.defer(cx, i, pos, a);
+        if (cx.point(op, pos)) return h.defer(cx, i, pos, a);
         Fn simple = h.simple(cx, i);
         if (simple == null) return h.performNow(cx, i, new Object[] {a}, pos);
         try {
@@ -207,19 +207,18 @@ public final class Handler extends Frame {
 
     public static Object perform(Ctx cx, Op op, Object[] args, Pos pos) {
         Handler h = of(cx, op);
-        return cx.point() ? h.defer(cx, op.getIndex(), pos, args) : h.performNow(cx, op.getIndex(), args, pos);
+        return cx.point(op, pos) ? h.defer(cx, op.getIndex(), pos, args) : h.performNow(cx, op.getIndex(), args, pos);
     }
 
     /** For the built-in effects. */
     Object perform(Ctx cx, String op, Pos pos, Object... args) {
         ClauseDef[] cs = def.getClauses();
-        for (int i = 0; i < cs.length; i++) if (cs[i].getOp().getName().equals(op)) return cx.point() ? defer(cx, i, pos, args) : performNow(cx, i, args, pos);
+        for (int i = 0; i < cs.length; i++) if (cs[i].getOp().getName().equals(op)) return cx.point(op, pos) ? defer(cx, i, pos, args) : performNow(cx, i, args, pos);
         throw new AssertionError(op);
     }
 
     private Object defer(Ctx cx, int op, Pos pos, Object... args) {
-        cx.at = pos;
-        return cx.defer(c -> performNow(c, op, args, pos));
+        return cx.defer(def.getClauses()[op].getOp(), pos, c -> performNow(c, op, args, pos));
     }
 
     private static final Object[] NOTHING = {};

@@ -3,6 +3,7 @@ package korvai.rt;
 import java.util.List;
 import korvai.Decisions;
 import korvai.Exit;
+import korvai.Exploration;
 import korvai.Failure;
 import korvai.Panic;
 import korvai.Pos;
@@ -35,7 +36,10 @@ public final class Regions {
     /** The same for a deterministic run, which this fiber runs by itself. */
     public static Object deterministic(Ctx cx, long seed, Body body, Pos pos) {
         if (cx.fiber.rt instanceof Sim) throw new Panic("a deterministic run cannot start another one", pos, List.of());
-        return new Deterministic(new Sim(cx.fiber.rt.host, seed, new Decisions()), body).start(cx);
+        Exploration x = Node.inputs(cx.env.handlers());
+        Sim sim = new Sim(cx.fiber.rt.host, seed, x == null ? new Decisions() : x.getDecisions());
+        if (x != null && x.getTrace()) sim.trace();
+        return new Deterministic(sim, x, body).start(cx);
     }
 
     /** {@code cleanup} always runs, and cancelling does not interrupt it. */
@@ -376,12 +380,15 @@ public final class Regions {
         private static final int SLICE = 128;
 
         private final Sim sim;
+        /** Who wants to know what has happened, or null. */
+        private final Exploration by;
         private final Body body;
         private Env outer;
         private boolean cancelled;
 
-        Deterministic(Sim sim, Body body) {
+        Deterministic(Sim sim, Exploration by, Body body) {
             this.sim = sim;
+            this.by = by;
             this.body = body;
         }
 
@@ -421,6 +428,7 @@ public final class Regions {
                 }
             }
             cx.env = outer;
+            if (sim.events() != null) by.happened(sim.events());
             if (x != null) throw x;
             return leave(cx, sim.root().value(), sim.root().exit());
         }

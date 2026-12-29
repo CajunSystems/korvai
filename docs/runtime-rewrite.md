@@ -515,8 +515,8 @@ passes.
 
 ### Step 5: deterministic runs
 
-**Deliverable:** `forAllSeeds`, shrinking, `replay`, fault injection, all on `Runtime.deterministic`, which step 4 has
-brought.
+**Deliverable:** `forAllSeeds`, shrinking and `replay`, all on `Runtime.deterministic`, which step 4 has brought. (Fault
+injection breaks simulated clusters, so it comes with them, in step 8.)
 
 **Acceptance:**
 
@@ -542,6 +542,7 @@ inside `Blocking` while other actors keep running on one worker.
 ### Step 8: I/O and cluster
 
 **Deliverable:** the selector driver; `LiveCluster` and `ClusterHome` on it, with no `Thread.sleep` loops on workers.
+Also simulated clusters (`DeterministicRuntime.cluster`) on `Sim`, with the faults that step 5 left out: lost nodes and a broken network.
 
 **Acceptance:** the cluster tests pass. Some of them write to the system temp folder, so run them on a normal
 machine.
@@ -937,3 +938,46 @@ Handlers, ping_pong, `ask` and spawn take as long as after step 3.
 - **Step 5:** `Sim` takes a `Decisions`, as `forAllSeeds` needs it. The program's `Random` has a generator of its own, so another schedule does not change what it
   draws. The list of events for a report and lost nodes are still missing. The two examples can use `forAllSeeds` again in `ExamplesTest`.
 - **Step 7:** what blocks a thread can use `LiveWorker.await` and `Live.blocks`, which start another worker if too few are left.
+
+## 17. What step 5 did
+
+`forAllSeeds`, `replay` and the effect `Gen` work on the new runtime, with shrinking and the same reports as before.
+
+- **One search for both runtimes.** What to run next, how to make a failure simpler and what the report says is in
+  [`Exploration.kt`](../src/main/kotlin/korvai/Exploration.kt), as an iterator that gives one attempt after the other. So the new runtime can pause in the middle of a
+  search, and the old one uses the same code.
+- **Inputs come through the handlers around the code.** An attempt puts an entry for `Gen` there
+  ([`Properties.java`](../src/main/java/korvai/rt/Properties.java)). Fibers, actors and runtimes inside find it like any handler, and a failure goes no further than that.
+- **Faults are not here.** The effect for them breaks simulated clusters, and those are part of step 8.
+
+### How it was checked
+
+- **The existing tests** for properties, inputs, shrinking and replays pass on the new runtime, and so do the properties of `booking.krv` and `race.krv` as they are.
+  What `fibersTest` still skips is Java (step 7) and clusters (step 8).
+- **One failure on every engine:** a test finds the same simplest schedule on the old runtime, compiled and interpreted, and on the new one with and without a
+  pause at every operation. Only the old runtime without the JDK's continuations finds another one, as before: it has more to decide there.
+- **250 random programs with random saved schedules** gave the same report, step by step, on one worker, on four, and with a pause at every operation.
+
+### Numbers
+
+Milliseconds on the machine of section 12, the third run in one process.
+
+| | Old | New |
+|---|---|---|
+| The property of `booking.krv`, 2,000 seeds | 2,471 | 107 |
+| The property of `race.krv`, which fails and is made simple | 25 | 5 |
+
+### What differs from the old runtime
+
+1. **Cancelling ends a search.** Before, a `timeout` around `forAllSeeds` waited until all seeds had been tried.
+2. **`ask` is called `ask`** in the report about a schedule, and not `sendWithin`.
+3. **The body of a handler inside a deterministic run cannot be resumed outside of it**, as when a clause gives its `resume` to an operation that is handled around
+   the run. That is a panic. The old runtime could do it. (The panic came with step 4, but it spoke of the opposite case.)
+
+A thread that `Runtime.live.run` blocks inside a pure function now ends with the program. It stayed until the process ended.
+
+### What later steps have to know
+
+- **Step 8:** a node that is lost has to drop its fibers without running their `finally` blocks, which `Sim` cannot do yet. `Exploration.Event` has room for the
+  node only in the name of the fiber, as before.
+- **Step 9:** `Exploration.kt` stays, and `Simulation.kt` goes.
