@@ -7,6 +7,9 @@ package korvai
 class Worker private constructor() {
     val sim = Simulation.current
 
+    /** How often this thread called `resume` in a way that takes stack, see [Resumption]. */
+    internal var resumes = 0
+
     /** The handlers whose bodies this thread is inside of and that it has to serve, innermost first. */
     internal var handlers: Handler? = null
 
@@ -442,7 +445,12 @@ class Resumption(
     }
 
     override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
-        if (wait == null) ensureRoom(REGION_ROOM)
+        if (wait == null) {
+            ensureRoom(REGION_ROOM)
+            // The body may resume again from inside of this, any number of times. Whenever a virtual thread stops, its frames
+            // move to the heap and only the last few come back, but it does not stop if the body is quick enough to answer.
+            if (++ctx.worker.resumes % RESUMES_ON_STACK == 0) Thread.yield()
+        }
         use(pos)
         if (wait != null) return wait(args[0])
         // From here on, effects the body performs that this handler does not catch go to the resumer's handlers.
@@ -450,6 +458,11 @@ class Resumption(
         handler.next = ctx.handlers
         op.resume(args[0])
         return handler.drive(ctx)
+    }
+
+    private companion object {
+        /** Some 1,000 fit in the JVM's default stack of 1 MB. */
+        const val RESUMES_ON_STACK = 64
     }
 }
 

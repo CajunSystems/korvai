@@ -28,7 +28,8 @@ code that the JIT handles well.
 
 `Continuation` is internal to the JDK and needs `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`. The `korvai` script
 and the jars pass it. Without it everything still works, with a virtual thread per handled computation: much slower, and
-a clause that goes on after `resume` then uses stack for every operation.
+a clause that goes on after `resume` then keeps its frames until the body is over. They would fill the stack, so every 64th
+such `resume` yields: that moves the frames of a virtual thread to the heap.
 
 ## Who can use a `var`
 

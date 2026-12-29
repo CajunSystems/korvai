@@ -485,7 +485,7 @@ class CompilerTest : KorvaiTest() {
             println(even(1000000).toString)
             println(through({ n -> n }, 1000000).toString)
             println(viaLambda(1000000).toString)
-            println(handle { ticks(${if (Coroutine.AVAILABLE) 200000 else 1000}); "done" } with Tick { tick() -> { val u = resume(()); u } })
+            println(handle { ticks(${if (Coroutine.AVAILABLE) 200000 else 20000}); "done" } with Tick { tick() -> { val u = resume(()); u } })
             """,
             """
             effect Tick { tick(): Unit }
