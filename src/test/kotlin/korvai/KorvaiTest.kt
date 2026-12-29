@@ -1106,6 +1106,46 @@ class ActorTest : KorvaiTest() {
     }
 
     @Test
+    fun `the stack check reserves as much as 256 small calls`() {
+        // That is known to be enough for the JDK's locks and conditions, and what the check once was.
+        fun small(calls: Int): Int = if (calls == 0) 0 else 1 + small(calls - 1)
+        var sum = 0
+        // Compiled code has smaller frames than the interpreter.
+        repeat(50_000) {
+            ensureRoom(LOCK_ROOM)
+            sum += small(256)
+        }
+
+        /** The most that [call] gets through on the stack of this thread. */
+        fun most(call: (Int) -> Unit): Int {
+            var fits = 0
+            var tooMany = 1 shl 22
+            while (tooMany - fits > 1) {
+                val n = (fits + tooMany) / 2
+                try {
+                    call(n)
+                    fits = n
+                } catch (_: StackOverflowError) {
+                    tooMany = n
+                }
+            }
+            return fits
+        }
+        var large = 0
+        var small = 0
+        // Both on one stack, as a thread may get a larger one than it asks for.
+        Thread(null, {
+            large = most { ensureRoom(it) }
+            small = most { sum += small(it) }
+        }, "stack", 4L shl 20).run {
+            start()
+            join()
+        }
+        val worth = LOCK_ROOM.toLong() * small / large
+        assertTrue(worth >= 256, "$LOCK_ROOM large frames take as much as $worth small calls")
+    }
+
+    @Test
     fun `a sender that runs out of stack still wakes the receiver`() {
         val cell = ActorCell("a", null, null, nobody)
         val none = CancelToken(null)
