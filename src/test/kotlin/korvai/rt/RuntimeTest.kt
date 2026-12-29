@@ -762,6 +762,66 @@ class RuntimeSchedulerTest : RuntimeTest() {
         }
     }
 
+    /** A thread with this flag cannot park. It would go round and round at full speed instead. */
+    private fun losesInterrupt(t: Thread) {
+        t.interrupt()
+        val end = System.nanoTime() + 5_000_000_000
+        while (t.isAlive && t.isInterrupted && System.nanoTime() < end) Thread.sleep(1)
+        assertTrue(!t.isAlive || !t.isInterrupted, "${t.name} still has the interrupt")
+    }
+
+    @Test
+    fun `an interrupt does not keep an idle runtime busy`() {
+        val rt = Live(2, TestHost())
+        rt.run(body { })
+        // The monitor's thread is not in `workers`.
+        val monitor = Thread.getAllStackTraces().keys.filter { it.name == "korvai-monitor" }
+        for (t in rt.workers.map { it.thread } + monitor) losesInterrupt(t)
+        assertEquals("goes on", rt.run(body { sleep(1); "goes on" }))
+        rt.shutdown()
+    }
+
+    @Test
+    fun `an interrupt does not keep a blocked worker busy, nor end its wait`() {
+        val rt = Live(1, TestHost())
+        val over = AtomicInteger()
+        val blocked = CountDownLatch(1)
+        lateinit var fiber: Fiber
+        lateinit var thread: Thread
+        val wait = object : Wait() {
+            override fun ready() = over.get() != 0
+            override fun take(cx: Ctx) = null
+        }
+        var result: Any? = null
+        val t = Thread {
+            result = rt.run { cx ->
+                fiber = cx.fiber
+                thread = Thread.currentThread()
+                blocked.countDown()
+                cx.worker.await(cx.fiber, wait)
+                over.get()
+            }
+        }.apply { isDaemon = true; start() }
+        assertTrue(blocked.await(10, TimeUnit.SECONDS))
+        losesInterrupt(thread)
+        over.set(7)
+        fiber.wake(null)
+        t.join(10_000)
+        assertEquals(7, result)
+        rt.shutdown()
+    }
+
+    @Test
+    fun `a task does not get the interrupt of the one before`() {
+        val rt = Live(1, TestHost())
+        assertEquals(false, rt.run(body {
+            Thread.currentThread().interrupt()
+            sleep(1)
+            Thread.currentThread().isInterrupted
+        }))
+        rt.shutdown()
+    }
+
     @Test
     fun `whoever runs a program hears that the runtime was shut down, whenever that was`() {
         repeat(300) { i ->
