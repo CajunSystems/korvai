@@ -47,7 +47,10 @@ class JavaCall(val encoded: String) : Native {
     val classes get() = MethodTypeDesc.ofDescriptor(if (kind == JavaKind.FIELD) "()$descriptor" else descriptor).let { it.parameterList() + it.returnType() }.filter { !it.isPrimitive }.map(::nameOf) +
         // An object that goes to Java has an X too, but without a class.
         (RESULTS.findAll(parts[6]) + parts.drop(7).flatMap(ARRAYS::findAll)).map { m -> m.groupValues[1].let { nameOf(ClassDesc.ofDescriptor(if (it.startsWith("[")) it.replace('.', '/') else "L${it.replace('.', '/')};")) } }
-    private val fails = parts[5] == "fails"
+    private val fails = "fails" in parts[5]
+
+    /** It has the effect `Blocking`, and not `Java`. Only the runtime `korvai.rt` makes a difference. */
+    val blocks = "blocks" in parts[5]
 
     /** For messages. */
     val name = shown(owner) + if (kind == JavaKind.NEW) "" else ".$member"
@@ -63,7 +66,7 @@ class JavaCall(val encoded: String) : Native {
     internal fun isInstantOn(given: Array<Any?>) = isInstant && (kind != JavaKind.METHOD || given[0]?.javaClass?.name == owner)
 
     private fun interface Conversion {
-        fun convert(v: Any?, ctx: Ctx, at: Pos): Any?
+        fun convert(v: Any?, option: (Any?) -> Any?, at: Pos): Any?
     }
 
     private class Ready(val handle: MethodHandle, val params: List<Conversion>, val result: Conversion)
@@ -96,8 +99,29 @@ class JavaCall(val encoded: String) : Native {
     }
 
     override fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
-        if (ctx.simulated) throw Panic("a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that", pos)
+        if (ctx.simulated) throw Panic(refusal, pos)
         ctx.token.check()
+        val option = ctx.natives::option
+        val given = given(args, option, pos)
+        return try {
+            // What is converted can be Java's own kind of list, so that is part of the call.
+            if (isInstantOn(given)) {
+                ctx.worker.serve()
+                ctx.token.check()
+                call(given, option, pos)
+            } else ctx.token.foreign(ctx.worker) { call(given, option, pos) }
+        } catch (e: Throwable) {
+            val (kinds, message) = failure(e, pos)
+            ctx.natives.failWith(kinds, message, ctx, pos)
+        }
+    }
+
+    // ---- For both runtimes ----
+
+    val refusal get() = "a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that"
+
+    /** What Java gets for [args]. [option] makes an `Option` of what can be null. */
+    fun given(args: Array<Any?>, option: (Any?) -> Any?, pos: Pos): Array<Any?> {
         val r = try {
             ready
         } catch (e: ReflectiveOperationException) {
@@ -105,22 +129,20 @@ class JavaCall(val encoded: String) : Native {
         } catch (e: LinkageError) {
             throw Panic("'$function' cannot call $name: $e", pos)
         }
-        val given = Array(args.size) { r.params[it].convert(args[it], ctx, pos) }
-        return try {
-            // What is converted can be Java's own kind of list, so that is part of the call.
-            if (isInstantOn(given)) {
-                ctx.worker.serve()
-                ctx.token.check()
-                r.result.convert(r.handle.invokeExact(given), ctx, pos)
-            } else ctx.token.foreign(ctx.worker) { r.result.convert(r.handle.invokeExact(given), ctx, pos) }
-        } catch (e: Exit) {
-            throw e
-        } catch (e: StackOverflowError) {
-            throw e
-        } catch (e: Throwable) {
-            if (e !is Exception || !fails) throw Panic("'$function' failed, as $name threw $e", pos, trace(e))
-            ctx.natives.failWith(generateSequence<Class<*>>(e.javaClass) { it.superclass }.map { it.name }.toList() - "java.lang.Object", e.message.orEmpty(), ctx, pos)
-        }
+        return Array(args.size) { r.params[it].convert(args[it], option, pos) }
+    }
+
+    /** Calls it. After [given], and maybe in another thread. */
+    fun call(given: Array<Any?>, option: (Any?) -> Any?, pos: Pos): Any? {
+        val result: Any? = ready.handle.invokeExact(given)
+        return ready.result.convert(result, option, pos)
+    }
+
+    /** The fields of the `JavaError` for [e], which [call] threw, or throws what else it stands for. */
+    fun failure(e: Throwable, pos: Pos): Pair<List<String>, String> {
+        if (e is Exit || e is StackOverflowError) throw e
+        if (e !is Exception || !fails) throw Panic("'$function' failed, as $name threw $e", pos, trace(e))
+        return generateSequence<Class<*>>(e.javaClass) { it.superclass }.map { it.name }.toList() - "java.lang.Object" to e.message.orEmpty()
     }
 
     // ---- Conversions ----
@@ -140,22 +162,22 @@ class JavaCall(val encoded: String) : Native {
         'F' -> Conversion { v, _, _ -> (v as Double).toFloat() }
         'T' -> Conversion { v, _, _ -> Duration.ofNanos((v as DurationV).nanos) }
         'X' -> Conversion { v, _, _ -> (v as JavaV).value }
-        'O' -> toJava(plan, param).let { some -> Conversion { v, ctx, at -> (v as DataV).let { if (it.size == 0) null else some.convert(it[0], ctx, at) } } }
-        'L' -> toJava(plan, param).let { item -> Conversion { v, ctx, at -> (v as PersistentList<*>).mapTo(ArrayList(v.size)) { item.convert(it, ctx, at) } } }
+        'O' -> toJava(plan, param).let { some -> Conversion { v, option, at -> (v as DataV).let { if (it.size == 0) null else some.convert(it[0], option, at) } } }
+        'L' -> toJava(plan, param).let { item -> Conversion { v, option, at -> (v as PersistentList<*>).mapTo(ArrayList(v.size)) { item.convert(it, option, at) } } }
         'A' -> {
             val type = load(plan.name())
             val item = toJava(plan, param)
-            Conversion { v, ctx, at ->
+            Conversion { v, option, at ->
                 v as PersistentList<*>
                 @Suppress("UNCHECKED_CAST") val out = java.lang.reflect.Array.newInstance(type, v.size) as Array<Any?>
-                v.forEachIndexed { i, x -> out[i] = item.convert(x, ctx, at) }
+                v.forEachIndexed { i, x -> out[i] = item.convert(x, option, at) }
                 out
             }
         }
         'M' -> {
             val key = toJava(plan, param)
             val value = toJava(plan, param)
-            Conversion { v, ctx, at -> (v as PersistentMap<*, *>).entries.associateTo(LinkedHashMap()) { key.convert(it.key, ctx, at) to value.convert(it.value, ctx, at) } }
+            Conversion { v, option, at -> (v as PersistentMap<*, *>).entries.associateTo(LinkedHashMap()) { key.convert(it.key, option, at) to value.convert(it.value, option, at) } }
         }
         else -> error("no plan '$c'")
     }
@@ -185,24 +207,24 @@ class JavaCall(val encoded: String) : Native {
             val name = shown(type)
             result("an object of $name") { v, _, _ -> if (c.isInstance(v)) JavaV(v, name) else null }
         }
-        'O' -> fromJava(plan).let { some -> Conversion { v, ctx, at -> ctx.natives.option(v?.let { some.convert(it, ctx, at) }) } }
+        'O' -> fromJava(plan).let { some -> Conversion { v, option, at -> option(v?.let { some.convert(it, option, at) }) } }
         'L' -> fromJava(plan).let { item ->
-            result("a List") { v, ctx, at ->
+            result("a List") { v, option, at ->
                 val items = if (v is Array<*>) v.asList() else v as? Iterable<*>
-                items?.let { persistentListOf<Any?>().builder().also { all -> it.forEach { x -> all.add(item.convert(x, ctx, at)) } }.build() }
+                items?.let { persistentListOf<Any?>().builder().also { all -> it.forEach { x -> all.add(item.convert(x, option, at)) } }.build() }
             }
         }
         'M' -> {
             val key = fromJava(plan)
             val value = fromJava(plan)
-            result("a Map") { v, ctx, at -> (v as? Map<*, *>)?.let { persistentMapOf<Any?, Any?>().builder().also { all -> it.forEach { (k, x) -> all[key.convert(k, ctx, at)] = value.convert(x, ctx, at) } }.build() } }
+            result("a Map") { v, option, at -> (v as? Map<*, *>)?.let { persistentMapOf<Any?, Any?>().builder().also { all -> it.forEach { (k, x) -> all[key.convert(k, option, at)] = value.convert(x, option, at) } }.build() } }
         }
         else -> error("no plan '$c'")
     }
 
-    private fun result(wanted: String, make: (Any, Ctx, Pos) -> Any?) = Conversion { v, ctx, at ->
+    private fun result(wanted: String, make: (Any, (Any?) -> Any?, Pos) -> Any?) = Conversion { v, option, at ->
         if (v == null) throw Panic("'$function' got null from $name, and does not declare an Option there", at)
-        make(v, ctx, at) ?: throw Panic("'$function' got an object of ${v.javaClass.typeName} from $name, and declares $wanted there", at)
+        make(v, option, at) ?: throw Panic("'$function' got an object of ${v.javaClass.typeName} from $name, and declares $wanted there", at)
     }
 
     companion object {

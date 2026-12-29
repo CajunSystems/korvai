@@ -12,13 +12,13 @@ extern "java.lang.System" {
 extern type OsBean = "com.sun.management.OperatingSystemMXBean"
 extern type JClass = "java.lang.Class"
 extern "java.lang.Class" {
-  fun forName(name: String): JClass / {Java, Fail[JavaError]}
+  fun forName(name: String): JClass / {Blocking, Fail[JavaError]}
 }
 extern "java.lang.management.ManagementFactory" {
-  fun getPlatformMXBean(c: JClass): OsBean / {Java}
+  fun getPlatformMXBean(c: JClass): OsBean / {Blocking}
 }
 extern "com.sun.management.OperatingSystemMXBean" {
-  fun getProcessCpuTime(b: OsBean): Int / {Java}
+  fun getProcessCpuTime(b: OsBean): Int / {Blocking}
 }
 
 // What the benchmark driver (main's own actor) waits for.
@@ -146,7 +146,7 @@ fun messages(bench: String, s: Sizes): Int =
 record Sample(wall: Int, cpu: Int)
 
 // Wall and CPU nanoseconds for one run of a scenario.
-fun runOnce(bench: String, s: Sizes, os: OsBean): Sample / {Actor[Signal], Actors, Java, Fail[AskError]} = {
+fun runOnce(bench: String, s: Sizes, os: OsBean): Sample / {Actor[Signal], Actors, Java, Blocking, Fail[AskError]} = {
   val done = self()
   val c = os.getProcessCpuTime()
   val t = nanoTime()
@@ -174,7 +174,7 @@ fun runOnce(bench: String, s: Sizes, os: OsBean): Sample / {Actor[Signal], Actor
   Sample(wall, os.getProcessCpuTime() - c)
 }
 
-fun samples(bench: String, s: Sizes, os: OsBean, warmup: Int, iters: Int, acc: List[Sample]): List[Sample] / {Actor[Signal], Actors, Java, Fail[AskError]} =
+fun samples(bench: String, s: Sizes, os: OsBean, warmup: Int, iters: Int, acc: List[Sample]): List[Sample] / {Actor[Signal], Actors, Java, Blocking, Fail[AskError]} =
   if warmup > 0 { runOnce(bench, s, os); samples(bench, s, os, warmup - 1, iters, acc) }
   else if iters == 0 { acc }
   else { samples(bench, s, os, 0, iters - 1, acc.append(runOnce(bench, s, os))) }
@@ -241,7 +241,7 @@ fun checkMode(mode: String): Unit / {Java} = {
 
 type BenchError = Asked(e: AskError) | JavaFailed(e: JavaError)
 
-fun main(): Unit / {Console, Java, Fail[BenchError]} = {
+fun main(): Unit / {Console, Java, Blocking, Fail[BenchError]} = {
   val mode = env("MODE", "default")
   checkMode(mode)
   val os = mapFail({ getPlatformMXBean(forName("com.sun.management.OperatingSystemMXBean")) }) { e -> JavaFailed(e) }

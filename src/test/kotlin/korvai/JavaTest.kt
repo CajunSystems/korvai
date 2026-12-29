@@ -8,6 +8,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import org.junit.jupiter.api.io.TempDir
 
 /** Calls of Java. */
@@ -195,9 +197,9 @@ class JavaTest : KorvaiTest() {
     fun `where an inherited member comes from is known`() {
         fun holders(owner: String, function: String) =
             (Korvai.load("test.krv", "extern type T = \"$owner\"\nextern \"$owner\" {\n  $function\n}").decls.last() as FunDecl).java!!.call.run { assertEquals(owner, this.owner); holders }
-        assertContains(holders("java.util.ArrayList", "fun toString(t: T): String / {Java}"), "java.util.AbstractCollection")
+        assertContains(holders("java.util.ArrayList", "fun toString(t: T): String / {Blocking}"), "java.util.AbstractCollection")
         assertContains(holders("java.util.TreeMap", "fun getOrDefault(t: T, k: String, d: Int): Int / {Java}"), "java.util.Map")
-        assertContains(holders("java.util.GregorianCalendar", "fun march(): Int / {Java} = \"MARCH\""), "java.util.Calendar")
+        assertContains(holders("java.util.GregorianCalendar", "fun march(): Int / {Blocking} = \"MARCH\""), "java.util.Calendar")
         assertEquals(listOf("java.util.ArrayList"), holders("java.util.ArrayList", "fun list(): T / {Java} = \"new\""))
     }
 
@@ -217,21 +219,21 @@ class JavaTest : KorvaiTest() {
 
     private val blocking = """
         extern "java.lang.Thread" {
-          fun nap(d: Duration): () / {Java, Fail[JavaError]} = "sleep"
+          fun nap(d: Duration): () / {Blocking, Fail[JavaError]} = "sleep"
         }
         extern type Permits = "java.util.concurrent.Semaphore"
         extern "java.util.concurrent.Semaphore" {
-          fun permits(n: Int): Permits / {Java} = "new"
-          fun acquire(p: Permits): () / {Java, Fail[JavaError]}
-          fun acquireAnyway(p: Permits): () / {Java} = "acquireUninterruptibly"
-          fun release(p: Permits): () / {Java}
+          fun permits(n: Int): Permits / {Blocking} = "new"
+          fun acquire(p: Permits): () / {Blocking, Fail[JavaError]}
+          fun acquireAnyway(p: Permits): () / {Blocking} = "acquireUninterruptibly"
+          fun release(p: Permits): () / {Blocking}
         }
         effect Count { up(): Int }
         fun counting[A, e](body: () -> A / {Count | e}): A / e = {
           var n = 0
           handle body() with Count { up() -> { n = n + 1; resume(n) } }
         }
-        fun orSay[e](body: () -> () / {Java, Fail[JavaError] | e}): () / {Java, Console | e} = recover(body) { e -> println("caught ${'$'}{e.message}") }
+        fun orSay[e](body: () -> () / {Blocking, Fail[JavaError] | e}): () / {Blocking, Console | e} = recover(body) { e -> println("caught ${'$'}{e.message}") }
     """.trimIndent() + "\n"
 
     @Test
@@ -383,7 +385,7 @@ class JavaTest : KorvaiTest() {
               fun add(c: Counter): Int / {Java} = "incrementAndGet"
               fun value(c: Counter): Int / {Java} = "get"
             }
-            extern "java.util.concurrent.Semaphore" { fun free(p: Permits): Int / {Java} = "availablePermits" }
+            extern "java.util.concurrent.Semaphore" { fun free(p: Permits): Int / {Blocking} = "availablePermits" }
             extern "java.lang.Math" { fun max(a: Int, b: Int): Int / {Java} }
             fun repeat[e](n: Int, f: () -> () / e): () / e = if n == 0 { () } else { f(); repeat(n - 1, f) }
             """.trimIndent() + "\n",
@@ -400,11 +402,108 @@ class JavaTest : KorvaiTest() {
               fun isOn(f: Flag): Boolean / {Java} = "get"
               fun turn(f: Flag, on: Boolean): () / {Java} = "set"
             }
-            extern "java.util.concurrent.Semaphore" { fun free(p: Permits): Int / {Java} = "availablePermits" }
+            extern "java.util.concurrent.Semaphore" { fun free(p: Permits): Int / {Blocking} = "availablePermits" }
             fun spin[e](done: () -> Boolean / e): () / e = if done() { () } else { spin(done) }
         """.trimIndent() + "\n"
         assertEquals("1\nend", main("val f = flag(false)\ncounting { scope { fork { println(up().toString); turn(f, true) }; spin { isOn(f) } } }\nprintln(\"end\")", types))
         assertEquals("1\nend", main("val p = permits(0)\ncounting { scope { fork { println(up().toString); release(p) }; spin { free(p) == 1 } } }\nprintln(\"end\")", types))
+    }
+
+    // ---- Java or Blocking ----
+
+    @Test
+    fun `only what is known not to block can have the effect Java`() {
+        val sleep = "fun sleep(d: Duration): () / {%s, Fail[JavaError]}"
+        assertEquals("java.lang.Thread.sleep may block, so 'sleep' needs Blocking in its row and not Java", error("java.lang.Thread", sleep.format("Java")))
+        assertEquals("sleep(Ljava/time/Duration;)V", bound("java.lang.Thread", sleep.format("Blocking")))
+        // All that blocks in the classes that do not otherwise.
+        for ((owner, function) in listOf(
+            "java.lang.StringBuilder" to "fun wait(t: T): () / {Java, Fail[JavaError]}",
+            "java.lang.System" to "fun gc(): () / {Java}",
+            "java.util.Arrays" to "fun parallelSort(xs: List[String]): () / {Java}",
+            "java.math.BigInteger" to "fun parallelMultiply(a: T, b: T): T / {Java}",
+            "java.io.File" to "fun separator(): String / {Java}",
+            "java.util.UUID" to "fun randomUUID(): T / {Java}",
+            "java.nio.file.Path" to "fun toRealPath(t: T, o: List[O]): T / {Java, Fail[JavaError]}",
+            "java.util.ArrayList" to "fun toString(t: T): String / {Java}",
+            "java.net.URL" to "fun hashCode(t: T): Int / {Java}",
+        )) assertContains(error(owner, function, "extern type T = \"$owner\"\nextern type O = \"java.nio.file.LinkOption\""), "may block")
+        assertEquals("'max' has both Java and Blocking in its row", error("java.lang.Math", "fun max(a: Int, b: Int): Int / {Java, Blocking}"))
+        assertEquals("max(JJ)J", bound("java.lang.Math", "fun max(a: Int, b: Int): Int / {Blocking}"))
+    }
+
+    @Test
+    fun `the classes that do not block are there`() {
+        for (c in QuickJava.classes) Class.forName(c, false, ClassLoader.getPlatformClassLoader())
+    }
+
+    @Test
+    fun `an object of an unknown class may block, also inside others`() {
+        fun quick(kind: JavaKind, vararg args: Any?) = QuickJava.isQuickOn(kind, arrayOf(*args))
+        fun java(v: Any) = JavaV(v, "")
+        val odd = java(object : java.util.Random() {})
+        assertTrue(quick(JavaKind.METHOD, java(java.util.Random()), 1L))
+        assertFalse(quick(JavaKind.METHOD, odd, 1L))
+        assertFalse(quick(JavaKind.METHOD, java(java.security.SecureRandom())))
+        assertTrue(quick(JavaKind.STATIC, java(StringBuilder()), "x", java(java.time.Instant.EPOCH), java(ByteArray(1)), java(java.nio.file.Path.of("a")), java(Charsets.UTF_8)))
+        // Its hashCode asks the network.
+        val url = java(java.net.URI("http://localhost").toURL())
+        assertTrue(quick(JavaKind.METHOD, java(HashSet<Any>()), 1L))
+        assertFalse(quick(JavaKind.METHOD, java(HashSet<Any>()), url))
+        assertFalse(quick(JavaKind.METHOD, java(HashSet<Any>()), java(arrayListOf(url.value))))
+        assertFalse(quick(JavaKind.STATIC, persistentListOf(1L, url)))
+        assertFalse(quick(JavaKind.STATIC, persistentMapOf("a" to url)))
+    }
+
+    @Test
+    fun `a program can be without calls that block`() {
+        val nap = "extern \"java.lang.Thread\" { fun nap(d: Duration): () / {Blocking, Fail[JavaError]} = \"sleep\" }\nextern \"java.lang.Math\" { fun max(a: Int, b: Int): Int / {Java} }\n"
+        val main = "fun main() = { println(max(1, 2).toString); recover({ nap(1.millis) }) { e -> () } }"
+        assertContains(
+            assertFailsWith<CompileErrors> { Korvai.load("test.krv", nap + main, setOf("Blocking")) }.errors.single().msg, "Blocking",
+        )
+        Korvai.load("test.krv", nap + "fun main() = println(max(1, 2).toString)", setOf("Blocking"))
+        assertContains(errors(nap + "fun main() = handle recover({ nap(1.millis) }) { e -> () } with Blocking { }").single(), "Blocking cannot be handled")
+        assertEquals("a deterministic run cannot call Java, as 'nap' does; put it behind an effect of your own, and handle that", panic("Runtime.deterministic(1).run { recover({ nap(1.millis) }) { e -> () } }", nap))
+    }
+
+    @Test
+    fun `the example in the documentation works`() {
+        val example = File("docs/java.md").readText().substringAfter("```korvai\n").substringBefore("```").removePrefix("// http.krv\n")
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { x -> x.sendResponseHeaders(200, 2); x.responseBody.use { it.write("hi".toByteArray()) } }
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/"
+            assertEquals(
+                "200 hi\njava.lang.IllegalArgumentException",
+                main("withHttp({ [\"$url\", \"no url\"].forEach { u -> match get(u) { Got(p) -> println(p.status.toString + \" \" + p.text); Broken(e) -> println(e.kinds.get(0).toString.substringOf()) } } })".replace("e.kinds.get(0).toString.substringOf()", "e.kinds.fold(\"\") { a, k -> if a == \"\" { k } else { a } }"), example),
+            )
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `others go on while calls block`() {
+        // More of them than there are threads for fibers.
+        val n = 4 * Runtime.getRuntime().availableProcessors()
+        assertEquals(
+            "went on\nend",
+            main(
+                """
+                val p = permits(0)
+                scope {
+                  [${(1..n).joinToString()}].forEach { _ -> { fork { orSay { acquire(p) } }; () } }
+                  ticks(20)
+                  println("went on")
+                  [${(1..n).joinToString()}].forEach { _ -> release(p) }
+                }
+                println("end")
+                """,
+                blocking + "fun ticks(n: Int): () / {Clock} = if n > 0 { Clock.sleep(1.millis); ticks(n - 1) }",
+            ),
+        )
     }
 
     // ---- Which method ----
@@ -424,13 +523,13 @@ class JavaTest : KorvaiTest() {
         assertEquals("hashCode()I", bound("java.nio.file.Path", "fun hashCode(p: P): Int / {Java}", "extern type P = \"java.nio.file.Path\""))
         // The class that has this one is not public.
         assertEquals("length()I", bound("java.lang.StringBuilder", "fun length(p: P): Int / {Java}", "extern type P = \"java.lang.StringBuilder\""))
-        assertEquals("getKey()Ljava/lang/Object;", bound("java.util.Map.Entry", "fun getKey(p: P): Int / {Java}", "extern type P = \"java.util.Map.Entry\""))
+        assertEquals("getKey()Ljava/lang/Object;", bound("java.util.Map.Entry", "fun getKey(p: P): Int / {Blocking}", "extern type P = \"java.util.Map.Entry\""))
     }
 
     @Test
     fun `an object can be given where Java wants one of a class that it extends`() = assertEquals(
         "exists(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z",
-        bound("java.nio.file.Files", "fun exists(p: P, o: List[O]): Boolean / {Java}", "extern type P = \"java.nio.file.Path\"\nextern type O = \"java.nio.file.LinkOption\""),
+        bound("java.nio.file.Files", "fun exists(p: P, o: List[O]): Boolean / {Blocking}", "extern type P = \"java.nio.file.Path\"\nextern type O = \"java.nio.file.LinkOption\""),
     )
 
     // ---- Errors ----
@@ -455,7 +554,7 @@ class JavaTest : KorvaiTest() {
         assertEquals("java.lang.Math has no public constructor", error("java.lang.Math", "fun new(): Int / {Java}"))
         assertEquals("java.io.InputStream is abstract, so it has no objects of its own", error("java.io.InputStream", "fun new(): S / {Java}", "extern type S = \"java.io.InputStream\""))
         assertEquals("java.lang.Math.max gives long, which cannot be the String that 'max' gives", error("java.lang.Math", "fun max(a: Int, b: Int): String / {Java}"))
-        assertEquals("java.lang.System.gc gives nothing, which cannot be the Int that 'gc' gives", error("java.lang.System", "fun gc(): Int / {Java}"))
+        assertEquals("java.lang.System.gc gives nothing, which cannot be the Int that 'gc' gives", error("java.lang.System", "fun gc(): Int / {Blocking}"))
         assertEquals(
             "'text' could be two methods of java.lang.Integer: static String toString(int) and String toString()",
             error("java.lang.Integer", "fun text(n: Int): String / {Java} = \"toString\""),

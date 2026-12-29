@@ -2,6 +2,7 @@ package korvai.rt;
 
 import java.util.concurrent.Callable;
 import korvai.Exit;
+import korvai.Pos;
 import korvai.Unwind;
 
 /** Calls of Java that may block. Each gets a virtual thread of its own, while its fiber pauses and the worker does something else. */
@@ -14,12 +15,18 @@ public final class Blocking {
     static Object callNow(Ctx cx, Callable<?> call) {
         cx.check();
         if (cx.fiber.rt instanceof Sim) throw Exits.panic("a deterministic run cannot make a blocking call");
-        return new Call(cx.fiber, call).start(cx);
+        return new Call(cx.fiber, call, null, null).start(cx);
     }
+
+    /** The same for a method of Java. */
+    static Object callNow(Ctx cx, Foreign f, Pos pos) { return new Call(cx.fiber, f::call, f, pos).start(cx); }
 
     private static final class Call extends Machine implements Runnable {
         private final Fiber fiber;
         private final Callable<?> call;
+        /** Knows what the program gets for an exception, or null. */
+        private final Foreign java;
+        private final Pos pos;
         private Thread thread;
         private Env outer;
         private Exit cancelled;
@@ -27,9 +34,11 @@ public final class Blocking {
         private Throwable thrown;
         private volatile boolean done;
 
-        Call(Fiber fiber, Callable<?> call) {
+        Call(Fiber fiber, Callable<?> call, Foreign java, Pos pos) {
             this.fiber = fiber;
             this.call = call;
+            this.java = java;
+            this.pos = pos;
         }
 
         @Override public void run() {
@@ -56,7 +65,7 @@ public final class Blocking {
                 case 1 -> {
                     if (!(x instanceof Unwind)) {
                         if (x != null) throw x;
-                        if (thrown != null) throw Ctx.sneaky(thrown);
+                        if (thrown != null) throw java == null ? Ctx.sneaky(thrown) : Operations.failure(cx, java.failure(thrown), pos);
                         return result;
                     }
                     cancelled = x;

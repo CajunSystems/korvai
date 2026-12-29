@@ -4,9 +4,10 @@ import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
@@ -27,8 +28,8 @@ public final class Live extends Scheduler {
     private final SecureRandom random = new SecureRandom();
     final Monitor monitor = new Monitor(this);
     volatile boolean shutdown;
-    /** Those who wait in {@link #run}. Also the lock for {@link #shutdown}, so that none of them is missed. */
-    private final HashSet<CountDownLatch> callers = new HashSet<>();
+    /** Those that have not ended. Also the lock for {@link #shutdown}, so that none of them is missed. */
+    private final HashSet<Started> programs = new HashSet<>();
 
     public Live(int threads, Host host) {
         super(host);
@@ -45,38 +46,41 @@ public final class Live extends Scheduler {
      * shut down before that, it throws an {@link IllegalStateException}.
      */
     public Object run(Body body) {
-        if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
-        CountDownLatch over = new CountDownLatch(1);
-        synchronized (callers) {
-            if (shutdown) throw new IllegalStateException("the runtime has been shut down");
-            callers.add(over);
-        }
-        AtomicBoolean ended = new AtomicBoolean();
-        Root root = new Root(this) {
-            @Override void over(Worker w) {
-                ended.set(true);
-                over.countDown();
-            }
-        };
-        root.start(null, null, null, body);
+        CompletableFuture<Object> program = start(body);
         boolean interrupted = false;
-        for (;;) {
-            try {
-                over.await();
-                break;
+        try {
+            for (;;) try {
+                return program.get();
             } catch (InterruptedException e) {
-                // As for whoever cancels a fiber: it has to end by itself, `finally` blocks included.
                 interrupted = true;
-                root.region().cancel(null);
+                program.cancel(true);
             }
+        } catch (ExecutionException e) {
+            throw Ctx.sneaky(e.getCause());
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
-        synchronized (callers) {
-            callers.remove(over);
+    }
+
+    /**
+     * For code of Java that calls the program: starts {@code body} as {@link #run} does, without waiting for it. To cancel what this gives is
+     * to cancel the program, and it is done only once that has ended.
+     */
+    public CompletableFuture<Object> start(Body body) {
+        if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
+        Started program = new Started(this);
+        synchronized (programs) {
+            if (shutdown) throw new IllegalStateException("the runtime has been shut down");
+            programs.add(program);
         }
-        if (interrupted) Thread.currentThread().interrupt();
-        if (!ended.get()) throw new IllegalStateException("the runtime was shut down before the program had ended");
-        if (root.exit() != null) throw root.exit();
-        return root.value();
+        program.start(body);
+        return program;
+    }
+
+    void ended(Started program) {
+        synchronized (programs) {
+            programs.remove(program);
+        }
     }
 
     @Override long random(long bound) { return random.nextLong(bound); }
@@ -151,12 +155,14 @@ public final class Live extends Scheduler {
         return false;
     }
 
-    /** Stops the threads. What still runs is dropped where it is, and whoever waits for it in {@link #run} is told. */
+    /** Stops the threads. What still runs is dropped where it is, and whoever waits for it is told. */
     public void shutdown() {
-        synchronized (callers) {
+        List<Started> left;
+        synchronized (programs) {
             shutdown = true;
-            for (CountDownLatch c : callers) c.countDown();
+            left = List.copyOf(programs);
         }
+        for (Started p : left) p.completeExceptionally(new IllegalStateException("the runtime was shut down before the program had ended"));
         for (LiveWorker w : workers) LockSupport.unpark(w.thread);
         LockSupport.unpark(monitor.thread);
     }

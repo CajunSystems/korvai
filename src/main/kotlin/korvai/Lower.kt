@@ -182,7 +182,7 @@ class Lower(private val module: Module, private val platform: Platform) {
     fun value(f: IrFun) = bridge(f, f.name, f.params.size, f.pos) { ICall(f, it, f.pos) }
 
     private fun extern(d: FunDecl, args: List<Ir>, pos: Pos): Ir {
-        if (platform == Platform.FIBERS && (d.java != null || d.fullName !in Fibers.functions)) throw NotYet("'${d.fullName}'", pos)
+        if (platform == Platform.FIBERS && d.java == null && d.fullName !in Fibers.functions) throw NotYet("'${d.fullName}'", pos)
         return if (d.java == null) ICallNative(d.fullName, args, pos, pauses(d.signature.row) || d.fullName in RUNS) else ICallJava(d.java.call, args, pos)
     }
 

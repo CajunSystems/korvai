@@ -65,7 +65,8 @@ class FiberInterpreter(private val main: Module, private val prelude: Module, ho
     }
 
     private fun function(d: FunDecl): Fn = functions.getOrPut(d) {
-        if (d.body == null) NativeFn(fibers.extern(d.fullName))
+        if (d.java != null) NativeFn(fibers.java(d.java.call))
+        else if (d.body == null) NativeFn(fibers.extern(d.fullName))
         else if (d.name in Lower.REPLACED && prelude.values[d.name] === d) NativeFn(fibers.extern(d.name), d.pos)
         else Closure(d.params.map { it.name }, d.body, null)
     }

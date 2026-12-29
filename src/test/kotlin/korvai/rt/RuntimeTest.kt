@@ -525,11 +525,13 @@ class RuntimeActorTest : RuntimeTest() {
     fun `an answer that comes too late, or twice, disturbs nobody`() = gives(listOf(TimedOut, 1, 2)) {
         val s = spawn("s") {
             val late = receive() as Get
-            sleep(10)
+            receive()   // the time is up
             repeat(2) { send(late.to, 0) }
             repeat(2) { val g = receive() as Get; repeat(2) { send(g.to, g.n) } }
         }
-        listOf(ask(s, 3) { Get(0, it) }, ask(s, 5000) { Get(1, it) }, ask(s, 5000) { Get(2, it) })
+        val first = ask(s, 3) { Get(0, it) }
+        send(s, "late")
+        listOf(first, ask(s, 5000) { Get(1, it) }, ask(s, 5000) { Get(2, it) })
     }
 
     @Test
@@ -709,6 +711,53 @@ class RuntimeSchedulerTest : RuntimeTest() {
             }
         }
         assertEquals(listOf<Any?>("meanwhile", "slept", "thrown"), r.out)
+    }
+
+    @Test
+    fun `actors answer on the only worker while another one waits in a blocking call`() {
+        val answered = java.util.concurrent.CountDownLatch(1)
+        val r = live(1) { r ->
+            scope {
+                val echo = spawn("echo") { repeat(200) { (receive() as Pair<*, *>).let { (from, n) -> send(from, n) } } }
+                val me = self()
+                spawn("sleeper") { send(me, blocking { answered.await(); "went on" }) }
+                repeat(200) { n -> send(echo, me to n); receive() }
+                r.say("answered")
+                answered.countDown()
+                r.say(receive())
+            }
+        }
+        assertEquals(listOf<Any?>("answered", "went on"), r.out)
+    }
+
+    @Test
+    fun `Java can start programs and go on, and what comes after them may block`() {
+        val rt = Live(1, TestHost())
+        val both = rt.start(body { sleep(5); 1 }).thenCombine(rt.start(body { 2 })) { a, b ->
+            // On a worker this would throw.
+            rt.run(body { a as Int + b as Int })
+        }
+        assertEquals(3, both.get(10, java.util.concurrent.TimeUnit.SECONDS))
+        val e = assertFailsWith<java.util.concurrent.ExecutionException> { rt.start(body { error("no") }).get(10, java.util.concurrent.TimeUnit.SECONDS) }
+        assertTrue(e.cause is Panic, "${e.cause}")
+        assertFailsWith<Panic> { rt.run(body { rt.start(body { }) }) }
+        rt.shutdown()
+        assertFailsWith<IllegalStateException> { rt.start(body { }) }
+    }
+
+    @Test
+    fun `cancelling what Java has started waits for its finally blocks`() {
+        val rt = Live(1, TestHost())
+        val said = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val running = java.util.concurrent.CountDownLatch(1)
+        val program = rt.start(body { ensuring({ sleep(20); said += "cleaned" }) { running.countDown(); forever() } })
+        running.await()
+        assertTrue(program.cancel(true))
+        assertTrue(assertFailsWith<java.util.concurrent.ExecutionException> { program.get(10, java.util.concurrent.TimeUnit.SECONDS) }.cause is Unwind)
+        assertEquals(listOf("cleaned"), said.toList())
+        val left = rt.start(body { forever() })
+        rt.shutdown()
+        assertTrue(assertFailsWith<java.util.concurrent.ExecutionException> { left.get(10, java.util.concurrent.TimeUnit.SECONDS) }.cause is IllegalStateException)
     }
 
     @Test

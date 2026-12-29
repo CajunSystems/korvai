@@ -24,7 +24,7 @@ fun pauses(row: Ty): Boolean {
     return tail is Var && !tail.open || ls.any { it.key !is EffectDecl || it.key.canPause }
 }
 
-val EffectDecl.canPause get() = !(tag.builtin && name in setOf("Fail", "Java"))
+val EffectDecl.canPause get() = !(tag.builtin && name == "Fail")
 
 /**
  * Whether this very call can pause, in a function that can. Calling a function includes the tail calls that it leaves to its
@@ -34,6 +34,7 @@ fun IrFun.pausesAt(e: Ir): Boolean = runsAt(e) || mayPause && when (e) {
     is ICall -> e.fn.pausable
     is ICallValue -> e.pauses
     is ICallNative -> e.pauses
+    is ICallJava -> true
     is IPerform -> e.op.effect.canPause
     is IHandle -> e.body.fn.pausable || e.clauses.any { it.fn.pausable } || e.ret?.fn?.pausable == true
     is ITryFinally -> e.body.fn.pausable || e.cleanup.fn.pausable

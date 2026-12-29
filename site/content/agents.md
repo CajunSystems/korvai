@@ -127,10 +127,10 @@ ok    every message counts
 
 Declare what you call, with Korvai types; [the tour](tour.md#java) shows how. `korvai check` compares it with the class.
 
-- Every such function has `Java` in its row, and `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
+- Every such function has `Blocking` in its row, or `Java` if it never waits for anything: `korvai check` allows that for classes like `Math`, `String`, `StringBuilder`, collections and `java.time`. It also has `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.
 - Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
-- `Java` cannot be handled, and a deterministic run cannot call it. Put it behind an effect of your own, which tests handle.
+- `Java` and `Blocking` cannot be handled, and a deterministic run cannot call Java. Put it behind an effect of your own, which tests handle.
 
 ## Do not use what is not there
 

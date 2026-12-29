@@ -85,6 +85,8 @@ that class runs. What it finds becomes a `JavaCall`: the class, the method with 
 converted. Compiled code keeps that as a constant of text and calls it like the functions of the prelude that Kotlin
 implements, and so does the interpreter. The first call looks the method up as a method handle.
 
+`QuickJava` has the list of what can have the effect `Java`, for `JavaBinder` and for the runtime `korvai.rt`, which gives all other calls a thread.
+
 The jar tells `native-image` about these classes and methods, so they work in native executables too. An object of Java is a `JavaV`
 at run time, so that nothing mistakes a `String` or `List` that a program treats as opaque for one of Korvai's.
 

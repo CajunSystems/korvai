@@ -1,6 +1,7 @@
 package korvai.rt;
 
 import java.util.List;
+import java.util.function.Supplier;
 import korvai.DataV;
 import korvai.DurationV;
 import korvai.Exit;
@@ -104,6 +105,23 @@ public final class Operations {
             long b = (Long) bound;
             if (b <= 0) throw Exits.panic("the bound of nextInt must be positive");
             return c.fiber.rt.random(b);
+        });
+    }
+
+    // ---- Java ----
+
+    /** Calls Java, on this thread if that does not block. A deterministic run cannot do it, and says so with {@code refusal}. */
+    public static Object java(Ctx cx, String name, String refusal, Supplier<Foreign> prepare, Pos pos) {
+        return perform(cx, name, pos, c -> {
+            if (c.fiber.rt instanceof Sim) throw Exits.panic(refusal);
+            c.check();
+            Foreign f = prepare.get();
+            if (f.blocks()) return Blocking.callNow(c, f, pos);
+            try {
+                return f.call();
+            } catch (Throwable t) {
+                throw failure(c, f.failure(t), pos);
+            }
         });
     }
 
