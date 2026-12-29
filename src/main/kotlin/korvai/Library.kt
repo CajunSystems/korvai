@@ -1,0 +1,113 @@
+package korvai
+
+import kotlinx.collections.immutable.PersistentList
+import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toPersistentList
+
+/** A function of the prelude that neither waits nor calls any of the program, so it is the same on both runtimes. */
+fun interface Simple {
+    operator fun invoke(args: Array<Any?>, pos: Pos): Any?
+}
+
+/** The values of the prelude's types, whose constructors are [prelude], and its [Simple] functions. */
+class Library(prelude: List<Ctor>) {
+    private val ctors = prelude.associateBy { it.name }
+
+    fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
+    fun some(v: Any?) = data("Some", v)
+    val none get() = data("None")
+
+    /** [v] as an `Option`, where null is `None`. */
+    fun option(v: Any?) = if (v == null) none else some(v)
+
+    private fun duration(nanos: Long) = Simple { a, pos ->
+        try {
+            DurationV(Math.multiplyExact(int(a[0], pos), nanos))
+        } catch (_: ArithmeticException) {
+            throw Panic("duration out of range", pos)
+        }
+    }
+
+    /** An empty [separator] splits [s] into its characters, and leaves those whole that take two places. */
+    private fun split(s: String, separator: String): List<String> =
+        if (separator.isEmpty()) s.codePoints().toArray().map(Character::toString) else s.split(separator)
+
+    /** By name, or by `Type.method`. */
+    val functions: Map<String, Simple> = mapOf(
+        "Any.toString" to Simple { a, _ -> show(a[0]) },
+
+        "Int.toDouble" to Simple { a, pos -> int(a[0], pos).toDouble() },
+        "Int.millis" to duration(1_000_000),
+        "Int.second" to duration(1_000_000_000),
+        "Int.seconds" to duration(1_000_000_000),
+        "Int.minute" to duration(60_000_000_000),
+        "Int.minutes" to duration(60_000_000_000),
+        "Double.toInt" to Simple { a, _ -> (a[0] as Double).toLong() },
+        "String.size" to Simple { a, pos -> string(a[0], pos).length.toLong() },
+        "String.isEmpty" to Simple { a, pos -> string(a[0], pos).isEmpty() },
+        "String.contains" to Simple { a, pos -> string(a[1], pos) in string(a[0], pos) },
+        "String.startsWith" to Simple { a, pos -> string(a[0], pos).startsWith(string(a[1], pos)) },
+        "String.endsWith" to Simple { a, pos -> string(a[0], pos).endsWith(string(a[1], pos)) },
+        "String.trim" to Simple { a, pos -> string(a[0], pos).trim() },
+        "String.substring" to Simple { a, pos ->
+            val s = string(a[0], pos)
+            val start = int(a[1], pos).coerceIn(0, s.length.toLong()).toInt()
+            s.substring(start, int(a[2], pos).coerceIn(start.toLong(), s.length.toLong()).toInt())
+        },
+        "String.replace" to Simple { a, pos -> string(a[0], pos).replace(string(a[1], pos), string(a[2], pos)) },
+        "String.split" to Simple { a, pos -> split(string(a[0], pos), string(a[1], pos)).toPersistentList() },
+        "String.toInt" to Simple { a, pos ->
+            // Kotlin would take the digits of other scripts too.
+            string(a[0], pos).takeIf { s -> s.all { it in '0'..'9' || it == '-' || it == '+' } }?.toLongOrNull()?.let(::some) ?: none
+        },
+        "String.toDouble" to Simple { a, pos ->
+            // The JVM would also take white space, hexadecimal digits and "1.0f".
+            string(a[0], pos).takeIf(DOUBLE::matches)?.let { some(oneZero(it.toDouble())) } ?: none
+        },
+
+        "List.size" to Simple { a, _ -> list(a[0]).size.toLong() },
+        "List.isEmpty" to Simple { a, _ -> list(a[0]).isEmpty() },
+        "List.first" to Simple { a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it[0]) } },
+        "List.drop" to Simple { a, pos -> list(a[0]).drop(int(a[1], pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).toPersistentList() },
+        "List.append" to Simple { a, _ -> list(a[0]).adding(a[1]) },
+        "List.reverse" to Simple { a, _ -> list(a[0]).reversed().toPersistentList() },
+        "emptyMap" to Simple { _, _ -> persistentMapOf<Any?, Any?>() },
+        "Map.size" to Simple { a, _ -> map(a[0]).size.toLong() },
+        "Map.put" to Simple { a, _ -> map(a[0]).putting(a[1], a[2]) },
+        "Map.remove" to Simple { a, _ -> map(a[0]).removing(a[1]) },
+        "Map.get" to Simple { a, _ -> map(a[0]).let { if (it.containsKey(a[1])) some(it[a[1]]) else none } },
+        "Map.contains" to Simple { a, _ -> map(a[0]).containsKey(a[1]) },
+        "Map.keys" to Simple { a, _ -> map(a[0]).keys.toPersistentList() },
+        "Map.values" to Simple { a, _ -> map(a[0]).values.toPersistentList() },
+
+        "assert" to Simple { a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
+
+        "Runtimes.live" to Simple { _, _ -> RuntimeStackV("live") },
+        "actorName" to Simple { _, pos -> throw Panic("actorName must be called directly", pos) },
+        "childKey" to Simple { a, pos -> ChildKeyV(string(a[0], pos)) },
+        "ChildKey.name" to Simple { a, _ -> (a[0] as ChildKeyV).name },
+        // These two only change the static type.
+        "ChildKey.any" to Simple { a, _ -> a[0] },
+        "ChildKey.claim" to Simple { a, _ -> a[1] },
+    )
+
+    private companion object {
+        /** What `String.toDouble` takes: decimal digits, and all that a Double is printed as. */
+        private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|Infinity)|NaN")
+    }
+}
+
+// ---- Checked casts, which only fail if the type checker has let something wrong through ----
+
+internal fun expected(what: String, v: Any?, pos: Pos): Nothing = throw Panic("expected $what but found ${typeName(v)}", pos)
+internal fun string(v: Any?, pos: Pos) = v as? String ?: expected("String", v, pos)
+internal fun int(v: Any?, pos: Pos) = v as? Long ?: expected("Int", v, pos)
+internal fun bool(v: Any?, pos: Pos) = v as? Boolean ?: expected("Boolean", v, pos)
+internal fun duration(v: Any?, pos: Pos) = v as? DurationV ?: expected("Duration", v, pos)
+
+@Suppress("UNCHECKED_CAST")
+internal fun list(v: Any?) = v as PersistentList<Any?>
+
+@Suppress("UNCHECKED_CAST")
+internal fun map(v: Any?) = v as PersistentMap<Any?, Any?>

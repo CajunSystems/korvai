@@ -62,6 +62,9 @@ handler returns, until a `scope` says so.
 `--interpret` runs the tree-walking interpreter instead. Both use the same runtime, so a seed gives the same schedule on
 either. `./gradlew check` runs every test on both.
 
+The compiler can also make code for the runtime that is to replace this one, which only tests use so far:
+see [what step 2 did](runtime-rewrite.md#14-what-step-2-did).
+
 Milliseconds for a warm run on the development container, one sample each, so only the rough ratios mean anything:
 
 | | Compiled | Interpreted |

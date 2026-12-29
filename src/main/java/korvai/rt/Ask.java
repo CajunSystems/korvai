@@ -81,6 +81,8 @@ final class Ask extends Timer implements Ref {
         fiber.wake(from);
     }
 
+    @Override public String name() { return "reply"; }
+
     @Override boolean ready() { return value != NONE || gone || due; }
 
     @Override Object take(Ctx cx) {

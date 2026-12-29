@@ -11,7 +11,7 @@ public final class Blocking {
     /** Gives what {@code call} does, or throws what it throws. If this is cancelled, that is interrupted, and this waits for its end. */
     public static Object call(Ctx cx, Callable<?> call) { return cx.point() ? cx.defer(c -> callNow(c, call)) : callNow(cx, call); }
 
-    private static Object callNow(Ctx cx, Callable<?> call) {
+    static Object callNow(Ctx cx, Callable<?> call) {
         cx.check();
         if (cx.fiber.rt instanceof Sim) throw Exits.panic("a deterministic run cannot make a blocking call");
         return new Call(cx.fiber, call).start(cx);

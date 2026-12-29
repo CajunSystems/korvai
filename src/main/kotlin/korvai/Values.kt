@@ -88,6 +88,13 @@ class JavaV(@JvmField val value: Any, val type: String) {
 
 data object RuntimesV
 
+/** A value of the runtime `korvai.rt` that programs cannot look into. */
+interface Opaque {
+    /** What it is printed as. */
+    val shown: String
+    val typeName: String
+}
+
 /** A child's key; every one is different, whatever its name. */
 class ChildKeyV(val name: String)
 class BootV(val start: Any?, val decide: Any?, val bound: Bound?)
@@ -233,6 +240,7 @@ private fun plain(v: Any?, nested: Boolean): String = when (v) {
     is RemoteRef -> "Ref(${v.node.name}/${v.name})"
     is TaskV -> "Task"
     is Fn -> "<function>"
+    is Opaque -> v.shown
     else -> v.toString()
 }
 
@@ -251,6 +259,7 @@ fun typeName(v: Any?): String = when (v) {
     is EntryV -> "Entry"
     is TaskV -> "Task"
     is Fn -> "a function"
+    is Opaque -> v.typeName
     is JavaV -> "an object of the Java class ${v.type}"
     else -> v?.javaClass?.simpleName ?: "null"
 }

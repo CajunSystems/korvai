@@ -35,9 +35,10 @@ public final class Regions {
 
     /** A body of the program, of which this counts the call. */
     static Object call(Ctx cx, Body body) {
-        cx.depth++;
+        int depth = cx.depth;
+        cx.depth = depth + 1;
         Object v = body.run(cx);
-        cx.depth--;
+        cx.depth = depth;
         return v;
     }
 

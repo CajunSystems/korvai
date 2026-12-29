@@ -622,7 +622,7 @@ class RuntimeActorTest : RuntimeTest() {
     }
 
     @Test
-    fun `whoever waits for room goes on if the actor ends or the sender is cancelled`() = gives(listOf(null, null, 1)) {
+    fun `whoever waits for room goes on if the actor ends or the sender is cancelled`() = gives(listOf(null, Unit, 1)) {
         val s = spawn("s", 1 to BLOCK) { sleep(20) }
         send(s, 1)
         listOf(timeout(3) { send(s, 2); 2 }, send(s, 3), 1)

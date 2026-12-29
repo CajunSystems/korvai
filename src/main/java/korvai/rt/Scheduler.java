@@ -9,6 +9,9 @@ public abstract class Scheduler {
     /** Runs a task that something outside this scheduler has woken. */
     abstract void inject(Task t);
 
+    /** From 0 up to, but not including, {@code bound}. */
+    abstract long random(long bound);
+
     /** Before a fiber is woken for the first time. */
     void started(Fiber f) { }
 }

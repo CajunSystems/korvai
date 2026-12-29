@@ -14,6 +14,16 @@ public interface Host {
     Object timedOut();
     Object gone(Object reason);
 
+    /** The prelude's {@code Option}. */
+    Object some(Object value);
+    Object none();
+    /** The error of {@code sendWithin}. */
+    Object timeout();
+
+    void println(String line);
+    /** Waits until there is one. Stops if it is interrupted. */
+    String readLine() throws InterruptedException;
+
     /** An actor crashed or failed and nobody else hears of it. */
     void report(String actor, Exit exit);
     void report(String problem);

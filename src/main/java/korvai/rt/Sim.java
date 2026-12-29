@@ -127,6 +127,8 @@ public final class Sim extends Scheduler {
         names.put(f, f instanceof Forked ? "fiber " + ++forks : f.name());
     }
 
+    @Override long random(long bound) { return random.nextLong(bound); }
+
     @Override void inject(Task t) { scheduled.add((Fiber) t); }
 
     private final class SimWorker extends Worker {

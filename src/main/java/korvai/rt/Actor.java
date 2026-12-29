@@ -4,6 +4,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import korvai.Exit;
 import korvai.Unwind;
+import kotlin.Unit;
 
 /**
  * An actor, which is its own mailbox and address. It outlives any one run ("incarnation") of its body, so a supervised actor
@@ -141,7 +142,7 @@ public class Actor extends Fiber implements Ref {
 
         @Override Object take(Ctx cx) {
             all.remove(this);
-            return null;
+            return Unit.INSTANCE;
         }
     }
 

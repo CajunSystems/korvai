@@ -81,9 +81,8 @@ abstract class Fiber extends Task {
             }
             if (cx.wait != null) return Poll.PENDING;
             // The stack was too deep, and is empty now. Nobody else has to notice, least of all a deterministic schedule.
-            cx.unwinding = false;
             try {
-                value = cx.resume(null, null);
+                value = cx.deepen();
                 thrown = null;
             } catch (Throwable t) {
                 thrown = t;

@@ -1,5 +1,7 @@
 package korvai.rt;
 
+import kotlin.Unit;
+
 /** What actors can do. All of these are effect operations: a fiber may have to let others go first, and notices here that it is cancelled. */
 public final class Actors {
     private Actors() { }
@@ -8,7 +10,7 @@ public final class Actors {
 
     public static Object receive(Ctx cx) { return cx.point() ? cx.defer(Actors::receiveNow) : receiveNow(cx); }
 
-    private static Object receiveNow(Ctx cx) {
+    static Object receiveNow(Ctx cx) {
         cx.check();
         Actor a = mailbox(cx);
         Object m = a.poll(cx);
@@ -20,7 +22,7 @@ public final class Actors {
         return cx.point() ? cx.defer(c -> receiveWithinNow(c, nanos)) : receiveWithinNow(cx, nanos);
     }
 
-    private static Object receiveWithinNow(Ctx cx, long nanos) {
+    static Object receiveWithinNow(Ctx cx, long nanos) {
         cx.check();
         Actor a = mailbox(cx);
         Object m = a.poll(cx);
@@ -50,15 +52,15 @@ public final class Actors {
         return cx.point() ? cx.defer(c -> sendNow(c, to, message)) : sendNow(cx, to, message);
     }
 
-    private static Object sendNow(Ctx cx, Ref to, Object message) {
+    static Object sendNow(Ctx cx, Ref to, Object message) {
         cx.check();
         // Whoever has to end before a `finally` block has room may be waiting for the block itself.
         if (!(to instanceof Actor a) || a.bounded == null || cx.env.masked()) {
             to.deliver(message, cx);
-            return null;
+            return Unit.INSTANCE;
         }
         Wait w = a.offer(message, cx, a == cx.env.actor() && cx.env.ownsMailbox());
-        return w == null ? null : cx.pause(w);
+        return w == null ? Unit.INSTANCE : cx.pause(w);
     }
 
     /** Whether the message was sent in time, as a {@link Boolean}. */
@@ -94,7 +96,7 @@ public final class Actors {
     public static Object spawn(Ctx cx, String name, Body body) { return spawn(cx, name, body, 0, null); }
 
     /** Without {@code onFull} the mailbox has no limit. */
-    private static Object spawnNow(Ctx cx, String name, Body body, long capacity, OnFull onFull, Actor supervisor) {
+    static Object spawnNow(Ctx cx, String name, Body body, long capacity, OnFull onFull, Actor supervisor) {
         cx.check();
         if (onFull != null && capacity < 1) throw Exits.panic("a mailbox needs a capacity of at least 1");
         Bounded b = onFull == null ? null : new Bounded((int) Math.min(capacity, Integer.MAX_VALUE), onFull);
@@ -108,10 +110,10 @@ public final class Actors {
         return cx.point() ? cx.defer(c -> watchNow(c, target, to)) : watchNow(cx, target, to);
     }
 
-    private static Object watchNow(Ctx cx, Actor target, Actor.Map to) {
+    static Object watchNow(Ctx cx, Actor target, Actor.Map to) {
         cx.check();
         target.watchedBy(cx.env.actor(), to, cx.worker);
-        return null;
+        return Unit.INSTANCE;
     }
 
     // ---- For supervisors ----
@@ -125,21 +127,21 @@ public final class Actors {
     /** Ends its body and waits for that. The mailbox stays. */
     public static Object haltChild(Ctx cx, Actor child) { return cx.point() ? cx.defer(c -> haltNow(c, child)) : haltNow(cx, child); }
 
-    private static Object haltNow(Ctx cx, Actor child) {
+    static Object haltNow(Ctx cx, Actor child) {
         cx.check();
         child.halt(cx.worker);
         Wait w = child.until(Actor.Phase.HALTED, cx.fiber);
-        return w == null ? null : cx.pause(w);
+        return w == null ? Unit.INSTANCE : cx.pause(w);
     }
 
     public static Object restartChild(Ctx cx, Actor child, Body body) {
         return cx.point() ? cx.defer(c -> restartNow(c, child, body)) : restartNow(cx, child, body);
     }
 
-    private static Object restartNow(Ctx cx, Actor child, Body body) {
+    static Object restartNow(Ctx cx, Actor child, Body body) {
         cx.check();
         child.restart(cx.worker, body);
-        return null;
+        return Unit.INSTANCE;
     }
 
     /** It is not started again: closes its mailbox and tells the watchers {@code reason}. */
@@ -147,9 +149,9 @@ public final class Actors {
         return cx.point() ? cx.defer(c -> releaseNow(c, child, reason)) : releaseNow(cx, child, reason);
     }
 
-    private static Object releaseNow(Ctx cx, Actor child, Object reason) {
+    static Object releaseNow(Ctx cx, Actor child, Object reason) {
         cx.check();
         child.close(cx.worker, reason);
-        return null;
+        return Unit.INSTANCE;
     }
 }
