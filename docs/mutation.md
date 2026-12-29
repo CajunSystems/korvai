@@ -34,7 +34,7 @@ Each `var` gets a label of its own, which is an effect that only the checker see
 
 ## What breaks
 
-Counted with the prototype, which gives the right answer for all of these:
+Counted with the prototype. All that does not have to change still passes; the 8 tests have not been changed yet:
 
 | | Programs | Have to change |
 | --- | --- | --- |
