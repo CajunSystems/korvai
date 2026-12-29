@@ -102,7 +102,7 @@ final class Connection extends Job {
     /** Signalled when this is no longer {@link #full}, or lost. */
     final ClusterNode.Waiters room = new ClusterNode.Waiters();
     private volatile boolean dropped;
-    private IOException failed;
+    private Exception failed;
 
     /** {@code called} is null if the other one has called. */
     Connection(LiveCluster cluster, SocketChannel channel, Call called) throws IOException {
@@ -110,16 +110,23 @@ final class Connection extends Job {
         this.cluster = cluster;
         this.channel = channel;
         this.called = called;
-        channel.socket().setTcpNoDelay(true);
-        key = driver.add(channel, this);
-        tls = cluster.tls.engine(called != null);
-        int packet = tls.getSession().getPacketBufferSize();
-        sealed = ByteBuffer.allocate(4 * packet).flip();
-        clear = ByteBuffer.allocate(tls.getSession().getApplicationBufferSize());
-        packed = ByteBuffer.allocate(RECORD).flip();
-        packets = ByteBuffer.allocate(4 * packet).flip();
-        phase = channel.isConnected() ? Phase.TLS : Phase.CONNECTING;
-        if (phase == Phase.TLS) connected();
+        try {
+            channel.socket().setTcpNoDelay(true);
+            key = driver.add(channel, this);
+            tls = cluster.tls.engine(called != null);
+            int packet = tls.getSession().getPacketBufferSize();
+            sealed = ByteBuffer.allocate(4 * packet).flip();
+            clear = ByteBuffer.allocate(tls.getSession().getApplicationBufferSize());
+            packed = ByteBuffer.allocate(RECORD).flip();
+            packets = ByteBuffer.allocate(4 * packet).flip();
+            phase = channel.isConnected() ? Phase.TLS : Phase.CONNECTING;
+            if (phase == Phase.TLS) connected();
+        } catch (IOException | RuntimeException e) {
+            // Such as when whoever has called is gone already. Nobody will run this.
+            over(null);
+            closeNow();
+            throw e;
+        }
     }
 
     /** The address of whoever is at the other end. */
@@ -150,7 +157,7 @@ final class Connection extends Job {
     }
 
     /** Before this runs: it could not even begin to connect. */
-    void fail(IOException why) { failed = why; }
+    void fail(Exception why) { failed = why; }
 
     @Override Poll poll(Worker w) {
         if (phase == Phase.OVER) return Poll.READY;

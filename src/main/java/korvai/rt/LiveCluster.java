@@ -318,7 +318,7 @@ public final class LiveCluster implements Transport {
             Connection made = connection(c, (peer, why) -> called(a, t, at, peer, why));
             try {
                 c.connect(to);
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {   // the latter for IPv6 if Java is told to use IPv4 only
                 made.fail(e);
             }
             made.wake(null);

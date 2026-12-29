@@ -995,6 +995,14 @@ class RuntimeSchedulerTest : RuntimeTest() {
     }
 
     @Test
+    fun `a caller that is gone at once leaves nothing behind`() = node(null) { rt, cluster ->
+        val c = java.nio.channels.SocketChannel.open()
+        c.close()
+        assertFailsWith<java.io.IOException> { cluster.connection(c, null) }
+        assertEquals(emptyList<Any>(), rt.jobs.filterIsInstance<Connection>())
+    }
+
+    @Test
     fun `a member cannot pass on an address that cannot be`() = node(null) { _, cluster ->
         for (port in listOf(-1L, 0L, 70_000L, (1L shl 32) + 80)) {
             val e = korvai.Encoder(cluster.node())
