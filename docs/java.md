@@ -134,12 +134,12 @@ It is plain data, so it can be matched, and sent to other nodes. One `Fail` per 
 
 A row says which kind of call it is:
 
-| | For | How it runs on the [new runtime](runtime-rewrite.md) |
+| | For | How it runs on the [new runtime](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) |
 | --- | --- | --- |
 | `Java` | What never waits: for a file, the network, a lock or another thread | At once, on a thread that other fibers need too |
 | `Blocking` | All else | On a thread of its own, while the fiber waits as it does for a message |
 
-- **`korvai check` decides what can have `Java`**, by a list of the JDK's classes ([`QuickJava.kt`](../src/main/kotlin/korvai/QuickJava.kt)): `Math`, `String`,
+- **`korvai check` decides what can have `Java`**, by a list of the JDK's classes ([`QuickJava.kt`](https://github.com/CajunSystems/korvai/blob/main/src/main/kotlin/korvai/QuickJava.kt)): `Math`, `String`,
   `StringBuilder`, the number types, `java.math`, `java.time`, the collections, `Optional`, the atomics, regular expressions, `URI`, `Path`, `Base64`, `Charset`, and
   what makes an HTTP request or reads a response. Static fields can have it too. Without the ones in there that do wait, such as `Path.toRealPath` and `UUID.randomUUID`.
 - **For all others `Java` is an error**, also if the author knows better. A call that waits on every one of the few threads would stop the whole program.
