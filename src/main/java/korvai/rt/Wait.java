@@ -2,6 +2,9 @@ package korvai.rt;
 
 /** What a paused fiber waits for. It may be woken for any reason, and then looks here whether the wait is over. */
 abstract class Wait extends Member {
+    /** The types of the program may not say that something waits for this, see {@link Worker#await}. */
+    boolean hidden;
+
     /** Whether {@link #take} has something to give. Changes nothing. Only the fiber itself calls this. */
     abstract boolean ready();
 

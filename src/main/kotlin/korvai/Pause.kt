@@ -30,7 +30,7 @@ val EffectDecl.canPause get() = !(tag.builtin && name in setOf("Fail", "Java"))
  * Whether this very call can pause, in a function that can. Calling a function includes the tail calls that it leaves to its
  * caller.
  */
-fun IrFun.pausesAt(e: Ir): Boolean = mayPause && when (e) {
+fun IrFun.pausesAt(e: Ir): Boolean = runsAt(e) || mayPause && when (e) {
     is ICall -> e.fn.pausable
     is ICallValue -> e.pauses
     is ICallNative -> e.pauses
@@ -41,10 +41,31 @@ fun IrFun.pausesAt(e: Ir): Boolean = mayPause && when (e) {
     else -> false
 }
 
+/** What runs a runtime inside the function that calls it. That handles all that waits in there, so no row shows it. */
+val RUNS = setOf("RuntimeStack.run", "DeterministicRuntime.run")
+
+/**
+ * Whether [e] comes to one of [RUNS]. Only a function value can still hide that, or a function that is known by its type alone. Then
+ * whoever calls it waits without giving up its stack (`Worker.await`).
+ */
+private fun runsAt(e: Ir): Boolean = when (e) {
+    is ICall -> e.fn.runs
+    is ICallNative -> e.name in RUNS
+    is IHandle -> e.body.fn.runs || e.clauses.any { it.fn.runs } || e.ret?.fn?.runs == true
+    is ITryFinally -> e.body.fn.runs || e.cleanup.fn.runs
+    is IConcat -> e.parts.any { it.fn.runs }
+    else -> false
+}
+
 /** Finds out which of [functions] are [IrFun.pausable]. The others that they call are known. */
 fun findPausable(functions: List<IrFun>) {
     do {
         var changed = false
+        for (f in functions) if (!f.runs && any(f.body, ::runsAt)) {
+            f.runs = true
+            f.pausable = true
+            changed = true
+        }
         for (f in functions) if (!f.pausable && f.mayPause && any(f.body, f::pausesAt)) {
             f.pausable = true
             changed = true

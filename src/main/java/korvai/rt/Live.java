@@ -2,6 +2,7 @@ package korvai.rt;
 
 import java.security.SecureRandom;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -15,7 +16,10 @@ import java.util.concurrent.locks.LockSupport;
  * by which at most half of them search at once and nobody is woken while somebody searches.
  */
 public final class Live extends Scheduler {
-    final LiveWorker[] workers;
+    /** Changes only if there are more, see {@link #blocks}. */
+    volatile LiveWorker[] workers;
+    private final int threads;
+    private int blocked;
     final ConcurrentLinkedQueue<Task> injector = new ConcurrentLinkedQueue<>();
     private final AtomicInteger searchers = new AtomicInteger();
     private final ArrayDeque<LiveWorker> idle = new ArrayDeque<>();
@@ -28,8 +32,10 @@ public final class Live extends Scheduler {
 
     public Live(int threads, Host host) {
         super(host);
-        workers = new LiveWorker[threads];
+        this.threads = threads;
+        LiveWorker[] workers = new LiveWorker[threads];
         for (int i = 0; i < threads; i++) workers[i] = new LiveWorker(this, i);
+        this.workers = workers;
         for (LiveWorker w : workers) w.thread.start();
         monitor.thread.start();
     }
@@ -79,6 +85,21 @@ public final class Live extends Scheduler {
         injector.add(t);
         notifyParked();
     }
+
+    /** A worker is about to block its thread. There are as many others as ever, if need be with a new one, which then stays. */
+    synchronized void blocks() {
+        LiveWorker[] all = workers;
+        if (all.length - ++blocked < threads) {
+            LiveWorker w = new LiveWorker(this, all.length);
+            LiveWorker[] more = Arrays.copyOf(all, all.length + 1);
+            more[all.length] = w;
+            workers = more;
+            w.thread.start();
+        }
+        notifyParked();
+    }
+
+    synchronized void goesOn() { blocked--; }
 
     /** Wakes an idle worker if there is new work and nobody searches for it already. */
     void notifyParked() {

@@ -18,6 +18,15 @@ abstract class Worker {
     /** Whether the task has to give others a turn before its next operation. */
     abstract boolean letOthers(Ctx cx);
 
+    /**
+     * Returns once {@code w} is ready, for a fiber that has to keep its stack: a runtime inside a function whose type does not say
+     * that it waits. Others go on meanwhile.
+     */
+    abstract void await(Fiber f, Wait w);
+
+    /** The task pauses before its next operation, although {@link #letOthers} did not ask for that. Only for tests. */
+    void pausesAnyway(Ctx cx) { }
+
     /** The time in nanoseconds that timeouts go by, from any starting point. */
     abstract long now();
 

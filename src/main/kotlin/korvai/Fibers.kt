@@ -114,6 +114,7 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
             "race" to Native { cx, a, pos -> Operations.race(cx, a[0], pos) },
             "timeLimit" to Native { cx, a, pos -> Operations.timeLimit(cx, a[0], a[1], pos) },
             "RuntimeStack.run" to Native { cx, a, pos -> Regions.runtime(cx, Code.body(a[1], pos)) },
+            "DeterministicRuntime.run" to Native { cx, a, pos -> Regions.deterministic(cx, (a[0] as SeedV).seed, Code.body(a[1], pos), pos) },
             "ask" to Native(Operations::ask),
             "boot" to Native(Operations::boot),
             "Boot.decide" to Native(Operations::decide),

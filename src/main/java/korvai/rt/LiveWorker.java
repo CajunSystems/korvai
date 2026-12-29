@@ -29,6 +29,9 @@ final class LiveWorker extends Worker implements Runnable {
     volatile boolean notified;
     /** Odd while a task runs. For {@link Monitor}. */
     private long polls;
+    // What Monitor saw last.
+    long seen;
+    Task handed;
 
     private static final class WorkerThread extends Thread {
         WorkerThread(Runnable r, String name) { super(null, r, name, STACK); }
@@ -85,6 +88,20 @@ final class LiveWorker extends Worker implements Runnable {
     @Override void yielded(Task t) {
         local.push(t, live.injector);
         live.notifyParked();
+    }
+
+    @Override void await(Fiber f, Wait w) {
+        if (w.ready()) return;
+        // Others steal what is in the queue, and Monitor sees to the timers.
+        Task t = slot;
+        SLOT.setOpaque(this, null);
+        if (t != null) live.inject(t);
+        live.blocks();
+        try {
+            f.block(w);
+        } finally {
+            live.goesOn();
+        }
     }
 
     @Override int budget() { return BUDGET; }

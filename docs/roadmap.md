@@ -75,9 +75,9 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 | 0 | A spike: what the compiler would generate, written by hand, to check the numbers first | S | [Done](runtime-rewrite.md#12-what-step-0-found). The numbers are within their [limits](runtime-rewrite.md#13-what-step-1-did) |
 | 1 | The core of the runtime, `korvai.rt`: tasks, mailboxes, timers, scopes, cancelling, supervision, a deterministic mode | L | [Done](runtime-rewrite.md#13-what-step-1-did) |
 | 2 | The compiler: which functions can pause, and code that pauses and resumes them | L | [Done](runtime-rewrite.md#14-what-step-2-did). Beside the old one, which programs use until step 9 |
-| 3 | Handlers as plain objects in the context, and `resume` as a chain of frames | L | [Written](runtime-rewrite.md#15-what-step-3-did). No slower anywhere, and about 8 times faster where a clause goes on after `resume` |
-| 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | Next |
-| 5 | `forAllSeeds`, shrinking, `replay` and faults on it | M | |
+| 3 | Handlers as plain objects in the context, and `resume` as a chain of frames | L | [Done](runtime-rewrite.md#15-what-step-3-did). No slower anywhere, and about 8 times faster where a clause goes on after `resume` |
+| 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | [Written](runtime-rewrite.md#16-what-step-4-did). With `Runtime.deterministic`, which their tests need |
+| 5 | `forAllSeeds`, shrinking, `replay` and faults on it | M | Next |
 | 6 | The interpreter | M to L | Needs a decision: pausable, or only for code that cannot pause |
 | 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | Needs a decision: which one is the default |
 | 8 | Sockets and clusters without a thread each | M | |

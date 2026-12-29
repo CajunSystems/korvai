@@ -9,6 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 
 /** Functions that go on after they have waited, which on the new runtime means that they return and come back (Pause.kt). */
 class PauseTest : KorvaiTest() {
@@ -21,7 +22,7 @@ class PauseTest : KorvaiTest() {
 
     @Test
     fun `deeper than any stack if it waits`() {
-        if (!FIBERS) return
+        assumeTrue(FIBERS, "the old runtime needs the stack for this")
         assertEquals("300000", main("println(deep(300000).toString)", "fun deep(n: Int): Int / {Clock} = if n == 0 { Clock.sleep(1.millis); 0 } else { 1 + deep(n - 1) }"))
     }
 

@@ -56,7 +56,12 @@ public final class Ctx {
     // ---- Operations ----
 
     /** Before each operation: whether others have to go first. Then it has to be {@link #defer deferred}. */
-    boolean point() { return PAUSES || fiber.wanted || --budget < 0 && worker.letOthers(this); }
+    boolean point() {
+        if (fiber.wanted || --budget < 0 && worker.letOthers(this)) return true;
+        if (!PAUSES) return false;
+        worker.pausesAnyway(this);
+        return true;
+    }
 
     /** Performs {@code op} once it is this fiber's turn again. It must not come to another {@link #point}. */
     Object defer(Body op) {
@@ -183,13 +188,17 @@ public final class Ctx {
                 depth = MAX_DEPTH / 2;   // nobody knows any more
                 return v;
             }
-            boolean waits = wait != null;
+            Wait w = wait;
             // An operation that is handled in here gives nobody a turn.
             yields = unwinding = again = false;
             wait = null;
-            if (waits) {
-                chain = new Chain();
-                throw new AssertionError("something paused that cannot do so by its type");
+            if (w != null) {
+                if (!w.hidden) {
+                    chain = new Chain();
+                    throw new AssertionError("something paused that cannot do so by its type");
+                }
+                worker.await(fiber, w);
+                w.take(this);
             }
             x = overflow();
         }
