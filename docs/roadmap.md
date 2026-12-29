@@ -78,9 +78,9 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 | 3 | Handlers as plain objects in the context, and `resume` as a chain of frames | L | [Done](runtime-rewrite.md#15-what-step-3-did). No slower anywhere, and about 8 times faster where a clause goes on after `resume` |
 | 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | [Done](runtime-rewrite.md#16-what-step-4-did). With `Runtime.deterministic`, which their tests need |
 | 5 | `forAllSeeds`, shrinking and `replay` on it | M | [Done](runtime-rewrite.md#17-what-step-5-did). Faults need simulated clusters, so they come with step 8 |
-| 6 | The interpreter | M to L | [Written](runtime-rewrite.md#18-what-step-6-did). It can pause anywhere, so every test still runs on two engines |
-| 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | Next. Needs a decision: which one is the default |
-| 8 | Sockets and clusters without a thread each, simulated ones and faults too | M | |
+| 6 | The interpreter | M to L | [Done](runtime-rewrite.md#18-what-step-6-did). It can pause anywhere, so every test still runs on two engines |
+| 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | [Written](runtime-rewrite.md#19-what-step-7-did). `Java` only for what is known not to block. With an entry point for Java |
+| 8 | Sockets and clusters without a thread each, simulated ones and faults too | M | Next |
 | 9 | Remove the old runtime, and measure | M | |
 
 ## Mutation in the row
@@ -109,7 +109,7 @@ have to return `(Int) -> Int / {Mutation}`.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Call Java through a `Java` effect | L | In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
+| 1 | Call Java through the effects `Java` and `Blocking` | L | In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
 | 2 | Call Korvai from Java | M | Only `pub` functions whose effects have default handlers |
 | 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry. Names jars too |
 | 4 | A version policy for the language and the JDK | S | |

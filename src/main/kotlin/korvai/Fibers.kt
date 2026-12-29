@@ -5,12 +5,14 @@ import java.util.concurrent.ArrayBlockingQueue
 import korvai.rt.Actor
 import korvai.rt.Code
 import korvai.rt.Fn
+import korvai.rt.Foreign
 import korvai.rt.Lists
 import korvai.rt.Live
 import korvai.rt.Native
 import korvai.rt.Operations
 import korvai.rt.Properties
 import korvai.rt.Regions
+import kotlinx.collections.immutable.toPersistentList
 
 /** A program compiled for the runtime `korvai.rt`, which does not have everything yet: docs/runtime-rewrite.md says what comes when. */
 class OnFibers(private val main: Module, prelude: Module, host: Host) : Program {
@@ -49,6 +51,11 @@ private class FiberLoader(classes: Map<String, ByteArray>) : ProgramLoader(class
 fun fiberNative(lookup: MethodHandles.Lookup, name: String, type: Class<*>): Native =
     (lookup.lookupClass().classLoader as FiberLoader).fibers.extern(name.replace('-', '.'))
 
+/** What calls the Java method that [call] describes. */
+@Suppress("UNUSED_PARAMETER")
+fun fiberJava(lookup: MethodHandles.Lookup, name: String, type: Class<*>, call: String): Native =
+    (lookup.lookupClass().classLoader as FiberLoader).fibers.java(JavaCall(call))
+
 /** What [Natives] is for the other runtime: the functions of the prelude that are not written in Korvai, and the world outside. */
 class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
     private val library = Library(prelude)
@@ -78,6 +85,23 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
     fun main(body: Fn, pos: Pos) { root(body, pos) }
     fun externVal(name: String): Any? = if (name == "Runtime") RuntimesV else error("extern val $name is not implemented")
     fun extern(name: String): Native = natives[name] ?: error("extern fun $name is not implemented")
+
+    fun java(call: JavaCall): Native {
+        val option = library::option
+        return Native { cx, args, pos ->
+            Operations.java(cx, call.name, call.refusal, {
+                val given = call.given(args, option, pos)
+                object : Foreign {
+                    override fun blocks() = call.blocks || !QuickJava.isQuickOn(call.kind, args)
+                    override fun call() = call.call(given, option, pos)
+                    override fun failure(e: Throwable): Any {
+                        val (kinds, message) = call.failure(e, pos)
+                        return library.data("JavaError", kinds.toPersistentList(), message)
+                    }
+                }
+            }, pos)
+        }
+    }
 
     // ---- For the runtime ----
 

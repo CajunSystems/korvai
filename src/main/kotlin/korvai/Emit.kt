@@ -145,7 +145,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
         ConstantDescs.CD_MethodType, ConstantDescs.CD_MethodHandle, ConstantDescs.CD_MethodType,
     )
     private val posConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "pos", POS, STRING, INT, INT)
-    private val javaConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "java", NATIVE, STRING)
+    private val javaConstant = ConstantDescs.ofConstantBootstrap(if (fibers) FIBERS else PROGRAM, if (fibers) "fiberJava" else "java", NATIVE, STRING)
     private val nativeConstant = if (fibers) ConstantDescs.ofConstantBootstrap(FIBERS, "fiberNative", NATIVE) else ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
 
     private fun owner(module: String) = type(CompiledModule.className(module))
@@ -830,7 +830,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             objects(args)
             pos(at)
             b.invokeinterface(NATIVE, "invoke", method(OBJECT, CTX, OBJECTS, POS))
-            if (e is ICallNative && e.pauses) called(e, Kind.REF, at)
+            if (e is ICallNative && e.pauses || e is ICallJava && fn?.pausesAt(e) == true) called(e, Kind.REF, at)
             convert(Kind.REF, want)
         }
 

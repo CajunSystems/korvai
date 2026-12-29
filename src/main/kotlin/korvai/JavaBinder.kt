@@ -153,7 +153,7 @@ internal class JavaBinder(private val prelude: Module) {
         val found = m.first ?: m.second
         if (found == null) {
             if (type.params.isEmpty() && name != "new") field(owner, name)?.let { t ->
-                return call(d, JavaKind.FIELD, owner, name, descriptor(t), fails, result(d, type, t, target), emptyList())
+                return call(d, JavaKind.FIELD, owner, name, descriptor(t), fails, result(d, type, t, target), emptyList(), blocks(type))
             }
             if (all.isEmpty()) throw JavaMismatch(if (name == "new") "$shownOwner has no public constructor" else "$shownOwner has no public method '$name'" + if (type.params.isEmpty()) ", and no static field of that name" else "")
             val odd = type.params.withIndex().firstOrNull { (_, t) -> !canPass(t) }
@@ -166,23 +166,32 @@ internal class JavaBinder(private val prelude: Module) {
         if (found.kind == JavaKind.NEW && owner.isAbstract) throw JavaMismatch("$shownOwner is abstract, so it has no objects of its own")
         val checked = found.throws.firstOrNull { !JavaClasses.isA(it, "java.lang.RuntimeException") && !JavaClasses.isA(it, "java.lang.Error") }
         if (checked != null && !fails) throw JavaMismatch("$target can throw ${JavaCall.shown(checked)}, which '${d.name}' does not say", "add Fail[JavaError] to its row")
+        val descriptor = found.model.methodType().stringValue()
+        if (!blocks(type) && !QuickJava.isQuick(found.kind, owner.name, name, descriptor)) throw JavaMismatch(
+            "$target may block, so '${d.name}' needs Blocking in its row and not Java",
+            "Java is only for what never waits, such as the methods of Math, String, collections and java.time",
+        )
         val plan = if (found.kind == JavaKind.NEW && isJava(type.result) == null) null else result(d, type, found.result, target)
         if (plan == null) throw JavaMismatch("'new' gives a $shownOwner, but '${d.name}' gives ${TypePrinter().show(type.result)}", "declare extern type T = \"$shownOwner\" and let it give a T")
         // One that stands for the varargs can be left out.
         if (found.isVarargs && isList(type.params.last())) d.params.last().let { p -> if (p.default == null) p.default = ListExpr(emptyList(), p.pos) }
         val params = plans(found, type.params)!!.zip(d.params) { plan, p -> "$plan ${p.name}" }
-        return call(d, found.kind, owner, if (name == "new") "<init>" else name, found.model.methodType().stringValue(), fails, plan, params)
+        return call(d, found.kind, owner, if (name == "new") "<init>" else name, descriptor, fails, plan, params, blocks(type))
     }
 
-    private fun call(d: FunDecl, kind: JavaKind, owner: JavaClasses.Info, member: String, descriptor: String, fails: Boolean, result: String, params: List<String>) =
-        JavaCall((listOf(d.name, kind.name, holders(owner, kind, member, descriptor), member, descriptor, if (fails) "fails" else "", result) + params).joinToString("\n"))
+    private fun call(d: FunDecl, kind: JavaKind, owner: JavaClasses.Info, member: String, descriptor: String, fails: Boolean, result: String, params: List<String>, blocks: Boolean) =
+        JavaCall((listOf(d.name, kind.name, holders(owner, kind, member, descriptor), member, descriptor, listOfNotNull("fails".takeIf { fails }, "blocks".takeIf { blocks }).joinToString(" "), result) + params).joinToString("\n"))
 
-    /** Whether it has `Fail[JavaError]`. It must have `Java` too, and nothing else. */
+    private fun blocks(type: TFun) = labels(type.row).first.any { it.key === prelude.effects["Blocking"] }
+
+    /** Whether it has `Fail[JavaError]`. It must have `Java` or `Blocking` too, and nothing else. */
     private fun checkRow(d: FunDecl, type: TFun): Boolean {
         val (ls, tail) = labels(type.row)
-        if (ls.none { it.key === prelude.effects["Java"] }) throw JavaMismatch("'${d.name}' calls Java, which its row does not say", "add the effect Java to it, as in / {Java}")
+        val calls = ls.count { it.key === prelude.effects["Java"] || it.key === prelude.effects["Blocking"] }
+        if (calls == 0) throw JavaMismatch("'${d.name}' calls Java, which its row does not say", "add Blocking to it, as in / {Blocking}, or Java if it never waits for anything")
+        if (calls > 1) throw JavaMismatch("'${d.name}' has both Java and Blocking in its row", "leave out Java, unless it never waits for anything")
         for (l in ls) when {
-            l.key === prelude.effects["Java"] -> Unit
+            l.key === prelude.effects["Java"] || l.key === prelude.effects["Blocking"] -> Unit
             l.key === prelude.effects["Fail"] -> if ((prune(l.args[0]) as? TCon)?.decl !== prelude.types["JavaError"]) throw JavaMismatch("a function of Java fails with a JavaError and nothing else", "write Fail[JavaError], and use mapFail where it is called")
             else -> throw JavaMismatch("a function of Java cannot perform ${l.name}")
         }

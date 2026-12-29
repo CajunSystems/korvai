@@ -152,7 +152,8 @@ A function **can pause** if a call in it can, transitively, reach a pausing oper
 | `Blocking` calls (new, section 4.7), I/O operations | yes |
 | `send` to an unbounded or drop-on-full mailbox, `spawn`, `fork`, `self` | yes: see section 13 |
 | an operation of a user-defined effect | yes, unless every handler that can handle it ends each clause in `resume` (usually unknown statically: treat as yes) |
-| `Fail`, `Java` (non-blocking) | no |
+| `Fail` | no |
+| `Java` (non-blocking) | yes: see section 19 |
 
 **Rules:**
 
@@ -367,8 +368,8 @@ Semantics are unchanged (`docs/semantics.md`, "Fibers" and "The limits of cancel
 - **`Java`**: calls that don't block, run inline on the worker.
 - **`Blocking`**: calls that may block, run on the blocking pool while the task pauses.
 
-The checker enforces it; `korvai check --deny Blocking` lists where blocking happens. Which externs default to which
-is a decision for the maintainers (section 10).
+The checker enforces it; `korvai check --deny Blocking` lists where blocking happens. A row always says which one it is, and
+only known classes can have `Java` (section 19).
 
 **Java calling Korvai** (roadmap v0.5): an entry point starts a task and waits for it on a `CompletableFuture`. It
 must be called from a thread that isn't a worker. That check is outside fibers, so `Thread.currentThread()` is fine
@@ -617,6 +618,7 @@ These come from bugs found while building spindle. Assert them where possible.
 
 1. **Default for Java externs:** `Blocking` (safe; a cheap call pays a hand-off) or `Java` (fast; a mistake stalls a
    worker). Or a list of known-safe classes (`java.lang.Math`, `String`, collections) that default to `Java`.
+   **Decided in step 7:** a list, and only what is on it can be `Java`. All else has to say `Blocking`.
 2. **Interpreter scope:** fully pausable, or only for code that can't pause (4.10). **Decided in step 6:** fully pausable.
 3. **Specializing row-polymorphic functions** (4.2): only if step 2's measurements show the fast-path check matters.
 4. **Bounded mailboxes by default?** Today the default is unbounded. Cheap pausing makes `Block` affordable.
@@ -1042,3 +1044,53 @@ fix changes nothing that can be measured in compiled code.
 - **Steps 7 and 8:** a new operation needs an entry in `FiberInterpreter.OPERATIONS`, and a test fails without it. Calls of Java have to be added in `function`.
 - **Step 9:** `Interpreter.kt` goes, but `Env` and `match` in it stay. The check with `Lower` goes too.
 - **Native executables have not been tried** with the new runtime, as in section 13. The interpreter itself looks up nothing by name.
+
+## 19. What step 7 did
+
+Programs on the new runtime can call Java, compiled and interpreted. Programs still use the old runtime until step 9, but the checker already has the new rules, so
+declarations have to change now.
+
+- **Two effects.** `Java` is for calls that never wait, and `Blocking` for all others. Both are there by default in `main` and tests, entries can have them, and nothing can
+  handle them.
+- **Only what is known can have `Java`** (decision 1 in section 10). [`QuickJava.kt`](../src/main/kotlin/korvai/QuickJava.kt) has the classes, less their few methods that do
+  wait. For anything else `korvai check` says that it needs `Blocking`. If in doubt a class is not on the list: that costs microseconds, and a mistake would cost a worker.
+- **The list is about classes, but a call gets objects.** One of a class that extends `Random` may do anything, and so may the `hashCode` of an object that is put in a
+  `HashSet`: that of a `java.net.URL` asks the network. So a call with `Java` looks at the classes of what it is given, and runs like `Blocking` if one is unknown.
+- **A blocking call has a virtual thread**, as section 4.5 says, while its fiber waits. Cancelling interrupts it and waits for its end.
+- **Java can start programs:** `Live.start` gives a `CompletableFuture`. Cancelling that cancels the program, and it is done only when the program's `finally` blocks are. A
+  worker cannot call it, and what the caller wants done afterwards does not run on one either.
+
+### How it was checked
+
+- **The tests for Java run on the new runtime**, compiled, interpreted, and with a pause at every operation: all of them except the one that needs a cluster.
+- **The example at the top of [`java.md`](java.md) is a test** now, with a server on the same machine.
+- **One worker:** an actor answers 200 messages there while another one sleeps in a blocking call. And four times as many fibers as there are processors sleep in calls while
+  another goes on.
+- **The list:** a test looks up every class on it, and others try what waits in these classes.
+
+### Numbers
+
+On the machine of section 12, the last of 9 runs in one process, for each call.
+
+| | Old runtime | New, compiled | New, interpreted |
+|---|---|---|---|
+| `Math.max`, `Java` | 0.03 µs | 0.05 µs | 0.3 µs |
+| `StringBuilder.append` or `setLength`, `Java` | 0.7 µs | 0.15 µs | 0.2 µs |
+| `Long.parseLong` declared as `Blocking`, one fiber that does nothing else | 0.8 µs | **42 µs** | 45 µs |
+| The same in 32 fibers | 1.0 µs | 1.1 µs | not measured |
+| `Files.readString` of the README, one fiber | 11 µs | **59 µs** | not measured |
+
+The two slow ones put threads to sleep and wake them for each call. As soon as there is more to do, few of them sleep.
+
+### What differs from the design
+
+1. **Functions with `Java` in their row can pause.** Such a call can turn out to block, and a loop of them has to let others go first.
+2. **There is no pool with a size.** Each call gets a new virtual thread, and the JDK decides how many of them run at once.
+3. **Functions still cannot be passed to Java**, so the rule about lambdas in 4.7 has nothing to check yet. Callbacks are for later ([`java.md`](java.md#not-in-the-first-version)).
+
+### What later steps have to know
+
+- **Step 8:** the one Java test that is skipped sends an object to another node.
+- **Step 9:** `isInstant` in `JavaCall` and `foreign` in `Runtime.kt` go. A program that reads many small files one after another gets slower then, as the last row shows.
+- **v0.5, `korvai build --library`:** its methods can call `Live.start`, and need a way to keep a `Live` between calls.
+- **v0.5, libraries on the class path:** none of their classes is on the list, so all their calls are `Blocking`, also cheap ones.
