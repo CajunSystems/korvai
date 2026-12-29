@@ -12,9 +12,11 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 
 /** Programs that use jars which `--class-path` names. */
+@ExtendWith(NotYetSkips::class)
 class LibrariesTest {
     @TempDir
     lateinit var dir: File

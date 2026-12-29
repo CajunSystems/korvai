@@ -111,3 +111,5 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | [`docs/semantics.md`](docs/semantics.md) | What is guaranteed when things fail, are cancelled or are restarted |
 | [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |
 | [`docs/roadmap.md`](docs/roadmap.md) | What comes next, and what does not |
+| [`docs/runtime-rewrite.md`](docs/runtime-rewrite.md) | The design of the next runtime, which is being built, and its steps |
+| [`experiments/spindle/`](experiments/spindle/README.md) | The scheduler that it starts from |

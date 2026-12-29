@@ -8,6 +8,12 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import korvai.rt.RuntimeActorTest
+import korvai.rt.RuntimeFiberTest
+import korvai.rt.RuntimeRaceTest
+import korvai.rt.RuntimeSchedulerTest
+import korvai.rt.RuntimeSimTest
+import korvai.rt.RuntimeStressTest
 import kotlin.system.exitProcess
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -30,7 +36,8 @@ private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
-    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, NativeBuild::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, PauseTest::class,
+    NativeBuild::class,
 )
 
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */
@@ -38,6 +45,10 @@ private val NOT_NATIVE = mapOf(
     NativeListTest::class to "looks for class files, which an executable does not have",
     JavaTest::class to "checks declarations against the class files of the JDK, which a native korvai cannot read yet",
     LibrariesTest::class to "the same, and an executable cannot load the classes of libraries",
+    *listOf(
+        RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
+        RuntimeStressTest::class,
+    ).map { it to "tests korvai.rt, which korvai does not use yet" }.toTypedArray(),
 )
 
 /** How many seconds a test can take. Building an executable takes longest. */

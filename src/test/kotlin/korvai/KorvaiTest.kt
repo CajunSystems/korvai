@@ -9,15 +9,33 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.extension.ExtendWith
+import org.junit.jupiter.api.extension.ExtensionContext
+import org.junit.jupiter.api.extension.TestExecutionExceptionHandler
+import org.opentest4j.TestAbortedException
+
+/** For the runtime korvai.rt, which has to pass every test that uses only what it has already. */
+internal val FIBERS = System.getProperty("korvai.fibers") != null
 
 /** Both engines have to pass every test. */
-private val INTERPRET = isNative || System.getProperty("korvai.interpret") != null
+internal val INTERPRET = isNative || System.getProperty("korvai.interpret") != null
 
-internal fun program(module: Module, host: Host = Host()) = Korvai.program(module, host, INTERPRET)
+internal fun program(module: Module, host: Host = Host()) =
+    if (FIBERS) OnFibers(module, Korvai.prelude, host) else Korvai.program(module, host, INTERPRET)
 
+/** Skips tests that need something that the new runtime does not have yet. */
+class NotYetSkips : TestExecutionExceptionHandler {
+    override fun handleTestExecutionException(context: ExtensionContext, throwable: Throwable) {
+        generateSequence(throwable) { it.cause }.take(20).firstOrNull { it is NotYet }?.let { throw TestAbortedException(it.message) }
+        throw throwable
+    }
+}
+
+@ExtendWith(NotYetSkips::class)
 abstract class KorvaiTest {
     /** Runs a program and returns what it printed. */
     protected fun run(source: String, input: List<String> = emptyList()): String = run(source, input) { _, _ -> }
@@ -32,6 +50,9 @@ abstract class KorvaiTest {
         check(out.toString(), err.toString())
         return out.toString().trimEnd()
     }
+
+    /** What follows needs [what], and is skipped on the new runtime. */
+    protected fun needs(what: String) { if (FIBERS) throw NotYet(what, null) }
 
     protected fun main(body: String, decls: String = "") = run("$decls\nfun main() = {\n$body\n}")
 
@@ -244,16 +265,19 @@ class HandlerTest : KorvaiTest() {
     )
 
     @Test
-    fun `abort runs finally blocks innermost first, after the clause`() = assertEquals(
-        "clause\ninner\nouter\nrecovered x",
-        main(
-            """
-            println(recover({
-              try { try { fail("x") } finally { println("inner") } } finally { println("outer") }
-            }) { e -> { println("clause"); "recovered " + e } })
-            """,
-        ),
-    )
+    fun `abort runs finally blocks innermost first, after the clause`() {
+        needs("clauses that run before 'finally' blocks")
+        assertEquals(
+            "clause\ninner\nouter\nrecovered x",
+            main(
+                """
+                println(recover({
+                  try { try { fail("x") } finally { println("inner") } } finally { println("outer") }
+                }) { e -> { println("clause"); "recovered " + e } })
+                """,
+            ),
+        )
+    }
 
     @Test
     fun `a finally block can use the handler that is being aborted`() = assertEquals(
@@ -533,7 +557,8 @@ class CompilerTest : KorvaiTest() {
 
     @Test
     fun `an actor that is too deep to wait for a message is one that crashes`() = assertEquals(
-        "true\ntrue",
+        // The new runtime waits at any depth.
+        if (FIBERS) "false\ntrue" else "true\ntrue",
         main(
             """
             var died = 0
@@ -1232,6 +1257,23 @@ class ActorTest : KorvaiTest() {
         sender.join()
         assertTrue(sent)
         assertTrue(receiver.join(Duration.ofSeconds(5)), "the first actor was never woken")
+        assertEquals(1, got)
+    }
+
+    @Test
+    fun `an executable gives others some time before it waits`() {
+        val cell = ActorCell("a", null, null, nobody)
+        // The fastest of them, as any one can take long for other reasons.
+        val took = (1..100).minOf {
+            val start = System.nanoTime()
+            assertFalse(cell.receiveSoon(CancelToken(null)) { })
+            System.nanoTime() - start
+        }
+        // A JVM only yields a few times, which can be over at once.
+        if (isNative) assertTrue(took >= 10_000, "it took $took ns")
+        cell.tell(1, Worker.current)
+        var got: Any? = null
+        assertTrue(cell.receiveSoon(CancelToken(null)) { got = it })
         assertEquals(1, got)
     }
 
@@ -2250,6 +2292,7 @@ class CheckerTest : KorvaiTest() {
         rejects(rejected, "fun main() = recover({ scope { mapFail({ fork { fail(1) }; () }) { n -> \"b\" } } }) { _ -> () }")
         rejects(rejected, "fun main() = scope { handle { fork { fail(\"a\") }; () } with Fail { fail(_) -> () } }")
         val bg = "fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork { f() }; () }"
+        needs("handlers that a forked fiber can tell apart")
         // Not seen before it happens. The Int that the outer handler expects must not be a String.
         val hidden = "recover({ scope { recover({ bg { fail(\"a\") } }) { s -> println(s) }; if 1 > 2 { fail(1) } } }) { n -> println(\"${'$'}{n + 1}\") }"
         assertEquals("a forked fiber failed inside a handler for Fail that is inside its scope: uncaught failure: \"a\"", panic(hidden, bg))

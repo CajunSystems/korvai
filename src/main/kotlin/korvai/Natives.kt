@@ -72,7 +72,7 @@ class Host(
  * [prelude] and `fail` operation the program was built with; [all] are the constructors of the whole program.
  */
 class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, private val host: Host, internal val libraries: LibraryLoader? = null) : SystemMessages {
-    private val ctors = prelude.associateBy { it.name }
+    private val library = Library(prelude)
     private val byType = all.associateBy { it.type to it.name }
     private val random = SecureRandom()
 
@@ -83,10 +83,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
     // ---- System messages ----
 
-    private fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
+    private fun data(ctor: String, vararg fields: Any?) = library.data(ctor, *fields)
 
     /** [v] as an `Option`, where null is `None`. */
-    fun option(v: Any?) = if (v == null) none else some(v)
+    fun option(v: Any?) = library.option(v)
 
     /** Fails with a `JavaError`. */
     fun failWith(kinds: List<String>, message: String, ctx: Ctx, pos: Pos) = perform(failOp, arrayOf(data("JavaError", kinds.toPersistentList(), message)), ctx, pos)
@@ -335,8 +335,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         known?.also { defaultOf[op] = it } ?: throw Panic("no handler for effect $name (performing '${op.name}')", pos)
     }
 
-    private fun some(v: Any?) = data("Some", v)
-    private val none get() = data("None")
+    private fun some(v: Any?) = library.some(v)
+    private val none get() = library.none
 
     private fun mailbox(ctx: Ctx, pos: Pos) = if (ctx.ownsMailbox) ctx.actor
     else throw Panic("a forked fiber cannot receive; only the actor's own body reads its mailbox", pos)
@@ -500,62 +500,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         fun left(nanos: Long) = nanos - (clock() - made)
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun list(v: Any?) = v as PersistentList<Any?>
-
-    /** An empty [separator] splits [s] into its characters, and leaves those whole that take two places. */
-    private fun split(s: String, separator: String): List<String> =
-        if (separator.isEmpty()) s.codePoints().toArray().map(Character::toString) else s.split(separator)
-
-    @Suppress("UNCHECKED_CAST")
-    private fun map(v: Any?) = v as PersistentMap<Any?, Any?>
-
-    private fun duration(nanos: Long) = Native { _, a, pos ->
-        try {
-            DurationV(Math.multiplyExact(int(a[0], pos), nanos))
-        } catch (_: ArithmeticException) {
-            throw Panic("duration out of range", pos)
-        }
-    }
-
-    private val externs: Map<String, Native> = mapOf<String, Native>(
-        "Any.toString" to Native { _, a, _ -> show(a[0]) },
-
-        "Int.toDouble" to Native { _, a, pos -> int(a[0], pos).toDouble() },
-        "Int.millis" to duration(1_000_000),
-        "Int.second" to duration(1_000_000_000),
-        "Int.seconds" to duration(1_000_000_000),
-        "Int.minute" to duration(60_000_000_000),
-        "Int.minutes" to duration(60_000_000_000),
-        "Double.toInt" to Native { _, a, _ -> (a[0] as Double).toLong() },
-        "String.size" to Native { _, a, pos -> string(a[0], pos).length.toLong() },
-        "String.isEmpty" to Native { _, a, pos -> string(a[0], pos).isEmpty() },
-        "String.contains" to Native { _, a, pos -> string(a[1], pos) in string(a[0], pos) },
-        "String.startsWith" to Native { _, a, pos -> string(a[0], pos).startsWith(string(a[1], pos)) },
-        "String.endsWith" to Native { _, a, pos -> string(a[0], pos).endsWith(string(a[1], pos)) },
-        "String.trim" to Native { _, a, pos -> string(a[0], pos).trim() },
-        "String.substring" to Native { _, a, pos ->
-            val s = string(a[0], pos)
-            val start = int(a[1], pos).coerceIn(0, s.length.toLong()).toInt()
-            s.substring(start, int(a[2], pos).coerceIn(start.toLong(), s.length.toLong()).toInt())
-        },
-        "String.replace" to Native { _, a, pos -> string(a[0], pos).replace(string(a[1], pos), string(a[2], pos)) },
-        "String.split" to Native { _, a, pos -> split(string(a[0], pos), string(a[1], pos)).toPersistentList() },
-        "String.toInt" to Native { _, a, pos ->
-            // Kotlin would take the digits of other scripts too.
-            string(a[0], pos).takeIf { s -> s.all { it in '0'..'9' || it == '-' || it == '+' } }?.toLongOrNull()?.let(::some) ?: none
-        },
-        "String.toDouble" to Native { _, a, pos ->
-            // The JVM would also take white space, hexadecimal digits and "1.0f".
-            string(a[0], pos).takeIf(DOUBLE::matches)?.let { some(oneZero(it.toDouble())) } ?: none
-        },
-
-        "List.size" to Native { _, a, _ -> list(a[0]).size.toLong() },
-        "List.isEmpty" to Native { _, a, _ -> list(a[0]).isEmpty() },
-        "List.first" to Native { _, a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it[0]) } },
-        "List.drop" to Native { _, a, pos -> list(a[0]).drop(int(a[1], pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).toPersistentList() },
-        "List.append" to Native { _, a, _ -> list(a[0]).adding(a[1]) },
-        "List.reverse" to Native { _, a, _ -> list(a[0]).reversed().toPersistentList() },
+    private val externs: Map<String, Native> = library.functions.mapValues { (_, f) -> Native { _, a, pos -> f(a, pos) } } + mapOf(
         "List.map" to Native { ctx, a, pos -> list(a[0]).map { call(a[1], it, ctx, pos) }.toPersistentList() },
         "List.filter" to Native { ctx, a, pos -> list(a[0]).filter { bool(call(a[1], it, ctx, pos), pos) }.toPersistentList() },
         "List.find" to Native { ctx, a, pos ->
@@ -565,18 +510,6 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "List.forEach" to Native { ctx, a, pos -> list(a[0]).forEach { call(a[1], it, ctx, pos) } },
         "List.fold" to Native { ctx, a, pos -> list(a[0]).fold(a[1]) { acc, x -> call(a[2], acc, x, ctx, pos) } },
 
-        "emptyMap" to Native { _, _, _ -> persistentMapOf<Any?, Any?>() },
-        "Map.size" to Native { _, a, _ -> map(a[0]).size.toLong() },
-        "Map.put" to Native { _, a, _ -> map(a[0]).putting(a[1], a[2]) },
-        "Map.remove" to Native { _, a, _ -> map(a[0]).removing(a[1]) },
-        "Map.get" to Native { _, a, _ -> map(a[0]).let { if (it.containsKey(a[1])) some(it[a[1]]) else none } },
-        "Map.contains" to Native { _, a, _ -> map(a[0]).containsKey(a[1]) },
-        "Map.keys" to Native { _, a, _ -> map(a[0]).keys.toPersistentList() },
-        "Map.values" to Native { _, a, _ -> map(a[0]).values.toPersistentList() },
-
-        "assert" to Native { _, a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
-
-        "Runtimes.live" to Native { _, _, _ -> RuntimeStackV("live") },
         "Runtimes.deterministic" to Native { _, a, pos -> SeedV(int(a[1], pos)) },
         "DeterministicRuntime.run" to Native { ctx, a, pos ->
             simulate(a[0] as SeedV, ctx, pos) {
@@ -620,16 +553,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
         "ReplySlot.close" to Native { _, a, _ -> (a[0] as ReplySlot).ref.close(normal) },
 
-        "actorName" to Native { _, _, pos -> throw Panic("actorName must be called directly", pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
             entry(a[0], a[1], a[2] as String, a[3] as String, pos)
         },
-        "childKey" to Native { _, a, pos -> ChildKeyV(string(a[0], pos)) },
-        "ChildKey.name" to Native { _, a, _ -> (a[0] as ChildKeyV).name },
-        // These two only change the static type.
-        "ChildKey.any" to Native { _, a, _ -> a[0] },
-        "ChildKey.claim" to Native { _, a, _ -> a[1] },
         "boot" to Native { _, a, pos -> BootV(a[0], a[1], bound(a[2], pos)) },
         "Boot.decide" to Native { ctx, a, pos -> call((a[0] as BootV).decide, a[1], ctx, pos) },
     )
@@ -889,13 +816,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         return "$title\n" + shown.joinToString("\n")
     }
 
-    // ---- Checked casts, which only fail if the type checker has let something wrong through ----
+    // ---- Checked casts, like those in Library.kt ----
 
-    private fun expected(what: String, v: Any?, pos: Pos): Nothing = throw Panic("expected $what but found ${typeName(v)}", pos)
-    private fun string(v: Any?, pos: Pos) = v as? String ?: expected("String", v, pos)
-    private fun int(v: Any?, pos: Pos) = v as? Long ?: expected("Int", v, pos)
-    private fun bool(v: Any?, pos: Pos) = v as? Boolean ?: expected("Boolean", v, pos)
-    private fun duration(v: Any?, pos: Pos) = v as? DurationV ?: expected("Duration", v, pos)
     private fun ref(v: Any?, pos: Pos) = v as? ActorCell ?: expected("Ref", v, pos)
     private fun task(v: Any?, pos: Pos) = v as? TaskV ?: expected("Task", v, pos)
 
@@ -904,9 +826,6 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
 
         /** For `Gen.string`, the plainest first: also what programs forget to quote, and what takes more than one `Char`. */
         private val CHARACTERS = (('a'..'z') + ('A'..'Z') + ('0'..'9') + " .,:;-_/\\\"'<>&%$\n\t\u0000\u00e9\u6f22".toList()).map { it.toString() } + "\uD83D\uDE00"
-
-        /** What `String.toDouble` takes: decimal digits, and all that a Double is printed as. */
-        private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|Infinity)|NaN")
 
         fun describe(exit: Exit) = when (exit) {
             is Failure -> "uncaught failure: ${brief(exit.error, true, 10_000)}"

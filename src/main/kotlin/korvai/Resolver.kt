@@ -14,7 +14,9 @@ class Module(
     val tests = decls.filterIsInstance<TestDecl>()
 
     /** This module as JVM bytecode. */
-    val compiled by lazy { CompiledModule(this) }
+    val compiled by lazy { CompiledModule(this, Platform.THREADS) }
+    private val onFibers by lazy { CompiledModule(this, Platform.FIBERS) }
+    fun compiled(platform: Platform) = if (platform == Platform.THREADS) compiled else onFibers
 
     /** Built-in methods by receiver type and name. */
     val methods = HashMap<String, FunDecl>()

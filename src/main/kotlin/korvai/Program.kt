@@ -7,7 +7,7 @@ import java.lang.reflect.InvocationTargetException
 import kotlin.system.exitProcess
 
 /** Holds the classes of one program, so that every run has its own `val`s and natives. */
-internal class ProgramLoader(private val classes: Map<String, ByteArray>) : ClassLoader(Standalone::class.java.classLoader) {
+internal open class ProgramLoader(private val classes: Map<String, ByteArray>) : ClassLoader(Standalone::class.java.classLoader) {
     lateinit var natives: Natives
 
     override fun findClass(name: String): Class<*> {
@@ -109,8 +109,8 @@ internal fun nativesFor(modules: List<Class<*>>, host: Host, libraries: LibraryL
 }
 
 /** Calls a method that every compiled module has: `$init` evaluates its `val`s, and `$main` runs its main function. */
-internal fun invoke(module: Class<*>, method: String, natives: Natives) = try {
-    module.getMethod(method, Natives::class.java).invoke(null, natives)
+internal fun invoke(module: Class<*>, method: String, natives: Any) = try {
+    module.getMethod(method, natives.javaClass).invoke(null, natives)
 } catch (e: InvocationTargetException) {
     throw e.targetException
 }

@@ -57,7 +57,39 @@ val fallbackTest = testVariant("fallbackTest", "Runs the tests without the JDK's
     setJvmArgs(jvmArgs.orEmpty() - continuations)
     systemProperty("korvai.fallback", "true")
 }
-tasks.check { dependsOn(interpreterTest, fallbackTest) }
+
+// The new runtime does not have everything yet: tests that need more are skipped, and say what for.
+val fibersTest = testVariant("fibersTest", "Runs the tests on the new runtime, korvai.rt.") {
+    systemProperty("korvai.fibers", "true")
+    // Clusters come last, and the others do not run programs in this process.
+    exclude("korvai/LiveCluster*", "korvai/rt/*", "korvai/Shrink*")
+}
+
+// Otherwise a program pauses only where it has to wait, and hardly any code that goes on after a pause would run.
+val pausesTest = testVariant("pausesTest", "Runs the tests on the new runtime, pausing at every operation and with a stack that is soon full.") {
+    systemProperty("korvai.fibers", "true")
+    systemProperty("korvai.rt.pauses", "true")
+    systemProperty("korvai.rt.depth", "3")
+    exclude(fibersTest.get().excludes)
+}
+tasks.check { dependsOn(interpreterTest, fallbackTest, fibersTest, pausesTest) }
+
+// ---- The new runtime, korvai.rt ----
+
+fun runtimeTool(name: String, about: String, main: String, configure: JavaExec.() -> Unit = {}) = tasks.register<JavaExec>(name) {
+    description = about
+    group = "verification"
+    mainClass = main
+    classpath = sourceSets.test.get().runtimeClasspath
+    configure()
+}
+
+runtimeTool("stress", "Runs random programs on korvai.rt, for -Pseconds=n with each of -Pworkers=n,n,...", "korvai.rt.Stress") {
+    enableAssertions = true
+    args(providers.gradleProperty("seconds").getOrElse("30"))
+    args(providers.gradleProperty("workers").getOrElse("1,2,14,64").split(','))
+}
+runtimeTool("runtimeBench", "Measures korvai.rt.", "korvai.rt.BenchKt")
 
 // ---- korvai itself as a native executable, in build/native ----
 
