@@ -705,7 +705,7 @@ one, so an idle worker could miss work that it might have stolen.
 
 ## 13. What step 1 did
 
-The runtime is in [`src/main/java/korvai/rt/`](../src/main/java/korvai/rt/). No program uses it before step 2. `Ctx`, `Fiber`, `Region`, `Group` and
+The runtime is in [`src/main/java/korvai/rt/`](../src/main/java/korvai/rt/). `Ctx`, `Fiber`, `Region`, `Group` and
 `Actor` are the classes to read first.
 
 ### How it was checked
@@ -760,3 +760,46 @@ there. `runtimeBench` prints it since then: 1.0 for ping_pong and `ask` on the m
 - **Step 5:** `Sim` has the choices, but not yet the list of events for a report, nor lost nodes. A stack that is too deep cannot end a run any more.
 - **Step 8:** `Ref` is the interface for an actor on another node. Nobody but watchers and askers hears of an actor's end yet, which the cluster needs for names.
 - **Native executables have not been tried.** The runtime looks up its fields by name (`Handles.java`), which GraalVM may have to be told of.
+
+## 14. What step 2 did
+
+The compiler has a second target, `Platform.FIBERS`, beside the old one, which `korvai` still uses for everything. So programs keep working until
+step 9 removes the old one. [`Pause.kt`](../src/main/kotlin/korvai/Pause.kt) finds out what can pause, gets operands off the stack and says which variables a frame
+needs. [`Emit.kt`](../src/main/kotlin/korvai/Emit.kt) makes the two copies of a function and the class of its frames, and
+[`Fibers.kt`](../src/main/kotlin/korvai/Fibers.kt) runs the program. `Code`, `Lists` and `Operations` in `korvai.rt` are what compiled code calls.
+
+### How it was checked
+
+- **The existing tests** run on the new runtime: `./gradlew fibersTest`. One that needs something of a later step is skipped and says what: handlers, deterministic
+  runs, clusters or Java.
+- **With a pause at every operation**, and a stack that is full after three calls: `./gradlew pausesTest`. Otherwise a program pauses only where it
+  has to wait, and most code that goes on after a pause would never run. `./gradlew stress` found nothing in the runtime with
+  `-Dkorvai.rt.pauses=true` either, only a random program that could lose a message by itself.
+- **[`PauseTest.kt`](../src/test/kotlin/korvai/PauseTest.kt)** has the cases of section 6, and runs on every engine.
+- **Numbers** from `./gradlew runtimeBench` on the machine of section 12, one run, in nanoseconds:
+
+| | By hand (`Generated.java`) | Compiled | Compiled, old runtime |
+|---|---|---|---|
+| ping_pong | 49 | 53 | 1,573 |
+| ask | 208 | 183 | 11,147 |
+
+### What differs from the design
+
+1. **A function pauses if its row lets it and something in it can** (4.2). The second part keeps the checks out of functions with a row variable that only compute.
+   A function whose row has no effect that pauses can call `map`, whose own row could: it does not pause then, except that the stack may be too deep.
+   The caller goes on with that in place (`Ctx.finish`). So there is no need for specialized copies.
+2. **No exception tables in compiled code** (4.3). The bodies of `try` and `finally` are functions, as before, and `Regions.tryFinally` calls them.
+3. **Tail calls after a pause** are made by the loop that resumes the frames. A function that pauses in its last call leaves no frame at all.
+4. **Only calls that can pause count for the depth** (4.8), and only functions with such calls check it. Other recursion ends in a `StackOverflowError`, which is the
+   same panic as today. A recursion that waits can go as deep as the heap lets it, up to a million frames.
+5. **`ask` is a function of the runtime**, not the one in the prelude, which makes a mailbox for the answer.
+6. **A list with more than 16 items that may pause** is made in parts. The code that saves all items before each pause would be too large otherwise.
+   For the same reason, a function with very many variables and pauses hits the JVM's limit of 64 KB sooner.
+
+### What later steps have to know
+
+- **Step 3:** `Fail` is an exception that `Operations.handleFail` catches, for now. So a clause runs after the `finally` blocks of the body, and must run before them.
+  And nobody notices a `fork` under a handler for `Fail` inside its scope. Both have a test that is skipped (`needs` in `KorvaiTest.kt`).
+- **Step 5 to 8:** `Fibers.functions` and `Fibers.effects` list what there is. The compiler refuses all else with `NotYet`.
+- **Diagnostics:** a panic of the runtime has the position of the call that paused, but not yet the chain of frames (4.3).
+- A frame is used again after it has been resumed, so nothing may resume it twice.

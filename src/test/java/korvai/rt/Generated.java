@@ -1,7 +1,7 @@
 package korvai.rt;
 
 /**
- * What the compiler is going to make of a few functions (docs/runtime-rewrite.md, 4.3), written by hand. Each has a copy for
+ * What the compiler makes of a few functions, more or less (docs/runtime-rewrite.md, 4.3), written by hand. Each has a copy for
  * the start, one that goes on after a pause, and a class for its frames.
  */
 final class Generated {

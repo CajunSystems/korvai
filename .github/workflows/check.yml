@@ -43,6 +43,8 @@ jobs:
             task: interpreterTest
           - engine: compiler without continuations
             task: fallbackTest
+          - engine: new runtime
+            task: fibersTest pausesTest
     steps:
       - uses: actions/checkout@v7
         with:

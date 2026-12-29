@@ -1,5 +1,6 @@
 package korvai.rt;
 
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -19,6 +20,7 @@ public final class Live extends Scheduler {
     private final AtomicInteger searchers = new AtomicInteger();
     private final ArrayDeque<LiveWorker> idle = new ArrayDeque<>();
     private volatile int idleCount;
+    private final SecureRandom random = new SecureRandom();
     private final Monitor monitor = new Monitor(this);
     volatile boolean shutdown;
     /** Those who wait in {@link #run}. Also the lock for {@link #shutdown}, so that none of them is missed. */
@@ -70,6 +72,8 @@ public final class Live extends Scheduler {
         if (root.exit() != null) throw root.exit();
         return root.value();
     }
+
+    @Override long random(long bound) { return random.nextLong(bound); }
 
     @Override void inject(Task t) {
         injector.add(t);

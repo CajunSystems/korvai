@@ -1,0 +1,111 @@
+package korvai.rt;
+
+import java.util.Iterator;
+import java.util.List;
+import korvai.Exit;
+import korvai.Pos;
+import kotlin.Unit;
+import kotlinx.collections.immutable.ExtensionsKt;
+import kotlinx.collections.immutable.PersistentList;
+
+/** The methods of lists that call a function for each item, which may pause. */
+public final class Lists {
+    private Lists() { }
+
+    private abstract static class Loop extends Machine {
+        private final Iterator<?> items;
+        final Fn fn;
+        private final Pos pos;
+        Object item;
+
+        Loop(Object items, Object fn, Pos pos) {
+            this.items = ((List<?>) items).iterator();
+            this.fn = (Fn) fn;
+            this.pos = pos;
+        }
+
+        /** Takes what the function gave for {@link #item}, and says whether to go on. */
+        abstract boolean took(Object v);
+        abstract Object result();
+        Object call(Ctx cx, Pos pos) { return Code.call(cx, fn, item, pos); }
+
+        @Override final Object go(Ctx cx, Object v, Exit x) {
+            if (x != null) throw x;
+            if (at == 0) at = 1; else if (!took(v)) return result();
+            while (items.hasNext()) {
+                item = items.next();
+                v = call(cx, pos);
+                if (cx.unwinding) {
+                    cx.push(this);
+                    return null;
+                }
+                if (!took(v)) break;
+            }
+            return result();
+        }
+
+        @Override public Pos pos() { return pos; }
+    }
+
+    private static PersistentList.Builder<Object> builder() { return ExtensionsKt.persistentListOf().builder(); }
+
+    public static Object map(Ctx cx, Object xs, Object f, Pos pos) {
+        return new Loop(xs, f, pos) {
+            private final PersistentList.Builder<Object> out = builder();
+            @Override boolean took(Object v) { return out.add(v); }
+            @Override Object result() { return out.build(); }
+        }.start(cx);
+    }
+
+    public static Object filter(Ctx cx, Object xs, Object f, Pos pos) {
+        return new Loop(xs, f, pos) {
+            private final PersistentList.Builder<Object> out = builder();
+            @Override boolean took(Object v) {
+                if ((Boolean) v) out.add(item);
+                return true;
+            }
+            @Override Object result() { return out.build(); }
+        }.start(cx);
+    }
+
+    public static Object find(Ctx cx, Object xs, Object f, Pos pos) {
+        Host h = cx.fiber.rt.host;
+        return new Loop(xs, f, pos) {
+            private boolean found;
+            @Override boolean took(Object v) { return !(found = (Boolean) v); }
+            @Override Object result() { return found ? h.some(item) : h.none(); }
+        }.start(cx);
+    }
+
+    public static Object forEach(Ctx cx, Object xs, Object f, Pos pos) {
+        return new Loop(xs, f, pos) {
+            @Override boolean took(Object v) { return true; }
+            @Override Object result() { return Unit.INSTANCE; }
+        }.start(cx);
+    }
+
+    public static Object fold(Ctx cx, Object xs, Object init, Object f, Pos pos) {
+        return new Loop(xs, f, pos) {
+            private Object sum = init;
+            @Override Object call(Ctx cx, Pos pos) { return Code.call(cx, fn, sum, item, pos); }
+            @Override boolean took(Object v) {
+                sum = v;
+                return true;
+            }
+            @Override Object result() { return sum; }
+        }.start(cx);
+    }
+
+    /** One list of what all of {@code parts} give, for literals that are too long for one method. */
+    public static Object concat(Fn[] parts, Ctx cx, Pos pos) {
+        return new Loop(List.of(parts), null, pos) {
+            private final PersistentList.Builder<Object> out = builder();
+            @Override Object call(Ctx cx, Pos pos) { return Code.call(cx, (Fn) item, pos); }
+            @Override boolean took(Object v) {
+                out.addAll((List<?>) v);   // whose own result is false for an empty part
+                return true;
+            }
+            @Override Object result() { return out.build(); }
+        }.start(cx);
+    }
+}

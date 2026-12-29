@@ -1,6 +1,7 @@
 package korvai.rt;
 
 import java.util.ArrayDeque;
+import kotlin.Unit;
 
 /**
  * A mailbox that holds a limited number of messages. Those of the runtime itself are {@link Actor.Event}s, which always get in
@@ -50,7 +51,7 @@ final class Bounded {
         @Override Object take(Ctx cx) {
             disarm(cx);
             if (!done) mailbox.giveUp(this);
-            return answers ? done : null;
+            return answers ? (Object) done : Unit.INSTANCE;
         }
 
         @Override void abandon(Ctx cx) {

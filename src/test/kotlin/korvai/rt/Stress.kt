@@ -275,7 +275,8 @@ class Stress(private val workers: Int, private val seed: Long) {
                         spawn("helper") { held { forever() } }
                         while (true) when (val m = receive()) {
                             is Int -> { got += m; if (m % every == 0) crash("wanted") }
-                            else -> send(me, m)
+                            // Halted before it has passed this on, it would take the message with it.
+                            else -> ensuring({ send(me, m) }) { }
                         }
                     }
                 }

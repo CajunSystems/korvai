@@ -36,7 +36,8 @@ private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
-    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, NativeBuild::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, PauseTest::class,
+    NativeBuild::class,
 )
 
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */
@@ -46,7 +47,7 @@ private val NOT_NATIVE = mapOf(
     *listOf(
         RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
         RuntimeStressTest::class,
-    ).map { it to "tests korvai.rt, which no program uses yet" }.toTypedArray(),
+    ).map { it to "tests korvai.rt, which korvai does not use yet" }.toTypedArray(),
 )
 
 /** How many seconds a test can take. Building an executable takes longest. */

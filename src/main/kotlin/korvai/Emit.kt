@@ -20,26 +20,30 @@ import java.lang.constant.MethodHandleDesc
 import java.lang.constant.MethodTypeDesc
 
 /** One module as a JVM class: a static method per function, and static fields for what its declarations stand for. */
-class CompiledModule(private val module: Module) {
+class CompiledModule(private val module: Module, platform: Platform) {
     val className = className(module.name)
-    val lower = Lower(module)
+    val lower = Lower(module, platform)
     val bytes: ByteArray
 
     /** The classes of the module's constructors, by name. */
     val data: Map<String, ByteArray>
 
+    /** Those of the frames of its functions, on [Platform.FIBERS]. */
+    private val frames: Map<String, ByteArray>
+
     /** All of its classes, by name. */
-    val classes get() = data + (className to bytes)
+    val classes get() = data + frames + (className to bytes)
 
     init {
         lower.lower()
-        val emit = Emit(module, lower)
+        val emit = Emit(module, lower, platform)
         bytes = try {
             emit.emit()
         } catch (e: IllegalArgumentException) {
             throw CompileErrors(listOf(KorvaiError(emit.at ?: throw e, "this is too large to compile: ${e.message}", "split it into smaller functions, or the file into modules")))
         }
         data = emit.data()
+        frames = emit.frames()
     }
 
     companion object {
@@ -64,9 +68,7 @@ private val BOOLEAN = ConstantDescs.CD_boolean
 private val INT = ConstantDescs.CD_int
 private val VOID = ConstantDescs.CD_void
 private val UNIT = type("kotlin.Unit")
-private val CTX = type("korvai.Ctx")
 private val POS = type("korvai.Pos")
-private val FN = type("korvai.Fn")
 private val CELL = type("korvai.Cell")
 private val CTOR = type("korvai.Ctor")
 private val DATA = type("korvai.DataV")
@@ -77,22 +79,28 @@ private val EFFECT = type("korvai.EffectTag")
 private val OP = type("korvai.Op")
 private val CLAUSE = type("korvai.ClauseDef")
 private val HANDLER = type("korvai.HandlerDef")
-private val NATIVE = type("korvai.Native")
-private val NATIVES = type("korvai.Natives")
-private val TAIL_CALL = type("korvai.TailCall")
 private val PROGRAM = type("korvai.ProgramKt")
+private val FIBERS = type("korvai.FibersKt")
 private val VALUES = type("korvai.ValuesKt")
 private val EFFECTS = type("korvai.EffectsKt")
 private val OPERATORS = type("korvai.Operators")
+private val FRAME = type("korvai.rt.Frame")
+private val CODE = type("korvai.rt.Code")
+private val LISTS = type("korvai.rt.Lists")
+private val OPERATIONS = type("korvai.rt.Operations")
+
+/** What has the same name in both runtimes, `korvai` and `korvai.rt`. */
+private fun both(name: String) = listOf(type("korvai.$name"), type("korvai.rt.$name"))
 
 /**
  * What the values that can meet where branches join are. The JDK would read their class files to find out, and a native
  * executable has none.
  */
 private val HIERARCHY = ClassHierarchyResolver.of(
-    listOf(FN, NATIVE, MAKER), listOf(UNIT, CTX, POS, CELL, CTOR, DATA, TUPLE, EFFECT, OP, CLAUSE, HANDLER, NATIVES, TAIL_CALL).associateWith { OBJECT },
+    both("Fn") + both("Native") + MAKER,
+    (listOf(UNIT, POS, CELL, CTOR, DATA, TUPLE, EFFECT, OP, CLAUSE, HANDLER, type("korvai.Natives"), type("korvai.Fibers")) + both("Ctx") + both("TailCall")).associateWith { OBJECT },
 ).orElse { c ->
-    // On the stack, whatever is in the package of the program is data.
+    // On the stack, whatever is in the package of the program is data, or a frame that is never joined with anything else.
     if (c.descriptorString().startsWith("Lkorvai/app/")) ClassHierarchyResolver.ClassHierarchyInfo.ofClass(DATA) else null
 }.orElse(ClassHierarchyResolver.defaultResolver())
 
@@ -118,13 +126,20 @@ private val IrFun.takesArray get() = isLambda && params.size > MAX_PARAMS
 private const val MAX_CAPTURED = 240
 private val IrFun.packs get() = captures.sumOf { if (!it.inCell && (it.kind == Kind.INT || it.kind == Kind.DOUBLE)) 2 else 1 as Int } > MAX_CAPTURED
 private val IrFun.captureDescs get() = if (packs) listOf(OBJECTS) else captures.map { it.desc }
-private val IrFun.desc get() = MethodTypeDesc.of(
-    if (bounces) OBJECT else result.desc, captureDescs + CTX + if (takesArray) listOf(OBJECTS) else params.map { it.desc },
-)
-
 private val CtorDecl.kinds get() = paramTypes.map(::kind)
 
-private class Emit(private val module: Module, private val lower: Lower) {
+private class Emit(private val module: Module, private val lower: Lower, platform: Platform) {
+    private val fibers = platform == Platform.FIBERS
+    private val runtime = if (fibers) "korvai.rt" else "korvai"
+    private val CTX = type("$runtime.Ctx")
+    private val FN = type("$runtime.Fn")
+    private val NATIVE = type("$runtime.Native")
+    private val TAIL_CALL = type("$runtime.TailCall")
+    private val NATIVES = type(if (fibers) "korvai.Fibers" else "korvai.Natives")
+    private val IrFun.desc get() = MethodTypeDesc.of(
+        if (bounces) OBJECT else result.desc, captureDescs + CTX + if (takesArray) listOf(OBJECTS) else params.map { it.desc },
+    )
+
     private val self = type(CompiledModule.className(module.name))
     private val lambdaFactory: DirectMethodHandleDesc = ConstantDescs.ofCallsiteBootstrap(
         type("java.lang.invoke.LambdaMetafactory"), "metafactory", ConstantDescs.CD_CallSite,
@@ -132,7 +147,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
     )
     private val posConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "pos", POS, STRING, INT, INT)
     private val javaConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "java", NATIVE, STRING)
-    private val nativeConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
+    private val nativeConstant = if (fibers) ConstantDescs.ofConstantBootstrap(FIBERS, "fiberNative", NATIVE) else ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
 
     private fun owner(module: String) = type(CompiledModule.className(module))
     private fun dataClass(module: String, c: CtorDecl) = type(CompiledModule.className(module) + "$" + c.name)
@@ -158,7 +173,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
             is ValDecl -> cb.withField(field(d), OBJECT, ACC_PUBLIC or ACC_STATIC)
             else -> Unit
         }
-        lower.handlers.forEach { cb.withField(handlerField(it), HANDLER, constant) }
+        if (!fibers) lower.handlers.forEach { cb.withField(handlerField(it), HANDLER, constant) }
         cb.withMethodBody("<clinit>", method(VOID), ACC_STATIC) { constants(it) }
         cb.withMethodBody("\$init", method(VOID, NATIVES), ACC_PUBLIC or ACC_STATIC) { vals(it) }
         cb.withMethodBody("\$tests", method(FN.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->
@@ -184,7 +199,63 @@ private class Emit(private val module: Module, private val lower: Lower) {
         var i = 0
         while (i < lower.functions.size) lower.functions[i++].let { f ->
             at = f.pos
-            cb.withMethodBody(f.name, f.desc, ACC_PUBLIC or ACC_STATIC) { Body(it, f).function() }
+            val pauses = if (fibers && f.pausable) Pauses(f) else null
+            cb.withMethodBody(f.name, f.desc, ACC_PUBLIC or ACC_STATIC) { Body(it, f, pauses).function() }
+            // One that pauses only in tail calls has nothing to go on with.
+            if (pauses != null && pauses.sites.isNotEmpty()) {
+                cb.withMethodBody(pauses.resume, method(OBJECT, CTX, pauses.frame, OBJECT), ACC_PUBLIC or ACC_STATIC) { Body(it, f, pauses, resumes = true).resumed() }
+                frames[pauses.frame.descriptorString().removeSurrounding("L", ";").replace('/', '.')] = frame(pauses)
+            }
+        }
+    }
+
+    // ---- Frames ----
+
+    private val frames = LinkedHashMap<String, ByteArray>()
+    fun frames(): Map<String, ByteArray> = frames
+
+    /** Where [f], which can pause, does so. Its body has been changed to do it with nothing on the stack. */
+    private inner class Pauses(f: IrFun) {
+        val resume = f.name + "\$resume"
+        val frame = type(CompiledModule.className(f.owner) + "\$frame\$" + f.name)
+        val live: Liveness
+        val sites = ArrayList<Site>()
+        private val numbers = java.util.IdentityHashMap<Any, Int>()
+
+        init {
+            f.body = Spill(f).spilled()
+            live = Liveness(f)
+            if (live.isDeep) number(f) { Site(live.start.toList(), null, f.pos) }
+        }
+
+        /** The number of the site at [e], which is an [Ir], or the function for its start. Its code can be emitted more than once. */
+        fun number(e: Any, site: () -> Site): Int = numbers.getOrPut(e) {
+            sites += site()
+            sites.size - 1
+        }
+
+        /** How many fields for objects a frame has. */
+        val refs get() = FrameClass(sites).fields.getValue(Kind.REF)
+    }
+
+    private fun frame(p: Pauses) = ClassFile.of().build(p.frame) { cb ->
+        cb.withFlags(ACC_PUBLIC or ACC_FINAL).withSuperclass(FRAME)
+        cb.withField("label", INT, ACC_PUBLIC)
+        for ((k, n) in FrameClass(p.sites).fields) repeat(n) { cb.withField(FrameClass.field(k, it), k.desc, ACC_PUBLIC) }
+        cb.withMethodBody("<init>", method(VOID), ACC_PUBLIC) { it.aload(0).invokespecial(FRAME, "<init>", method(VOID)).return_() }
+        cb.withMethodBody("resume", method(OBJECT, CTX, OBJECT), ACC_PUBLIC) {
+            it.aload(1).aload(0).aload(2).invokestatic(self, p.resume, method(OBJECT, CTX, p.frame, OBJECT)).areturn()
+        }
+        cb.withMethodBody("pos", method(POS), ACC_PUBLIC) { b ->
+            val none = b.newLabel()
+            val cases = p.sites.indices.map { SwitchCase.of(it, b.newLabel()) }
+            b.aload(0).getfield(p.frame, "label", INT).tableswitch(none, cases)
+            p.sites.forEachIndexed { i, s ->
+                b.labelBinding(cases[i].target())
+                Body(b, null).pos(s.pos)
+                b.areturn()
+            }
+            b.labelBinding(none).aconst_null().areturn()
         }
     }
 
@@ -273,7 +344,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
             }
             else -> Unit
         }
-        for (h in lower.handlers) {
+        if (!fibers) for (h in lower.handlers) {
             val def = h.def
             b.new_(HANDLER).dup().getstatic(owner(h.owner), field(h.effect), EFFECT)
             b.loadConstant(if (def.serial) 1 else 0).loadConstant(if (def.local) 1 else 0)
@@ -304,11 +375,14 @@ private class Emit(private val module: Module, private val lower: Lower) {
         b.return_()
     }
 
-    /** Emits the code of [fn], or of one of the class's own methods if there is none. */
-    private inner class Body(private val b: CodeBuilder, private val fn: IrFun?) {
+    /**
+     * Emits the code of [fn], or of one of the class's own methods if there is none. One that can pause, at [pauses], has its code
+     * twice: to start, and if it [resumes], to go on after a pause.
+     */
+    private inner class Body(private val b: CodeBuilder, private val fn: IrFun?, private val pauses: Pauses? = null, private val resumes: Boolean = false) {
         private val slots = HashMap<Local, Int>()
         private val captured = fn?.captureDescs?.size ?: 0
-        private val ctx = if (fn == null) -1 else b.parameterSlot(captured)
+        private val ctx = if (fn == null) -1 else if (resumes) 0 else b.parameterSlot(captured)
         private val start = b.newLabel()
 
         fun function() {
@@ -322,9 +396,112 @@ private class Emit(private val module: Module, private val lower: Lower) {
             if (fn.takesArray) fn.params.forEachIndexed { i, l ->
                 define(l) { b.aload(b.parameterSlot(captured + 1)).loadConstant(i).aaload() }
             } else fn.params.forEachIndexed { i, l -> slots[l] = b.parameterSlot(captured + 1 + i) }
+            if (pauses?.live?.isDeep == true) {
+                val go = b.newLabel()
+                b.aload(ctx).invokevirtual(CTX, "tooDeep", method(BOOLEAN)).ifeq(go)
+                pause(pauses.number(fn) { error("this comes first") })
+                b.labelBinding(go)
+            }
             b.labelBinding(start)
             b.lineNumber(fn.pos.line)
             tail(fn.body)
+        }
+
+        // ---- Pauses ----
+
+        /** Where the code goes on after each site, with only the result of the call on the stack. */
+        private val joins = if (resumes) pauses!!.sites.map { if (it.result == null) start else b.newLabel() } else emptyList()
+
+        /** The code that goes on after a pause: gets the variables from the frame, and jumps to where that was. */
+        fun resumed() {
+            val none = b.newLabel()
+            val cases = joins.indices.map { SwitchCase.of(it, b.newLabel()) }
+            b.aload(1).getfield(pauses!!.frame, "label", INT).tableswitch(none, cases)
+            pauses.sites.forEachIndexed { i, site ->
+                b.labelBinding(cases[i].target())
+                for ((l, field) in FrameClass.places(site)) {
+                    b.aload(1).getfield(pauses.frame, field, l.stored.desc)
+                    if (l.inCell) b.checkcast(CELL)
+                    b.storeLocal(l.stored.jvm, slot(l))
+                }
+                if (site.result != null) {
+                    b.aload(2)
+                    convert(Kind.REF, site.result)
+                }
+                b.goto_(joins[i])
+            }
+            b.labelBinding(none).aconst_null().athrow()
+            b.labelBinding(start)
+            tail(fn!!.body)
+        }
+
+        /** Leaves this function, with a frame that goes on at site number [i]. After a pause that is the frame it had, as nobody else has it. */
+        private fun pause(i: Int) {
+            val site = pauses!!.sites[i]
+            val frame = pauses.frame
+            b.aload(ctx)
+            if (resumes) b.aload(1) else b.new_(frame).dup().invokespecial(frame, "<init>", method(VOID))
+            b.dup().loadConstant(i).putfield(frame, "label", INT)
+            val places = FrameClass.places(site)
+            for ((l, field) in places) b.dup().loadLocal(l.stored.jvm, slot(l)).putfield(frame, field, l.stored.desc)
+            // What it held for another site must not be kept alive.
+            if (resumes) for (n in places.count { it.first.stored == Kind.REF } until pauses.refs) b.dup().aconst_null().putfield(frame, FrameClass.field(Kind.REF, n), OBJECT)
+            b.invokevirtual(CTX, "push", method(VOID, FRAME))
+            leave()
+        }
+
+        /** Returns something, as the fiber pauses. */
+        private fun leave() {
+            when (returns) {
+                Kind.INT -> b.lconst_0()
+                Kind.DOUBLE -> b.dconst_0()
+                Kind.BOOL -> b.iconst_0()
+                Kind.REF -> b.aconst_null()
+            }
+            result()
+        }
+
+        private fun ifUnwinding(block: () -> Unit) {
+            val no = b.newLabel()
+            b.aload(ctx).getfield(CTX, "unwinding", BOOLEAN).ifeq(no)
+            block()
+            b.labelBinding(no)
+        }
+
+        private fun deeper(by: Int) = b.aload(ctx).dup().getfield(CTX, "depth", INT).loadConstant(by).iadd().putfield(CTX, "depth", INT)
+
+        /** Emitted by [tail] as the last thing that the function does, so if it pauses there is nothing left here to go on with. */
+        private var last: Ir? = null
+        private fun isSite(e: Ir) = pauses != null && fn!!.pausesAt(e) && e !== last
+
+        /** Whether the call [e] takes stack that has to be counted. The runtime's own functions count what they call. */
+        private fun counts(e: Ir) = isSite(e) && (e is ICall || e is ICallValue)
+
+        /** After the call [e] of something that may have left the stack. What it gave is held as [kind], and nothing else is on the stack if it is a site. */
+        private fun called(e: Ir, kind: Kind, pos: Pos) {
+            if (!fibers) return
+            if (isSite(e)) {
+                val i = pauses!!.number(e) { Site(pauses.live.after.getValue(e).toList(), kind, pos) }
+                ifUnwinding {
+                    convert(kind, null)
+                    pause(i)
+                }
+                if (counts(e)) deeper(-1)
+                if (resumes) b.labelBinding(joins[i])
+            } else if (pauses != null && fn!!.pausesAt(e)) {
+                // The caller finds out by itself.
+                if (returns != Kind.REF) ifUnwinding {
+                    convert(kind, null)
+                    leave()
+                }
+            } else settle(kind)
+        }
+
+        /** After a call that cannot pause by its type: it can only have left a stack that was too deep. */
+        private fun settle(kind: Kind) = ifUnwinding {
+            convert(kind, null)
+            b.aload(ctx).invokevirtual(CTX, "finish", method(OBJECT))
+            convert(Kind.REF, kind)
         }
 
         // ---- Constants and conversions ----
@@ -378,9 +555,9 @@ private class Emit(private val module: Module, private val lower: Lower) {
         /** Gives [l] its first value, which [value] pushes in the given kind. */
         private fun define(l: Local, value: (Kind) -> Unit) {
             if (l.inCell) {
-                b.new_(CELL).dup()
+                // The value comes first, as nothing may be on the stack where it pauses.
                 value(Kind.REF)
-                b.invokespecial(CELL, "<init>", method(VOID, OBJECT)).astore(slot(l))
+                b.new_(CELL).dup_x1().swap().invokespecial(CELL, "<init>", method(VOID, OBJECT)).astore(slot(l))
             } else {
                 value(l.kind)
                 b.storeLocal(l.kind.jvm, slot(l))
@@ -392,9 +569,8 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 is IDo -> emit(s.value, null)
                 is ILet -> define(s.local) { emit(s.value, it) }
                 is IAssign -> if (s.local.inCell) {
-                    b.aload(slot(s.local))
                     emit(s.value, Kind.REF)
-                    b.putfield(CELL, "value", OBJECT)
+                    b.aload(slot(s.local)).swap().putfield(CELL, "value", OBJECT)
                 } else {
                     emit(s.value, s.local.kind)
                     b.storeLocal(s.local.kind.jvm, slot(s.local))
@@ -413,7 +589,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
 
         // ---- Tail positions ----
 
-        private val returns = if (fn == null || fn.bounces) Kind.REF else fn.result
+        private val returns = if (fn == null || fn.bounces || resumes) Kind.REF else fn.result
 
         private fun result() = b.return_(if (returns == Kind.BOOL) TypeKind.INT else returns.jvm)
 
@@ -437,13 +613,23 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     // A call that could come back here gives up its frame first.
                     e.fn in fn!!.mutual -> tailCall(e.pos, e.args) { lambda(lower.value(e.fn)) }
                     else -> {
+                        last = e
                         invoke(e)
-                        if (!e.fn.bounces) convert(e.fn.result, returns)
+                        val kind = if (e.fn.bounces) Kind.REF else e.fn.result
+                        if (fibers && e.fn.pausable) {
+                            if (!fn.pausesAt(e)) settle(kind)
+                            else if (kind == Kind.REF && returns != Kind.REF) ifUnwinding {
+                                convert(kind, null)
+                                leave()
+                            }
+                        }
+                        convert(kind, returns)
                         result()
                     }
                 }
                 is ICallValue -> tailCall(e.pos, e.args) { emit(e.fn, Kind.REF) }
                 else -> {
+                    last = e
                     emit(e, returns)
                     result()
                 }
@@ -455,7 +641,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
             b.checkcast(FN)
             objects(args)
             pos(at)
-            b.invokestatic(VALUES, "tailCall", method(TAIL_CALL, FN, OBJECTS, POS)).areturn()
+            b.invokestatic(if (fibers) CODE else VALUES, "tailCall", method(TAIL_CALL, FN, OBJECTS, POS)).areturn()
         }
 
         /** A function's tail call of itself is a loop. */
@@ -511,7 +697,8 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     array(FN, e.parts.size) { lambda(e.parts[it]) }
                     b.aload(ctx)
                     pos(e.pos)
-                    b.invokestatic(VALUES, "concat", method(OBJECT, FN.arrayType(), CTX, POS))
+                    b.invokestatic(if (fibers) LISTS else VALUES, "concat", method(OBJECT, FN.arrayType(), CTX, POS))
+                    called(e, Kind.REF, e.pos)
                     convert(Kind.REF, want)
                 }
                 is ITupleOf -> {
@@ -522,18 +709,19 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 }
                 is ICall -> {
                     invoke(e)
-                    if (e.fn.bounces) {
-                        force()
-                        convert(Kind.REF, want)
-                    } else convert(e.fn.result, want)
+                    if (e.fn.bounces) force()
+                    val kind = if (e.fn.bounces) Kind.REF else e.fn.result
+                    if (e.fn.pausable || e.fn.bounces) called(e, kind, e.pos)
+                    convert(kind, want)
                 }
                 is ICallValue -> {
                     enter(e)
                     force()
+                    called(e, Kind.REF, e.pos)
                     convert(Kind.REF, want)
                 }
-                is ICallNative -> native(DynamicConstantDesc.ofNamed(nativeConstant, e.name.replace('.', '-'), NATIVE), e.args, e.pos, want)
-                is ICallJava -> native(DynamicConstantDesc.ofNamed(javaConstant, "java", NATIVE, e.call.encoded.constant), e.args, e.pos, want)
+                is ICallNative -> native(DynamicConstantDesc.ofNamed(nativeConstant, e.name.replace('.', '-'), NATIVE), e, e.args, e.pos, want)
+                is ICallJava -> native(DynamicConstantDesc.ofNamed(javaConstant, "java", NATIVE, e.call.encoded.constant), e, e.args, e.pos, want)
                 is INew -> {
                     if (e.args.isEmpty()) b.getstatic(owner(e.owner), only(e.ctor), DATA)
                     else {
@@ -560,14 +748,34 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 }
                 is IPerform -> {
                     b.lineNumber(e.pos.line)
-                    b.getstatic(owner(e.owner), field(e.op), OP)
-                    objects(e.args)
-                    b.aload(ctx)
-                    pos(e.pos)
-                    b.invokestatic(EFFECTS, "perform", method(OBJECT, OP, OBJECTS, CTX, POS))
+                    if (fibers) {
+                        val effect = e.op.effect
+                        if (!(effect.tag.builtin && effect.name in Fibers.effects)) throw NotYet("the effect ${effect.name}", e.pos)
+                        b.aload(ctx)
+                        e.args.forEach { emit(it, Kind.REF) }
+                        pos(e.pos)
+                        b.invokestatic(OPERATIONS, e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
+                        if (fn!!.pausesAt(e)) called(e, Kind.REF, e.pos)
+                    } else {
+                        b.getstatic(owner(e.owner), field(e.op), OP)
+                        objects(e.args)
+                        b.aload(ctx)
+                        pos(e.pos)
+                        b.invokestatic(EFFECTS, "perform", method(OBJECT, OP, OBJECTS, CTX, POS))
+                    }
                     convert(Kind.REF, want)
                 }
-                is IHandle -> {
+                is IHandle -> if (fibers) {
+                    lambda(e.body)
+                    lambda(e.clauses.single())
+                    if (e.ret == null) b.aconst_null() else lambda(e.ret)
+                    b.aload(ctx)
+                    pos(e.pos)
+                    b.invokestatic(OPERATIONS, "handleFail", method(OBJECT, FN, FN, FN, CTX, POS))
+                    if (e !== last) force()
+                    called(e, Kind.REF, e.pos)
+                    convert(Kind.REF, want)
+                } else {
                     b.getstatic(self, handlerField(e), HANDLER)
                     lambda(e.body)
                     array(FN, e.clauses.size) { lambda(e.clauses[it]) }
@@ -582,7 +790,8 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     lambda(e.cleanup)
                     b.aload(ctx)
                     pos(e.pos)
-                    b.invokestatic(EFFECTS, "tryFinally", method(OBJECT, FN, FN, CTX, POS))
+                    b.invokestatic(if (fibers) OPERATIONS else EFFECTS, "tryFinally", method(OBJECT, FN, FN, CTX, POS))
+                    called(e, Kind.REF, e.pos)
                     convert(Kind.REF, want)
                 }
                 is IBinary -> if (e.op in ARITHMETIC) convert(arithmetic(e), want) else truth(e, want)
@@ -616,11 +825,12 @@ private class Emit(private val module: Module, private val lower: Lower) {
             convert(kind, want)
         }
 
-        private fun native(f: DynamicConstantDesc<Any>, args: List<Ir>, at: Pos, want: Kind?) {
+        private fun native(f: DynamicConstantDesc<Any>, e: Ir, args: List<Ir>, at: Pos, want: Kind?) {
             b.loadConstant(f).aload(ctx)
             objects(args)
             pos(at)
             b.invokeinterface(NATIVE, "invoke", method(OBJECT, CTX, OBJECTS, POS))
+            if (e is ICallNative && e.pauses) called(e, Kind.REF, at)
             convert(Kind.REF, want)
         }
 
@@ -643,13 +853,14 @@ private class Emit(private val module: Module, private val lower: Lower) {
         }
 
         private fun force() {
-            b.aload(ctx).invokestatic(VALUES, "force", method(OBJECT, OBJECT, CTX))
+            b.aload(ctx).invokestatic(if (fibers) CODE else VALUES, "force", method(OBJECT, OBJECT, CTX))
         }
 
         private fun invoke(e: ICall) {
             b.aload(ctx)
             e.args.forEachIndexed { i, a -> emit(a, e.fn.params[i].kind) }
             b.lineNumber(e.pos.line)
+            if (counts(e)) deeper(1)
             b.invokestatic(owner(e.fn.owner), e.fn.name, e.fn.desc)
         }
 
@@ -660,6 +871,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
             if (n > MAX_PARAMS) objects(e.args) else e.args.forEach { emit(it, Kind.REF) }
             pos(e.pos)
             b.lineNumber(e.pos.line)
+            if (counts(e)) deeper(1)
             if (n > MAX_PARAMS) b.invokeinterface(FN, "enter", method(OBJECT, CTX, OBJECTS, POS))
             else b.invokeinterface(FN, "enter$n", MethodTypeDesc.of(OBJECT, listOf(CTX) + List(n) { OBJECT } + POS))
         }
@@ -670,7 +882,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
             else e.captured.forEach { b.loadLocal(if (it.inCell) TypeKind.REFERENCE else it.kind.jvm, slot(it)) }
             val n = f.params.size
             // One with many parameters gets them in an array.
-            val type = type(if (n > MAX_PARAMS) "korvai.FnN" else "korvai.Fn$n")
+            val type = type(if (n > MAX_PARAMS) "$runtime.FnN" else "$runtime.Fn$n")
             val sam = if (n > MAX_PARAMS) method(OBJECT, CTX, OBJECTS) else MethodTypeDesc.of(OBJECT, listOf(CTX) + List(n) { OBJECT })
             b.invokedynamic(
                 DynamicCallSiteDesc.of(
@@ -834,6 +1046,5 @@ private class Emit(private val module: Module, private val lower: Lower) {
 
     private companion object {
         const val MAX_STRING = 20_000
-        val ARITHMETIC = setOf("+", "-", "*", "/", "%")
     }
 }

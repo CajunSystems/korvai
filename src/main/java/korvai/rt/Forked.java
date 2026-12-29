@@ -1,11 +1,13 @@
 package korvai.rt;
 
 import korvai.Exit;
+import korvai.Opaque;
 import korvai.Panic;
 import korvai.Unwind;
+import kotlin.Unit;
 
 /** What {@code fork} starts, and its {@code Task}. */
-public final class Forked extends Fiber {
+public final class Forked extends Fiber implements Opaque {
     /** What {@link #joinOption} gives if there is no value. */
     public static final Object NONE = new Object();
 
@@ -29,6 +31,8 @@ public final class Forked extends Fiber {
     }
 
     @Override String name() { return "fiber"; }
+    @Override public String getShown() { return "Task"; }
+    @Override public String getTypeName() { return "Task"; }
 
     @Override boolean hasBody() { return body != null; }
 
@@ -68,10 +72,10 @@ public final class Forked extends Fiber {
 
     public Object cancel(Ctx cx) { return cx.point() ? cx.defer(this::cancelNow) : cancelNow(cx); }
 
-    private Object cancelNow(Ctx cx) {
+    Object cancelNow(Ctx cx) {
         cx.check();
         region.cancel(cx.worker);
-        return null;
+        return Unit.INSTANCE;
     }
 
     /** Its value. Panics if there is none. */
@@ -80,7 +84,7 @@ public final class Forked extends Fiber {
     /** Its value, or {@link #NONE}. */
     public Object joinOption(Ctx cx) { return cx.point() ? cx.defer(c -> joinNow(c, true)) : joinNow(cx, true); }
 
-    private Object joinNow(Ctx cx, boolean option) {
+    Object joinNow(Ctx cx, boolean option) {
         cx.check();
         if (group.closed) throw Exits.panic("this Task has escaped the scope that created it");
         Join j = new Join(cx.fiber, option);

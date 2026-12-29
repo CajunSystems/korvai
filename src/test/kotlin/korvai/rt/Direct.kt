@@ -11,8 +11,8 @@ import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
 import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
-// Stands in for the compiler, which cannot make code for this runtime yet: Kotlin turns a `suspend` function into the same kind
-// of state machine, and [Do] is the frame that holds one. What the compiler will make by itself is written out in Generated.java.
+// Stands in for the compiler, so that the runtime has tests of its own: Kotlin turns a `suspend` function into the same kind
+// of state machine, and [Do] is the frame that holds one. What the compiler makes is written out in Generated.java.
 
 val POS = Pos("test", 1, 1)
 
@@ -38,6 +38,11 @@ class TestHost : Host {
     override fun failed(exit: Exit) = if (exit is Failure) Failed(exit.error) else Crashed((exit as Panic).text())
     override fun timedOut() = TimedOut
     override fun gone(reason: Any?) = Gone(reason)
+    override fun some(value: Any?) = listOf(value)
+    override fun none() = listOf<Any?>()
+    override fun timeout() = TimedOut
+    override fun println(line: String) = kotlin.io.println(line)
+    override fun readLine() = ""
     override fun report(actor: String, exit: Exit) = report("$actor: ${describe(exit)}")
     override fun report(problem: String) { reports += problem }
     override fun describe(exit: Exit) = when (exit) {

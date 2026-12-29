@@ -1,5 +1,7 @@
 package korvai.rt;
 
+import kotlin.Unit;
+
 /** What fibers do with time. */
 public final class Clocks {
     private Clocks() { }
@@ -9,9 +11,9 @@ public final class Clocks {
 
     public static Object sleep(Ctx cx, long nanos) { return cx.point() ? cx.defer(c -> sleepNow(c, nanos)) : sleepNow(cx, nanos); }
 
-    private static Object sleepNow(Ctx cx, long nanos) {
+    static Object sleepNow(Ctx cx, long nanos) {
         cx.check();
-        if (nanos <= 0) return null;
+        if (nanos <= 0) return Unit.INSTANCE;
         Sleep s = new Sleep(cx.fiber);
         s.arm(cx, nanos);
         return cx.pause(s);
@@ -20,7 +22,7 @@ public final class Clocks {
     private static final class Sleep extends Timer {
         Sleep(Fiber fiber) { super(fiber); }
         @Override boolean ready() { return due; }
-        @Override Object take(Ctx cx) { return null; }
+        @Override Object take(Ctx cx) { return Unit.INSTANCE; }
         @Override void abandon(Ctx cx) { disarm(cx); }
     }
 
@@ -33,6 +35,6 @@ public final class Clocks {
 
     private static Object yielded(Ctx cx) {
         cx.check();
-        return null;
+        return Unit.INSTANCE;
     }
 }
