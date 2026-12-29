@@ -7,6 +7,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.Assumptions.assumeTrue
 
 /**
  * Runs random programs full of handlers on both runtimes, which must print the same. Each has only one fiber that does something at
@@ -15,7 +16,7 @@ import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 class RandomHandlersTest : KorvaiTest() {
     @Test
     fun `both runtimes agree`() {
-        if (!FIBERS) return
+        assumeTrue(FIBERS, "compares the new runtime with the old one, so only one of them has to run it")
         var ran = 0
         for (seed in 0 until 240) {
             val source = RandomHandlers(seed).program(3 + seed % 3)
