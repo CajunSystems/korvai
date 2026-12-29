@@ -101,7 +101,10 @@ public final class Lists {
         return new Loop(List.of(parts), null, pos) {
             private final PersistentList.Builder<Object> out = builder();
             @Override Object call(Ctx cx, Pos pos) { return Code.call(cx, (Fn) item, pos); }
-            @Override boolean took(Object v) { return out.addAll((List<?>) v); }
+            @Override boolean took(Object v) {
+                out.addAll((List<?>) v);   // whose own result is false for an empty part
+                return true;
+            }
             @Override Object result() { return out.build(); }
         }.start(cx);
     }

@@ -75,6 +75,12 @@ abstract class RuntimeTest {
 
 class RuntimeFiberTest : RuntimeTest() {
     @Test
+    fun `a list made in parts has them all, also after an empty one`() = gives(listOf(1, 2, 3)) {
+        val parts = listOf(listOf(1), emptyList(), listOf(2, 3)).map { part -> Fn0 { cx -> body { sleep(1); part }.run(cx) } }
+        call { Lists.concat(parts.toTypedArray<Fn>(), it, POS) }
+    }
+
+    @Test
     fun `a scope ends when all of its fibers have`() = gives(3) {
         val n = AtomicInteger()
         scope { repeat(3) { i -> fork { sleep(i * 5L); n.incrementAndGet() } } }
