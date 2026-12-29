@@ -63,7 +63,7 @@ handler returns, until a `scope` says so.
 either. `./gradlew check` runs every test on both.
 
 The compiler can also make code for the runtime that is to replace this one, which only tests use so far:
-see [what step 2 did](runtime-rewrite.md#14-what-step-2-did).
+see [what step 2 did](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#14-what-step-2-did).
 
 Milliseconds for a warm run on the development container, one sample each, so only the rough ratios mean anything:
 
