@@ -974,6 +974,8 @@ Milliseconds on the machine of section 12, the third run in one process.
 3. **The body of a handler inside a deterministic run cannot be resumed outside of it**, as when a clause gives its `resume` to an operation that is handled around
    the run. That is a panic. The old runtime could do it. (The panic came with step 4, but it spoke of the opposite case.)
 
+On both runtimes, a report now says if the five seconds to look for a simpler failure were not enough.
+
 A thread that `Runtime.live.run` blocks inside a pure function now ends with the program. It stayed until the process ended.
 
 ### What later steps have to know

@@ -178,17 +178,20 @@ private suspend fun SequenceScope<Attempt>.attempt(seed: Long, x: Exploration): 
 /**
  * What `forAllSeeds` has to run, one after the other, each before the next is asked for: the body with each seed until one fails, and
  * then with simpler inputs and a simpler schedule, as long as the failure is the same. Ends with a [Panic] that describes that.
+ * After [seconds] it takes the simplest that it has found.
  */
-fun forAllSeeds(seeds: Iterable<Long>): Iterator<Attempt> = iterator {
+fun forAllSeeds(seeds: Iterable<Long>, seconds: Int = 5): Iterator<Attempt> = iterator {
     for (seed in seeds) {
         val first = Decisions()
         val problem = attempt(seed, Exploration(seed, first, false)) ?: continue
-        val simplest = Shrinking(seed, first, problem).run { shrink() }
+        val search = Shrinking(seed, first, problem, seconds)
+        val simplest = search.run { shrink() }
         val x = Exploration(seed, Decisions(simplest), true)
         val exit = attempt(seed, x) ?: problem
         val parts = listOf(
             "seed $seed failed: ${Natives.describe(exit)}", inputs(x, "simplest inputs found:"),
             schedule(x.events, "simplest schedule found, with ${x.decisions.scheduled} forced choice(s):"),
+            if (search.stopped) "the search was stopped after $seconds seconds, so there may be a simpler one" else null,
             "to keep it as a test: replay(\"${x.decisions.saved(seed)}\") { seed -> ... }",
         )
         throw Panic(parts.filterNotNull().joinToString("\n"), null, isReport = true)
@@ -225,11 +228,19 @@ private fun alike(a: Exit, b: Exit, inputs: Boolean) = when {
  * Looks for a simpler run than [start], which failed with [problem]. Every step makes the list of decisions shorter or one of its
  * numbers smaller, so this comes to an end.
  */
-private class Shrinking(private val seed: Long, private val start: Decisions, private val problem: Exit) {
+private class Shrinking(private val seed: Long, private val start: Decisions, private val problem: Exit, seconds: Int) {
     private var run = start
     private var best = start.list
-    private val end = System.nanoTime() + 5_000_000_000
-    private fun late() = System.nanoTime() > end
+    private val end = System.nanoTime() + seconds * 1_000_000_000L
+
+    /** Whether there was no time to try everything. */
+    var stopped = false
+        private set
+
+    private fun late(): Boolean {
+        if (System.nanoTime() >= end) stopped = true
+        return stopped
+    }
 
     /** Whether it fails too with these decisions, which are then the best so far. */
     private suspend fun SequenceScope<Attempt>.works(list: LongArray): Boolean {

@@ -3169,6 +3169,16 @@ class GenTest : KorvaiTest() {
     }
 
     @Test
+    fun `a report says if there was no time to look for the simplest failure`() {
+        fun report(seconds: Int) = assertFailsWith<Panic> {
+            for (a in forAllSeeds(listOf(1L), seconds)) if (a.exploration.number(0, 1_000_000, Pos("t.krv", 1, 1)) >= 0) a.exit = Panic("no", null)
+        }.msg
+        val note = "the search was stopped after 0 seconds, so there may be a simpler one"
+        assertContains(report(0).lines(), note)
+        assertFalse("the search was stopped" in report(60))
+    }
+
+    @Test
     fun `a failure in an item, or in a handler around it all`() = assertEquals(
         "item 1\nitem 1\nclause\n303\n0 0 7\n0 1 7\n1 0 7\n1 1 7",
         main(
