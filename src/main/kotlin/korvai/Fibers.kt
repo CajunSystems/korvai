@@ -9,6 +9,7 @@ import korvai.rt.Lists
 import korvai.rt.Live
 import korvai.rt.Native
 import korvai.rt.Operations
+import korvai.rt.Properties
 import korvai.rt.Regions
 
 /** A program compiled for the runtime `korvai.rt`, which does not have everything yet: docs/runtime-rewrite.md says what comes when. */
@@ -51,7 +52,10 @@ fun fiberNative(lookup: MethodHandles.Lookup, name: String, type: Class<*>): Nat
 /** What [Natives] is for the other runtime: the functions of the prelude that are not written in Korvai, and the world outside. */
 class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
     private val library = Library(prelude)
-    private val natives = library.functions.mapValues { (_, f) -> Native { _, a, pos -> f(a, pos) } } + waiting
+    private val natives = library.functions.mapValues { (_, f) -> Native { _, a, pos -> f(a, pos) } } + waiting + mapOf(
+        "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
+        "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
+    )
 
     /** While something runs. */
     private var live: Live? = null
@@ -101,7 +105,7 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
 
     companion object {
         /** The built-in effects that `Operations` has. */
-        val effects = setOf("Console", "Fail", "Clock", "Random", "Fiber", "Actor", "Actors", "Supervision")
+        val effects = setOf("Console", "Fail", "Clock", "Random", "Fiber", "Actor", "Actors", "Supervision", "Gen")
 
         /** The functions that may pause, or that call the program. */
         private val waiting = mapOf(
@@ -121,6 +125,6 @@ class Fibers(prelude: List<Ctor>, private val host: Host) : korvai.rt.Host {
         )
 
         /** All that there is for [Platform.FIBERS]. */
-        val functions = Library(emptyList()).functions.keys + waiting.keys
+        val functions = Library(emptyList()).functions.keys + waiting.keys + "forAllSeeds" + "replay"
     }
 }

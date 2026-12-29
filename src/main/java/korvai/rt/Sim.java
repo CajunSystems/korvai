@@ -13,6 +13,9 @@ import java.util.random.RandomGeneratorFactory;
 import java.util.stream.Collectors;
 import korvai.Decisions;
 import korvai.Exit;
+import korvai.Exploration;
+import korvai.Op;
+import korvai.Pos;
 
 /**
  * Runs tasks one at a time, so that a run depends on nothing but the program, the seed and the {@link Decisions}. Before each
@@ -52,6 +55,8 @@ public final class Sim extends Scheduler {
     private final ArrayDeque<Fiber> outside = new ArrayDeque<>();
     /** The fiber that this is part of, or null. */
     volatile Fiber driver;
+    /** What the tasks have done, if somebody wants to know. */
+    private ArrayList<Exploration.Event> events;
 
     private Root root;
     private boolean over;
@@ -97,6 +102,10 @@ public final class Sim extends Scheduler {
     }
 
     Root root() { return root; }
+
+    /** From now on {@link #events} says what happens. */
+    void trace() { events = new ArrayList<>(); }
+    List<Exploration.Event> events() { return events; }
 
     /** {@code handlers} are those around the run. */
     void start(Node handlers, Body body) {
@@ -192,20 +201,30 @@ public final class Sim extends Scheduler {
 
         @Override int budget() { return 0; }
 
-        @Override boolean letOthers(Ctx cx) {
+        @Override boolean letOthers(Ctx cx, Object what, Pos pos) {
             if (++steps > MAX_STEPS) {
                 // Only the whole run can fail with this: a supervisor would go on, or the test would never look at the actor.
                 broken = Exits.panic("still running after " + MAX_STEPS + " steps");
                 return true;
             }
             Fiber f = choose(cx.fiber);
-            if (f == cx.fiber) return false;
+            if (f == cx.fiber) {
+                performs(cx, what, pos);
+                return false;
+            }
             chosen = f;
             return true;
         }
 
         /** So that the schedule stays the same. */
-        @Override void pausesAnyway(Ctx cx) { chosen = cx.fiber; }
+        @Override void pausesAnyway(Ctx cx, Object what) {
+            chosen = cx.fiber;
+            if (events != null && what != null) events.removeLast();   // it comes again when the task goes on
+        }
+
+        @Override void performs(Ctx cx, Object what, Pos pos) {
+            if (events != null && what != null) events.add(new Exploration.Event(names.get(cx.fiber), what instanceof Op op ? op.getName() : (String) what, pos));
+        }
 
         @Override long now() { return now; }
         @Override long date() { return now; }

@@ -8,6 +8,7 @@ import korvai.Decisions
 import korvai.Exit
 import korvai.Failure
 import korvai.Panic
+import korvai.Pos
 import korvai.Unwind
 import korvai.rt.OnFull.BLOCK
 import korvai.rt.OnFull.DROP_NEWEST
@@ -742,6 +743,26 @@ class RuntimeSchedulerTest : RuntimeTest() {
     }
 
     @Test
+    fun `a thread that is blocked by a runtime in a pure function ends with the program`() {
+        val rt = Live(2, TestHost())
+        val never = object : Wait() {
+            override fun ready() = false
+            override fun take(cx: Ctx) = null
+        }
+        val t = Thread { runCatching { rt.run { cx -> cx.worker.await(cx.fiber, never) } } }.apply { isDaemon = true; start() }
+        val end = System.nanoTime() + 10_000_000_000
+        // One more has started in its place by then.
+        while (rt.workers.size < 3 && System.nanoTime() < end) Thread.sleep(1)
+        assertEquals(3, rt.workers.size)
+        rt.shutdown()
+        t.join(10_000)
+        for (w in rt.workers) {
+            w.thread.join(10_000)
+            assertTrue(!w.thread.isAlive, "${w.thread.name} is still there")
+        }
+    }
+
+    @Test
     fun `whoever runs a program hears that the runtime was shut down, whenever that was`() {
         repeat(300) { i ->
             val rt = Live(2, TestHost())
@@ -865,6 +886,21 @@ class RuntimeSimTest : RuntimeTest() {
     }
 
     private fun run(seed: Long, d: Decisions) = Run(TestHost()).also { r -> Sim(r.host, seed, d).run(body { program(r) }) }
+
+    @Test
+    fun `a pause before something without a name takes nothing out of the trace`() {
+        val sim = Sim(TestHost(), 1, Decisions()).apply { trace() }
+        val pos = Pos("t.krv", 1, 1)
+        sim.run { cx ->
+            for (what in listOf("a", null, "b")) {
+                assertTrue(!cx.worker.letOthers(cx, what, pos))
+                cx.worker.pausesAnyway(cx, what)
+                cx.worker.performs(cx, what, pos)
+            }
+            null
+        }
+        assertEquals(listOf("a", "b"), sim.events().map { it.what })
+    }
 
     @Test
     fun `the same seed makes the same choices, a hundred times`() {

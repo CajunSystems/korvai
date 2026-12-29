@@ -33,7 +33,7 @@ public final class Clocks {
         return yielded(cx);
     }
 
-    private static Object yielded(Ctx cx) {
+    static Object yielded(Ctx cx) {
         cx.check();
         return Unit.INSTANCE;
     }

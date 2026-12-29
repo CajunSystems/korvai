@@ -756,7 +756,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                             if (effect.name !in Fibers.effects) throw NotYet("the effect ${effect.name}", e.pos)
                             e.args.forEach { emit(it, Kind.REF) }
                             pos(e.pos)
-                            b.invokestatic(OPERATIONS, e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
+                            b.invokestatic(OPERATIONS, if (effect.name == "Gen") "gen" + e.op.name.replaceFirstChar(Char::uppercase) else e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
                         } else {
                             b.getstatic(owner(e.owner), field(e.op), OP)
                             if (e.args.size > 1) objects(e.args) else e.args.forEach { emit(it, Kind.REF) }

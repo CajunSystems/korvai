@@ -2837,6 +2837,20 @@ class SimulationTest : KorvaiTest() {
     fun `a run cannot resume the body of a handler around it`() {
         assumeTrue(FIBERS, "the old runtime calls it a deadlock")
         assertContains(panic("handle p(1) with P { p(n) -> Runtime.deterministic(1).run { resume(n) } }", "effect P { p(n: Int): Int }"), "a deterministic run cannot resume the body")
+        // And the other way round, which the old runtime can do.
+        assertContains(
+            panic(
+                "handle mid() with O { o(f) -> resume(7) }",
+                """
+                effect O { o(f: () -> Int / {Fiber, Clock, O}): Int }
+                effect I { i(): Int }
+                fun body(): Int / {I, O} = i() + 1
+                fun go(): Int / {O, Fiber, Clock} = handle body() with I { i() -> o({ resume(5) }) }
+                fun mid(): Int / {O, Fiber, Clock} = handle Runtime.deterministic(1).run { go() } with O { o(f) -> { val r = f(); resume(r) } }
+                """,
+            ),
+            "the body of a handler in a deterministic run cannot be resumed outside of it",
+        )
     }
 
     @Test
@@ -3143,6 +3157,61 @@ class GenTest : KorvaiTest() {
     fun `an error with a constructor is told apart by it`() {
         assertContains(failure("type_error()", "type E = A(n: Int) | B\nfun type_error(): Unit / {Gen, Fail[E]} = { val x = Gen.int(0, 100); if x > 30 { fail(A(x)) } else if x > 20 { fail(B) } }"), Regex("A\\(31\\)|B"))
     }
+
+    @Test
+    fun `the same failure is found whichever way the program runs`() {
+        // Compiled or not, on both runtimes, and with a pause at every operation.
+        val message = failure(lost, cell)
+        // Without the JDK's continuations, the old runtime has more to decide: when the body of a handler and its clauses take turns.
+        val last = if (!FIBERS && System.getProperty("korvai.fallback") != null) 17 else 10
+        assertEquals("2:0=1/2,1=1/101,2=1/2,$last=1/2", Regex("replay\\(\"(.*)\"\\)").find(message)!!.groupValues[1])
+        assertEquals(message, failure(lost, cell))
+    }
+
+    @Test
+    fun `a report says if there was no time to look for the simplest failure`() {
+        fun report(seconds: Int) = assertFailsWith<Panic> {
+            for (a in forAllSeeds(listOf(1L), seconds)) if (a.exploration.number(0, 1_000_000, Pos("t.krv", 1, 1)) >= 0) a.exit = Panic("no", null)
+        }.msg
+        val note = "the search was stopped after 0 seconds, so there may be a simpler one"
+        assertContains(report(0).lines(), note)
+        assertFalse("the search was stopped" in report(60))
+    }
+
+    @Test
+    fun `a failure in an item, or in a handler around it all`() = assertEquals(
+        "item 1\nitem 1\nclause\n303\n0 0 7\n0 1 7\n1 0 7\n1 1 7",
+        main(
+            """
+            forAllSeeds(2) { _ -> println(recover({ Gen.list(3) { if Gen.int(0, 9) >= 0 { fail("item") } else { 1 } }.toString }) { e: String -> e } + " " + Gen.int(1, 1).toString) }
+            println(recover({ handle forAllSeeds(5) { s -> { o(s); () } } with O { o(n) -> if n == 2 { fail("clause") } else { resume(n) } }; "no" }) { e: String -> e })
+            println((handle { forAllSeeds(5) { s -> { o(s); () } }; 0 } with O { o(n) -> if n == 3 { n } else { val r = resume(n); r + 100 } }).toString)
+            forAllSeeds(2) { s -> forAllSeeds(2) { t -> println("${'$'}{s} ${'$'}{t} ${'$'}{Gen.int(7, 7)}") } }
+            """,
+            "effect O { o(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `cancelling ends a search`() {
+        assumeTrue(FIBERS, "the old runtime tries all seeds first")
+        for (body in listOf("pure(1000); ()", "Runtime.deterministic(s).run { Clock.sleep(1.second) }")) assertEquals(
+            "None",
+            main("println((timeout(30.millis) { forAllSeeds(1_000_000_000) { s -> { $body } } }).toString)", "fun pure(n: Int): Int = if n == 0 { 0 } else { pure(n - 1) }"),
+        )
+    }
+
+    @Test
+    fun `a property in a function whose type does not say that it waits`() = assertEquals(
+        "ok",
+        main(
+            "prop(); apply({ prop() }); println(\"ok\")",
+            """
+            fun prop(): Unit = forAllSeeds(5) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) }; Runtime.live.run { Clock.sleep(1.millis) } } }
+            fun apply(f: () -> Unit): Unit = f()
+            """,
+        ),
+    )
 
     @Test
     fun `fibers and nested runs can draw, whatever handles Gen outside`() {
@@ -3743,24 +3812,6 @@ class ExamplesTest : KorvaiTest() {
     fun `cluster work`() {
         val m = Korvai.load("cluster-work", example("cluster-work"))
         m.tests.forEach(program(m)::runTest)
-    }
-
-    /** What there is instead of `forAllSeeds` for now. */
-    private fun withLoop(name: String) = example(name).replace("forAllSeeds(", "seeds(") +
-        "\nfun seeds[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); seeds(n - 1, f) }\n"
-
-    @Test
-    fun `booking with any schedule`() {
-        val m = Korvai.load("booking", withLoop("booking"))
-        m.tests.forEach(program(m)::runTest)
-        assertEquals(6, run(withLoop("booking")).lines().size)
-    }
-
-    @Test
-    fun `race with any schedule`() {
-        val m = Korvai.load("race", withLoop("race"))
-        assertContains(assertFailsWith<Panic> { program(m).runTest(m.tests[0]) }.msg, "an increment was lost")
-        program(m).runTest(m.tests[1])
     }
 
     @Test

@@ -16,10 +16,12 @@ open class Unwind : Exit(null)
 class Failure(val error: Any?, val pos: Pos) : Exit(null)
 
 /** A bug in the program, such as a failed match. Handlers cannot catch it; supervisors see it. */
-class Panic(
+class Panic @JvmOverloads constructor(
     val msg: String, val pos: Pos?,
     /** Where in Java it comes from, line by line, if it does. */
     val trace: List<String> = emptyList(),
+    /** [msg] says itself where the problem is, so it needs no [pos]. */
+    val isReport: Boolean = false,
 ) : Exit(msg) {
     fun text() = if (pos == null) msg else "$msg (at $pos)"
 }

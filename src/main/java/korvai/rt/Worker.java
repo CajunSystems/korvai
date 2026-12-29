@@ -1,5 +1,7 @@
 package korvai.rt;
 
+import korvai.Pos;
+
 /** What a task may ask of the worker that runs it. It learns which one that is from {@link Ctx#worker} and nowhere else. */
 abstract class Worker {
     final Scheduler rt;
@@ -16,7 +18,7 @@ abstract class Worker {
     abstract int budget();
 
     /** Whether the task has to give others a turn before its next operation. */
-    abstract boolean letOthers(Ctx cx);
+    abstract boolean letOthers(Ctx cx, Object what, Pos pos);
 
     /**
      * Returns once {@code w} is ready, for a fiber that has to keep its stack: a runtime inside a function whose type does not say
@@ -25,7 +27,10 @@ abstract class Worker {
     abstract void await(Fiber f, Wait w);
 
     /** The task pauses before its next operation, although {@link #letOthers} did not ask for that. Only for tests. */
-    void pausesAnyway(Ctx cx) { }
+    void pausesAnyway(Ctx cx, Object what) { }
+
+    /** The task performs {@code what} now, after others had their turn. See {@link Ctx#point}. */
+    void performs(Ctx cx, Object what, Pos pos) { }
 
     /** The time in nanoseconds that timeouts go by, from any starting point. */
     abstract long now();

@@ -16,10 +16,10 @@ import kotlin.Unit;
 public final class Operations {
     private Operations() { }
 
-    private static Object perform(Ctx cx, Pos pos, Body op) {
+    private static Object perform(Ctx cx, String what, Pos pos, Body op) {
         cx.at = pos;
         try {
-            return cx.point() ? cx.defer(op) : op.run(cx);
+            return cx.point(what, pos) ? cx.defer(what, pos, op) : op.run(cx);
         } catch (Panic p) {
             throw (Panic) Code.at(p, pos);
         }
@@ -64,7 +64,7 @@ public final class Operations {
     public static Object println(Ctx cx, Object s, Pos pos) {
         Handler h = handler(cx, "Console");
         if (h != null) return h.perform(cx, "println", pos, s);
-        return perform(cx, pos, c -> {
+        return perform(cx, "println", pos, c -> {
             c.check();
             host(c).println((String) s);
             return Unit.INSTANCE;
@@ -75,7 +75,7 @@ public final class Operations {
         Handler by = handler(cx, "Console");
         if (by != null) return by.perform(cx, "readLine", pos);
         Host h = host(cx);
-        return perform(cx, pos, c -> {
+        return perform(cx, "readLine", pos, c -> {
             if (c.fiber.rt instanceof Sim) throw Exits.panic("a deterministic run cannot read the terminal; handle Console");
             return Blocking.callNow(c, h::readLine);
         });
@@ -84,7 +84,7 @@ public final class Operations {
     public static Object now(Ctx cx, Pos pos) {
         Handler h = handler(cx, "Clock");
         if (h != null) return h.perform(cx, "now", pos);
-        return perform(cx, pos, c -> {
+        return perform(cx, "now", pos, c -> {
             c.check();
             return new DurationV(Clocks.now(c));
         });
@@ -93,13 +93,13 @@ public final class Operations {
     public static Object sleep(Ctx cx, Object d, Pos pos) {
         Handler h = handler(cx, "Clock");
         if (h != null) return h.perform(cx, "sleep", pos, d);
-        return perform(cx, pos, c -> Clocks.sleepNow(c, nanos(d)));
+        return perform(cx, "sleep", pos, c -> Clocks.sleepNow(c, nanos(d)));
     }
 
     public static Object nextInt(Ctx cx, Object bound, Pos pos) {
         Handler h = handler(cx, "Random");
         if (h != null) return h.perform(cx, "nextInt", pos, bound);
-        return perform(cx, pos, c -> {
+        return perform(cx, "nextInt", pos, c -> {
             c.check();
             long b = (Long) bound;
             if (b <= 0) throw Exits.panic("the bound of nextInt must be positive");
@@ -112,32 +112,33 @@ public final class Operations {
     public static Object fork(Ctx cx, Object body, Pos pos) {
         Handler h = handler(cx, "Fiber");
         if (h != null) return h.perform(cx, "fork", pos, body);
-        return perform(cx, pos, c -> Forked.forkNow(c, Code.body(body, pos)));
+        return perform(cx, "fork", pos, c -> Forked.forkNow(c, Code.body(body, pos)));
     }
 
     public static Object join(Ctx cx, Object task, Pos pos) {
         Handler h = handler(cx, "Fiber");
         if (h != null) return h.perform(cx, "join", pos, task);
         // It can find only after a pause that there is no value.
-        return then(cx, perform(cx, pos, c -> ((Forked) task).joinNow(c, false)), pos, (c, v) -> v);
+        return then(cx, perform(cx, "join", pos, c -> ((Forked) task).joinNow(c, false)), pos, (c, v) -> v);
     }
 
     public static Object joinOption(Ctx cx, Object task, Pos pos) {
         Handler h = handler(cx, "Fiber");
         if (h != null) return h.perform(cx, "joinOption", pos, task);
-        return then(cx, perform(cx, pos, c -> ((Forked) task).joinNow(c, true)), pos, (c, v) -> v == Forked.NONE ? host(c).none() : host(c).some(v));
+        return then(cx, perform(cx, "joinOption", pos, c -> ((Forked) task).joinNow(c, true)), pos, (c, v) -> v == Forked.NONE ? host(c).none() : host(c).some(v));
     }
 
     public static Object cancel(Ctx cx, Object task, Pos pos) {
         Handler h = handler(cx, "Fiber");
         if (h != null) return h.perform(cx, "cancel", pos, task);
-        return perform(cx, pos, ((Forked) task)::cancelNow);
+        return perform(cx, "cancel", pos, ((Forked) task)::cancelNow);
     }
 
     public static Object yield(Ctx cx, Pos pos) {
         Handler h = handler(cx, "Fiber");
         if (h != null) return h.perform(cx, "yield", pos);
-        return Clocks.yield(cx);
+        cx.budget = 0;
+        return perform(cx, "yield", pos, Clocks::yielded);
     }
 
     // ---- Actor and Actors ----
@@ -145,25 +146,25 @@ public final class Operations {
     public static Object receive(Ctx cx, Pos pos) {
         Handler h = handler(cx, "Actor");
         if (h != null) return h.perform(cx, "receive", pos);
-        return perform(cx, pos, Actors::receiveNow);
+        return perform(cx, "receive", pos, Actors::receiveNow);
     }
 
     public static Object receiveWithin(Ctx cx, Object d, Pos pos) {
         Handler h = handler(cx, "Actor");
         if (h != null) return h.perform(cx, "receiveWithin", pos, d);
-        return then(cx, perform(cx, pos, c -> Actors.receiveWithinNow(c, nanos(d))), pos, (c, m) -> m == Actor.NOTHING ? host(c).none() : host(c).some(m));
+        return then(cx, perform(cx, "receiveWithin", pos, c -> Actors.receiveWithinNow(c, nanos(d))), pos, (c, m) -> m == Actor.NOTHING ? host(c).none() : host(c).some(m));
     }
 
     public static Object self(Ctx cx, Pos pos) {
         Handler h = handler(cx, "Actor");
         if (h != null) return h.perform(cx, "self", pos);
-        return Actors.self(cx);
+        return perform(cx, "self", pos, Actors::selfNow);
     }
 
     public static Object watch(Ctx cx, Object target, Object message, Pos pos) {
         Handler h = handler(cx, "Actor");
         if (h != null) return h.perform(cx, "watch", pos, target, message);
-        return perform(cx, pos, c -> {
+        return perform(cx, "watch", pos, c -> {
             if (!(target instanceof Actor a)) throw Exits.panic("this is where an answer goes, and not an actor that can be watched");
             return Actors.watchNow(c, a, (x, event) -> Code.callNow(x, message, event, pos));
         });
@@ -172,13 +173,13 @@ public final class Operations {
     public static Object send(Ctx cx, Object to, Object message, Pos pos) {
         Handler h = handler(cx, "Actors");
         if (h != null) return h.perform(cx, "send", pos, to, message);
-        return perform(cx, pos, c -> Actors.sendNow(c, (Ref) to, message));
+        return perform(cx, "send", pos, c -> Actors.sendNow(c, (Ref) to, message));
     }
 
     public static Object sendWithin(Ctx cx, Object to, Object message, Object d, Pos pos) {
         Handler h = handler(cx, "Actors");
         if (h != null) return h.perform(cx, "sendWithin", pos, to, message, d);
-        return then(cx, perform(cx, pos, c -> Actors.sendWithinNow(c, (Ref) to, message, nanos(d))), pos, (c, sent) -> {
+        return then(cx, perform(cx, "sendWithin", pos, c -> Actors.sendWithinNow(c, (Ref) to, message, nanos(d))), pos, (c, sent) -> {
             if (sent == Boolean.TRUE) return Unit.INSTANCE;
             return fail(c, host(c).timeout(), pos);
         });
@@ -190,7 +191,7 @@ public final class Operations {
         Actor.Map request = (x, answer) -> Code.callNow(x, args[1], answer, pos);
         long nanos = nanos(args[2]);
         Handler h = handler(cx, "Actors");
-        Object v = perform(cx, pos, h == null ? c -> Ask.ask(c, to, request, nanos)
+        Object v = perform(cx, "ask", pos, h == null ? c -> Ask.ask(c, to, request, nanos)
             : c -> Ask.through(c, to, request, m -> x -> h.perform(x, "sendWithin", pos, to, m, args[2]), nanos));
         return then(cx, v, pos, (c, a) -> a instanceof AskError e ? fail(c, e.error(), pos) : a);
     }
@@ -198,7 +199,7 @@ public final class Operations {
     public static Object spawn(Ctx cx, Object name, Object body, Object mailbox, Pos pos) {
         Handler h = handler(cx, "Actors");
         if (h != null) return h.perform(cx, "spawn", pos, name, body, mailbox);
-        return perform(cx, pos, c -> spawn(c, name, body, Limit.of(mailbox), null, pos));
+        return perform(cx, "spawn", pos, c -> spawn(c, name, body, Limit.of(mailbox), null, pos));
     }
 
     private static Object spawn(Ctx cx, Object name, Object body, Limit limit, Actor supervisor, Pos pos) {
@@ -233,34 +234,61 @@ public final class Operations {
         Handler h = handler(cx, "Supervision");
         if (h != null) return h.perform(cx, "startChild", pos, name, boot);
         Boot b = (Boot) boot;
-        return perform(cx, pos, c -> spawn(c, name, b.start, b.limit, c.env.actor(), pos));
+        return perform(cx, "startChild", pos, c -> spawn(c, name, b.start, b.limit, c.env.actor(), pos));
     }
 
     public static Object haltChild(Ctx cx, Object child, Pos pos) {
         Handler h = handler(cx, "Supervision");
         if (h != null) return h.perform(cx, "haltChild", pos, child);
-        return perform(cx, pos, c -> Actors.haltNow(c, (Actor) child));
+        return perform(cx, "haltChild", pos, c -> Actors.haltNow(c, (Actor) child));
     }
 
     public static Object restartChild(Ctx cx, Object child, Object boot, Pos pos) {
         Handler h = handler(cx, "Supervision");
         if (h != null) return h.perform(cx, "restartChild", pos, child, boot);
-        return perform(cx, pos, c -> Actors.restartNow(c, (Actor) child, Code.body(((Boot) boot).start, pos)));
+        return perform(cx, "restartChild", pos, c -> Actors.restartNow(c, (Actor) child, Code.body(((Boot) boot).start, pos)));
     }
 
     public static Object releaseChild(Ctx cx, Object child, Object reason, Pos pos) {
         Handler h = handler(cx, "Supervision");
         if (h != null) return h.perform(cx, "releaseChild", pos, child, reason);
-        return perform(cx, pos, c -> Actors.releaseNow(c, (Actor) child, reason));
+        return perform(cx, "releaseChild", pos, c -> Actors.releaseNow(c, (Actor) child, reason));
     }
 
     public static Object incarnation(Ctx cx, Object child, Pos pos) {
         Handler h = handler(cx, "Supervision");
         if (h != null) return h.perform(cx, "incarnation", pos, child);
-        return perform(cx, pos, c -> {
+        return perform(cx, "incarnation", pos, c -> {
             c.check();
             return ((Actor) child).incarnation();
         });
+    }
+
+    // ---- Gen. Their names in the prelude could not be those of methods ----
+
+    public static Object genInt(Ctx cx, Object from, Object to, Pos pos) {
+        Handler h = handler(cx, Handler.GEN);
+        return h != null ? h.perform(cx, "int", pos, from, to) : Properties.nextInt(cx, from, to, pos);
+    }
+
+    public static Object genBool(Ctx cx, Pos pos) {
+        Handler h = handler(cx, Handler.GEN);
+        return h != null ? h.perform(cx, "bool", pos) : Properties.bool(cx, pos);
+    }
+
+    public static Object genOneOf(Ctx cx, Object all, Pos pos) {
+        Handler h = handler(cx, Handler.GEN);
+        return h != null ? h.perform(cx, "oneOf", pos, all) : Properties.oneOf(cx, all, pos);
+    }
+
+    public static Object genString(Ctx cx, Object max, Pos pos) {
+        Handler h = handler(cx, Handler.GEN);
+        return h != null ? h.perform(cx, "string", pos, max) : Properties.string(cx, max, pos);
+    }
+
+    public static Object genList(Ctx cx, Object max, Object item, Pos pos) {
+        Handler h = handler(cx, Handler.GEN);
+        return h != null ? h.perform(cx, "list", pos, max, item) : Properties.list(cx, max, item, pos);
     }
 
     // ---- Functions of the prelude ----

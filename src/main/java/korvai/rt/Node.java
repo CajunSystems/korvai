@@ -1,6 +1,8 @@
 package korvai.rt;
 
-/** One of the handlers around some code, or the edge of a fiber. They are linked from the inside to the outside. */
+import korvai.Exploration;
+
+/** One of the handlers around some code, or the edge of a fiber, or where the inputs of a property come from. They are linked from the inside to the outside. */
 final class Node {
     /** What it handles: the {@code EffectTag}, or the name if that is a built-in one. Null for an edge. */
     final Object effect;
@@ -9,18 +11,42 @@ final class Node {
     volatile Node next;
     /** This is the edge of an actor, which has a mailbox of its own. */
     private final boolean ofActor;
+    /** For an entry for {@code Gen} that is no handler: where the inputs come from. */
+    private final Exploration inputs;
 
     Node(Object effect, Handler handler, Node next) {
         this.effect = effect;
         this.handler = handler;
         this.next = next;
         ofActor = false;
+        inputs = null;
+    }
+
+    /** What is around the body of {@code forAllSeeds}: the inputs come from {@code x}, and a failure in it goes no further. */
+    static Node inputs(Node around, Exploration x) { return parts(new Node(around, false), x); }
+
+    /** The same for what is inside of an input. A failure there is not kept in. */
+    static Node parts(Node around, Exploration x) { return new Node(around, x); }
+
+    private Node(Node next, Exploration inputs) {
+        effect = Handler.GEN;
+        handler = null;
+        this.next = next;
+        ofActor = false;
+        this.inputs = inputs;
+    }
+
+    /** Where {@code Gen} without a handler gets its inputs, or null if that is nowhere. */
+    static Exploration inputs(Node n) {
+        for (; n != null; n = n.next) if (n.inputs != null) return n.inputs;
+        return null;
     }
 
     private Node(Node next, boolean ofActor) {
         effect = handler = null;
         this.next = next;
         this.ofActor = ofActor;
+        inputs = null;
     }
 
     /** For a new fiber that is started in {@code around}. A failure in it goes no further than this. */

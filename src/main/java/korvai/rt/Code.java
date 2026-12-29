@@ -52,5 +52,5 @@ public final class Code {
     }
 
     /** {@code t}, which says where it comes from if nothing has yet. The runtime itself does not know. */
-    static Throwable at(Throwable t, Pos pos) { return t instanceof Panic p && p.getPos() == null && pos != null ? new Panic(p.getMsg(), pos, List.copyOf(p.getTrace())) : t; }
+    static Throwable at(Throwable t, Pos pos) { return t instanceof Panic p && p.getPos() == null && pos != null && !p.isReport() ? new Panic(p.getMsg(), pos, List.copyOf(p.getTrace())) : t; }
 }

@@ -61,7 +61,10 @@ final class Resumption implements Fn {
     boolean usedBy(Fiber f) { return by == f; }
 
     @Override public Object enter(Ctx cx, Object[] args, Pos pos) {
-        if (handler.isOutside(cx.fiber)) throw new Panic("a deterministic run cannot resume the body of a handler around it", pos, List.of());
+        if (handler.isOutside(cx.fiber)) {
+            throw new Panic(cx.fiber.rt instanceof Sim ? "a deterministic run cannot resume the body of a handler around it"
+                : "the body of a handler in a deterministic run cannot be resumed outside of it", pos, List.of());
+        }
         if (!leaveFresh(USED)) throw new Panic(state == USED ? "resume was called twice" : "resume was called after its handler clause returned", pos, List.of());
         return resume(cx, args[0]);
     }
