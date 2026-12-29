@@ -25,7 +25,7 @@ public final class Live extends Scheduler {
     private final ArrayDeque<LiveWorker> idle = new ArrayDeque<>();
     private volatile int idleCount;
     private final SecureRandom random = new SecureRandom();
-    private final Monitor monitor = new Monitor(this);
+    final Monitor monitor = new Monitor(this);
     volatile boolean shutdown;
     /** Those who wait in {@link #run}. Also the lock for {@link #shutdown}, so that none of them is missed. */
     private final HashSet<CountDownLatch> callers = new HashSet<>();

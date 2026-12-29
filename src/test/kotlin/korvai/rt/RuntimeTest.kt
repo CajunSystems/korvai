@@ -766,17 +766,15 @@ class RuntimeSchedulerTest : RuntimeTest() {
     private fun losesInterrupt(t: Thread) {
         t.interrupt()
         val end = System.nanoTime() + 5_000_000_000
-        while (t.isAlive && t.isInterrupted && System.nanoTime() < end) Thread.sleep(1)
-        assertTrue(!t.isAlive || !t.isInterrupted, "${t.name} still has the interrupt")
+        while (t.isInterrupted && System.nanoTime() < end) Thread.sleep(1)
+        assertTrue(!t.isInterrupted, "${t.name} still has the interrupt")
     }
 
     @Test
     fun `an interrupt does not keep an idle runtime busy`() {
         val rt = Live(2, TestHost())
         rt.run(body { })
-        // The monitor's thread is not in `workers`.
-        val monitor = Thread.getAllStackTraces().keys.filter { it.name == "korvai-monitor" }
-        for (t in rt.workers.map { it.thread } + monitor) losesInterrupt(t)
+        for (t in rt.workers.map { it.thread } + rt.monitor.thread) losesInterrupt(t)
         assertEquals("goes on", rt.run(body { sleep(1); "goes on" }))
         rt.shutdown()
     }
