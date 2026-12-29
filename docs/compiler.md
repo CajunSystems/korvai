@@ -1,6 +1,6 @@
 # The compiler
 
-Every module becomes one class, written with the JDK's ClassFile API. `korvai run` and `korvai test` compile in memory;
+Every module becomes a class, and so does each constructor of its types, written with the JDK's ClassFile API. `korvai run` and `korvai test` compile in memory;
 `korvai build` puts the same classes in a jar with the runtime. The compiler has no optimiser of its own. It aims for
 code that the JIT handles well.
 
@@ -8,12 +8,13 @@ code that the JIT handles well.
 | --- | --- |
 | Zero | There is one: a `Double` that the JVM makes `-0.0` becomes `0.0`, so `==`, `<=`, patterns and maps agree |
 | Top-level function | A static method, called directly |
-| `Int`, `Double`, `Boolean` | `long`, `double`, `boolean` in parameters, results and locals; boxed in data, collections and lambdas |
+| `Int`, `Double`, `Boolean` | `long`, `double`, `boolean` in parameters, results, locals and fields of that type; boxed in tuples, collections, lambdas and fields of a type parameter |
+| Constructor | A final class with a field for each parameter; one object if it has none. The interpreter has an array instead |
 | Lambda | A static method that takes its captures, made into an object by `LambdaMetafactory` |
 | `var` captured by a lambda | A `Cell`; other variables are plain locals |
 | Tail call of itself | A loop |
 | Tail call of a function value, or in a cycle of functions | Returns the call to its caller, which makes it. No stack, but an allocation |
-| `match` | Tests in order |
+| `match` | Tests in order, with `instanceof` for constructors |
 
 ## Handlers
 
@@ -27,7 +28,8 @@ code that the JIT handles well.
 
 `Continuation` is internal to the JDK and needs `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`. The `korvai` script
 and the jars pass it. Without it everything still works, with a virtual thread per handled computation: much slower, and
-a clause that goes on after `resume` then uses stack for every operation.
+a clause that goes on after `resume` then keeps its frames until the body is over. They would fill the stack, so every 64th
+such `resume` yields: that moves the frames of a virtual thread to the heap, unless native code called it.
 
 ## Who can use a `var`
 
@@ -69,7 +71,7 @@ Milliseconds for a warm run on the development container, one sample each, so on
 | 20,000 inserts into a binary tree | 18 | 137 |
 | 200,000 operations on a state handler | 4 | 33 |
 | 50,000 operations whose clause goes on after `resume` | 82 | 113 |
-| 50,000 actor round trips | 380 | 374 |
+| 50,000 `ask`s to an actor | 265 | 510 |
 
 ## Calling Java
 
@@ -109,7 +111,7 @@ One measurement on the development container (4 cores, GraalVM Community 25.0.2)
 | `fib(38)` | 190 ms | 120 ms |
 | 2M operations on a state handler | 90 ms | 40 ms |
 | 200,000 operations whose clause goes on after `resume` | 1,500 ms | 530 ms |
-| 100,000 actor round trips | 3,000 ms | 2,300 ms |
+| 100,000 `ask`s to an actor | not measured since they became faster (3,000 ms before) | 600 ms (2,300 ms before) |
 
 So: native for commands, small containers and nodes that come and go, a jar for work that keeps the processor busy.
 Under load native needed no less memory than the jar did.

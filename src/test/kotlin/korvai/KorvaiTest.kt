@@ -485,7 +485,7 @@ class CompilerTest : KorvaiTest() {
             println(even(1000000).toString)
             println(through({ n -> n }, 1000000).toString)
             println(viaLambda(1000000).toString)
-            println(handle { ticks(${if (Coroutine.AVAILABLE) 200000 else 1000}); "done" } with Tick { tick() -> { val u = resume(()); u } })
+            println(handle { ticks(${if (Coroutine.AVAILABLE) 200000 else 20000}); "done" } with Tick { tick() -> { val u = resume(()); u } })
             """,
             """
             effect Tick { tick(): Unit }
@@ -530,6 +530,30 @@ class CompilerTest : KorvaiTest() {
         )
         assertEquals("true\ntrue\ntrue\ntrue", out)
     }
+
+    @Test
+    fun `an actor that is too deep to wait for a message is one that crashes`() = assertEquals(
+        "true\ntrue",
+        main(
+            """
+            var died = 0
+            var lived = 0
+            count(300, { n -> {
+              val a = spawn("w") { deep(n * 200); () }
+              watch(a) { e -> match e { Down(Crashed(_)) -> 1; _ -> 0 } }
+              if n < 150 { Clock.sleep(1.millis) }
+              send(a, 1)
+              if receive() == 1 { died = died + 1 } else { lived = lived + 1 }
+            } })
+            println((died > 0).toString)
+            println((lived > 0).toString)
+            """,
+            """
+            fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
+            fun deep(k: Int): Int / {Actor[Int]} = if k == 0 { receive() } else { 1 + deep(k - 1) }
+            """,
+        ),
+    )
 
     @Test
     fun `a deterministic run survives a full stack`() {
@@ -1058,7 +1082,169 @@ class ActorTest : KorvaiTest() {
         ),
     )
 
+    @Test
+    fun `a scope stops the latest actor first, whichever have ended before`() = assertEquals(
+        "b\nd\ne\nc\na",
+        main(
+            """
+            val me = self()
+            scope {
+              start("a", me)
+              val b = start("b", me)
+              start("c", me)
+              val d = start("d", me)
+              start("e", me)
+              end(b)
+              end(d)
+            }
+            """,
+            """
+            fun start(x: String, to: Ref[Int]) = { val a = spawn(x) { try { send(to, 0); val m: Int = receive(); () } finally { println(x) } }; receive(); a }
+            fun end(a: Ref[Int]) = { watch(a) { _ -> 1 }; send(a, 0); receive(); () }
+            """,
+        ),
+    )
+
     private val nobody = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SystemMessages::class.java)) { _, _, _ -> "x" } as SystemMessages
+
+    /** The queue has no lock, so it is for the sender and the receiver to see each other in time. */
+    @Test
+    fun `no message without a limit is left lying, however often the receiver waits`() {
+        val cell = ActorCell("a", null, null, nobody)
+        val back = ActorCell("b", null, null, nobody)
+        val none = CancelToken(null)
+        fun next(c: ActorCell) = c.receive(none, null, { null }) { it }
+        assertTimeoutPreemptively(Duration.ofSeconds(20)) {
+            val receiver = Thread.startVirtualThread { repeat(100_000) { cell.receive(none, null, { null }) { back.tell(it, Worker.current) } } }
+            // One at a time from here on, so nothing that comes later makes up for a lost wake-up.
+            repeat(50_000) {
+                cell.tell(it, Worker.current)
+                assertEquals(it, next(back))
+            }
+            val senders = List(4) { Thread.startVirtualThread { repeat(12_500) { cell.tell(it, Worker.current) } } }
+            repeat(50_000) { next(back) }
+            senders.forEach(Thread::join)
+            receiver.join()
+        }
+    }
+
+    @Test
+    fun `the stack check reserves as much as 256 small calls`() {
+        // That is known to be enough for the JDK's locks and conditions, and what the check once was.
+        fun small(calls: Int): Int = if (calls == 0) 0 else 1 + small(calls - 1)
+        var sum = 0
+        // Compiled code has smaller frames than the interpreter.
+        repeat(50_000) {
+            ensureRoom(LOCK_ROOM)
+            sum += small(256)
+        }
+
+        /** The most that [call] gets through on the stack of this thread. */
+        fun most(call: (Int) -> Unit): Int {
+            var fits = 0
+            var tooMany = 1 shl 22
+            while (tooMany - fits > 1) {
+                val n = (fits + tooMany) / 2
+                try {
+                    call(n)
+                    fits = n
+                } catch (_: StackOverflowError) {
+                    tooMany = n
+                }
+            }
+            return fits
+        }
+        var large = 0
+        var small = 0
+        // Both on one stack, as a thread may get a larger one than it asks for.
+        Thread(null, {
+            large = most { ensureRoom(it) }
+            small = most { sum += small(it) }
+        }, "stack", 4L shl 20).run {
+            start()
+            join()
+        }
+        val worth = LOCK_ROOM.toLong() * small / large
+        assertTrue(worth >= 256, "$LOCK_ROOM large frames take as much as $worth small calls")
+    }
+
+    @Test
+    fun `a sender that runs out of stack still wakes the receiver`() {
+        val cell = ActorCell("a", null, null, nobody)
+        val none = CancelToken(null)
+        val got = java.util.concurrent.atomic.AtomicInteger()
+        var overflows = 0
+        var problem: String? = null
+        val receiver = Thread.startVirtualThread {
+            try {
+                while (true) cell.receive(none, null, { null }) { got.incrementAndGet() }
+            } catch (_: Unwind) {
+            }
+        }
+        fun dive(depth: Int): Int = if (depth > 0) 1 + dive(depth - 1) else {
+            cell.tell(1, Worker.current)
+            1 + dive(0)
+        }
+        val sender = Thread(null, {
+            repeat(300) {
+                try {
+                    dive(it * 7)
+                } catch (e: StackOverflowError) {
+                    overflows++
+                    toExit(e)
+                }
+                if (Worker.current.owed != null) problem = "a wake-up is still owed"
+                val end = System.nanoTime() + 5_000_000_000
+                while (!cell.isEmpty()) if (System.nanoTime() > end) return@Thread else Thread.onSpinWait()
+            }
+        }, "sender", 256 * 1024)
+        assertTimeoutPreemptively(Duration.ofSeconds(60)) {
+            sender.start()
+            sender.join()
+            assertTrue(cell.isEmpty(), "messages were left in the mailbox")
+            assertEquals(null, problem)
+            assertEquals(300, overflows)
+            assertTrue(got.get() > 0)
+            none.cancel()
+            receiver.join()
+        }
+    }
+
+    @Test
+    fun `a wake-up that is owed is not forgotten for the next message`() {
+        val first = ActorCell("a", null, null, nobody)
+        val second = ActorCell("b", null, null, nobody)
+        var got: Any? = null
+        val receiver = Thread.startVirtualThread { first.receive(CancelToken(null), null, { null }) { got = it } }
+        var sent = false
+        val sender = Thread(null, {
+            while (receiver.state != Thread.State.WAITING) Thread.onSpinWait()
+            // As if the stack had overflowed between this message and the wake-up for it.
+            @Suppress("UNCHECKED_CAST")
+            (ActorCell::class.java.getDeclaredField("open").also { it.isAccessible = true }.get(first) as java.util.Queue<Any>).add(1)
+            val w = Worker.current
+            w.owed = first
+            // The first send that works, from the bottom of a full stack upwards.
+            fun dive(): Boolean = try { dive() } catch (_: StackOverflowError) { second.tell(2, w) }
+            sent = dive()
+        }, "sender", 256 * 1024)
+        sender.start()
+        sender.join()
+        assertTrue(sent)
+        assertTrue(receiver.join(Duration.ofSeconds(5)), "the first actor was never woken")
+        assertEquals(1, got)
+    }
+
+    @Test
+    fun `nothing gets into a mailbox that is closed, and null is a message`() {
+        val cell = ActorCell("a", null, null, nobody)
+        cell.tell(null, Worker.current)
+        assertEquals("got null", cell.receive(CancelToken(null), 0, { "nothing" }) { "got $it" })
+        cell.close(Unit)
+        cell.tell(1, Worker.current)
+        cell.send(2)
+        assertEquals("nothing", cell.receive(CancelToken(null), 0, { "nothing" }) { "got $it" })
+    }
 
     private fun size(of: Any, field: String) = when (val v = of.javaClass.getDeclaredField(field).also { it.isAccessible = true }.get(of)) {
         is Map<*, *> -> v.values.sumOf { (it as? Map<*, *>)?.size ?: 1 }
@@ -1307,6 +1493,26 @@ class ActorTest : KorvaiTest() {
         // Somebody who asks is not somebody who watches.
         assertEquals("actor 'a' crashed: uncaught failure: \"no\"\n", err)
     }.let {}
+
+    @Test
+    fun `an answer counts even if the actor ends right after it, whenever that is noticed`() = assertEquals(
+        // In every fourth round the answer takes longer than `ask` yields for, so mostly the actor is watched by then.
+        "ok",
+        main(
+            "rounds(400)",
+            """
+            type M = Bye(r: Ref[Int], n: Int)
+            fun once(): Unit / {Actor[M], Actors, Clock} = match receive() {
+              Bye(r, n) -> { if n % 4 == 0 { Clock.sleep(1.millis) }; send(r, n) }
+            }
+            fun rounds(n: Int): Unit / {Actors, Clock, Console} = if n == 0 { println("ok") } else {
+              val a = spawn("once") { once() }
+              val said = recover({ ask(a, { r -> Bye(r, n) }, 30.seconds).toString }) { e -> e.toString }
+              if said == n.toString { rounds(n - 1) } else { println("round ${'$'}{n}: ${'$'}{said}") }
+            }
+            """,
+        ),
+    )
 
     @Test
     fun `receiveWithin gives None on timeout`() = assertEquals("None", main("println(receiveWithin(10.millis).toString)"))
@@ -2288,6 +2494,24 @@ class SimulationTest : KorvaiTest() {
     }
 
     @Test
+    fun `resuming very often inside of a resume does not change a run`() {
+        val decls = """
+            effect Tick { tick(n: Int): Unit }
+            fun ticks(n: Int): Unit / {Tick} = if n > 0 { tick(n); ticks(n - 1) }
+            fun received(n: Int): String / {Actor[String]} = if n == 0 { "" } else { val x = receive(); x + received(n - 1) }
+            fun order() = {
+              val me = self()
+              scope { ["a", "b", "c"].forEach { x -> fork {
+                handle ticks(200) with Tick { tick(n) -> { if n % 20 == 0 { send(me, x) }; val u = resume(()); u } }
+              } } }
+              received(30)
+            }
+        """
+        assertEquals(1, (1..5).map { det("println(order())", decls, seed = 7) }.toSet().size)
+        assertEquals(5, (1..5).map { det("println(order())", decls, seed = it) }.toSet().size)
+    }
+
+    @Test
     fun `seeds explore different interleavings`() = assertEquals(
         6,
         main(
@@ -2710,6 +2934,31 @@ class CodecTest : KorvaiTest() {
     }
 
     private fun natives() = Natives(Korvai.prelude.ctors.values.map { it.tag }, emptyList(), Korvai.prelude.effects.getValue("Fail").op("fail")!!.tag, Host())
+
+    @Test
+    fun `data of a compiled program survives the trip, and a field of the wrong type is noticed`() {
+        val prelude = Korvai.prelude
+        val module = Korvai.load("test.krv", "$shapes\nrecord Mixed(d: Double, b: Boolean, i: Int)")
+        val modules = inOrder(module, prelude).map { it.compiled }
+        val loader = ProgramLoader(modules.flatMap { it.classes.entries }.associate { it.toPair() })
+        val natives = nativesFor(modules.map { Class.forName(it.className, true, loader) }, Host(), null)
+        val n = ClusterNode(NodeId("a", 1), Nowhere, natives)
+        val box = n.constructor("Shape", "Box")!!
+        val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
+        var v = DataV(box, arrayOf(Long.MIN_VALUE, dot))
+        repeat(1000) { v = DataV(box, arrayOf(it.toLong(), v)) }
+        assertTrue(v !is DataN)
+        val back = Decoder(encode(v, n), n).value()
+        assertEquals(v, back)
+        assertEquals(v.hashCode(), back.hashCode())
+        assertTrue(back !is DataN)
+        val mixed = n.constructor("Mixed", "Mixed")!!
+        assertEquals("Mixed(-1.5, true, 7)", show(Decoder(encode(DataV(mixed, arrayOf(-1.5, true, 7L)), n), n).value()))
+        for (fields in listOf(arrayOf<Any?>(1L, true, 7L), arrayOf<Any?>(1.5, "true", 7L), arrayOf<Any?>(1.5, true, 7.0))) {
+            val wrong = encode(DataN(mixed, fields), n)
+            assertContains(assertFailsWith<Undecodable> { Decoder(wrong, n).value() }.message!!, "a field of Mixed has a value of the wrong type")
+        }
+    }
 
     @Test
     fun `another version of a type is noticed`() {
@@ -3482,4 +3731,55 @@ class MailboxTest : KorvaiTest() {
             }.toString) }
         """, "val slow: ActorName[Int] = actorName(\"slow\")\nval quick: ActorName[Int] = actorName(\"quick\")").lines().toSet(),
     )
+}
+
+/** Compiled code has a class for each constructor, with unboxed fields. */
+class DataTest : KorvaiTest() {
+    private val decls = "record R(i: Int, d: Double, b: Boolean, s: String, o: Option[Int])\ntype T = Leaf | Node(l: T, v: Int, r: T)"
+
+    @Test
+    fun `fields of every kind can be shown, taken and compared`() = assertEquals(
+        "R(1, 2.5, true, \"x\", Some(7))\n1 2.5 true x Some(7)\ntrue false false",
+        main(
+            """
+            val r = R(1, 2.5, true, "x", Some(7))
+            println(r.toString)
+            println("${'$'}{r.i} ${'$'}{r.d} ${'$'}{r.b} ${'$'}{r.s} ${'$'}{r.o}")
+            println("${'$'}{r == R(1, 2.5, true, "x", Some(7))} ${'$'}{r == R(2, 2.5, true, "x", Some(7))} ${'$'}{r == R(1, 2.5, false, "x", Some(7))}")
+            """,
+            decls,
+        ),
+    )
+
+    @Test
+    fun `patterns look into fields of every kind`() = assertEquals(
+        "zero\nfalse 2.5\nleft 3\nleaf",
+        main(
+            """
+            for1(R(0, 1.0, true, "", None))
+            for1(R(1, 2.5, false, "", None))
+            println(match Node(Node(Leaf, 3, Leaf), 4, Leaf) { Node(Node(_, n, Leaf), 4, _) -> "left ${'$'}{n}"; _ -> "other" })
+            println(match Leaf { Node(_, _, _) -> "node"; Leaf -> "leaf" })
+            """,
+            decls + "\nfun for1(r: R): Unit / {Console} = println(match r { R(0, _, _, _, _) -> \"zero\"; R(_, d, false, _, None) -> \"false ${'$'}{d}\"; _ -> \"other\" })",
+        ),
+    )
+
+    @Test
+    fun `equal data is the same key, however it was made`() = assertEquals(
+        "true true",
+        main("val xs = [1, 2].map { n -> Node(Leaf, n, Leaf) }\nprintln(\"${'$'}{xs.first == Some(Node(Leaf, 1, Leaf))} ${'$'}{emptyMap().put(Node(Leaf, 1, Leaf), 5).get(orLeaf(xs.first)) == Some(5)}\")", decls + "\nfun orLeaf(o: Option[T]): T = match o { Some(x) -> x; None -> Leaf }"),
+    )
+
+    @Test
+    fun `a constructor can have as many parameters as there can be, of the kind that takes most room`() {
+        val wide = "Wide(${(1..100).joinToString { "$it.5" }})"
+        assertEquals(
+            "102.0 true false",
+            main(
+                "val w = $wide\nval sum = match w { Wide(${(1..100).joinToString { "p$it" }}) -> p1 + p100; Slim -> 0.0 }\nprintln(\"${'$'}{sum} ${'$'}{w == $wide} ${'$'}{w == Slim}\")",
+                "type W = Slim | Wide(${(1..100).joinToString { "p$it: Double" }})",
+            ),
+        )
+    }
 }

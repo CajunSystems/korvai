@@ -20,9 +20,11 @@ final class Coroutine {
         continuation = new Continuation(scope, body);
     }
 
-    /** Runs the body until it suspends or ends. A StackOverflowError may mean that the body can never go on. */
+    /**
+     * Runs the body until it suspends or ends. A StackOverflowError may mean that the body can never go on. The caller
+     * has made sure of REGION_ROOM.
+     */
     void run() {
-        RuntimeKt.ensureRoom(ROOM);
         continuation.run();
     }
 
@@ -37,7 +39,7 @@ final class Coroutine {
     }
 
     /** The JDK's code for continuations does not survive an overflow. */
-    private static final int ROOM = 64;
+    private static final int ROOM = 4;
 
     private static boolean available() {
         try {

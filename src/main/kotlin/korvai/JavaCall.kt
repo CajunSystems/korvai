@@ -52,6 +52,16 @@ class JavaCall(val encoded: String) : Native {
     /** For messages. */
     val name = shown(owner) + if (kind == JavaKind.NEW) "" else ".$member"
 
+    /**
+     * It is over at once whatever it is given, and runs no code but the JDK's own. So there is nothing to interrupt, and
+     * nobody who could be kept waiting. An object can still be of a class that extends [owner], see [isInstantOn].
+     */
+    internal val isInstant = (owner in INSTANT || owner == "java.lang.System" && member in CLOCKS) &&
+        (kind == JavaKind.FIELD || MethodTypeDesc.ofDescriptor(descriptor).parameterList().all { it.isPrimitive || it.descriptorString() == "Ljava/lang/String;" })
+
+    /** Whether [isInstant] holds for a call with these arguments. A class that extends [owner] may do anything in its methods. */
+    internal fun isInstantOn(given: Array<Any?>) = isInstant && (kind != JavaKind.METHOD || given[0]?.javaClass?.name == owner)
+
     private fun interface Conversion {
         fun convert(v: Any?, ctx: Ctx, at: Pos): Any?
     }
@@ -112,7 +122,11 @@ class JavaCall(val encoded: String) : Native {
         val given = Array(args.size) { r.params[it].convert(args[it], ctx, pos) }
         return try {
             // What is converted can be Java's own kind of list, so that is part of the call.
-            ctx.token.foreign(ctx.worker) {
+            if (isInstantOn(given)) {
+                ctx.worker.serve()
+                ctx.token.check()
+                r.result.convert(r.handle.invokeExact(given), ctx, pos)
+            } else ctx.token.foreign(ctx.worker) {
                 // Libraries look here for others that add to them. It can stay, as no other program ever gets this thread.
                 ctx.natives.libraries?.let { Thread.currentThread().contextClassLoader = it }
                 r.result.convert(r.handle.invokeExact(given), ctx, pos)
@@ -144,7 +158,7 @@ class JavaCall(val encoded: String) : Native {
         'F' -> Conversion { v, _, _ -> (v as Double).toFloat() }
         'T' -> Conversion { v, _, _ -> Duration.ofNanos((v as DurationV).nanos) }
         'X' -> Conversion { v, _, _ -> (v as JavaV).value }
-        'O' -> toJava(plan, param).let { some -> Conversion { v, ctx, at -> (v as DataV).fields.let { if (it.isEmpty()) null else some.convert(it[0], ctx, at) } } }
+        'O' -> toJava(plan, param).let { some -> Conversion { v, ctx, at -> (v as DataV).let { if (it.size == 0) null else some.convert(it[0], ctx, at) } } }
         'L' -> toJava(plan, param).let { item -> Conversion { v, ctx, at -> (v as PersistentList<*>).mapTo(ArrayList(v.size)) { item.convert(it, ctx, at) } } }
         'A' -> {
             val type = load(plan.name())
@@ -222,6 +236,11 @@ class JavaCall(val encoded: String) : Native {
             d.isPrimitive -> PRIMITIVES.getValue(d.descriptorString()[0])
             else -> d.descriptorString().removeSurrounding("L", ";").replace('/', '.')
         }
+
+        /** See [isInstant]. Not those that hold objects, whose `toString` can run anything. */
+        private val INSTANT = setOf("java.lang.Math", "java.lang.StrictMath") +
+            listOf("AtomicBoolean", "AtomicInteger", "AtomicIntegerArray", "AtomicLong", "AtomicLongArray", "DoubleAdder", "LongAdder").map { "java.util.concurrent.atomic.$it" }
+        private val CLOCKS = setOf("nanoTime", "currentTimeMillis")
 
         /** The names in the plan of a result, and in that of a parameter. */
         private val RESULTS = Regex("X([^,]*),")

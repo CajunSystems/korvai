@@ -170,8 +170,12 @@ The last two have to be short. So a Java call works like this:
 2. **The scope waits for the call to return.** Otherwise it could go on in the background, against the rule that a
    scope leaves nothing behind. A call that ignores interrupts holds up its scope, like a loop without effects.
 3. **Inside a handler that other fibers may need, a helper thread makes the call**, and the fiber waits as it does for a message, so it can serve them.
-   Those are the handlers inside of which something was forked or spawned, and those around them. Measured: about 9 µs for each call.
+   Those are the handlers inside of which something was forked or spawned, and those around them. Measured: about 6 µs for each call.
    Everywhere else the call is direct, and takes about 0.5 µs.
+4. **Calls that are over at once are always direct.** They cannot keep anyone waiting: the clocks of `System`, `Math`, `StrictMath`, and
+   from `java.util.concurrent.atomic` `AtomicBoolean`, `AtomicInteger`, `AtomicLong`, `AtomicIntegerArray`, `AtomicLongArray`, `LongAdder` and `DoubleAdder`.
+   An object of a class that extends one of these does not count. The list is short on purpose, as a call that blocks must not be on it.
+   A fiber that makes such calls in a loop still serves its handlers in between.
 
 What a cancelled call returned is lost, so if it opened something, nothing closes that. Java closes a `Socket` or `FileChannel` that a fiber
 is interrupted in. Reading from `System.in` or a plain file does not notice interrupts.

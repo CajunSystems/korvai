@@ -6,9 +6,6 @@ import java.lang.invoke.MethodHandles
 import java.lang.reflect.InvocationTargetException
 import kotlin.system.exitProcess
 
-/** Whether this is a native executable, which cannot load classes that were compiled after it was built. */
-val isNative = System.getProperty("org.graalvm.nativeimage.imagecode") != null
-
 /** Holds the classes of one program, so that every run has its own `val`s and natives. */
 internal class ProgramLoader(private val classes: Map<String, ByteArray>) : ClassLoader(Standalone::class.java.classLoader) {
     lateinit var natives: Natives

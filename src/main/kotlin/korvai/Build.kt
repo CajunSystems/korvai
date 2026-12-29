@@ -115,7 +115,7 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     val sources = inOrder(main, prelude)
     val modules = sources.map { it.compiled }
     val program = modules.map { it.className.replace('.', '/') }
-    for ((name, m) in program.zip(modules)) entries["$name.class"] = m.bytes
+    for (m in modules) for ((name, bytes) in m.classes) entries[name.replace('.', '/') + ".class"] = bytes
     // On the JVM the libraries have a class loader of their own, but native-image takes one version of each class.
     val whole = LIBRARIES.filter(main.libraries::have)
     shrink(entries, program + Standalone::class.java.name.replace('.', '/'), whole)

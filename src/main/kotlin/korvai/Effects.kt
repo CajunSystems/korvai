@@ -7,12 +7,29 @@ package korvai
 class Worker private constructor() {
     val sim = Simulation.current
 
+    /** How often this thread called `resume` in a way that takes stack, see [Resumption]. */
+    internal var resumes = 0
+
     /** The handlers whose bodies this thread is inside of and that it has to serve, innermost first. */
     internal var handlers: Handler? = null
 
     /** Where this thread is blocked, if it is. */
     @Volatile
     internal var waiting: CancelToken? = null
+
+    /** The actor that this thread sends to just now, or that still has to be woken because the stack overflowed then. */
+    @JvmField
+    internal var owed: ActorCell? = null
+
+    /** Wakes the actor that is [owed] it, if there is enough stack here. Otherwise somebody further up the stack does. */
+    internal fun settle() {
+        val a = owed ?: return
+        try {
+            a.wake()
+            owed = null
+        } catch (_: StackOverflowError) {
+        }
+    }
 
     internal inline fun <A> waitAs(token: CancelToken, block: () -> A): A {
         waiting = token
@@ -31,6 +48,11 @@ class Worker private constructor() {
             h = h.outer
         }
         return null
+    }
+
+    /** Gives other fibers what they want by now, for code that goes on for long without waiting. In a simulation they have to wait. */
+    internal fun serve() {
+        if (sim == null) while (true) (pending() ?: return).suspend()
     }
 
     /** Called before another thread gets to know the handlers that this one is inside of. */
@@ -242,14 +264,14 @@ class Handler(
 
     private fun exited() = Panic("the handler for ${def.effect.name} has already returned", null)
 
-    // ---- On the owner ----
+    // ---- On the owner, which has made sure of REGION_ROOM before it drives the body ----
 
     /** Lets the body run until something needs attention. All that the body asked for before must be answered. */
     private fun take(): Event {
         val c = coroutine
         val e = try {
             if (c == null) CancelToken(null).await(arrived, handOff = true) { events.removeFirstOrNull() }!!
-            else locked { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } } ?: resumeBody(c)
+            else nextEvent() ?: resumeBody(c)
         } catch (e: StackOverflowError) {
             // The owner's own, as the body turns its into a panic. Nobody will serve the body from here on.
             bodyToken.cancel()
@@ -260,7 +282,10 @@ class Handler(
         return e
     }
 
-    private fun over() = locked {
+    /** What another fiber has asked for. */
+    private fun nextEvent(): Event? = lockedInRoom { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } }
+
+    private fun over() = lockedInRoom {
         finished = true
         events.forEach { (it as? Request)?.abort(exited()) }
         events.clear()
@@ -281,7 +306,7 @@ class Handler(
                 return it
             }
             // Suspended because of the queue.
-            locked { events.removeFirstOrNull().also { wanted = events.isNotEmpty() } }?.let { return it }
+            nextEvent()?.let { return it }
         }
     }
 
@@ -420,7 +445,12 @@ class Resumption(
     }
 
     override fun enter(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
-        if (wait == null) ensureRoom(REGION_ROOM)
+        if (wait == null) {
+            ensureRoom(REGION_ROOM)
+            // The body may resume again from inside of this, any number of times. Whenever a virtual thread stops, its frames
+            // move to the heap and only the last few come back, but it does not stop if the body is quick enough to answer.
+            if (++ctx.worker.resumes % RESUMES_ON_STACK == 0) Thread.yield()
+        }
         use(pos)
         if (wait != null) return wait(args[0])
         // From here on, effects the body performs that this handler does not catch go to the resumer's handlers.
@@ -428,6 +458,11 @@ class Resumption(
         handler.next = ctx.handlers
         op.resume(args[0])
         return handler.drive(ctx)
+    }
+
+    private companion object {
+        /** Some 1,000 fit in the JVM's default stack of 1 MB. */
+        const val RESUMES_ON_STACK = 64
     }
 }
 

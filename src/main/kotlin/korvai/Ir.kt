@@ -42,7 +42,7 @@ class ICallValue(val fn: Ir, val args: List<Ir>, val pos: Pos) : Ir()
 class ICallNative(val name: String, val args: List<Ir>, val pos: Pos) : Ir()
 class ICallJava(val call: JavaCall, val args: List<Ir>, val pos: Pos) : Ir()
 class INew(val ctor: CtorDecl, val owner: String, val args: List<Ir>) : Ir()
-class IField(val value: Ir, val index: Int) : Ir()
+class IField(val value: Ir, val ctor: CtorDecl, val owner: String, val index: Int) : Ir()
 class IActorName(val name: Ir, val type: String) : Ir()
 
 /** A function value; [captured] are the variables here that become the captures of [fn]. */
@@ -74,8 +74,8 @@ sealed class Step
 class TestCtor(val value: Local, val ctor: CtorDecl, val owner: String) : Step()
 class TestLit(val value: Local, val literal: Any) : Step()
 
-/** Takes a field or an item of a tuple into a new variable. */
-class Take(val into: Local, val from: Local, val index: Int, val ofTuple: Boolean) : Step()
+/** Takes a field into a new variable, or an item of a tuple if [ctor] is null. [owner] is the module of [ctor]. */
+class Take(val into: Local, val from: Local, val index: Int, val ctor: CtorDecl?, val owner: String) : Step()
 class Rename(val into: Local, val from: Local) : Step()
 
 /** What the tail positions of [e] are, innermost first come last. */
