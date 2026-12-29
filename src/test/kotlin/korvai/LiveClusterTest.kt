@@ -54,14 +54,14 @@ class LiveClusterTest : KorvaiTest() {
         }
     }
 
-    private fun start(source: String, config: ClusterConfig): Running {
+    private fun start(source: String, config: ClusterConfig, make: (Module, Host) -> Program = ::program): Running {
         val module = Korvai.load("test.krv", source)
         val out = ByteArrayOutputStream()
         val err = ByteArrayOutputStream()
         val end = CompletableFuture<Unit>()
         thread(isDaemon = true) {
             try {
-                program(module, Host(PrintStream(out, true), PrintStream(err, true), cluster = config)).runMain()
+                make(module, Host(PrintStream(out, true), PrintStream(err, true), cluster = config)).runMain()
                 end.complete(Unit)
             } catch (e: Throwable) {
                 end.completeExceptionally(e)
@@ -120,11 +120,63 @@ class LiveClusterTest : KorvaiTest() {
     }
 
     @Test
+    fun `a node that only computes is not given up`() {
+        val home = folder()
+        // Without effects, so that nobody can make them stop. With as many as there are processors nothing else runs there.
+        val source = """
+            fun spin(n: Int, x: Int): Int = if n == 0 { x } else { spin(n - 1, (x * 31 + n) % 1000003) }
+            fun long(n: Int): Int / {Clock} = {
+              val start = Clock.now()
+              spin(n, 1)
+              if Clock.now() - start < 100.millis { long(n * 5 / 4) } else { n * 65 }
+            }
+            fun wait(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(5.millis); wait(n) }
+            fun main() = {
+              wait(2)
+              val start = Clock.now()
+              if node() == Node("a") {
+                val n = long(1000)
+                scope { ${List(Runtime.getRuntime().availableProcessors()) { it }}.forEach { i -> fork { spin(n, i) } } }
+              } else {
+                wait(1)
+                println(if Clock.now() - start > 5500.millis { "to the end" } else { "given up after " + (Clock.now() - start).toString })
+              }
+            }
+        """
+        val a = start(source, config("a", home))
+        val b = start(source, config("b", home))
+        assertEquals("to the end", b.output())
+        assertEquals("", a.output())
+    }
+
+    @Test
     fun `values travel both ways`() = assertEquals(
         """Some(Item(2, Map("x" -> [1.5]), Some(Item(1, Map("x" -> [1.5]), None))))""",
         withServer("""val m = emptyMap().put("x", [1.5]); println(recover({ Some(ask(s, { r -> Get(Item(1, m, None), r) }, 5.seconds)) }, { _ -> None }).toString)""")
 
     )
+
+    @Test
+    fun `the old and the new runtime can be in one cluster`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(FIBERS, "once is enough")
+        val old = { m: Module, h: Host -> Korvai.program(m, h, INTERPRET) }
+        val main = client("""
+            spawn("watcher") {
+              watch(s) { d -> d.toString }
+              count(s, 1)
+              println(recover({ ask(s, { r -> Total(r) }, 15.seconds) }, { _ -> 0 - 1 }).toString)
+              send(s, Crash)
+              println(receive())
+            }
+            Clock.sleep(2.seconds)
+        """)
+        for ((one, other) in listOf(old to ::program, ::program to old)) {
+            val home = folder()
+            val a = start(server, config("a", home), one)
+            assertEquals("570110\nDown(Failed(\"boom\"))", start(main, config("b", home), other).output())
+            assertEquals("", a.output())
+        }
+    }
 
     @Test
     fun `messages arrive in order`() {

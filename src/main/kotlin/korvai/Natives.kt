@@ -158,7 +158,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         val group = Group(CancelToken(null), isScope = false)
         val simulated = Simulation.current != null
         node.starter = { e, arg ->
-            val cell = ActorCell(e.name.substringAfterLast('.'), group, null, this, node, e.bound)
+            val cell = ActorCell(e.name.substringAfterLast('.'), group, null, this, node, e.mailbox as Bound?)
             val ctx = Ctx(handlers, group.token, group, cell, true, false, node, Worker.current, this, exploring, simulated)
             // In one step, or closing the group could come in between.
             locked {

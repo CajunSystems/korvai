@@ -14,12 +14,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.extension.ExtendWith
-import org.junit.jupiter.api.extension.ExtensionContext
-import org.junit.jupiter.api.extension.TestExecutionExceptionHandler
-import org.opentest4j.TestAbortedException
 
-/** For the runtime korvai.rt, which has to pass every test that uses only what it has already. */
+/** For the runtime korvai.rt, which has to pass the same tests. */
 internal val FIBERS = System.getProperty("korvai.fibers") != null
 
 /** Both engines have to pass every test. */
@@ -28,15 +24,6 @@ internal val INTERPRET = isNative || System.getProperty("korvai.interpret") != n
 internal fun program(module: Module, host: Host = Host()) =
     if (!FIBERS) Korvai.program(module, host, INTERPRET) else if (INTERPRET) FiberInterpreter(module, Korvai.prelude, host) else OnFibers(module, Korvai.prelude, host)
 
-/** Skips tests that need something that the new runtime does not have yet. */
-class NotYetSkips : TestExecutionExceptionHandler {
-    override fun handleTestExecutionException(context: ExtensionContext, throwable: Throwable) {
-        generateSequence(throwable) { it.cause }.take(20).firstOrNull { it is NotYet }?.let { throw TestAbortedException(it.message) }
-        throw throwable
-    }
-}
-
-@ExtendWith(NotYetSkips::class)
 abstract class KorvaiTest {
     /** Runs a program and returns what it printed. */
     protected fun run(source: String, input: List<String> = emptyList()): String = run(source, input) { _, _ -> }
@@ -3496,6 +3483,88 @@ class ClusterTest : KorvaiTest() {
             """,
         ),
     )
+
+    @Test
+    fun `nothing of a crashed node goes on, wherever it waits`() = assertEquals(
+        """[None, Some("[]")]""",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == a {
+              spawn("sleeper") { try { Clock.sleep(60.minutes) } finally { println("cleanup 1") }; receive() == 1 }
+              scope {
+                fork { try { recover({ ask(spawn("mute") { receive(); receive() == Mute }, { _ -> Mute }, 60.minutes) }) { _ -> Mute } } finally { println("cleanup 2") } }
+                inside().toString
+              }
+            } else {
+              Clock.sleep(1.second)
+              crash(a)
+              Clock.sleep(120.minutes)
+              "[]"
+            }
+            """,
+            """
+            type Q = Mute
+            // Its type does not say that it waits, so the fiber has to keep its stack.
+            fun inside(): Int = Runtime.live().run { Clock.sleep(60.minutes); 1 }
+            """,
+        ),
+    )
+
+    @Test
+    fun `a cancelled cluster cleans up on every node that is there`() {
+        assumeTrue(FIBERS, "the old runtime does not")
+        val out = main(
+            """
+            val done = race([
+              { Runtime.deterministic(1).cluster(["a", "b", "c"]) { me -> {
+                if me == c { crash(c) }
+                try { loop { Clock.sleep(1.second) } } finally { println(me.name) }
+              } }; Some(1) },
+              { Clock.sleep(50.millis); None },
+            ])
+            println(done.toString)
+            """,
+            lib,
+        )
+        assertEquals("None", out.lines().last())
+        assertEquals(listOf("None", "a", "b"), out.lines().sorted())
+    }
+
+    @Test
+    fun `no failure of nodes and connections leaves anybody waiting`() {
+        run(
+            """
+            type P = Ping(n: Int, r: Ref[Int]) | Die | Lost | Ended(e: WatchEvent)
+            val name: ActorName[P] = actorName("p")
+            val all: ActorName[P] = actorName("all")
+            val w: Entry[Int, P] = entry({ k -> { joinGroup(all); serve(k) } }, mailbox = Bounded(3))
+            fun serve(k: Int): Unit / {Actor[P], Actors, Fail[String]} = match receive() { Ping(n, r) -> { send(r, n + k); serve(k) }; Die -> fail("boom"); Lost -> serve(k + 1); Ended(_) -> serve(k) }
+            fun pick(ns: List[Node]): Node / {Random} = match ns.drop(nextInt(ns.size)).first() { Some(n) -> n; None -> Node("a") }
+            fun act(i: Int, ns: List[Node]): Unit / {Random, Cluster, Network, Actors, Clock, Actor[P], Fiber} = if i > 0 {
+              match nextInt(9) {
+                0 -> partition(pick(ns), pick(ns))
+                1 -> heal(pick(ns), pick(ns))
+                2 -> if nextInt(6) == 0 { crash(pick(ns)) }
+                3 -> { recover({ val r = spawnOn(pick(ns), w, i); watch(r) { e -> Ended(e) }; () }) { _ -> () } }
+                4 -> { register(name, { _ -> Lost }); () }
+                5 -> match lookup(name) { Found(r) -> { val t = Clock.now(); recover({ ask(r, { to -> Ping(1, to) }, 5.seconds); () }) { _ -> () }; assert(Clock.now() - t < 5001.millis, "late") }; _ -> () }
+                6 -> members(all).forEach { r -> send(r, if nextInt(4) == 0 { Die } else { Lost }) }
+                7 -> { timeout(300.millis, { members(all).forEach { r -> recover({ ask(r, { to -> Ping(1, to) }, 10.seconds) }) { _ -> 0 } } }); () }
+                _ -> { receiveWithin(500.millis); () }
+              }
+              act(i - 1, ns)
+            }
+            fun main() = {
+              forAllSeeds(200) { seed -> {
+                val ns = [Node("a"), Node("b"), Node("c")]
+                val out = Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> { act(25, ns); me.name } }
+                assert(out.size == 3, "size")
+              } }
+            }
+            """,
+        )
+    }
 
     @Test
     fun `a partition is noticed on both sides and heals`() = assertEquals(

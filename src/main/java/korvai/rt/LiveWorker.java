@@ -29,6 +29,8 @@ final class LiveWorker extends Worker implements Runnable {
     private int slotPolls, tick;
     private boolean searching;
     volatile boolean notified;
+    /** It waits in {@link Driver} instead of parking, or is about to. */
+    volatile boolean driving;
     /** Odd while a task runs. For {@link Monitor}. */
     private long polls;
     // What Monitor saw last.
@@ -68,6 +70,8 @@ final class LiveWorker extends Worker implements Runnable {
     private Task next() {
         if (++tick % INJECTOR_INTERVAL == 0) {
             if (!timers.isEmpty()) timers.advance();
+            Driver d = live.driver;
+            if (d != null) look(d, this);
             Task t = live.injector.poll();
             if (t != null) return t;
         }
@@ -174,7 +178,16 @@ final class LiveWorker extends Worker implements Runnable {
         }
         live.addIdle(this);
         if (live.hasWork() && live.removeIdle(this)) return;
-        while (!notified) {
+        Driver d = live.driver;
+        if (d != null && d.take()) {
+            try {
+                driving = true;
+                if (drive(d, timed, deadline)) return;
+            } finally {
+                driving = false;
+                d.release();
+            }
+        } else while (!notified) {
             if (live.shutdown) return;
             Thread.interrupted();   // or parking would end at once, again and again
             if (!timed) {
@@ -188,6 +201,34 @@ final class LiveWorker extends Worker implements Runnable {
         }
         notified = false;
         searching = true;   // whoever woke it has counted it already
+    }
+
+    /** Waits for sockets too. True if there is something to do, and false if somebody has woken this for that. */
+    private boolean drive(Driver d, boolean timed, long deadline) {
+        while (!notified) {
+            if (live.shutdown) return true;
+            Thread.interrupted();   // or this would not wait
+            long left = timed ? deadline - System.nanoTime() : -1;
+            if (!timed || left > 0) d.poll(this, left);
+            // Who was woken for a socket is here, or others have stolen it already.
+            if ((slot != null || timed && System.nanoTime() >= deadline) && live.removeIdle(this)) return true;
+        }
+        return false;
+    }
+
+    /** Wakes those whose sockets are ready, unless somebody else sees to that. */
+    static void look(Driver d, Worker by) {
+        if (!d.take()) return;
+        try {
+            d.poll(by, 0);
+        } finally {
+            d.release();
+        }
+    }
+
+    /** After {@link #notified} was set. */
+    void unpark() {
+        if (driving) live.driver.wakeup(); else LockSupport.unpark(thread);
     }
 
     private static final VarHandle SLOT = Handles.of(MethodHandles.lookup(), "slot", Task.class);

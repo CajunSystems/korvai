@@ -8,12 +8,14 @@ import java.util.List;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Consumer;
 import java.util.random.RandomGenerator;
 import java.util.random.RandomGeneratorFactory;
 import java.util.stream.Collectors;
 import korvai.Decisions;
 import korvai.Exit;
 import korvai.Exploration;
+import korvai.Killed;
 import korvai.Op;
 import korvai.Pos;
 
@@ -59,6 +61,8 @@ public final class Sim extends Scheduler {
     private ArrayList<Exploration.Event> events;
 
     private Root root;
+    /** If this run is one. */
+    Nodes.Simulated cluster;
     private boolean over;
     private int steps;
     /** Who goes next, if the last one has chosen already. */
@@ -109,7 +113,7 @@ public final class Sim extends Scheduler {
 
     /** {@code handlers} are those around the run. */
     void start(Node handlers, Body body) {
-        root = new Root(this) {
+        root = new Root(this, null) {
             @Override void over(Worker w) { over = true; }
         };
         root.start(worker, null, handlers, body);
@@ -151,7 +155,7 @@ public final class Sim extends Scheduler {
         for (;;) {
             ArrayList<Fiber> ready = new ArrayList<>();
             if (running != null) ready.add(running);
-            for (Task t; (t = arrivals.poll()) != null; ) if (t.isScheduled()) scheduled.add((Fiber) t);
+            for (Task t; (t = arrivals.poll()) != null; ) if (t.isScheduled()) worker.schedule(t);
             for (Fiber f : scheduled) if (!outside.contains(f) && f.canGoOn()) ready.add(f);
             if (!ready.isEmpty()) return ready.get(decisions.choose(ready.size(), schedule));
             for (Fiber f : fibers) assert f.isRunning() || outside.contains(f) || !f.canGoOn() : names.get(f) + " was not woken";
@@ -176,7 +180,38 @@ public final class Sim extends Scheduler {
     @Override void started(Fiber f) {
         f.order = count++;
         fibers.add(f);
-        names.put(f, f instanceof Forked ? "fiber " + ++forks : f.name());
+        ClusterNode n = nodeOf(f);
+        names.put(f, (n == null ? "" : n.name() + "/") + (f instanceof Forked ? "fiber " + ++forks : f.name()));
+    }
+
+    // ---- For simulated clusters ----
+
+    private static ClusterNode nodeOf(Fiber f) { return f instanceof Actor a ? a.node : f.cx.env.actor().node; }
+
+    /** What runs on {@code n} stays where it is for good, without running its {@code finally} blocks. */
+    void drop(ClusterNode n) {
+        for (Fiber f : List.copyOf(fibers)) {
+            if (nodeOf(f) != n) continue;
+            f.dropped = true;
+            fibers.remove(f);
+            scheduled.remove(f);
+            outside.remove(f);
+            names.remove(f);
+            if (chosen == f) chosen = null;
+        }
+        armed.entrySet().removeIf(e -> e.getKey().fiber != null && e.getKey().fiber.dropped && timers.remove(e.getValue()) != null);
+    }
+
+    long now() { return now; }
+
+    /** One of so many options. */
+    int choose(int options) { return decisions.choose(options, schedule); }
+
+    /** Does {@code what} after that time. */
+    void after(long nanos, Consumer<Worker> what) {
+        worker.arm(new Timer.Alarm(null) {
+            @Override void fired(Worker from) { what.accept(from); }
+        }, nanos);
     }
 
     @Override long random(long bound) { return random.nextLong(bound); }
@@ -190,12 +225,16 @@ public final class Sim extends Scheduler {
     private final class SimWorker extends Worker {
         SimWorker() { super(Sim.this); }
 
-        @Override void schedule(Task t) { scheduled.add((Fiber) t); }
-        @Override void yielded(Task t) { scheduled.add((Fiber) t); }
+        @Override void schedule(Task t) { if (!((Fiber) t).dropped) scheduled.add((Fiber) t); }
+        @Override void yielded(Task t) { schedule(t); }
 
         /** Runs the others here, on top of the fiber that waits. */
         @Override void await(Fiber f, Wait w) {
-            while (!w.ready()) step();
+            while (!w.ready()) {
+                step();
+                // Then it only has to leave the stack.
+                if (over || f.dropped) throw new Killed();
+            }
             chosen = null;
         }
 
@@ -223,7 +262,7 @@ public final class Sim extends Scheduler {
         }
 
         @Override void performs(Ctx cx, Object what, Pos pos) {
-            if (events != null && what != null) events.add(new Exploration.Event(names.get(cx.fiber), what instanceof Op op ? op.getName() : (String) what, pos));
+            if (events != null && what != null) events.add(new Exploration.Event(names.getOrDefault(cx.fiber, "?"), what instanceof Op op ? op.getName() : (String) what, pos));
         }
 
         @Override long now() { return now; }

@@ -15,7 +15,7 @@ data class NodeId(val name: String, val uid: Long) : Comparable<NodeId> {
  * An actor on another node, or one on this node that has ended. [name] is only for people. If senders have
  * to wait for room there, a node may have [window] messages to it on the way or waiting; otherwise that is 0.
  */
-class RemoteRef(val node: NodeId, val id: Long, val name: String, val window: Long = 0) {
+class RemoteRef @JvmOverloads constructor(val node: NodeId, val id: Long, val name: String, val window: Long = 0) : korvai.rt.Recipient {
     override fun equals(other: Any?) = other is RemoteRef && node == other.node && id == other.id
     override fun hashCode() = 31 * node.hashCode() + id.hashCode()
 }
@@ -34,8 +34,8 @@ private data class Claim(val name: ActorNameV, val ref: RemoteRef, val since: Lo
 /** The actor behind a claim of this node's own. If another claim beats it, it is sent [lost] applied to the winner. */
 private class Holder(val actor: ActorCell, val lost: Any?)
 
-/** A [body] that other nodes can start by its [name]. [type] identifies the types of its argument and messages. */
-class EntryV(val name: String, val type: String, val body: Any?, val bound: Bound?)
+/** A [body] that other nodes can start by its [name]. [type] identifies the types of its argument and messages, and [mailbox] is for the runtime. */
+class EntryV @JvmOverloads constructor(val name: String, val type: String, val body: Any?, val mailbox: Any?, val pos: Pos? = null)
 
 /** Why an actor was not started on another node, by the name of the constructor of `SpawnError`. */
 enum class SpawnProblem(val ctor: String) { UNREACHABLE("Unreachable"), NO_ENTRY("NoEntry") }
@@ -55,7 +55,7 @@ interface Transport {
  * others about its own actors only, so when a node is lost everything it said is dropped, and when it is back it says
  * it all again.
  */
-class ClusterNode(val id: NodeId, private val transport: Transport, private val sys: SystemMessages) {
+class ClusterNode(val id: NodeId, private val transport: Transport, private val sys: SystemMessages) : Directory {
     val name get() = id.name
     private val peers = TreeSet<NodeId>()
 
@@ -83,6 +83,7 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     }
 
     /** What other nodes call [a]. */
+    override fun address(v: Any?): RemoteRef? = (v as? ActorCell)?.let(::address)
     fun address(a: ActorCell): RemoteRef = locked {
         if (a.node !== this) return a.node?.address(a) ?: throw Panic("an actor started outside the cluster cannot be known on other nodes", null)
         val n = a.id ?: ++actorCount
@@ -99,10 +100,10 @@ class ClusterNode(val id: NodeId, private val transport: Transport, private val 
     }
 
     /** What [r] is on this node: the actor itself, if it is one of this node's. */
-    fun actorAt(r: RemoteRef): Any = if (r.node != id) r else locked { actors[r.id] ?: ended[r.id] ?: r }
+    override fun actorAt(r: RemoteRef): Any = if (r.node != id) r else locked { actors[r.id] ?: ended[r.id] ?: r }
 
-    fun constructor(type: String, name: String) = sys.constructor(type, name)
-    fun entry(name: String) = sys.entry(name)
+    override fun constructor(type: String, name: String) = sys.constructor(type, name)
+    override fun entry(name: String) = sys.entry(name)
 
     // ---- Status ----
 

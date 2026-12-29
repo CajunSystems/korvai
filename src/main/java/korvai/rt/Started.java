@@ -10,9 +10,9 @@ final class Started extends CompletableFuture<Object> {
     private final Live rt;
     private final Root root;
 
-    Started(Live rt) {
+    Started(Live rt, ClusterNode node) {
         this.rt = rt;
-        this.root = new Root(rt) {
+        this.root = new Root(rt, node) {
             @Override void over(Worker w) {
                 Started.this.rt.ended(Started.this);
                 Thread.startVirtualThread(() -> {

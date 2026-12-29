@@ -1,10 +1,13 @@
 package korvai.rt;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.function.Function;
 import korvai.Decisions;
 import korvai.Exit;
 import korvai.Exploration;
 import korvai.Failure;
+import korvai.Killed;
 import korvai.Panic;
 import korvai.Pos;
 import korvai.Unwind;
@@ -34,12 +37,20 @@ public final class Regions {
     public static Object runtime(Ctx cx, Body body) { return new Inner(body).start(cx); }
 
     /** The same for a deterministic run, which this fiber runs by itself. */
-    public static Object deterministic(Ctx cx, long seed, Body body, Pos pos) {
+    public static Object deterministic(Ctx cx, long seed, Body body, Pos pos) { return run(cx, seed, sim -> body, pos); }
+
+    /** The same for {@code body} on each of the nodes of a cluster, which are called {@code names}. */
+    public static Object cluster(Ctx cx, long seed, List<String> names, Object body, Pos pos) {
+        if (names.isEmpty() || new HashSet<>(names).size() != names.size()) throw new Panic("a cluster needs one or more nodes with different names", pos, List.of());
+        return run(cx, seed, sim -> c -> new Nodes.Simulated(sim, names, body, pos).start(c), pos);
+    }
+
+    private static Object run(Ctx cx, long seed, Function<Sim, Body> body, Pos pos) {
         if (cx.fiber.rt instanceof Sim) throw new Panic("a deterministic run cannot start another one", pos, List.of());
         Exploration x = Node.inputs(cx.env.handlers());
         Sim sim = new Sim(cx.fiber.rt.host, seed, x == null ? new Decisions() : x.getDecisions());
         if (x != null && x.getTrace()) sim.trace();
-        return new Deterministic(sim, x, body).start(cx);
+        return new Deterministic(sim, x, body.apply(sim)).start(cx);
     }
 
     /** {@code cleanup} always runs, and cancelling does not interrupt it. */
@@ -119,6 +130,7 @@ public final class Regions {
                 }
                 case 1 -> {   // the body has ended
                     if (x instanceof Aborted a) throw a.keep(cx, this);
+                    if (x instanceof Killed) throw x;
                     cx.depth = depth;
                     result = v;
                     at = 2;
@@ -314,6 +326,7 @@ public final class Regions {
             }
             // The clause comes first, whichever block this is in.
             if (x instanceof Aborted a) throw a.keep(cx, this);
+            if (x instanceof Killed) throw x;
             if (at == 1) {
                 at = 2;
                 result = v;
@@ -361,7 +374,7 @@ public final class Regions {
                 cx.check();
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
-                root = new Root(cx.fiber.rt);
+                root = new Root(cx.fiber.rt, outer.actor().node);
                 root.start(cx.worker, outer.region(), outer.handlers(), body);
                 Wait w = root.until(Actor.Phase.CLOSED, cx.fiber);
                 if (w != null) {

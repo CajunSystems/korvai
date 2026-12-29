@@ -1090,7 +1090,7 @@ The two slow ones put threads to sleep and wake them for each call. As soon as t
 
 ### What later steps have to know
 
-- **Step 8:** the one Java test that is skipped sends an object to another node.
+- **Step 8:** the one Java test that is skipped sends an object to another node. (It runs now.)
 - **Step 9:** `isInstant` in `JavaCall` and `foreign` in `Runtime.kt` go. A program that reads many small files one after another gets slower then, as the last row shows.
   **Decided:** measure that in real programs first. If it matters, let a worker that has nothing to do after a blocking call look for work for up to 20 µs before it
   sleeps, but not on a single processor. In a test of the hand-off alone that took 3 µs instead of 23. Threads that are used again and look for work too took 0.2 µs, but
@@ -1098,3 +1098,56 @@ The two slow ones put threads to sleep and wake them for each call. As soon as t
 - **v0.5, `korvai build --library`:** its methods can call `Live.start`, and need a way to keep a `Live` between calls.
 - **v0.5, libraries on the class path:** none of their classes is on the list, so all their calls are `Blocking`, also cheap ones.
   And `contains`, `sort` and the like of a collection must not be `Java` any more if it can hold their objects, as those can wait in `equals` or `compareTo`.
+
+## 20. What step 8 did
+
+The new runtime has clusters, simulated and live. With that it does everything the old one does, and no test is skipped any more for something that it lacks. Programs still
+use the old runtime until step 9.
+
+- **The driver** ([`Driver.java`](../src/main/java/korvai/rt/Driver.java)) is what section 4.5 describes: a worker without work waits in a `Selector` instead of parking, if
+  no other worker does. Busy workers look there at every 61st task, and so does `Monitor` every millisecond while anything runs. A program without a cluster has no driver.
+- **Connections are tasks** ([`Connection.java`](../src/main/java/korvai/rt/Connection.java)). TLS, the handshake, heartbeats and frames are one state machine that never waits,
+  where the old runtime has two threads per connection and one per call. Only looking up a name and deleting the files of dead nodes run on virtual threads.
+- **[`ClusterNode.java`](../src/main/java/korvai/rt/ClusterNode.java) is one node**, simulated or live: names, groups, watching, `spawnOn` and flow control. It has a lock of
+  its own. Fibers that wait for it pause.
+- **Simulated clusters run on `Sim`**, with `partition`, `heal` and `crash`. A node that crashes loses its fibers where they are, and none of their `finally` blocks runs.
+- **The protocol is the same**, so nodes on the old and the new runtime can be in one cluster.
+- **A node has two main actors**, one in the other. What other nodes start belongs to the outer one, so it ends after the program and before the node leaves.
+
+### How it was checked
+
+- **All tests for clusters run on the new runtime**, compiled, interpreted, and with a pause at every operation. Those with processes of their own do too.
+- **Random failures:** three nodes do random things, `partition`, `heal` and `crash` among them, and nobody may wait for longer than its time limit. 4,000 seeds passed on both
+  engines and on the old runtime, and 200 are a test now.
+- **A cluster with one node on each runtime**, both ways round.
+- **A node whose processors all compute without an effect** for longer than the 5 seconds after which a silent node is given up.
+- **The live tests again and again** for a minute while three of the four processors were busy.
+
+### Numbers
+
+Two nodes in one process, on a machine with 4 processors, the last of 3 rounds.
+
+| | Old runtime | New |
+|---|---|---|
+| One `ask` after another | 166 µs each | 53 µs each |
+| 100 fibers with 500 `ask`s each | 2,734 ms | 202 ms |
+| 500,000 small messages to one actor | 1,465 ms | 398 ms |
+| 200 messages of 1 MB, the whole program | 2.2 s | 2.1 s |
+| Two nodes that do nothing | 9 ms of processor time a second | 6 ms |
+
+Sending and asking within one node costs what it did before this step.
+
+### What differs from the design and from the old runtime
+
+1. **`Monitor` runs the connections if every worker is stuck** in code without effects. The old runtime has threads for them. Without this such a node was given up after
+   5 seconds.
+2. **A cluster that is cancelled cleans up:** the `finally` blocks on its nodes run, which they do not on the old runtime.
+3. **An `ask` watches the actor on the other node only after 2 ms** without an answer, as most answers come sooner. In a simulation it does so at once.
+
+### What step 9 has to know
+
+- **These go with the old runtime:** `LiveCluster.kt` but for `Address`, `ClusterConfig` and `Discovery`, and `ClusterNode` and the network in `Cluster.kt`. `Channel` in
+  `Handshake.kt` stays, as `korvai cluster status` uses it. `Codec.kt` knows a node only as a `Directory`.
+- **`Recipient` can go** and `RemoteRef` be a `Ref`. It is there so that jars for the old runtime do not get the new one too.
+- **`NodeMain` in the tests** stands in for `korvai run --node`.
+- **Native executables have still not been tried**, now with sockets and TLS too.

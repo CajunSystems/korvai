@@ -230,7 +230,7 @@ class PauseTest : KorvaiTest() {
 
     @Test
     fun `the interpreter has all operations that compiled code calls`() = assertEquals(
-        Korvai.prelude.effects.values.filter { it.name in Fibers.effects }.flatMap { e -> e.ops.map { "${e.name}.${it.name}" } }.toSet(),
+        Korvai.prelude.effects.values.filter { it.tag.builtin }.flatMap { e -> e.ops.map { "${e.name}.${it.name}" } }.toSet(),
         FiberInterpreter.OPERATIONS.keys,
     )
 }

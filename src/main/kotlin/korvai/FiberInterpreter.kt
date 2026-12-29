@@ -16,17 +16,14 @@ import korvai.rt.Operations
  * needs when something in there pauses. Unlike the compiler this never asks what can pause, as everything may.
  */
 class FiberInterpreter(private val main: Module, private val prelude: Module, host: Host) : Program {
-    private val fibers = Fibers(prelude.ctors.values.map { it.tag }, host)
+    private val fibers = Fibers(prelude.ctors.values.map { it.tag }, inOrder(main, prelude).flatMap { m -> m.ctors.values.map { it.tag } }, host)
     private val globals = ConcurrentHashMap<Decl, Any>()
 
     /** Functions and operations as values, which are always the same. */
     private val functions = ConcurrentHashMap<Any, Fn>()
 
     init {
-        if (host.cluster != null) throw NotYet("clusters", null)
         val modules = inOrder(main, prelude)
-        // This finds what the runtime does not have yet before anything runs. Once it has everything, this can go.
-        modules.forEach { it.lowered(Platform.FIBERS) }
         fibers.running {
             for (m in modules) for (d in m.decls) if (d is ValDecl) {
                 globals[d] = (if (d.value == null) fibers.externVal(d.name) else fibers.root(Closure(emptyList(), d.value, null), d.pos))!!
@@ -262,7 +259,9 @@ class FiberInterpreter(private val main: Module, private val prelude: Module, ho
             fun go(fn: Any?, target: Target?, given: Array<Any?>, hasSelf: Boolean) = all(e.args, { it.value }, env, given) {
                 val name = f as? Name
                 if (name?.typeTag != null && name.entryName == null) value = ActorNameV(given[0] as String, name.typeTag!!)
-                else arrange(target?.let(::params), given, e.slots, hasSelf) { call(fn, it, e.pos) }
+                else arrange(target?.let(::params), given, e.slots, hasSelf) { args ->
+                    call(fn, if (name?.entryName == null) args else arrayOf(*args, name.entryName, name.typeTag), e.pos)
+                }
             }
             if (f is Select && f.target != null) then(f.target!!, env) { self ->
                 when (val m = f.member!!) {
@@ -359,6 +358,16 @@ class FiberInterpreter(private val main: Module, private val prelude: Module, ho
             "Actors.send" to Native { cx, a, pos -> Operations.send(cx, a[0], a[1], pos) },
             "Actors.sendWithin" to Native { cx, a, pos -> Operations.sendWithin(cx, a[0], a[1], a[2], pos) },
             "Actors.spawn" to Native { cx, a, pos -> Operations.spawn(cx, a[0], a[1], a[2], pos) },
+            "Cluster.node" to Native { cx, _, pos -> Operations.node(cx, pos) },
+            "Cluster.nodes" to Native { cx, _, pos -> Operations.nodes(cx, pos) },
+            "Cluster.lookup" to Native { cx, a, pos -> Operations.lookup(cx, a[0], pos) },
+            "Cluster.members" to Native { cx, a, pos -> Operations.members(cx, a[0], pos) },
+            "Cluster.register" to Native { cx, a, pos -> Operations.register(cx, a[0], a[1], pos) },
+            "Cluster.joinGroup" to Native { cx, a, pos -> Operations.joinGroup(cx, a[0], pos) },
+            "Cluster.spawnOn" to Native { cx, a, pos -> Operations.spawnOn(cx, a[0], a[1], a[2], pos) },
+            "Network.partition" to Native { cx, a, pos -> Operations.partition(cx, a[0], a[1], pos) },
+            "Network.heal" to Native { cx, a, pos -> Operations.heal(cx, a[0], a[1], pos) },
+            "Network.crash" to Native { cx, a, pos -> Operations.crash(cx, a[0], pos) },
             "Supervision.startChild" to Native { cx, a, pos -> Operations.startChild(cx, a[0], a[1], pos) },
             "Supervision.haltChild" to Native { cx, a, pos -> Operations.haltChild(cx, a[0], pos) },
             "Supervision.restartChild" to Native { cx, a, pos -> Operations.restartChild(cx, a[0], a[1], pos) },

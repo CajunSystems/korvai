@@ -10,12 +10,9 @@ import java.util.IdentityHashMap
 enum class Platform {
     /** Fibers are virtual threads, see Runtime.kt. */
     THREADS,
-    /** Fibers are tasks of `korvai.rt`. Not everything works there yet. */
+    /** Fibers are tasks of `korvai.rt`. */
     FIBERS,
 }
-
-/** The program uses something that [Platform.FIBERS] does not have yet. */
-class NotYet(what: String, pos: Pos?) : RuntimeException("the new runtime does not have $what yet" + if (pos == null) "" else " (at $pos)")
 
 /** Whether something whose effects are [row] can pause. All operations of the prelude's effects can, so that others get a turn. */
 fun pauses(row: Ty): Boolean {
@@ -43,7 +40,7 @@ fun IrFun.pausesAt(e: Ir): Boolean = runsAt(e) || mayPause && when (e) {
 }
 
 /** What runs a runtime inside the function that calls it, or a body that may do so. That handles all that waits in there, so no row shows it. */
-val RUNS = setOf("RuntimeStack.run", "DeterministicRuntime.run", "forAllSeeds", "replay")
+val RUNS = setOf("RuntimeStack.run", "DeterministicRuntime.run", "DeterministicRuntime.cluster", "forAllSeeds", "replay")
 
 /**
  * Whether [e] comes to one of [RUNS]. Only a function value can still hide that, or a function that is known by its type alone. Then

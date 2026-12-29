@@ -10,13 +10,28 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentList
 
 /** What arrived does not make sense here, most likely because the nodes run different versions of the program. */
-class Undecodable(message: String) : Exception(message)
+class Undecodable(message: String) : RuntimeException(message)
 
 /**
  * Values nested deeper than this are not sent, so that reading them cannot overflow the stack. The last field of a
  * constructor does not count, so a list made of data can have any length.
  */
 private const val MAX_DEPTH = 1_000
+
+/** What a node knows that values need on their way between nodes. */
+interface Directory {
+    /** What other nodes call [v], which is known to them from now on, or null if it is not something that they can send to. */
+    fun address(v: Any?): RemoteRef?
+
+    /** What [r] is on this node: the actor itself, if it is one of this node's. */
+    fun actorAt(r: RemoteRef): Any
+
+    /** The program's constructor of that name and type, if it has one. */
+    fun constructor(type: String, name: String): Ctor?
+
+    /** The program's entry of that name, if it has one. */
+    fun entry(name: String): EntryV?
+}
 
 private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY }
 
@@ -27,11 +42,13 @@ open class Output {
 
     fun toByteArray(): ByteArray = bytes.toByteArray()
 
+    @JvmName("writeByte")
     fun byte(b: Int) = out.writeByte(b)
     fun fixed(n: Long) = out.writeLong(n)
     fun bool(b: Boolean) = out.writeBoolean(b)
 
     /** Small numbers of either sign take few bytes. */
+    @JvmName("writeLong")
     fun long(n: Long) {
         var rest = (n shl 1) xor (n shr 63)
         while (rest and 0x7f.inv() != 0L) {
@@ -55,7 +72,7 @@ open class Output {
  * Writes values for another node to read. Every value says what it is, and data names its constructor, so this needs no
  * types. [node] is where the actors that a value refers to become known to others.
  */
-class Encoder(private val node: ClusterNode) : Output() {
+class Encoder(private val node: Directory) : Output() {
     private val ctors = HashMap<Ctor, Int>()
 
     fun ref(r: RemoteRef) {
@@ -110,11 +127,10 @@ class Encoder(private val node: ClusterNode) : Output() {
                 for ((k, x) in v) { value(k, depth + 1); value(x, depth + 1) }
             }
             is TupleV -> { tag(Tag.TUPLE); count(v.items.size); v.items.forEach { value(it, depth + 1) } }
-            is ActorCell -> { tag(Tag.REF); ref(node.address(v)) }
             is RemoteRef -> { tag(Tag.REF); ref(v) }
             is ActorNameV -> { tag(Tag.ACTOR_NAME); name(v) }
             is EntryV -> { tag(Tag.ENTRY); entry(v) }
-            else -> throw Panic("${typeName(v)} cannot be sent to another node", null)
+            else -> node.address(v)?.let { tag(Tag.REF); ref(it) } ?: throw Panic("${typeName(v)} cannot be sent to another node", null)
         }
     }
 
@@ -140,11 +156,13 @@ open class Input(bytes: ByteArray) {
         throw Undecodable("a message ends too early")
     }
 
+    @JvmName("readByte")
     fun byte(): Int = read { get().toInt() and 0xff }
     fun fixed(): Long = read { long }
     fun bool() = byte() != 0
     fun atEnd() = !input.hasRemaining()
 
+    @JvmName("readLong")
     fun long(): Long {
         var n = 0L
         var shift = 0
@@ -174,7 +192,7 @@ open class Input(bytes: ByteArray) {
 }
 
 /** Reads what an [Encoder] on another node wrote, or throws [Undecodable]. */
-class Decoder(bytes: ByteArray, private val node: ClusterNode) : Input(bytes) {
+class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
     private val ctors = ArrayList<Ctor>()
 
     fun ref() = RemoteRef(NodeId(string(), fixed()), long(), string(), long())
