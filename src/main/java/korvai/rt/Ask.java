@@ -23,9 +23,19 @@ final class Ask extends Timer implements Ref {
         Ask ask = new Ask(cx.fiber, target);
         Object m = request.map(cx, ask);
         if (target != null && !target.listen(ask)) return new AskError(cx.fiber.rt.host.gone(target.reason()));
-        if (target != null && target.bounded != null) return new Sending(ask, m, nanos).start(cx);
+        if (target != null && target.bounded != null) return new Sending(ask, c -> Actors.sendWithinNow(c, target, m, nanos), nanos).start(cx);
         to.deliver(m, cx);
         return ask.await(cx, nanos);
+    }
+
+    /** The same for a program that handles {@code Actors}: {@code send} performs {@code sendWithin}. */
+    static Object through(Ctx cx, Ref to, Actor.Map request, java.util.function.Function<Object, Body> send, long nanos) {
+        cx.check();
+        Actor target = to instanceof Actor a ? a : null;
+        Ask ask = new Ask(cx.fiber, target);
+        Object m = request.map(cx, ask);
+        if (target != null && !target.listen(ask)) return new AskError(cx.fiber.rt.host.gone(target.reason()));
+        return new Sending(ask, send.apply(m), nanos).start(cx);
     }
 
     private Object await(Ctx cx, long nanos) {
@@ -37,20 +47,24 @@ final class Ask extends Timer implements Ref {
     /** Has to get the request into a mailbox that may be full. That is part of the time limit. */
     private static final class Sending extends Machine {
         private final Ask ask;
-        private final Object request;
+        private final Body send;
         private final long nanos;
         private long start;
 
-        Sending(Ask ask, Object request, long nanos) {
+        Sending(Ask ask, Body send, long nanos) {
             this.ask = ask;
-            this.request = request;
+            this.send = send;
             this.nanos = nanos;
         }
 
         @Override Object go(Ctx cx, Object v, Exit x) {
             if (at++ == 0) {
                 start = cx.worker.now();
-                v = Actors.sendWithinNow(cx, ask.target, request, nanos);
+                try {
+                    v = send.run(cx);
+                } catch (Throwable t) {
+                    x = Exits.of(t);
+                }
                 if (cx.unwinding) {
                     cx.push(this);
                     return null;
@@ -61,7 +75,7 @@ final class Ask extends Timer implements Ref {
                 throw x;
             }
             // Without the request there is no answer. But the actor may have ended, and that is the better reason.
-            return ask.await(cx, v == Boolean.TRUE ? nanos - (cx.worker.now() - start) : 0);
+            return ask.await(cx, v != Boolean.FALSE ? nanos - (cx.worker.now() - start) : 0);
         }
     }
 

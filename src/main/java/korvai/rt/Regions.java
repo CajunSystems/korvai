@@ -47,6 +47,8 @@ public final class Regions {
         // A bug counts even if nobody waits for the result any more.
         if (exit instanceof Panic) throw exit;
         cx.check();
+        // A task's failure becomes the scope's own, so handlers around the scope get to see it.
+        if (exit instanceof Failure f) throw Operations.failure(cx, f.getError(), f.getPos());
         if (exit != null) throw exit;
         return result;
     }
@@ -89,7 +91,7 @@ public final class Regions {
                     outer = cx.env;
                     if (isScope) {
                         Region r = new Region(parent == null ? outer.region() : parent, cx.fiber).link();
-                        group = new Group(r, cx.fiber, true);
+                        group = new Group(r, cx.fiber, true, outer.handlers());
                         cx.env = outer.in(r, group);
                     } else group = outer.group();
                     at = 1;
@@ -104,6 +106,7 @@ public final class Regions {
                     }
                 }
                 case 1 -> {   // the body has ended
+                    if (x instanceof Aborted a) throw a.keep(cx, this);
                     cx.depth = depth;
                     result = v;
                     at = 2;
@@ -207,12 +210,17 @@ public final class Regions {
 
         @Override Object go(Ctx cx, Object v, Exit x) {
             if (at++ == 0) {
-                v = new Scope(c -> new Limited().start(c), null, Join.NONE, false, true).start(cx);
+                try {
+                    v = new Scope(c -> new Limited().start(c), null, Join.NONE, false, true).start(cx);
+                } catch (Aborted a) {
+                    x = a;
+                }
                 if (cx.unwinding) {
                     cx.push(this);
                     return null;
                 }
             }
+            if (x instanceof Aborted a) throw a.keepWith(cx, this);
             if (x != null) throw x;
             End around = (End) v;
             if (around.exit() != null) return leave(cx, null, around.exit());
@@ -229,12 +237,17 @@ public final class Regions {
                     limit = new Region(cx.env.region(), cx.fiber).link();
                     Forked.forkNow(cx, c -> new Alarm(limit).start(c));
                     // If it is done after all, a result is not thrown away: it may be a message that nobody else gets.
-                    v = new Scope(body, limit, Join.REST, false, true).start(cx);
+                    try {
+                        v = new Scope(body, limit, Join.REST, false, true).start(cx);
+                    } catch (Aborted a) {
+                        x = a;
+                    }
                     if (cx.unwinding) {
                         cx.push(this);
                         return null;
                     }
                 }
+                if (x instanceof Aborted a) throw a.keepWith(cx, this);
                 limit.close();
                 if (x != null) throw x;
                 cx.env.group().region.cancel(cx.worker);
@@ -287,6 +300,8 @@ public final class Regions {
                     return null;
                 }
             }
+            // The clause comes first, whichever block this is in.
+            if (x instanceof Aborted a) throw a.keep(cx, this);
             if (at == 1) {
                 at = 2;
                 result = v;
@@ -296,6 +311,8 @@ public final class Regions {
                 cx.env = outer.masked(cx.fiber);
                 try {
                     call(cx, cleanup);
+                } catch (Aborted a) {
+                    throw a.keep(cx, this);
                 } catch (Throwable t) {
                     x = Exits.of(t);
                 }
@@ -333,7 +350,7 @@ public final class Regions {
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
                 root = new Root(cx.fiber.rt);
-                root.start(cx.worker, outer.region(), body);
+                root.start(cx.worker, outer.region(), outer.handlers(), body);
                 Wait w = root.until(Actor.Phase.CLOSED, cx.fiber);
                 if (w != null) return pause(cx, w);
             }

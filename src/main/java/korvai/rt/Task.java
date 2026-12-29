@@ -2,6 +2,7 @@ package korvai.rt;
 
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.ArrayList;
 
 /**
  * What a scheduler runs. {@link #poll} does what it can and says whether the task is over (READY), waits for a {@link #wake}
@@ -27,8 +28,29 @@ abstract class Task {
 
     final boolean isScheduled() { return state == SCHEDULED; }
 
+    /** Who else to wake, as they have taken over something from this one. Almost always null. */
+    private volatile Handler.Forward[] forwards;
+
+    /** From now on {@code f} is woken whenever this is. Only one thread at a time calls this. */
+    final void forwardTo(Handler.Forward f) {
+        Handler.Forward[] old = forwards;
+        ArrayList<Handler.Forward> all = new ArrayList<>();
+        if (old != null) for (Handler.Forward o : old) if (o.to != null && o != f) all.add(o);
+        all.add(f);
+        forwards = all.toArray(new Handler.Forward[0]);
+    }
+
     /** Asks for a poll, from any thread and any number of times. {@code from} is the worker that the caller runs on, or null. */
     final void wake(Worker from) {
+        Handler.Forward[] others = forwards;
+        if (others != null) for (Handler.Forward f : others) {
+            Task to = f.to;
+            if (to != null && to != this) to.wakeOnly(from);
+        }
+        wakeOnly(from);
+    }
+
+    private void wakeOnly(Worker from) {
         for (;;) {
             int s = state;
             if (s == IDLE) {

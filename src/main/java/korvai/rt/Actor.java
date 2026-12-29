@@ -47,6 +47,8 @@ public class Actor extends Fiber implements Ref {
     private volatile Region region;
     /** The body to run next. */
     private volatile Body next;
+    /** Around it. Written before {@link #next}. */
+    private Node handlers;
     /** Whoever cancels the body does not need to be told that it ended. */
     private volatile boolean halting;
     /** It is to close once the body has ended, for this reason. */
@@ -71,25 +73,26 @@ public class Actor extends Fiber implements Ref {
     // ---- Requests, by anybody ----
 
     /** The first run. */
-    final void launch(Worker from, Region parent, Body body) {
-        prepare(parent, body);
+    final void launch(Worker from, Region parent, Node handlers, Body body) {
+        prepare(parent, handlers, body);
         if (owner != null && !owner.actors.add(owned)) throw new Unwind();
         rt.started(this);
         wake(from);
     }
 
-    private void prepare(Region parent, Body body) {
+    private void prepare(Region parent, Node around, Body body) {
+        handlers = Node.edge(around, true);
         region = new Region(parent, this).link();
         incarnation++;   // nobody else does, as the body does not run
         next = body;
     }
 
     /** Runs a body again, or for the first time. The last one must have ended. */
-    final void restart(Worker from, Body body) {
+    final void restart(Worker from, Node handlers, Body body) {
         if (phase != Phase.HALTED) throw Exits.panic("actor '" + name + "' cannot be started now");
         halting = false;
         phase = Phase.RUNNING;
-        prepare(null, body);
+        prepare(null, handlers, body);
         wake(from);
     }
 
@@ -164,7 +167,7 @@ public class Actor extends Fiber implements Ref {
             Member first = listeners.first();
             if (first != null) for (Member m : Members.oldestFirst(first)) m.hear(this, Sign.RESTARTED, cx.worker);
         }
-        cx.env = new Env(region, new Group(region, this, false), this, true, false);
+        cx.env = new Env(region, new Group(region, this, false, handlers), this, true, handlers);
         return Regions.Scope.ofActor(b)::start;
     }
 

@@ -783,6 +783,15 @@ needs. [`Emit.kt`](../src/main/kotlin/korvai/Emit.kt) makes the two copies of a 
 | ping_pong | 49 | 53 | 1,573 |
 | ask | 208 | 183 | 11,147 |
 
+On the M4 Pro (14 cores, JDK 25) at commit `2f2e472`, the range of the medians of three runs. The machine was slower that day than for section 13: the code
+of step 1, measured again, took 27 for ping_pong and 87 for `ask`.
+
+| | By hand, 14 workers | By hand, 1 worker | Compiled | Compiled, old runtime | Limit |
+|---|---|---|---|---|---|
+| ping_pong | 27 | 27 to 29 | 31 to 32 | 621 to 697 | 60 |
+| ask | 87 to 93 | 87 to 90 | 105 to 110 | 12,585 to 12,678 | 150 |
+| spawn | 186 to 193 | 79 to 82 | | | 500, with a message and a reply |
+
 ### What differs from the design
 
 1. **A function pauses if its row lets it and something in it can** (4.2). The second part keeps the checks out of functions with a row variable that only compute.
@@ -798,8 +807,73 @@ needs. [`Emit.kt`](../src/main/kotlin/korvai/Emit.kt) makes the two copies of a 
 
 ### What later steps have to know
 
-- **Step 3:** `Fail` is an exception that `Operations.handleFail` catches, for now. So a clause runs after the `finally` blocks of the body, and must run before them.
-  And nobody notices a `fork` under a handler for `Fail` inside its scope. Both have a test that is skipped (`needs` in `KorvaiTest.kt`).
+- **Step 3:** `Fail` was an exception that a `handle` caught, so its clause ran after the `finally` blocks of the body and not before them. Section 15 has what
+  replaced that.
 - **Step 5 to 8:** `Fibers.functions` and `Fibers.effects` list what there is. The compiler refuses all else with `NotYet`.
 - **Diagnostics:** a panic of the runtime has the position of the call that paused, but not yet the chain of frames (4.3).
 - A frame is used again after it has been resumed, so nothing may resume it twice.
+
+## 15. What step 3 did
+
+Handlers work on the new runtime, those of programs for built-in effects too. `Env` has the list of handlers around the code that runs (`Node`), and a performed
+operation looks for the first one for its effect there. [`Handler.java`](../src/main/java/korvai/rt/Handler.java) is both an installed handler and the frame of its
+`handle`.
+
+| Clause | What performing the operation does |
+|---|---|
+| Ends in `resume` in every case | Calls the clause, on the stack |
+| Any other | Takes the frames up to the `handle` out of the chain, as a `Resumption`, and runs the clause in place of the `handle`. `resume` puts them back |
+| `Fail` | Throws to the `handle`. Frames that have to clean up are kept, and run after the clause |
+| Of a handler whose clauses take turns, performed in another fiber | Asks the fiber that the body belongs to (`Request`), and waits for the answer |
+
+`Coroutine.java` is still there. The old runtime needs it, and `korvai` uses that until step 9.
+
+### Numbers
+
+Milliseconds for a warm run on the machine of section 12, the median of 9 after 16 to warm up. The old runtime used the JDK's continuations.
+
+| | Old | New |
+|---|---|---|
+| 200,000 operations on a state handler | 2.9 | 2.9 |
+| 200,000 operations whose clause is `resume(n + 1)` | 3.2 | 2.0 |
+| 50,000 operations whose clause goes on after `resume` | 53 | 6.4 |
+| 200,000 operations whose clause resumes in one branch only | 119 | 15 |
+| 200,000 operations whose clause calls a function value | 169 | 6.8 |
+| 100,000 times `recover`, half of which fail | 140 | 14 |
+
+A state handler took 6.5 at first, because a task whose turn is over woke another worker, which then took it away from its caches. Now it just goes on if
+nothing else waits for that worker. ping_pong, `ask` and spawn take as long as before.
+
+### How it was checked
+
+- **The existing tests** for handlers run on the new runtime, and none is skipped.
+- **Random programs** full of handlers print the same on both runtimes:
+  [`RandomHandlersTest.kt`](../src/test/kotlin/korvai/RandomHandlersTest.kt). About 2,000 larger ones did too, before this was a test. That found most of the mistakes
+  that now have a test of their own.
+- **Twenty fibers at once** with clauses of each kind, for races, also with a pause at every operation.
+
+### What sections 12 to 14 had left open
+
+- **An operation in a `finally` block** whose clause goes on after `resume`: the clause cannot be cancelled while the block runs. After the `handle` that is
+  as it was before.
+- **A body that its handler has given up** can still perform operations in its `finally` blocks, also with that handler. Such a clause can resume, but what it
+  gives does not count, and neither does the `return` clause.
+- **Clauses that take turns** run in the fiber that the body belongs to, even while that one waits for something else.
+- **`resume` called in another fiber** moves the body there, with the handlers in it. From then on that fiber answers for them. Such a body cannot `receive`, like
+  any forked fiber.
+- **A `fail`** runs the clause first and then the `finally` blocks. Without a handler it ends the fiber.
+- **A `fork` under a handler for `Fail` inside its scope** is a panic if that fiber fails, as before.
+
+### What differs from the design
+
+1. **Clauses do not run on the stack of the operation** unless they are called directly. The body leaves the stack first, so clauses that go on after
+   `resume` can be nested as deep as the heap lets them. Up to a million frames, that is: more are a panic, `stack overflow`.
+2. **Three things differ from the old runtime** on purpose. A fiber that was started by a `finally` block of a body that was given up can perform operations; it
+   was cut off before. Code of such a body does not go on after a `handle` or `timeout` in it. And if a runtime inside another fails, its `finally` blocks run
+   before the handlers for `Fail` around it get to know.
+
+### What later steps have to know
+
+- **Step 4:** most of it is there, since steps 1 to 3 needed it. `fibersTest` says what is still skipped.
+- **Step 5:** `LiveWorker` lets a task go on if nobody waits. `Sim` must not, as each operation is a choice there.
+- **Step 9:** compiled code finds handlers through `korvai.rt.Handler` only, so `Coroutine.java` can go with the old runtime.

@@ -7,8 +7,10 @@ import korvai.Unwind;
 abstract class Fiber extends Task {
     final Ctx cx = new Ctx(this);
     private boolean active;
-    /** Set by {@link Sim} if this will never be woken: what its wait throws. */
+    /** What this has to go on with instead of what it waits for, as when {@link Sim} finds that nobody will ever wake it. */
     Exit doom;
+    /** Somebody may have a {@link Request} for a handler whose body this is in. */
+    volatile boolean wanted;
     /** For {@link Sim}: how many had started before this one. */
     int order;
 
@@ -32,7 +34,23 @@ abstract class Fiber extends Task {
     final boolean canGoOn() {
         if (!active) return hasBody();
         Wait w = cx.wait;
-        return w == null || doom != null || cx.env.region().cancelled || w.ready();
+        return w == null || wanted && asked() != null || doom != null || cx.env.region().cancelled || w.ready();
+    }
+
+    /** The innermost handler that has a request which can be dealt with now, or null. */
+    private Handler asked() {
+        for (Handler h = cx.env.within(); h != null; h = h.enclosing()) if (h.isPending()) return h;
+        return null;
+    }
+
+    /** Before what is there to go on with: deals with a request, if there is one. All frames are on the heap now. */
+    private void serve() {
+        wanted = false;
+        Handler h = asked();
+        if (h == null) return;
+        Wait w = cx.wait;
+        cx.wait = null;
+        cx.chain.pushFirst(h.serving(cx.chain.cut(h), cx.env, w));
     }
 
     @Override final Poll poll(Worker worker) {
@@ -41,17 +59,35 @@ abstract class Fiber extends Task {
         cx.budget = worker.budget();
         Object value = null;
         Throwable thrown = null;
-        if (!active) {
+        boolean left = !active;
+        if (left) {
             Body b = begin();
             if (b == null) return resting();
             active = true;
             cx.depth = 0;
             try {
                 value = b.run(cx);
+                if (cx.unwinding) value = cx.run(null, null);
             } catch (Throwable t) {
                 thrown = t;
             }
-        } else {
+        }
+        for (;; left = true) {
+            if (left) {
+                if (!cx.unwinding) break;
+                Exit x = cx.overflow();
+                if (x != null) doom = x;
+                else if (cx.yields) {
+                    cx.yields = false;
+                    if (!wanted) return Poll.YIELD;
+                } else if (cx.wait != null && !wanted && !cx.again) return Poll.PENDING;
+                // Otherwise the stack was too deep. Nobody else has to notice, least of all a deterministic schedule.
+                cx.yields = false;
+            }
+            cx.again = false;
+            if (wanted && doom == null) serve();
+            value = null;
+            thrown = null;
             Wait w = cx.wait;
             if (w != null) {
                 if (doom != null || cx.env.region().cancelled) {
@@ -65,24 +101,13 @@ abstract class Fiber extends Task {
                     thrown = t;
                 }
                 cx.wait = null;
+            } else if (doom != null) {
+                thrown = doom;
+                doom = null;
             }
             cx.unwinding = false;
             try {
-                value = cx.resume(value, thrown);
-                thrown = null;
-            } catch (Throwable t) {
-                thrown = t;
-            }
-        }
-        while (cx.unwinding) {
-            if (cx.yields) {
-                cx.yields = false;
-                return Poll.YIELD;
-            }
-            if (cx.wait != null) return Poll.PENDING;
-            // The stack was too deep, and is empty now. Nobody else has to notice, least of all a deterministic schedule.
-            try {
-                value = cx.deepen();
+                value = cx.run(value, thrown);
                 thrown = null;
             } catch (Throwable t) {
                 thrown = t;

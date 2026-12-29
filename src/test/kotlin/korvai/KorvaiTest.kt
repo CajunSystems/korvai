@@ -51,9 +51,6 @@ abstract class KorvaiTest {
         return out.toString().trimEnd()
     }
 
-    /** What follows needs [what], and is skipped on the new runtime. */
-    protected fun needs(what: String) { if (FIBERS) throw NotYet(what, null) }
-
     protected fun main(body: String, decls: String = "") = run("$decls\nfun main() = {\n$body\n}")
 
     protected fun panic(body: String, decls: String = "") = assertFailsWith<Panic> { main(body, decls) }.msg
@@ -266,7 +263,6 @@ class HandlerTest : KorvaiTest() {
 
     @Test
     fun `abort runs finally blocks innermost first, after the clause`() {
-        needs("clauses that run before 'finally' blocks")
         assertEquals(
             "clause\ninner\nouter\nrecovered x",
             main(
@@ -292,6 +288,48 @@ class HandlerTest : KorvaiTest() {
             "effect Ctl { stop(): Nothing; save(n: Int): Unit }",
         ),
     )
+
+    @Test
+    fun `a body that was given up does not come to its return clause`() = assertEquals(
+        // The `finally` block ends a `handle` in there with a value, after which the body could go on.
+        "asked\nover\n1",
+        main(
+            """
+            val r = handle {
+              handle {
+                try { p(1) } finally { println("over"); q(2); () }
+              } with Q { q(n) -> n }
+            } with P { p(n) -> { println("asked"); n }; return n -> { println("not this"); n } }
+            println(r.toString)
+            """,
+            "effect P { p(n: Int): Int }\neffect Q { q(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `nothing in the body can hide that a clause has crashed`() {
+        val decls = "effect P { p(n: Int): Int }"
+        for (clause in listOf("resume(1 / n)", "{ Clock.sleep(1.millis); resume(1 / n) }", "if n == 0 { 1 / n } else { resume(n) }")) assertEquals(
+            "division by zero",
+            // The failure of the block does not count, as the timeout has come first, and the timeout gives a value.
+            panic("handle { timeout(2.millis) { try { Clock.sleep(1.minute) } finally { p(0); () } }; println(\"not this\") } with P { p(n) -> $clause; return _ -> 1 }", decls),
+        )
+    }
+
+    @Test
+    fun `an operation in a timeout that its handler gives up is not a timeout`() = assertEquals(
+        "7",
+        main(
+            "println((handle { val r = timeout(1.minute) { p(7) }; println(\"not this\"); 1 } with P { p(n) -> n }).toString)",
+            "effect P { p(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `clauses that go on after resume without an end`() {
+        if (!FIBERS) return // the old runtime runs out of memory
+        assertEquals("stack overflow", panic("handle ticks(0) with Tick { tick() -> { val r = resume(1); r } }", "effect Tick { tick(): Int }\nfun ticks(n: Int): Unit / {Tick} = ticks(n + tick())"))
+    }
 
     @Test
     fun `a clause performs effects in the handlers outside its own`() = assertEquals(
@@ -552,7 +590,8 @@ class CompilerTest : KorvaiTest() {
               else { plain(k, { handle emit(1) with Gen { emit(n) -> { val r = resume(n); r } } }) } }
             """,
         )
-        assertEquals("true\ntrue\ntrue\ntrue", out)
+        // On the new runtime only the recursion without an end is too deep.
+        assertEquals(if (FIBERS) "false\nfalse\nfalse\ntrue" else "true\ntrue\ntrue\ntrue", out)
     }
 
     @Test
@@ -719,6 +758,77 @@ class SharedHandlerTest : KorvaiTest() {
         }
         effect Ask { ask1(): Int }
     """
+
+    @Test
+    fun `other fibers go on with a body whose inner handler is in its clause`() = assertEquals(
+        // The clause of the inner handler performs p while its own body waits for `resume`, and another fiber takes over both.
+        "again 5\n2\n6",
+        main(
+            """
+            println((handle {
+              handle { try { q(1) } finally { q(5); () } } with Q { q(n) -> { if n == 5 { println("again 5") }; p(n) } }
+            } with P { p(n) -> scope { val t = fork { resume(n + 1) }; join(t) } }).toString)
+            println((handle {
+              handle q(1) + p(2) with Q { q(n) -> try { resume(n + p(1)) } finally { p(0); () } }
+            } with P { p(n) -> scope { val t = fork { resume(n + 1) }; join(t) } }).toString)
+            """,
+            "effect P { p(n: Int): Int }\neffect Q { q(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `a fiber can end the body while that is in a finally block`() = assertEquals(
+        // The block goes on to its end, and the clause's result counts.
+        "started\ngiven up\nended\n5",
+        main(
+            """
+            println((handle scope {
+              val t = fork { Clock.sleep(20.millis); p(5) }
+              timeout(1.millis) { try { Clock.sleep(1.minute) } finally { println("started"); Clock.sleep(60.millis); println("ended") } }
+              println("not this")
+              join(t)
+            } with P { p(n) -> { println("given up"); n } }).toString)
+            """,
+            "effect P { p(n: Int): Int }",
+        ),
+    )
+
+    @Test
+    fun `clauses of every kind for twenty fibers at once`() = assertEquals(
+        "(40, 230) (40, 230) (40, 230) (16, 44) 24 500 true",
+        main(
+            """
+            var a = 0
+            val ra = handle total(20) with Add { add(n) -> { a = a + n; resume(1) }; end(n) -> n }
+            var b = 0
+            val rb = handle total(20) with Add { add(n) -> { val r = resume(1); b = b + n; r }; end(n) -> n }
+            var c = 0
+            val rc = handle total(20) with Add { add(n) -> { c = c + n; Clock.sleep(1.millis); resume(1) }; end(n) -> n }
+            var d = 0
+            val rd = handle total(8) with Add { add(n) -> { d = d + n; scope { val t = fork { resume(1) }; join(t) } }; end(n) -> n }
+            var e = 0
+            val re = handle {
+              handle sum(par(upTo(12)) { n -> add(n) + out(n) }) with Add { add(n) -> { val r = resume(out(1)); r }; end(n) -> n }
+            } with Out { out(n) -> { e = e + 1; scope { val t = fork { resume(1) }; join(t) } } }
+            val rf = handle sum(par(upTo(20)) { n -> try { if n == 7 { end(500) } else { add(n) } } finally { add(1); () } })
+              with Add { add(n) -> resume(1); end(n) -> n }
+            var opened = 0
+            var closed = 0
+            handle timeout(5.millis) { par(upTo(20)) { n -> { add(0); try { Clock.sleep(1.minute) } finally { end(0); () } } } } with Add {
+              add(n) -> { opened = opened + 1; resume(1) }
+              end(n) -> { closed = closed + 1; resume(1) }
+            }
+            println("${'$'}{(ra, a)} ${'$'}{(rb, b)} ${'$'}{(rc, c)} ${'$'}{(rd, d)} ${'$'}{re} ${'$'}{rf} ${'$'}{opened == closed}")
+            """,
+            """
+            effect Add { add(n: Int): Int; end(n: Int): Int }
+            effect Out { out(n: Int): Int }
+            fun upTo(n: Int): List[Int] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].filter { x -> x <= n }
+            fun sum(xs: List[Int]): Int = xs.fold(0) { a, b -> a + b }
+            fun total(n: Int): Int / {Add, Fiber, Clock} = sum(par(upTo(n)) { i -> { if i % 3 == 0 { Clock.sleep(1.millis) }; add(i) + add(1) } })
+            """,
+        ),
+    )
 
     @Test
     fun `clauses that change a var through a function take turns`() = assertEquals(
@@ -2292,7 +2402,6 @@ class CheckerTest : KorvaiTest() {
         rejects(rejected, "fun main() = recover({ scope { mapFail({ fork { fail(1) }; () }) { n -> \"b\" } } }) { _ -> () }")
         rejects(rejected, "fun main() = scope { handle { fork { fail(\"a\") }; () } with Fail { fail(_) -> () } }")
         val bg = "fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork { f() }; () }"
-        needs("handlers that a forked fiber can tell apart")
         // Not seen before it happens. The Int that the outer handler expects must not be a String.
         val hidden = "recover({ scope { recover({ bg { fail(\"a\") } }) { s -> println(s) }; if 1 > 2 { fail(1) } } }) { n -> println(\"${'$'}{n + 1}\") }"
         assertEquals("a forked fiber failed inside a handler for Fail that is inside its scope: uncaught failure: \"a\"", panic(hidden, bg))

@@ -1,0 +1,526 @@
+package korvai.rt;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import korvai.ClauseDef;
+import korvai.EffectTag;
+import korvai.Exit;
+import korvai.Failure;
+import korvai.HandlerDef;
+import korvai.Op;
+import korvai.Panic;
+import korvai.Pos;
+import korvai.Unwind;
+
+/**
+ * An installed handler, and the frame of its {@code handle}. A clause that always ends in {@code resume(x)} is a plain call by
+ * whoever performs the operation. For any other the fiber leaves its body up to here, and the frames of that are a
+ * {@link Resumption} for the clause, which runs in the place of the {@code handle}.
+ *
+ * <p>Other fibers that the body has started cannot do that, and neither may they run a clause that has to take turns with the
+ * others. They send a {@link Request} to the fiber that has the body, its {@link #owner}, which deals with it at its next
+ * operation, or at once if it waits.
+ */
+public final class Handler extends Frame {
+    static final String FAIL = "Fail", ACTOR = "Actor";
+
+    private final HandlerDef def;
+    private final Fn[] clauses;
+    private final Fn ret;
+    private final Pos pos;
+    private final Node node;
+    /** Cancelled when the body is given up, so that it performs nothing any more but what its {@code finally} blocks do. */
+    private final Region region;
+    /** Around the {@code handle}, or whoever has resumed the body since. */
+    private Env outer;
+
+    /** The fiber that has the body. Another one if that has called {@code resume}. */
+    volatile Fiber owner;
+    private volatile boolean finished;
+    /** A clause has ended without going on with the body. */
+    private boolean givenUp;
+    /** The owner runs a clause as a plain call that others have to wait for. */
+    private boolean busy;
+
+    /** Created with the first request. */
+    private volatile Mailbox<Request> requests;
+    /** Those that are answered when the body has ended. */
+    private Request stop;
+    /** Where the owners before this one send what wakes them, as something in the body may still have them for its fiber. */
+    private Forward forward;
+
+    /** In a {@link Chain}: the frame before this one. */
+    Frame before;
+
+    /** The body, after it has been left for the operation that follows. */
+    private Chain left;
+    private int op;
+    private Object[] args;
+    private Env env;
+    /** Or else a clause that was called directly has failed. */
+    private Exit raised;
+
+    // The last one for which a clause was called directly, and where that ran.
+    private Env from, direct;
+
+    /** Whoever wakes a fiber that has had a body wakes this one too. */
+    static final class Forward { volatile Fiber to; }
+
+    private Handler(HandlerDef def, Fn[] clauses, Fn ret, Env outer, Fiber owner, Pos pos) {
+        this.def = def;
+        this.clauses = clauses;
+        this.ret = ret;
+        this.outer = outer;
+        this.owner = owner;
+        this.pos = pos;
+        node = new Node(key(def.getEffect()), this, outer.handlers());
+        region = new Region(outer.region(), owner).link();
+    }
+
+    private static Object key(EffectTag e) { return e.getBuiltin() ? e.getName().intern() : e; }
+
+    Env outer() { return outer; }
+
+    /** The body goes on inside of {@code e}. */
+    void outer(Env e) {
+        outer = e;
+        node.next = e.handlers();
+        from = direct = null;
+    }
+
+    /** The next handler that the owner has to serve. */
+    Handler enclosing() { return outer.within(); }
+
+    @Override public Pos pos() { return pos; }
+
+    // ---- The body ----
+
+    /**
+     * {@code handle body() with ...}. {@code clauses} are in the order of the operations, and those that are not tail-resumptive get
+     * {@code resume} after the arguments. {@code ret} gets the result, unless it is null. May give a {@link TailCall}.
+     */
+    public static Object handle(HandlerDef def, Fn body, Fn[] clauses, Fn ret, Ctx cx, Pos pos) {
+        return new Handler(def, clauses, ret, cx.env, cx.fiber, pos).start(cx, body);
+    }
+
+    private Object start(Ctx cx, Fn body) {
+        Env o = outer;
+        int depth = cx.depth;
+        cx.env = new Env(region, o.group(), o.actor(), o.ownsMailbox(), o.masked(), node, this);
+        Object v = null;
+        Exit x = null;
+        try {
+            v = Code.call(cx, body, pos);
+        } catch (Throwable t) {
+            x = Exits.of(t);
+        }
+        cx.depth = depth;
+        if (!cx.unwinding) return ended(cx, v, x);
+        if (cx.target != this) {
+            cx.push(this);
+            return null;
+        }
+        cx.target = null;
+        cx.unwinding = false;
+        Chain frames = cx.chain;
+        cx.chain = new Chain();
+        return performed(cx, frames);
+    }
+
+    /** The body has performed {@link #op}, and this is resumed next. */
+    void left(Chain body) { left = body; }
+
+    @Override public Object resume(Ctx cx, Object v) {
+        Chain body = left;
+        if (body == null) return ended(cx, v, null);
+        left = null;
+        return performed(cx, body);
+    }
+
+    @Override public Object resumeThrow(Ctx cx, Throwable t) { return ended(cx, null, Exits.of(t)); }
+
+    private Object ended(Ctx cx, Object v, Exit x) {
+        Env o = outer;
+        cx.env = o;
+        if (x instanceof Aborted a) {
+            // Fibers that the body has started may still use this while something in there has to clean up.
+            boolean open = !a.kept.isEmpty();
+            if (a.to == this && open) return clause(cx, 0, new Object[] {a.error}, a.masked, new Resumption(this, a.kept, a.env, null, null));
+            if (open) throw a.keep(cx, this);
+            over(cx.worker);
+            if (a.to != this) throw a;
+            ClauseDef c = def.getClauses()[0];
+            Object[] args = c.getTailResumptive() ? new Object[] {a.error} : new Object[] {a.error, new Resumption(this, a.kept, o, null, null)};
+            return clauses[0].enter(cx, args, c.getPos());
+        }
+        over(cx.worker);
+        if (x != null) throw x;
+        // A body that was given up can still end like this, if its `finally` blocks end a `handle` in there. Nobody gets that.
+        return ret == null || givenUp ? v : ret.enter1(cx, v, pos);
+    }
+
+    /** Nobody can use it any more. */
+    private void over(Worker w) {
+        finished = true;
+        region.close();
+        Mailbox<Request> q = requests;
+        if (q != null) for (Request r; (r = q.poll()) != null; ) refuse(r, w);
+        if (stop != null) stop.answer(null, null, w);
+        if (forward != null) forward.to = null;
+    }
+
+    private void refuse(Request r, Worker w) { r.answer(null, r.kind == Request.Kind.STOP ? null : exited(), w); }
+
+    private Panic exited() { return Exits.panic("the handler for " + def.getEffect().getName() + " has already returned"); }
+
+    // ---- Operations ----
+
+    /** Compiled code calls these for the effects of the program. */
+    public static Object perform(Ctx cx, Op op, Pos pos) {
+        Handler h = of(cx, op);
+        int i = op.getIndex();
+        if (cx.point()) return h.defer(cx, i, pos, NOTHING);
+        Fn simple = h.simple(cx, i);
+        if (simple == null) return h.performNow(cx, i, NOTHING, pos);
+        try {
+            return Code.force(simple.enter0(cx, pos), cx);
+        } catch (Throwable t) {
+            return h.raise(cx, Exits.of(t));
+        }
+    }
+
+    public static Object perform(Ctx cx, Op op, Object a, Pos pos) {
+        Handler h = of(cx, op);
+        int i = op.getIndex();
+        if (cx.point()) return h.defer(cx, i, pos, a);
+        Fn simple = h.simple(cx, i);
+        if (simple == null) return h.performNow(cx, i, new Object[] {a}, pos);
+        try {
+            return Code.force(simple.enter1(cx, a, pos), cx);
+        } catch (Throwable t) {
+            return h.raise(cx, Exits.of(t));
+        }
+    }
+
+    public static Object perform(Ctx cx, Op op, Object[] args, Pos pos) {
+        Handler h = of(cx, op);
+        return cx.point() ? h.defer(cx, op.getIndex(), pos, args) : h.performNow(cx, op.getIndex(), args, pos);
+    }
+
+    /** For the built-in effects. */
+    Object perform(Ctx cx, String op, Pos pos, Object... args) {
+        ClauseDef[] cs = def.getClauses();
+        for (int i = 0; i < cs.length; i++) if (cs[i].getOp().getName().equals(op)) return cx.point() ? defer(cx, i, pos, args) : performNow(cx, i, args, pos);
+        throw new AssertionError(op);
+    }
+
+    private Object defer(Ctx cx, int op, Pos pos, Object... args) {
+        cx.at = pos;
+        return cx.defer(c -> performNow(c, op, args, pos));
+    }
+
+    private static final Object[] NOTHING = {};
+
+    private static Handler of(Ctx cx, Op op) {
+        Handler h = Node.find(cx.env.handlers(), op.getEffect());
+        if (h == null) throw Exits.panic("there is no handler for " + op.getEffect().getName());
+        return h;
+    }
+
+    /** The clause if it does nothing but compute, and can be called with nothing around it. */
+    private Fn simple(Ctx cx, int op) {
+        if (cx.fiber != owner || finished || !def.getClauses()[op].getSimple()) return null;
+        cx.check();
+        return clauses[op];
+    }
+
+    private Object performNow(Ctx cx, int op, Object[] args, Pos pos) {
+        cx.at = pos;
+        cx.check();
+        if (finished) throw exited();
+        boolean own = cx.fiber == owner;
+        ClauseDef c = def.getClauses()[op];
+        if (c.getTailResumptive() && (own || !def.getSerial())) return direct(cx, op, args, own);
+        if (!own) return Request.send(cx, this, new Request(Request.Kind.PERFORM, cx, op, args, null), pos);
+        this.op = op;
+        this.args = args;
+        env = cx.env;
+        return cx.leaveFor(this);
+    }
+
+    // ---- Clauses that are called directly ----
+
+    private Object direct(Ctx cx, int op, Object[] args, boolean own) {
+        Env saved = cx.env;
+        boolean serial = def.getSerial();
+        Env inner = own && from == saved ? direct : directly(saved, serial);
+        if (own) {
+            from = saved;
+            direct = inner;
+            busy = serial;
+        }
+        int depth = cx.depth;
+        cx.env = inner;
+        cx.depth = depth + 1;
+        Object v = null;
+        Exit x = null;
+        try {
+            v = Code.force(clauses[op].enter(cx, args, def.getClauses()[op].getPos()), cx);
+        } catch (Throwable t) {
+            x = Exits.of(t);
+        }
+        cx.depth = depth;
+        Direct end = x == null && !cx.unwinding && own && !serial ? null : new Direct(saved, own);
+        if (cx.unwinding) {
+            cx.push(end);
+            return null;
+        }
+        if (end != null) return end.go(cx, v, x);
+        cx.env = saved;
+        return v;
+    }
+
+    /** A clause of this has failed in the owner's own call. That ends the {@code handle}, so nothing in the body gets to see it. */
+    private Object raise(Ctx cx, Exit x) {
+        // Another handler gets the failure, or this is cancelled. Both end the body too.
+        if (x instanceof Unwind) throw x;
+        raised = x;
+        env = cx.env;
+        return cx.leaveFor(this);
+    }
+
+    /** Where a clause runs that is called in {@code e}: with the handlers around this one, but cancelled with who performs the operation. */
+    private Env directly(Env e, boolean serial) {
+        Env o = outer;
+        // One that takes turns is not cancelled before its end.
+        boolean apart = serial && !e.masked();
+        return new Env(
+            apart ? o.region() : e.region(), o.group(), o.actor(), e.ownsMailbox() && o.ownsMailbox(), apart ? o.masked() : e.masked(),
+            node.next, e.within());
+    }
+
+    /** What comes after such a clause. */
+    private final class Direct extends Machine {
+        private final Env saved;
+        private final boolean own;
+
+        Direct(Env saved, boolean own) {
+            this.saved = saved;
+            this.own = own;
+        }
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            cx.env = saved;
+            if (at == 0 && own) {
+                busy = false;
+                if (isAsked()) cx.fiber.wanted = true;
+                if (x != null) return raise(cx, x);
+            } else if (at == 0 && x != null && (x instanceof Aborted || !(x instanceof Unwind))) {
+                // It belongs to the `handle`, so that is where its failure surfaces, and this is cancelled. A `finally` block in the
+                // clause waits for that.
+                at = 1;
+                Exit raised = x;
+                if (x instanceof Aborted a) {
+                    if (!a.kept.isEmpty()) {
+                        cx.env = a.env;
+                        cx.chain.append(a.kept);
+                    }
+                    raised = new Failure(a.error, a.pos);
+                }
+                cx.push(this);
+                Chain rest = cx.chain;
+                cx.chain = new Chain();
+                Object r = Request.send(cx, Handler.this, new Request(Request.Kind.RAISE, cx, 0, null, raised), pos);
+                cx.chain.append(rest);
+                return r;
+            }
+            if (x != null) throw x;
+            return v;
+        }
+    }
+
+    // ---- Clauses that run here ----
+
+    /** The body, whose {@code frames} these are, has been left for an operation. */
+    Object performed(Ctx cx, Chain frames) {
+        Object[] a = args;
+        Resumption r = new Resumption(this, frames, env, null, null);
+        Exit x = raised;
+        args = null;
+        env = null;
+        raised = null;
+        return x == null ? clause(cx, op, a, r.env.masked(), r) : new End(r, outer, false).go(cx, null, x);
+    }
+
+    private Object clause(Ctx cx, int op, Object[] args, boolean masked, Resumption r) {
+        Env o = outer;
+        ClauseDef c = def.getClauses()[op];
+        boolean tail = c.getTailResumptive();
+        if (!tail) {
+            args = java.util.Arrays.copyOf(args, args.length + 1);
+            args[args.length - 1] = r;
+        }
+        r.clause = cx.env = masked && !o.masked() ? o.masked(cx.fiber) : o;
+        int depth = cx.depth;
+        cx.depth = depth + 1;
+        Object v = null;
+        Exit x = null;
+        try {
+            v = Code.force(clauses[op].enter(cx, args, c.getPos()), cx);
+        } catch (Throwable t) {
+            x = Exits.of(t);
+        }
+        cx.depth = depth;
+        if (cx.unwinding) {
+            if (!r.usedBy(cx.fiber)) cx.push(new End(r, o, tail));
+            else if (r.clause != o) cx.push(new Resumption.Restore(o));
+            return null;
+        }
+        return new End(r, o, tail).go(cx, v, x);
+    }
+
+    /** What comes after a clause. If that has not resumed the body, nobody will, and the {@code finally} blocks in there run. */
+    final class End extends Machine {
+        private final Resumption r;
+        private final Env around;
+        /** The clause gives what it resumes with. */
+        private final boolean resumes;
+
+        End(Resumption r, Env around, boolean resumes) {
+            this.r = r;
+            this.around = around;
+            this.resumes = resumes;
+        }
+
+        /** Nothing is left to do here, as {@code resume} was the last thing in the clause. */
+        boolean isSpent(Fiber f) { return r.usedBy(f) && r.clause == around; }
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            cx.env = around;
+            if (x instanceof Aborted a) throw a.keep(cx, this);
+            if (resumes && x == null) return r.result(cx, v);
+            if (r.close()) {
+                givenUp = true;
+                // Before the fiber that has performed the operation ends, as others in the body may wait for that one.
+                region.cancel(cx.worker);
+                if (r.request != null && r.request.kind != Request.Kind.STOP) r.request.answer(null, new Unwind(), cx.worker);
+                if (!r.frames.isEmpty() || r.wait != null) {
+                    cx.chain.append(r.frames);
+                    cx.push(Handler.this);
+                    cx.push(new Outcome(around, v, x));
+                    cx.env = r.env;
+                    // Something in a `finally` block goes on waiting. It gets no result from this handler any more, though.
+                    if (r.wait != null) return cx.waitAgain(r.wait);
+                    return cx.goOn(null, r.request == null ? new Unwind() : null);
+                }
+                over(cx.worker);
+            } else if (!r.usedBy(cx.fiber) && !finished && owner != cx.fiber) {
+                // Another fiber has resumed the body and is not done with it, but this ends the `handle`.
+                cx.push(new Outcome(around, v, x));
+                Chain rest = cx.chain;
+                cx.chain = new Chain();
+                Object s = Request.send(cx, Handler.this, new Request(Request.Kind.STOP, cx, 0, null, null), pos);
+                cx.chain.append(rest);
+                return s;
+            }
+            if (x != null) throw x;
+            return v;
+        }
+
+        @Override public Pos pos() { return pos; }
+    }
+
+    /** What a clause has come to, for when the body that it has given up is over. */
+    private static final class Outcome extends Frame {
+        private final Env around;
+        private final Object value;
+        private final Exit exit;
+
+        Outcome(Env around, Object value, Exit exit) {
+            this.around = around;
+            this.value = value;
+            this.exit = exit;
+        }
+
+        @Override public Object resume(Ctx cx, Object v) {
+            cx.env = around;
+            if (exit != null) throw exit;
+            return value;
+        }
+
+        @Override public Object resumeThrow(Ctx cx, Throwable t) {
+            Exit x = Exits.of(t);
+            cx.env = around;
+            if (x instanceof Aborted a) throw a.keep(cx, this);
+            // Nobody waits for how the body ends, but a crash is a bug.
+            Host h = cx.fiber.rt.host;
+            if (x instanceof Panic) h.report("the body of a handler that did not resume it crashed: " + h.describe(x));
+            return resume(cx, null);
+        }
+    }
+
+    // ---- For other fibers ----
+
+    boolean isAsked() {
+        Mailbox<Request> q = requests;
+        return q != null && !q.isEmpty();
+    }
+
+    /** Whether the owner, which is in the body, can do now what somebody else has asked for. */
+    boolean isPending() { return !busy && isAsked(); }
+
+    void request(Request r, Worker from) {
+        Mailbox<Request> q = requests;
+        if (q == null) {
+            q = new Mailbox<>();
+            if (!REQUESTS.compareAndSet(this, null, q)) q = requests;
+        }
+        q.offer(r);
+        if (finished) {
+            refuse(r, from);   // the owner may not have seen it any more
+            return;
+        }
+        Fiber o = owner;
+        o.wanted = true;
+        o.wake(from);
+    }
+
+    /** Runs as a frame: does what the next request asks for, while the body, whose {@code frames} these are, waits for {@code w}. */
+    Frame serving(Chain frames, Env e, Wait w) {
+        Request q = requests.poll();
+        Resumption r = new Resumption(this, frames, e, w, q);
+        return new Frame() {
+            @Override public Object resume(Ctx cx, Object none) {
+                if (q.kind == Request.Kind.PERFORM) return clause(cx, q.op, q.args, q.masked, r);
+                Env o = cx.env = outer;
+                Exit x = q.raised;
+                if (x == null) {
+                    stop = q;
+                    x = new Unwind();
+                } else if (x instanceof Failure f) x = Operations.failure(cx, f.getError(), f.getPos());
+                return new End(r, o, false).go(cx, null, x);
+            }
+        };
+    }
+
+    /** {@code f} goes on with the body, which another fiber has left. */
+    void moveTo(Fiber f, Chain frames) {
+        Fiber last = owner;
+        if (forward == null) forward = new Forward();
+        forward.to = f;
+        last.forwardTo(forward);
+        owner = f;
+        adopt(frames, f);
+        f.wanted = true;
+    }
+
+    static void adopt(Chain frames, Fiber f) {
+        for (Frame x = frames.head; x != null; x = x.next) {
+            if (x instanceof Handler h) h.owner = f;
+            // A clause may not have gone on with its body yet, which is only there then.
+            else if (x instanceof End e) e.r.moveTo(f);
+        }
+    }
+
+    private static final VarHandle REQUESTS = Handles.of(MethodHandles.lookup(), "requests", Mailbox.class);
+}

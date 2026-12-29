@@ -10,7 +10,7 @@ import kotlin.concurrent.withLock
 sealed class Exit(message: String?) : RuntimeException(message, null, false, false)
 
 /** The computation was cancelled or its handler discarded it. Only `finally` blocks see this. */
-class Unwind : Exit(null)
+open class Unwind : Exit(null)
 
 /** `fail(error)` that no handler in the fiber caught; it ends the fiber. */
 class Failure(val error: Any?, val pos: Pos) : Exit(null)

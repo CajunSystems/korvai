@@ -24,7 +24,7 @@ fun pauses(row: Ty): Boolean {
     return tail is Var && !tail.open || ls.any { it.key !is EffectDecl || it.key.canPause }
 }
 
-private val EffectDecl.canPause get() = !(tag.builtin && name in setOf("Fail", "Java"))
+val EffectDecl.canPause get() = !(tag.builtin && name in setOf("Fail", "Java"))
 
 /**
  * Whether this very call can pause, in a function that can. Calling a function includes the tail calls that it leaves to its
