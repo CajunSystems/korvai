@@ -217,9 +217,9 @@ public final class Sim extends Scheduler {
         }
 
         /** So that the schedule stays the same. */
-        @Override void pausesAnyway(Ctx cx) {
+        @Override void pausesAnyway(Ctx cx, Object what) {
             chosen = cx.fiber;
-            if (events != null) events.removeLast();   // it comes again when the task goes on
+            if (events != null && what != null) events.removeLast();   // it comes again when the task goes on
         }
 
         @Override void performs(Ctx cx, Object what, Pos pos) {

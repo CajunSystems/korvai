@@ -27,7 +27,7 @@ abstract class Worker {
     abstract void await(Fiber f, Wait w);
 
     /** The task pauses before its next operation, although {@link #letOthers} did not ask for that. Only for tests. */
-    void pausesAnyway(Ctx cx) { }
+    void pausesAnyway(Ctx cx, Object what) { }
 
     /** The task performs {@code what} now, after others had their turn. See {@link Ctx#point}. */
     void performs(Ctx cx, Object what, Pos pos) { }

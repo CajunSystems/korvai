@@ -62,7 +62,7 @@ public final class Ctx {
     boolean point(Object what, Pos pos) {
         if (fiber.wanted || --budget < 0 && worker.letOthers(this, what, pos)) return true;
         if (!PAUSES) return false;
-        worker.pausesAnyway(this);
+        worker.pausesAnyway(this, what);
         return true;
     }
 
