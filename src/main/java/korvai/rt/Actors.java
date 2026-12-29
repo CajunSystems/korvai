@@ -34,7 +34,9 @@ public final class Actors {
     }
 
     private static Actor mailbox(Ctx cx) {
-        if (cx.env.ownsMailbox()) return cx.env.actor();
+        // The body of a handler may have been resumed by another fiber.
+        Actor a = cx.env.actor();
+        if (cx.env.ownsMailbox() && a == cx.fiber) return a;
         throw Exits.panic("a forked fiber cannot receive; only the actor's own body reads its mailbox");
     }
 
@@ -101,7 +103,7 @@ public final class Actors {
         if (onFull != null && capacity < 1) throw Exits.panic("a mailbox needs a capacity of at least 1");
         Bounded b = onFull == null ? null : new Bounded((int) Math.min(capacity, Integer.MAX_VALUE), onFull);
         Actor a = new Actor(cx.fiber.rt, name, cx.env.group(), supervisor, b);
-        a.launch(cx.worker, null, body);
+        a.launch(cx.worker, null, cx.env.handlers(), body);
         return a;
     }
 
@@ -140,7 +142,7 @@ public final class Actors {
 
     static Object restartNow(Ctx cx, Actor child, Body body) {
         cx.check();
-        child.restart(cx.worker, body);
+        child.restart(cx.worker, cx.env.handlers(), body);
         return Unit.INSTANCE;
     }
 

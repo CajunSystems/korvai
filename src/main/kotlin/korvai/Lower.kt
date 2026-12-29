@@ -231,7 +231,7 @@ class Lower(private val module: Module, private val platform: Platform) {
     }
 
     private fun value(t: Target, name: String, pos: Pos): Ir = when (t) {
-        LocalTarget -> IGet(fn.find(name) ?: throw NotYet("handlers that resume a failure", pos))
+        LocalTarget -> IGet(fn.find(name)!!)
         is OpTarget -> bridge(t.op, t.op.name, t.op.params.size, pos) { IPerform(t.op, home(t.op.effect).name, it, pos) }
         is DeclTarget -> when (val d = t.decl) {
             is FunDecl -> if (d.body == null) bridge(d, d.name, d.params.size, pos) { extern(d, it, pos) } else value(irFun(d))
@@ -271,7 +271,8 @@ class Lower(private val module: Module, private val platform: Platform) {
                 else -> INew(d as CtorDecl, home(d).name, args)
             }
         }
-        if (params == null) return ICallValue(value(t, name, pos), args, pos, pausing)
+        // What `resume` goes on with pauses the clause, whatever that does by its type.
+        if (params == null) return ICallValue(value(t, name, pos), args, pos, pausing || name == "resume")
         if (slots == null && args.size == params.size) return make(args)
 
         // Arguments are evaluated as written, then the defaults, which may use the parameters before them.
@@ -364,12 +365,11 @@ class Lower(private val module: Module, private val platform: Platform) {
     private fun rowOf(f: Expr) = (f.ty?.let(::prune) as? TFun)?.let { pauses(it.row) } != false
 
     private fun handle(e: Handle): Ir {
-        if (platform == Platform.FIBERS && !(e.decl.tag.builtin && e.effect == "Fail")) throw NotYet("handlers for ${e.effect}", e.pos)
-        val body = lambda(emptyList(), emptyList(), e.body)
+        // The body can pause for the operations of the effect itself, even if nothing else around it can.
+        val body = lambda(emptyList(), emptyList(), e.body, mayPause = fn.mayPause || e.decl.canPause)
         val clauses = e.def.clauses.map { def ->
             val c = e.clauses.first { it.op == def.op.name }
-            if (platform == Platform.FIBERS) lambda(c.params, emptyList(), c.body)
-            else if (def.tailResumptive) lambda(c.params, emptyList(), c.body, returns = true) else lambda(c.params + "resume", emptyList(), c.body)
+            if (def.tailResumptive) lambda(c.params, emptyList(), c.body, returns = true) else lambda(c.params + "resume", emptyList(), c.body, mayPause = true)
         }
         val ret = e.returnClause?.let { lambda(it.params, emptyList(), it.body) }
         return IHandle(e.def, body, clauses, ret, e.pos).also {

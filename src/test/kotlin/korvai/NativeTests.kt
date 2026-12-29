@@ -46,7 +46,7 @@ private val NOT_NATIVE = mapOf(
     JavaTest::class to "checks declarations against the class files of the JDK, which a native korvai cannot read yet",
     *listOf(
         RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
-        RuntimeStressTest::class,
+        RuntimeStressTest::class, RandomHandlersTest::class,
     ).map { it to "tests korvai.rt, which korvai does not use yet" }.toTypedArray(),
 )
 

@@ -1,8 +1,11 @@
 package korvai.rt;
 
+import java.util.List;
 import korvai.Exit;
+import korvai.Failure;
 import korvai.Opaque;
 import korvai.Panic;
+import korvai.Pos;
 import korvai.Unwind;
 import kotlin.Unit;
 
@@ -12,6 +15,8 @@ public final class Forked extends Fiber implements Opaque {
     public static final Object NONE = new Object();
 
     private Body body;
+    /** Where this was forked, if there is a handler for {@code Fail} between that and the scope: the checker takes a failure to be for that one. */
+    private final Pos caught;
     private final Group group;
     private final Region region;
     private volatile boolean done;
@@ -26,7 +31,8 @@ public final class Forked extends Fiber implements Opaque {
         group = e.group();
         group.enter();
         region = new Region(group.region, this);
-        cx.env = new Env(region, group, e.actor(), false, false);
+        cx.env = new Env(region, group, e.actor(), false, Node.edge(e.handlers(), false));
+        caught = Node.failsBetween(e.handlers(), group.handlers) ? by.at : null;
         region.link();
     }
 
@@ -46,6 +52,9 @@ public final class Forked extends Fiber implements Opaque {
 
     @Override void ended(Object value, Exit exit) {
         region.close();
+        // The scope would fail with an error that its row does not have, and that the handlers around it may not expect.
+        if (exit instanceof Failure && caught != null)
+            exit = new Panic("a forked fiber failed inside a handler for Fail that is inside its scope: " + rt.host.describe(exit), caught, List.of());
         if (exit != null && !(exit instanceof Unwind) && !group.fail(exit, cx.worker)) Group.unheard(rt.host, exit);
         this.value = value;
         this.exit = exit;

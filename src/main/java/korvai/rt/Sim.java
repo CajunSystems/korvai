@@ -83,7 +83,7 @@ public final class Sim extends Scheduler {
         root = new Root(this) {
             @Override void over(Worker w) { over = true; }
         };
-        root.start(null, null, body);
+        root.start(null, null, null, body);
         while (!over) {
             Fiber f = chosen != null ? chosen : choose(null);
             chosen = null;

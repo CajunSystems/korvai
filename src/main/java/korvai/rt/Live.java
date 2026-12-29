@@ -52,7 +52,7 @@ public final class Live extends Scheduler {
                 over.countDown();
             }
         };
-        root.start(null, null, body);
+        root.start(null, null, null, body);
         boolean interrupted = false;
         for (;;) {
             try {

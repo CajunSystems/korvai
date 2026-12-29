@@ -88,7 +88,15 @@ final class LiveWorker extends Worker implements Runnable {
     }
 
     @Override int budget() { return BUDGET; }
-    @Override boolean letOthers(Ctx cx) { return true; }
+
+    /** Not if nobody waits here. The task would only wake another worker, which then takes it away from its caches. */
+    @Override boolean letOthers(Ctx cx) {
+        if (slot != null || !local.isEmpty() || !live.injector.isEmpty() || live.shutdown || !timers.isEmpty() && timers.advance()) return true;
+        cx.budget = BUDGET;
+        POLLS.setOpaque(this, polls + 2);   // it is not stuck
+        return false;
+    }
+
     @Override long now() { return System.nanoTime(); }
     @Override long date() { return System.currentTimeMillis() * 1_000_000; }
     @Override void arm(Timer t, long nanos) { timers.arm(t, nanos); }

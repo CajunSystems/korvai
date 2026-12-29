@@ -88,6 +88,7 @@ private val FRAME = type("korvai.rt.Frame")
 private val CODE = type("korvai.rt.Code")
 private val LISTS = type("korvai.rt.Lists")
 private val OPERATIONS = type("korvai.rt.Operations")
+private val RT_HANDLER = type("korvai.rt.Handler")
 
 /** What has the same name in both runtimes, `korvai` and `korvai.rt`. */
 private fun both(name: String) = listOf(type("korvai.$name"), type("korvai.rt.$name"))
@@ -173,7 +174,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             is ValDecl -> cb.withField(field(d), OBJECT, ACC_PUBLIC or ACC_STATIC)
             else -> Unit
         }
-        if (!fibers) lower.handlers.forEach { cb.withField(handlerField(it), HANDLER, constant) }
+        lower.handlers.forEach { cb.withField(handlerField(it), HANDLER, constant) }
         cb.withMethodBody("<clinit>", method(VOID), ACC_STATIC) { constants(it) }
         cb.withMethodBody("\$init", method(VOID, NATIVES), ACC_PUBLIC or ACC_STATIC) { vals(it) }
         cb.withMethodBody("\$tests", method(FN.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->
@@ -344,7 +345,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             }
             else -> Unit
         }
-        if (!fibers) for (h in lower.handlers) {
+        for (h in lower.handlers) {
             val def = h.def
             b.new_(HANDLER).dup().getstatic(owner(h.owner), field(h.effect), EFFECT)
             b.loadConstant(if (def.serial) 1 else 0).loadConstant(if (def.local) 1 else 0)
@@ -750,11 +751,19 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     b.lineNumber(e.pos.line)
                     if (fibers) {
                         val effect = e.op.effect
-                        if (!(effect.tag.builtin && effect.name in Fibers.effects)) throw NotYet("the effect ${effect.name}", e.pos)
                         b.aload(ctx)
-                        e.args.forEach { emit(it, Kind.REF) }
-                        pos(e.pos)
-                        b.invokestatic(OPERATIONS, e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
+                        if (effect.tag.builtin) {
+                            if (effect.name !in Fibers.effects) throw NotYet("the effect ${effect.name}", e.pos)
+                            e.args.forEach { emit(it, Kind.REF) }
+                            pos(e.pos)
+                            b.invokestatic(OPERATIONS, e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
+                        } else {
+                            b.getstatic(owner(e.owner), field(e.op), OP)
+                            if (e.args.size > 1) objects(e.args) else e.args.forEach { emit(it, Kind.REF) }
+                            pos(e.pos)
+                            val args = if (e.args.size > 1) listOf(OBJECTS) else e.args.map { OBJECT }
+                            b.invokestatic(RT_HANDLER, "perform", MethodTypeDesc.of(OBJECT, listOf(CTX, OP) + args + POS))
+                        }
                         if (fn!!.pausesAt(e)) called(e, Kind.REF, e.pos)
                     } else {
                         b.getstatic(owner(e.owner), field(e.op), OP)
@@ -765,24 +774,18 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     }
                     convert(Kind.REF, want)
                 }
-                is IHandle -> if (fibers) {
-                    lambda(e.body)
-                    lambda(e.clauses.single())
-                    if (e.ret == null) b.aconst_null() else lambda(e.ret)
-                    b.aload(ctx)
-                    pos(e.pos)
-                    b.invokestatic(OPERATIONS, "handleFail", method(OBJECT, FN, FN, FN, CTX, POS))
-                    if (e !== last) force()
-                    called(e, Kind.REF, e.pos)
-                    convert(Kind.REF, want)
-                } else {
+                is IHandle -> {
                     b.getstatic(self, handlerField(e), HANDLER)
                     lambda(e.body)
                     array(FN, e.clauses.size) { lambda(e.clauses[it]) }
                     if (e.ret == null) b.aconst_null() else lambda(e.ret)
                     b.aload(ctx)
                     pos(e.pos)
-                    b.invokestatic(EFFECTS, "handle", method(OBJECT, HANDLER, FN, FN.arrayType(), FN, CTX, POS))
+                    b.invokestatic(if (fibers) RT_HANDLER else EFFECTS, "handle", method(OBJECT, HANDLER, FN, FN.arrayType(), FN, CTX, POS))
+                    if (fibers) {
+                        if (e !== last) force()
+                        called(e, Kind.REF, e.pos)
+                    }
                     convert(Kind.REF, want)
                 }
                 is ITryFinally -> {
