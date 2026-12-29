@@ -11,18 +11,16 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
-/** Functions that go on after they have waited, which on the new runtime means that they return and come back (Pause.kt). */
+/** Functions that go on after they have waited, which means that they return and come back (Pause.kt). */
 class PauseTest : KorvaiTest() {
     @Test
     fun `a wait a thousand calls deep`() = assertEquals(
         "1007",
-        // The interpreter's own calls fill the stack before that.
-        main("send(self(), 7)\nprintln(${if (INTERPRET && !FIBERS) "(900 + deep(100))" else "deep(1000)"}.toString)", "fun deep(n: Int): Int / {Actor[Int], Clock} = if n == 0 { Clock.sleep(1.millis); receive() } else { 1 + deep(n - 1) }"),
+        main("send(self(), 7)\nprintln(deep(1000).toString)", "fun deep(n: Int): Int / {Actor[Int], Clock} = if n == 0 { Clock.sleep(1.millis); receive() } else { 1 + deep(n - 1) }"),
     )
 
     @Test
     fun `deeper than any stack if it waits`() {
-        assumeTrue(FIBERS, "the old runtime needs the stack for this")
         assertEquals("300000", main("println(deep(300000).toString)", "fun deep(n: Int): Int / {Clock} = if n == 0 { Clock.sleep(1.millis); 0 } else { 1 + deep(n - 1) }"))
     }
 
@@ -197,7 +195,7 @@ class PauseTest : KorvaiTest() {
             """,
         )
         var calls = 0
-        for (m in inOrder(module, Korvai.prelude)) for (method in ClassFile.of().parse(m.compiled(Platform.FIBERS).bytes).methods()) {
+        for (m in inOrder(module, Korvai.prelude)) for (method in ClassFile.of().parse(m.compiled.bytes).methods()) {
             val code = method.code().orElse(null)?.filterIsInstance<Instruction>().orEmpty()
             val steps = code.windowed(3).filter { (_, _, i) -> i is FieldInstruction && i.opcode() == Opcode.PUTFIELD && i.name().stringValue() == "depth" }
                 .map { ((it[0] as ConstantInstruction).constantValue() as Number).toInt() }
@@ -218,7 +216,7 @@ class PauseTest : KorvaiTest() {
 
     @Test
     fun `the interpreter needs no stack for long expressions`() {
-        assumeTrue(FIBERS && INTERPRET, "the others keep what is not done yet on the stack, or in one method")
+        assumeTrue(INTERPRET, "the others keep what is not done yet on the stack, or in one method")
         val decls = "fun nap(x: Int): Int / {Fiber} = { yield(); x }"
         val n = 1000
         // The checker does need some for this one.
@@ -231,6 +229,6 @@ class PauseTest : KorvaiTest() {
     @Test
     fun `the interpreter has all operations that compiled code calls`() = assertEquals(
         Korvai.prelude.effects.values.filter { it.tag.builtin }.flatMap { e -> e.ops.map { "${e.name}.${it.name}" } }.toSet(),
-        FiberInterpreter.OPERATIONS.keys,
+        Interpreter.OPERATIONS.keys,
     )
 }

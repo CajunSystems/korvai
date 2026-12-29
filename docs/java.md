@@ -134,20 +134,19 @@ It is plain data, so it can be matched, and sent to other nodes. One `Fail` per 
 
 A row says which kind of call it is:
 
-| | For | How it runs on the [new runtime](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) |
+| | For | How it runs |
 | --- | --- | --- |
 | `Java` | What never waits: for a file, the network, a lock or another thread | At once, on a thread that other fibers need too |
-| `Blocking` | All else | On a thread of its own, while the fiber waits as it does for a message |
+| `Blocking` | All else | On a thread of its own, while the fiber waits as it does for a message. If nothing else needs the thread that the fiber is on, that one makes the call |
 
 - **`korvai check` decides what can have `Java`**, by a list of the JDK's classes ([`QuickJava.kt`](https://github.com/CajunSystems/korvai/blob/main/src/main/kotlin/korvai/QuickJava.kt)): `Math`, `String`,
   `StringBuilder`, the number types, `java.math`, `java.time`, the collections, `Optional`, the atomics, regular expressions, `URI`, `Path`, `Base64`, `Charset`, and
   what makes an HTTP request or reads a response. Their static fields can have it too. Without the ones in there that do wait, such as `Path.toRealPath` and `UUID.randomUUID`.
 - **For all others `Java` is an error**, also if the author knows better. A call that waits on every one of the few threads would stop the whole program.
-- **`Blocking` is always allowed.** On the new runtime it costs a call about 40 µs if the program does nothing else, as threads have to be woken, and about 1 µs if many
-  fibers do it.
+- **`Blocking` is always allowed.** It costs a call about 1 µs, and about 40 µs if a thread has to be woken for it: where
+  there is little else to do, but another fiber could need a handler that the call is in, or the program has set a timer.
 - **An object can be of a class that extends one on the list**, and wait where that does not. This is looked at when the call is made, and it then runs like
   `Blocking`.
-- **The old runtime, which programs use until the new one is complete,** has a thread for each fiber, so there both run as [below](#blocking-and-cancellation).
 
 For both:
 
@@ -173,29 +172,13 @@ Deterministic runs stay sound: nothing can be done with an opaque value but to c
 
 ## Blocking and cancellation
 
-Fibers are virtual threads, so a Java call that blocks holds up only its own fiber. But a plain call is not enough. Measured
-with a plain call that blocks for 400 ms:
+A call with `Blocking` holds up only its own fiber:
 
-| | Took |
-| --- | --- |
-| Two fibers that both block | 407 ms |
-| The same call where the clause goes on after `resume` | 406 ms |
-| Another fiber performs an operation whose clause goes on after `resume`, while the fiber that the handler was set up in blocks | **401 ms for that operation** |
-| A scope that cancels the blocked fiber after 50 ms | **401 ms** |
-
-The last two have to be short. So a Java call works like this on the old runtime. The first two hold for the new one too, and the others are what `Java` and `Blocking` decide there:
-
-1. **Cancelling interrupts the thread.** The fiber then ends as cancelled, whatever the call returned or threw. Its interrupt flag
+1. **Cancelling interrupts the thread.** The fiber then ends as cancelled, whatever the call returned or threw. The interrupt
    does not reach later calls. A `finally` block is not interrupted, as everywhere.
 2. **The scope waits for the call to return.** Otherwise it could go on in the background, against the rule that a
    scope leaves nothing behind. A call that ignores interrupts holds up its scope, like a loop without effects.
-3. **Inside a handler that other fibers may need, a helper thread makes the call**, and the fiber waits as it does for a message, so it can serve them.
-   Those are the handlers inside of which something was forked or spawned, and those around them. Measured: about 6 µs for each call.
-   Everywhere else the call is direct, and takes about 0.5 µs.
-4. **Calls that are over at once are always direct.** They cannot keep anyone waiting: the clocks of `System`, `Math`, `StrictMath`, and
-   from `java.util.concurrent.atomic` `AtomicBoolean`, `AtomicInteger`, `AtomicLong`, `AtomicIntegerArray`, `AtomicLongArray`, `LongAdder` and `DoubleAdder`.
-   An object of a class that extends one of these does not count. The list is short on purpose, as a call that blocks must not be on it.
-   A fiber that makes such calls in a loop still serves its handlers in between.
+3. **Others go on meanwhile**, however many calls wait at once. That goes for handlers too: one that is set up around the call still serves other fibers.
 
 What a cancelled call returned is lost, so if it opened something, nothing closes that. Java closes a `Socket` or `FileChannel` that a fiber
 is interrupted in. Reading from `System.in` or a plain file does not notice interrupts.
@@ -227,7 +210,7 @@ interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native 
 
 ## Korvai from Java
 
-**Not built yet**, except for what it needs of the new runtime: `Live.start` runs a function of Korvai for a thread of Java and gives a
+**Not built yet**, except for what it needs of the runtime: `Live.start` runs a function of Korvai for a thread of Java and gives a
 `CompletableFuture`. A thread of the runtime cannot call it, since it must not wait.
 
 `korvai build --library` makes a jar with a Java class for each module and a static method for each `pub` function that Java can call:
@@ -236,13 +219,12 @@ interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native 
 - A failure is thrown as `KorvaiFailure`, a panic as `KorvaiPanic`. Both are unchecked.
 - **Each call is like a run of `main`:** actors that it spawns are stopped when it returns. Actors that live longer
   need an object that owns them, which is left for later.
-- The host has to pass `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`, or handlers are slower, see [the compiler](compiler.md#handlers).
 
 ## Not in the first version
 
 - **Callbacks.** A Korvai function needs its handlers, and Java may call it later, on another thread or not at all. That is the question of
   actors that outlive a handler again. Those are rejected now, so a callback would need a group too, such as a `scope` that it is not
-  called after. With virtual threads the blocking calls cover files, HTTP clients, sockets and JDBC.
+  called after. The blocking calls cover files, HTTP clients, sockets and JDBC.
   They do not cover servers that call a handler, such as servlets. Small Java adapters are the way until then.
 - **Type parameters on `extern` types**, so a `ConcurrentHashMap` cannot hold Korvai values.
 - **Extending Java classes** and implementing interfaces.

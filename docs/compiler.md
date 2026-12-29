@@ -21,15 +21,17 @@ code that the JIT handles well.
 | The clause | How it runs |
 | --- | --- |
 | Always ends in `resume(...)` | A direct call from where the operation was performed |
-| The same, but assigns a captured `var`, or calls a function that may use one | One at a time: a direct call if it cannot block and its own thread performed it, otherwise on the handler's thread |
-| Anything else | The body is a JDK `Continuation` that the operation suspends |
-| ... and goes on after `resume` returns | The clause is a continuation too, so resuming takes no stack |
-| ... and `resume` escapes the clause | The body gets a virtual thread, because a continuation cannot change threads |
+| The same, but assigns a captured `var`, or calls a function that may use one | One at a time: a direct call from the fiber that the handler belongs to, and that fiber does it for all others |
+| Anything else | The body saves its locals in frames on the heap, up to the handler. Those frames are what `resume` is |
 
-`Continuation` is internal to the JDK and needs `--add-exports java.base/jdk.internal.vm=ALL-UNNAMED`. The `korvai` script
-and the jars pass it. Without it everything still works, with a virtual thread per handled computation: much slower, and
-a clause that goes on after `resume` then keeps its frames until the body is over. They would fill the stack, so every 64th
-such `resume` yields: that moves the frames of a virtual thread to the heap, unless native code called it.
+A call that nobody has to wait for leaves nothing on the heap. How a function pauses:
+
+- **Its row says whether it can.** Then it gets a second method, which goes on after a pause, and a class for its frame: the locals that are still needed, and where it was.
+- **Whoever has to wait returns.** Each caller sees that, saves its own frame and returns too, until the fiber has left the thread. The frames are resumed one by one, the innermost first.
+- **More than 2,048 calls inside each other** move to the heap in the same way, so a recursion with effects does not need a deep stack.
+
+No thread belongs to a fiber, an actor or a handler, and nothing of this is internal to the JDK.
+[The design](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) says more.
 
 ## Who can use a `var`
 
@@ -62,22 +64,16 @@ handler returns, until a `scope` says so.
 `--interpret` runs the tree-walking interpreter instead. Both use the same runtime, so a seed gives the same schedule on
 either. `./gradlew check` runs every test on both.
 
-The compiler can also make code for the runtime that is to replace this one, which only tests use so far:
-see [what step 2 did](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#14-what-step-2-did),
-[step 3](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#15-what-step-3-did) for handlers,
-[step 6](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#18-what-step-6-did) for its interpreter, and
-[step 8](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md#20-what-step-8-did) for clusters.
-
 Milliseconds for a warm run on the development container, one sample each, so only the rough ratios mean anything:
 
 | | Compiled | Interpreted |
 | --- | --- | --- |
-| `fib(27)` | 1 | 97 |
-| Loop of 1M self tail calls | 1 | 221 |
-| 20,000 inserts into a binary tree | 18 | 137 |
-| 200,000 operations on a state handler | 4 | 33 |
-| 50,000 operations whose clause goes on after `resume` | 82 | 113 |
-| 50,000 `ask`s to an actor | 265 | 510 |
+| `fib(27)` | 1 | 121 |
+| Loop of 1M self tail calls | 0.4 | 193 |
+| 20,000 inserts into a binary tree | 13 | 190 |
+| 200,000 operations on a state handler | 3 | 54 |
+| 50,000 operations whose clause goes on after `resume` | 5 | 26 |
+| 50,000 `ask`s to an actor | 18 | 99 |
 
 ## Calling Java
 
@@ -86,14 +82,14 @@ that class runs. For libraries it reads the jars that `--class-path` names. What
 converted. Compiled code keeps that as a constant of text and calls it like the functions of the prelude that Kotlin
 implements, and so does the interpreter. The first call looks the method up as a method handle.
 
-`QuickJava` has the list of what can have the effect `Java`, for `JavaBinder` and for the runtime `korvai.rt`, which gives all other calls a thread.
+`QuickJava` has the list of what can have the effect `Java`, for `JavaBinder` and for the runtime, which does not let all other calls hold up a fiber.
 
 The jar tells `native-image` about these classes and methods, so they work in native executables too. An object of Java is a `JavaV`
 at run time, so that nothing mistakes a `String` or `List` that a program treats as opaque for one of Korvai's.
 
 ## What is in a jar
 
-The program, the runtime and what those use of Kotlin's libraries, about 1.2 MB in all. `korvai build` starts from the
+The program, the runtime and what those use of Kotlin's libraries, about 1.5 MB in all. `korvai build` starts from the
 program's classes and the one that runs them, and follows every instruction to the classes that it refers to
 (`Shrink.kt`). What it does not get to stays out: the compiler, the interpreter and most of the libraries. Kotlin keeps
 hundreds of static functions for arrays, lists and strings in a few large classes, so of the libraries' classes the
@@ -106,23 +102,23 @@ one of the classes that `buildJar` starts from. `ShrinkTest` checks that everyth
 ## Native executables
 
 `korvai build --native` gives the program's jar to GraalVM's `native-image`. The classes are the same, so everything
-works the same: continuations, clusters with TLS, deterministic runs. The jar says itself what `native-image` has to
+works the same: handlers, clusters with TLS, deterministic runs. The jar says itself what `native-image` has to
 know, so `native-image -jar app.jar` works too. A build takes a minute or so, and an executable only runs on the system and
 kind of processor that it was built on.
 
-One measurement on the development container (4 cores, GraalVM Community 25.0.2), the second of two rounds in one process:
+One measurement on the development container (4 cores, GraalVM Community 25.0.5), the second of two rounds in one process:
 
 | | Native | Jar |
 | --- | --- | --- |
-| Start, print a line and end | 5 ms, 20 MB | 168 ms, 68 MB |
-| `korvai check examples/counter.krv` | 9 ms, 25 MB | 318 ms, 78 MB |
-| `fib(38)` | 190 ms | 120 ms |
-| 2M operations on a state handler | 90 ms | 40 ms |
-| 200,000 operations whose clause goes on after `resume` | 1,500 ms | 530 ms |
-| 100,000 `ask`s to an actor | not measured since they became faster (3,000 ms before) | 600 ms (2,300 ms before) |
+| Start, print a line and end | 7 ms, 14 MB | 218 ms, 64 MB |
+| `korvai check examples/counter.krv` | 17 ms, 22 MB | 562 ms, 99 MB |
+| `fib(38)` | 193 ms | 146 ms |
+| 2M operations on a state handler | 42 ms | 22 ms |
+| 200,000 operations whose clause goes on after `resume` | 19 ms | 32 ms |
+| 100,000 `ask`s to an actor | 29 ms | 26 ms |
 
-So: native for commands, small containers and nodes that come and go, a jar for work that keeps the processor busy.
-Under load native needed no less memory than the jar did.
+So native is close to the jar for handlers and actors, and behind it for plain computing. It starts at once, which suits commands, small containers
+and nodes that come and go.
 
 A native `korvai` cannot load the classes that it compiles, so its `run` and `test` use the interpreter. `check` and
 `build` are the same, and a jar that it builds is the same to the byte. `./gradlew nativeTest` runs the tests inside
@@ -134,7 +130,4 @@ an executable.
   are split up as needed; for anything else that is too large there is an error, from `korvai check` as well.
 - **Captured variables** get to a lambda as parameters of a JVM method, which has room for 255. Beyond that they are in an array.
 - **A full stack** is a panic that ends the actor or program, never the JVM. How deep a program can go depends on what
-  the JIT has compiled. The `korvai` script asks for 16 MB; a jar gets the JVM's default unless it is run with `-Xss16m`.
-- **Blocking deep in a recursion** can overflow with about half of the stack free, because suspending a virtual thread
-  takes stack for each of its frames.
-- **In a deterministic run** that same failure ends the whole run, not only the fiber: by then the next one is running.
+  the JIT has compiled. The threads that run programs have 16 MB each.

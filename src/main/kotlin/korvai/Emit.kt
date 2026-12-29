@@ -20,21 +20,21 @@ import java.lang.constant.MethodHandleDesc
 import java.lang.constant.MethodTypeDesc
 
 /** One module as a JVM class: a static method per function, and static fields for what its declarations stand for. */
-class CompiledModule(module: Module, platform: Platform) {
+class CompiledModule(module: Module) {
     val className = className(module.name)
     val bytes: ByteArray
 
     /** The classes of the module's constructors, by name. */
     val data: Map<String, ByteArray>
 
-    /** Those of the frames of its functions, on [Platform.FIBERS]. */
+    /** Those of the frames of its functions. */
     private val frames: Map<String, ByteArray>
 
     /** All of its classes, by name. */
     val classes get() = data + frames + (className to bytes)
 
     init {
-        val emit = Emit(module, module.lowered(platform), platform)
+        val emit = Emit(module, module.lowered)
         bytes = try {
             emit.emit()
         } catch (e: IllegalArgumentException) {
@@ -78,26 +78,26 @@ private val OP = type("korvai.Op")
 private val CLAUSE = type("korvai.ClauseDef")
 private val HANDLER = type("korvai.HandlerDef")
 private val PROGRAM = type("korvai.ProgramKt")
-private val FIBERS = type("korvai.FibersKt")
 private val VALUES = type("korvai.ValuesKt")
-private val EFFECTS = type("korvai.EffectsKt")
 private val OPERATORS = type("korvai.Operators")
 private val FRAME = type("korvai.rt.Frame")
 private val CODE = type("korvai.rt.Code")
 private val LISTS = type("korvai.rt.Lists")
 private val OPERATIONS = type("korvai.rt.Operations")
-private val RT_HANDLER = type("korvai.rt.Handler")
-
-/** What has the same name in both runtimes, `korvai` and `korvai.rt`. */
-private fun both(name: String) = listOf(type("korvai.$name"), type("korvai.rt.$name"))
+private val HANDLERS = type("korvai.rt.Handler")
+private val CTX = type("korvai.rt.Ctx")
+private val FN = type("korvai.rt.Fn")
+private val NATIVE = type("korvai.rt.Native")
+private val TAIL_CALL = type("korvai.rt.TailCall")
+private val NATIVES = type("korvai.Natives")
 
 /**
  * What the values that can meet where branches join are. The JDK would read their class files to find out, and a native
  * executable has none.
  */
 private val HIERARCHY = ClassHierarchyResolver.of(
-    both("Fn") + both("Native") + MAKER,
-    (listOf(UNIT, POS, CELL, CTOR, DATA, TUPLE, EFFECT, OP, CLAUSE, HANDLER, type("korvai.Natives"), type("korvai.Fibers")) + both("Ctx") + both("TailCall")).associateWith { OBJECT },
+    listOf(FN, NATIVE, MAKER),
+    listOf(UNIT, POS, CELL, CTOR, DATA, TUPLE, EFFECT, OP, CLAUSE, HANDLER, NATIVES, CTX, TAIL_CALL).associateWith { OBJECT },
 ).orElse { c ->
     // On the stack, whatever is in the package of the program is data, or a frame that is never joined with anything else.
     if (c.descriptorString().startsWith("Lkorvai/app/")) ClassHierarchyResolver.ClassHierarchyInfo.ofClass(DATA) else null
@@ -127,14 +127,7 @@ private val IrFun.packs get() = captures.sumOf { if (!it.inCell && (it.kind == K
 private val IrFun.captureDescs get() = if (packs) listOf(OBJECTS) else captures.map { it.desc }
 private val CtorDecl.kinds get() = paramTypes.map(::kind)
 
-private class Emit(private val module: Module, private val lower: Lower, platform: Platform) {
-    private val fibers = platform == Platform.FIBERS
-    private val runtime = if (fibers) "korvai.rt" else "korvai"
-    private val CTX = type("$runtime.Ctx")
-    private val FN = type("$runtime.Fn")
-    private val NATIVE = type("$runtime.Native")
-    private val TAIL_CALL = type("$runtime.TailCall")
-    private val NATIVES = type(if (fibers) "korvai.Fibers" else "korvai.Natives")
+private class Emit(private val module: Module, private val lower: Lower) {
     private val IrFun.desc get() = MethodTypeDesc.of(
         if (bounces) OBJECT else result.desc, captureDescs + CTX + if (takesArray) listOf(OBJECTS) else params.map { it.desc },
     )
@@ -145,8 +138,8 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
         ConstantDescs.CD_MethodType, ConstantDescs.CD_MethodHandle, ConstantDescs.CD_MethodType,
     )
     private val posConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "pos", POS, STRING, INT, INT)
-    private val javaConstant = ConstantDescs.ofConstantBootstrap(if (fibers) FIBERS else PROGRAM, if (fibers) "fiberJava" else "java", NATIVE, STRING)
-    private val nativeConstant = if (fibers) ConstantDescs.ofConstantBootstrap(FIBERS, "fiberNative", NATIVE) else ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
+    private val javaConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "java", NATIVE, STRING)
+    private val nativeConstant = ConstantDescs.ofConstantBootstrap(PROGRAM, "native", NATIVE)
 
     private fun owner(module: String) = type(CompiledModule.className(module))
     private fun dataClass(module: String, c: CtorDecl) = type(CompiledModule.className(module) + "$" + c.name)
@@ -198,7 +191,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
         var i = 0
         while (i < lower.functions.size) lower.functions[i++].let { f ->
             at = f.pos
-            val pauses = if (fibers && f.pausable) Pauses(f) else null
+            val pauses = if (f.pausable) Pauses(f) else null
             cb.withMethodBody(f.name, f.desc, ACC_PUBLIC or ACC_STATIC) { Body(it, f, pauses).function() }
             // One that pauses only in tail calls has nothing to go on with.
             if (pauses != null && pauses.sites.isNotEmpty()) {
@@ -346,15 +339,15 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
         for (h in lower.handlers) {
             val def = h.def
             b.new_(HANDLER).dup().getstatic(owner(h.owner), field(h.effect), EFFECT)
-            b.loadConstant(if (def.serial) 1 else 0).loadConstant(if (def.local) 1 else 0)
+            b.loadConstant(if (def.serial) 1 else 0)
             body.array(CLAUSE, def.clauses.size) { i ->
                 val c = def.clauses[i]
                 b.new_(CLAUSE).dup().getstatic(owner(h.owner), field(h.effect.ops[i]), OP)
-                b.loadConstant(if (c.tailResumptive) 1 else 0).loadConstant(if (c.simple) 1 else 0).loadConstant(if (c.waits) 1 else 0)
+                b.loadConstant(if (c.tailResumptive) 1 else 0).loadConstant(if (c.simple) 1 else 0)
                 body.pos(c.pos)
-                b.invokespecial(CLAUSE, "<init>", method(VOID, OP, BOOLEAN, BOOLEAN, BOOLEAN, POS))
+                b.invokespecial(CLAUSE, "<init>", method(VOID, OP, BOOLEAN, BOOLEAN, POS))
             }
-            b.invokespecial(HANDLER, "<init>", method(VOID, EFFECT, BOOLEAN, BOOLEAN, CLAUSE.arrayType())).putstatic(self, handlerField(h), HANDLER)
+            b.invokespecial(HANDLER, "<init>", method(VOID, EFFECT, BOOLEAN, CLAUSE.arrayType())).putstatic(self, handlerField(h), HANDLER)
         }
         b.return_()
     }
@@ -478,7 +471,6 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
 
         /** After the call [e] of something that may have left the stack. What it gave is held as [kind], and nothing else is on the stack if it is a site. */
         private fun called(e: Ir, kind: Kind, pos: Pos) {
-            if (!fibers) return
             if (isSite(e)) {
                 val i = pauses!!.number(e) { Site(pauses.live.after.getValue(e).toList(), kind, pos) }
                 ifUnwinding {
@@ -615,7 +607,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                         last = e
                         invoke(e)
                         val kind = if (e.fn.bounces) Kind.REF else e.fn.result
-                        if (fibers && e.fn.pausable) {
+                        if (e.fn.pausable) {
                             if (!fn.pausesAt(e)) settle(kind)
                             else if (kind == Kind.REF && returns != Kind.REF) ifUnwinding {
                                 convert(kind, null)
@@ -640,7 +632,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             b.checkcast(FN)
             objects(args)
             pos(at)
-            b.invokestatic(if (fibers) CODE else VALUES, "tailCall", method(TAIL_CALL, FN, OBJECTS, POS)).areturn()
+            b.invokestatic(CODE, "tailCall", method(TAIL_CALL, FN, OBJECTS, POS)).areturn()
         }
 
         /** A function's tail call of itself is a loop. */
@@ -696,7 +688,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     array(FN, e.parts.size) { lambda(e.parts[it]) }
                     b.aload(ctx)
                     pos(e.pos)
-                    b.invokestatic(if (fibers) LISTS else VALUES, "concat", method(OBJECT, FN.arrayType(), CTX, POS))
+                    b.invokestatic(LISTS, "concat", method(OBJECT, FN.arrayType(), CTX, POS))
                     called(e, Kind.REF, e.pos)
                     convert(Kind.REF, want)
                 }
@@ -747,28 +739,20 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                 }
                 is IPerform -> {
                     b.lineNumber(e.pos.line)
-                    if (fibers) {
-                        val effect = e.op.effect
-                        b.aload(ctx)
-                        if (effect.tag.builtin) {
-                            e.args.forEach { emit(it, Kind.REF) }
-                            pos(e.pos)
-                            b.invokestatic(OPERATIONS, if (effect.name == "Gen") "gen" + e.op.name.replaceFirstChar(Char::uppercase) else e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
-                        } else {
-                            b.getstatic(owner(e.owner), field(e.op), OP)
-                            if (e.args.size > 1) objects(e.args) else e.args.forEach { emit(it, Kind.REF) }
-                            pos(e.pos)
-                            val args = if (e.args.size > 1) listOf(OBJECTS) else e.args.map { OBJECT }
-                            b.invokestatic(RT_HANDLER, "perform", MethodTypeDesc.of(OBJECT, listOf(CTX, OP) + args + POS))
-                        }
-                        if (fn!!.pausesAt(e)) called(e, Kind.REF, e.pos)
+                    val effect = e.op.effect
+                    b.aload(ctx)
+                    if (effect.tag.builtin) {
+                        e.args.forEach { emit(it, Kind.REF) }
+                        pos(e.pos)
+                        b.invokestatic(OPERATIONS, if (effect.name == "Gen") "gen" + e.op.name.replaceFirstChar(Char::uppercase) else e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))
                     } else {
                         b.getstatic(owner(e.owner), field(e.op), OP)
-                        objects(e.args)
-                        b.aload(ctx)
+                        if (e.args.size > 1) objects(e.args) else e.args.forEach { emit(it, Kind.REF) }
                         pos(e.pos)
-                        b.invokestatic(EFFECTS, "perform", method(OBJECT, OP, OBJECTS, CTX, POS))
+                        val args = if (e.args.size > 1) listOf(OBJECTS) else e.args.map { OBJECT }
+                        b.invokestatic(HANDLERS, "perform", MethodTypeDesc.of(OBJECT, listOf(CTX, OP) + args + POS))
                     }
+                    if (fn!!.pausesAt(e)) called(e, Kind.REF, e.pos)
                     convert(Kind.REF, want)
                 }
                 is IHandle -> {
@@ -778,11 +762,9 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     if (e.ret == null) b.aconst_null() else lambda(e.ret)
                     b.aload(ctx)
                     pos(e.pos)
-                    b.invokestatic(if (fibers) RT_HANDLER else EFFECTS, "handle", method(OBJECT, HANDLER, FN, FN.arrayType(), FN, CTX, POS))
-                    if (fibers) {
-                        if (e !== last) force()
-                        called(e, Kind.REF, e.pos)
-                    }
+                    b.invokestatic(HANDLERS, "handle", method(OBJECT, HANDLER, FN, FN.arrayType(), FN, CTX, POS))
+                    if (e !== last) force()
+                    called(e, Kind.REF, e.pos)
                     convert(Kind.REF, want)
                 }
                 is ITryFinally -> {
@@ -790,7 +772,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                     lambda(e.cleanup)
                     b.aload(ctx)
                     pos(e.pos)
-                    b.invokestatic(if (fibers) OPERATIONS else EFFECTS, "tryFinally", method(OBJECT, FN, FN, CTX, POS))
+                    b.invokestatic(OPERATIONS, "tryFinally", method(OBJECT, FN, FN, CTX, POS))
                     called(e, Kind.REF, e.pos)
                     convert(Kind.REF, want)
                 }
@@ -853,7 +835,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
         }
 
         private fun force() {
-            b.aload(ctx).invokestatic(if (fibers) CODE else VALUES, "force", method(OBJECT, OBJECT, CTX))
+            b.aload(ctx).invokestatic(CODE, "force", method(OBJECT, OBJECT, CTX))
         }
 
         private fun invoke(e: ICall) {
@@ -882,7 +864,7 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
             else e.captured.forEach { b.loadLocal(if (it.inCell) TypeKind.REFERENCE else it.kind.jvm, slot(it)) }
             val n = f.params.size
             // One with many parameters gets them in an array.
-            val type = type(if (n > MAX_PARAMS) "$runtime.FnN" else "$runtime.Fn$n")
+            val type = type(if (n > MAX_PARAMS) "korvai.rt.FnN" else "korvai.rt.Fn$n")
             val sam = if (n > MAX_PARAMS) method(OBJECT, CTX, OBJECTS) else MethodTypeDesc.of(OBJECT, listOf(CTX) + List(n) { OBJECT })
             b.invokedynamic(
                 DynamicCallSiteDesc.of(

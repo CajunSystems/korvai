@@ -124,6 +124,14 @@ class Do(val cx: Ctx) : Frame() {
         call { Regions.tryFinally(it, body(block), body(cleanup)) }
     suspend fun runtime(block: suspend Do.() -> Any?) = call { Regions.runtime(it, body(block)) }
     suspend fun <A> blocking(run: () -> A) = call { Blocking.call(it, run) }
+    /** As a method of Java that may block. */
+    suspend fun java(run: () -> Any?) = call {
+        Blocking.callNow(it, object : Foreign {
+            override fun blocks() = true
+            override fun call() = run()
+            override fun failure(t: Throwable) = "threw ${t.message}"
+        }, POS)
+    }
 
     fun fail(error: Any?): Nothing = throw Failure(error, POS)
     fun crash(message: String): Nothing = throw Panic(message, null)

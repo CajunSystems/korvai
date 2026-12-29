@@ -48,7 +48,7 @@ class FormatTest {
         fun f[A, e](x: Int = -1, g: () -> A / e): Unit / e = g()
         fun h(b) = {
           val a = -1 - (-2) - 3; c = !b && !(a < 2)
-          val t = (1, "x${'$'}{ a+1 }", [{ 1 }, { x: Int -> -x }], replySlot[Int]())
+          val t = (1, "x${'$'}{ a+1 }", [{ 1 }, { x: Int -> -x }], emptyList[Int]())
           match a { -1 -> f(x = 2); Some(_) if b -> { } }
           handle { 1 } with Fail[E] { fail(e) -> 0; return r -> r }
         }
@@ -60,7 +60,7 @@ class FormatTest {
         fun f [ A,e ]( x:Int=- 1,g:( )->A/e ):Unit/e=g ( )
         fun h(b)={
         val a=- 1-( - 2 )-3 ;c=! b&&! ( a<2 )
-        val t=( 1,"x${'$'}{ a+1 }",[ {1},{x:Int->- x} ],replySlot [Int] ( ) )
+        val t=( 1,"x${'$'}{ a+1 }",[ {1},{x:Int->- x} ],emptyList [Int] ( ) )
         match a{- 1->f ( x=2 );Some( _ )if b->{}}
         handle{1}with Fail [ E ]{fail( e )->0;return r->r}
         }

@@ -12,27 +12,22 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 
-// Handlers suspend the computation they handle with the JDK's own continuations, which it does not export.
-val continuations = "--add-exports=java.base/jdk.internal.vm=ALL-UNNAMED"
-
 kotlin {
     jvmToolchain(25)
     compilerOptions { jvmTarget = JvmTarget.JVM_25 }
 }
-tasks.compileJava { options.compilerArgs.add(continuations) }
 
 application {
     mainClass = "korvai.MainKt"
     applicationName = "korvai"
     // Libraries of a program may load code that is not for the JVM.
-    applicationDefaultJvmArgs = listOf(continuations, "-Xss16m", "--enable-native-access=ALL-UNNAMED")
+    applicationDefaultJvmArgs = listOf("-Xss16m", "--enable-native-access=ALL-UNNAMED")
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // Needs GraalVM; `nativeTest` runs it.
     exclude("korvai/NativeBuild*")
-    jvmArgs(continuations)
     // The test classes share nothing, so each gets its own JVM when there are cores to spare.
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
@@ -52,40 +47,22 @@ val interpreterTest = testVariant("interpreterTest", "Runs the tests on the inte
     systemProperty("korvai.interpret", "true")
 }
 
-// The JDK may change or drop its continuations in any release, so what replaces them has to keep working.
-val fallbackTest = testVariant("fallbackTest", "Runs the tests without the JDK's internal continuations.") {
-    setJvmArgs(jvmArgs.orEmpty() - continuations)
-    systemProperty("korvai.fallback", "true")
-}
-
-val fibersTest = testVariant("fibersTest", "Runs the tests on the new runtime, korvai.rt.") {
-    systemProperty("korvai.fibers", "true")
+// Otherwise a program pauses only where it has to wait, and hardly any code that goes on after a pause would run.
+val pausesTest = testVariant("pausesTest", "Runs the tests while pausing at every operation and with a stack that is soon full.") {
+    systemProperty("korvai.rt.pauses", "true")
+    systemProperty("korvai.rt.depth", "3")
     // These do not run programs.
     exclude("korvai/rt/*", "korvai/Shrink*")
 }
 
-// Otherwise a program pauses only where it has to wait, and hardly any code that goes on after a pause would run.
-val pausesTest = testVariant("pausesTest", "Runs the tests on the new runtime, pausing at every operation and with a stack that is soon full.") {
-    systemProperty("korvai.fibers", "true")
-    systemProperty("korvai.rt.pauses", "true")
-    systemProperty("korvai.rt.depth", "3")
-    exclude(fibersTest.get().excludes)
-}
-
-// The same two, on the interpreter.
-val fibersInterpreterTest = testVariant("fibersInterpreterTest", "Runs the tests on the new runtime and its interpreter.") {
-    systemProperties(fibersTest.get().systemProperties)
-    systemProperty("korvai.interpret", "true")
-    exclude(fibersTest.get().excludes)
-}
 val pausesInterpreterTest = testVariant("pausesInterpreterTest", "The same as pausesTest, on the interpreter.") {
     systemProperties(pausesTest.get().systemProperties)
     systemProperty("korvai.interpret", "true")
-    exclude(fibersTest.get().excludes)
+    exclude(pausesTest.get().excludes)
 }
-tasks.check { dependsOn(interpreterTest, fallbackTest, fibersTest, pausesTest, fibersInterpreterTest, pausesInterpreterTest) }
+tasks.check { dependsOn(interpreterTest, pausesTest, pausesInterpreterTest) }
 
-// ---- The new runtime, korvai.rt ----
+// ---- The runtime, korvai.rt ----
 
 fun runtimeTool(name: String, about: String, main: String, configure: JavaExec.() -> Unit = {}) = tasks.register<JavaExec>(name) {
     description = about
@@ -128,7 +105,7 @@ fun Exec.nativeImage(name: String, main: String, classes: FileCollection, option
     executable = graal.map { "$it/bin/native-image" }.getOrElse("native-image")
     argumentProviders.add(CommandLineArgumentProvider {
         listOf(
-            "--no-fallback", continuations, "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
+            "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
             // As in the jars that korvai makes, see Build.kt.
             "--initialize-at-run-time=sun.net.InetAddressCachePolicy",
             "-cp", classes.asPath, main, "-o", out.get().asFile.path,

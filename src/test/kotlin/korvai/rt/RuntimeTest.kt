@@ -19,7 +19,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
-/** What docs/semantics.md guarantees, as far as the new runtime alone can. */
+/** What docs/semantics.md guarantees, as far as the runtime alone can. */
 abstract class RuntimeTest {
     /** One run of a program. */
     class Run(val host: TestHost) {
@@ -783,6 +783,101 @@ class RuntimeSchedulerTest : RuntimeTest() {
         timeout(3) { ensuring({ blocking { Thread.sleep(20); r.say("done") } }) { forever() } }
     }.out)
 
+    private val onWorker get() = Thread.currentThread().name.startsWith("korvai-")
+
+    @Test
+    fun `a lone call of Java blocks its worker, and only that one`() {
+        val r = live(1) { r ->
+            r.say(java { onWorker })
+            val inside = CountDownLatch(1)
+            val answered = CountDownLatch(1)
+            scope {
+                val echo = spawn("echo") { while (true) (receive() as Pair<*, *>).let { (from, n) -> send(from, n) } }
+                spawn("asks") {
+                    blocking { inside.await() }
+                    // The only other thread runs this and the actor, as there are always as many as there should be.
+                    repeat(200) { n -> send(echo, self() to n); receive() }
+                    r.say(java { onWorker })
+                    answered.countDown()
+                }
+                do {
+                    val stayed = java { if (onWorker) { inside.countDown(); answered.await() }; onWorker } as Boolean
+                } while (!stayed)
+            }
+        }
+        assertEquals(listOf<Any?>(true, false), r.out)
+    }
+
+    @Test
+    fun `a call of Java on a worker is interrupted, and what comes after does not see it`() {
+        val r = live(2) { r ->
+            val inside = CountDownLatch(1)
+            scope {
+                val f = fork {
+                    ensuring({ r.say(java { Thread.interrupted() }) }) {
+                        java {
+                            inside.countDown()
+                            r.say(runCatching { Thread.sleep(60_000) }.exceptionOrNull() is InterruptedException)
+                            Thread.currentThread().interrupt()
+                        }
+                        r.say("goes on")
+                    }
+                }
+                blocking { inside.await() }
+                cancel(f)
+            }
+        }
+        assertEquals(listOf<Any?>(true, false), r.out)
+    }
+
+    @Test
+    fun `no interrupt gets to a later call, however late it comes`() {
+        val interrupted = AtomicInteger()
+        val seen = AtomicInteger()
+        val r = live(3) {
+            repeat(3_000) { n ->
+                scope {
+                    val f = fork {
+                        ensuring({ java { if (Thread.currentThread().isInterrupted) seen.incrementAndGet() } }) { java { try { if (n % 3 == 0) Thread.sleep(1) } catch (_: InterruptedException) { interrupted.incrementAndGet() } } }
+                    }
+                    if (n % 2 == 0) yield()
+                    cancel(f)
+                }
+            }
+        }
+        assertEquals(false, r.result is Crashed, "${r.result}")
+        assertEquals(0, seen.get())
+        assertTrue(interrupted.get() > 0)
+        val region = Region(null, null)
+        region.cancelled = true
+        val call = Blocking.Here(region)
+        call.stop()
+        assertTrue(Thread.currentThread().isInterrupted)
+        call.end()
+        assertTrue(!Thread.currentThread().isInterrupted)
+        call.stop()
+        assertTrue(!Thread.interrupted())
+    }
+
+    @Test
+    fun `calls of Java add one thread, however many there are, and fail as they should`() {
+        val rt = Live(2, TestHost())
+        rt.run(body { scope { repeat(20) { fork { repeat(100) { java { Thread.sleep(0, 1000) } } } } } })
+        assertTrue(rt.workers.size <= 3, "${rt.workers.size}")
+        assertEquals("threw no", assertFailsWith<Failure> { rt.run(body { java { error("no") } }) }.error)
+        // While the only thing that goes on is a call, nothing keeps a processor from sleeping.
+        val inside = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val program = rt.start(body { java { inside.countDown(); go.await(); onWorker } })
+        inside.await()
+        val end = System.nanoTime() + 10_000_000_000
+        while (!rt.allIdle() && System.nanoTime() < end) Thread.sleep(1)
+        assertTrue(rt.allIdle())
+        go.countDown()
+        assertEquals(true, program.get(10, TimeUnit.SECONDS))
+        rt.shutdown()
+    }
+
     @Test
     fun `a program cannot block a worker by running another one`() {
         val rt = Live(1, TestHost())
@@ -1034,7 +1129,7 @@ class RuntimeSchedulerTest : RuntimeTest() {
                 val pipe = java.nio.channels.Pipe.open()
                 pipe.sink().write(java.nio.ByteBuffer.wrap(byteArrayOf(1)))
                 driver.want(driver.add(pipe.source()) { _, _ -> }, java.nio.channels.SelectionKey.OP_READ)
-                current.set(pipe.source())
+                current.getAndSet(pipe.source())?.close()   // or it would run out of files if the other thread is slow
                 driver.poll(null, 0)
                 pipe.sink().close()
             }

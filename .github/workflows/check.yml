@@ -41,12 +41,10 @@ jobs:
             task: test
           - engine: interpreter
             task: interpreterTest
-          - engine: compiler without continuations
-            task: fallbackTest
-          - engine: new runtime
-            task: fibersTest pausesTest
-          - engine: new runtime, interpreter
-            task: fibersInterpreterTest pausesInterpreterTest
+          - engine: compiler, pausing often
+            task: pausesTest
+          - engine: interpreter, pausing often
+            task: pausesInterpreterTest
     steps:
       - uses: actions/checkout@v7
         with:

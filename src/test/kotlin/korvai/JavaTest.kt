@@ -312,6 +312,32 @@ class JavaTest : KorvaiTest() {
     }
 
     @Test
+    fun `only where no other fiber can need a handler does a call block the worker`() = assertEquals(
+        // Those that pause at every operation do so there too.
+        (!java.lang.Boolean.getBoolean("korvai.rt.pauses")).let { "alone $it\nwith an actor $it\nin recover $it\nin a handler false\nend" },
+        main(
+            """
+            println("alone ${'$'}{counting { stays(200) }}")
+            scope {
+              val a = spawn("a") { receive[()]() }
+              println("with an actor ${'$'}{stays(200)}")
+              println("in recover ${'$'}{recover({ if stays(200) { true } else { fail("no") } }) { _ -> false }}")
+              counting { scope {
+                spawn("b") { receive[()](); up(); () }
+                println("in a handler ${'$'}{stays(200)}")
+              } }
+            }
+            println("end")
+            """,
+            blocking + """
+            extern type Thread = "java.lang.Thread"
+            extern "java.lang.Thread" { fun thread(): Thread / {Blocking} = "currentThread"; fun isVirtual(t: Thread): Boolean / {Blocking} }
+            fun stays(n: Int): Boolean / {Blocking} = n > 0 && (!isVirtual(thread()) || stays(n - 1))
+            """.trimIndent() + "\n",
+        ),
+    )
+
+    @Test
     fun `an actor's handlers and those of a function that resumes elsewhere are served too`() = assertEquals(
         "1\n2\nend",
         main(
@@ -338,27 +364,6 @@ class JavaTest : KorvaiTest() {
         assertContains(e.msg, "'parseOrPanic' failed, as java.lang.Long.parseLong threw java.lang.NumberFormatException")
         assertContains(e.trace.first(), "NumberFormatException.forInputString")
         assertContains(e.trace.last(), "java.lang.Long.parseLong")
-    }
-
-    @Test
-    fun `only calls that are over at once need no helper thread`() {
-        fun instant(owner: String, member: String, descriptor: String, kind: JavaKind = JavaKind.STATIC) =
-            JavaCall("f\n$kind\n$owner\n$member\n$descriptor\n\n=").isInstant
-        assertTrue(instant("java.lang.System", "nanoTime", "()J"))
-        assertTrue(instant("java.lang.Math", "max", "(JJ)J"))
-        assertTrue(instant("java.util.concurrent.atomic.AtomicLongArray", "set", "(IJ)V", JavaKind.METHOD))
-        assertFalse(instant("java.lang.System", "gc", "()V"))
-        assertFalse(instant("java.lang.Thread", "sleep", "(J)V"))
-        assertFalse(instant("java.util.concurrent.atomic.AtomicLong", "updateAndGet", "(Ljava/util/function/LongUnaryOperator;)J", JavaKind.METHOD))
-        assertFalse(instant("java.util.concurrent.atomic.AtomicReference", "toString", "()Ljava/lang/String;", JavaKind.METHOD))
-    }
-
-    @Test
-    fun `an object of a class that extends an instant one still needs a helper thread`() {
-        val get = JavaCall("f\nMETHOD\njava.util.concurrent.atomic.AtomicBoolean\nget\n()Z\n\n=")
-        assertTrue(get.isInstantOn(arrayOf(AtomicBoolean())))
-        assertFalse(get.isInstantOn(arrayOf(object : AtomicBoolean() {})))
-        assertFalse(get.isInstantOn(arrayOf(null)))
     }
 
     @Test

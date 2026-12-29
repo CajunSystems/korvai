@@ -15,14 +15,10 @@ import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
-/** For the runtime korvai.rt, which has to pass the same tests. */
-internal val FIBERS = System.getProperty("korvai.fibers") != null
-
 /** Both engines have to pass every test. */
 internal val INTERPRET = isNative || System.getProperty("korvai.interpret") != null
 
-internal fun program(module: Module, host: Host = Host()) =
-    if (!FIBERS) Korvai.program(module, host, INTERPRET) else if (INTERPRET) FiberInterpreter(module, Korvai.prelude, host) else OnFibers(module, Korvai.prelude, host)
+internal fun program(module: Module, host: Host = Host()) = Korvai.program(module, host, INTERPRET)
 
 abstract class KorvaiTest {
     /** Runs a program and returns what it printed. */
@@ -207,11 +203,6 @@ class SyntaxTest : KorvaiTest() {
 }
 
 class HandlerTest : KorvaiTest() {
-    /** So that `fallbackTest` does test the fallback, and nothing else does. */
-    @Test
-    fun `continuations are used unless a run is meant to do without`() =
-        assertEquals(System.getProperty("korvai.fallback") == null, Coroutine.AVAILABLE)
-
     private val state = """
         effect State[S] { get(): S; put(s: S): Unit }
         fun runState[S, A, e](init: S, body: () -> A / {State[S] | e}): (A, S) / e = {
@@ -315,7 +306,6 @@ class HandlerTest : KorvaiTest() {
 
     @Test
     fun `clauses that go on after resume without an end`() {
-        assumeTrue(FIBERS, "the old runtime runs out of memory")
         assertEquals("stack overflow", panic("handle ticks(0) with Tick { tick() -> { val r = resume(1); r } }", "effect Tick { tick(): Int }\nfun ticks(n: Int): Unit / {Tick} = ticks(n + tick())"))
     }
 
@@ -535,7 +525,7 @@ class CompilerTest : KorvaiTest() {
             println(even(1000000).toString)
             println(through({ n -> n }, 1000000).toString)
             println(viaLambda(1000000).toString)
-            println(handle { ticks(${if (Coroutine.AVAILABLE) 200000 else 20000}); "done" } with Tick { tick() -> { val u = resume(()); u } })
+            println(handle { ticks(200000); "done" } with Tick { tick() -> { val u = resume(()); u } })
             """,
             """
             effect Tick { tick(): Unit }
@@ -551,8 +541,8 @@ class CompilerTest : KorvaiTest() {
 
     @Test
     fun `a full stack is a panic, whatever filled it`() {
-        // The interpreter of the new runtime gets as deep, and takes longer for it.
-        val (often, step) = if (INTERPRET && FIBERS) 20 to 5_000 else 200 to 500
+        // The interpreter gets as deep, and takes longer for it.
+        val (often, step) = if (INTERPRET) 20 to 5_000 else 200 to 500
         val out = main(
             """
             [0, 1, 2, 3].forEach { kind -> {
@@ -580,14 +570,13 @@ class CompilerTest : KorvaiTest() {
               else { plain(k, { handle emit(1) with Gen { emit(n) -> { val r = resume(n); r } } }) } }
             """,
         )
-        // On the new runtime only the recursion without an end is too deep.
-        assertEquals(if (FIBERS) "false\nfalse\nfalse\ntrue" else "true\ntrue\ntrue\ntrue", out)
+        // Only the recursion without an end is too deep.
+        assertEquals("false\nfalse\nfalse\ntrue", out)
     }
 
     @Test
-    fun `an actor that is too deep to wait for a message is one that crashes`() = assertEquals(
-        // The new runtime waits at any depth.
-        if (FIBERS) "false\ntrue" else "true\ntrue",
+    fun `an actor can wait for a message at any depth`() = assertEquals(
+        "false\ntrue",
         main(
             """
             var died = 0
@@ -626,8 +615,7 @@ class CompilerTest : KorvaiTest() {
             fun deep(k: Int): Int / {Clock} = if k == 0 { Clock.sleep(1.millis); 0 } else { 1 + deep(k - 1) }
             """,
         )
-        // On the new runtime they do not need the stack.
-        assertEquals(if (FIBERS) "false" else "true", out)
+        assertEquals("false", out)
     }
 
     @Test
@@ -1277,187 +1265,6 @@ class ActorTest : KorvaiTest() {
         ),
     )
 
-    private val nobody = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SystemMessages::class.java)) { _, _, _ -> "x" } as SystemMessages
-
-    /** The queue has no lock, so it is for the sender and the receiver to see each other in time. */
-    @Test
-    fun `no message without a limit is left lying, however often the receiver waits`() {
-        val cell = ActorCell("a", null, null, nobody)
-        val back = ActorCell("b", null, null, nobody)
-        val none = CancelToken(null)
-        fun next(c: ActorCell) = c.receive(none, null, { null }) { it }
-        assertTimeoutPreemptively(Duration.ofSeconds(20)) {
-            val receiver = Thread.startVirtualThread { repeat(100_000) { cell.receive(none, null, { null }) { back.tell(it, Worker.current) } } }
-            // One at a time from here on, so nothing that comes later makes up for a lost wake-up.
-            repeat(50_000) {
-                cell.tell(it, Worker.current)
-                assertEquals(it, next(back))
-            }
-            val senders = List(4) { Thread.startVirtualThread { repeat(12_500) { cell.tell(it, Worker.current) } } }
-            repeat(50_000) { next(back) }
-            senders.forEach(Thread::join)
-            receiver.join()
-        }
-    }
-
-    @Test
-    fun `the stack check reserves as much as 256 small calls`() {
-        // That is known to be enough for the JDK's locks and conditions, and what the check once was.
-        fun small(calls: Int): Int = if (calls == 0) 0 else 1 + small(calls - 1)
-        var sum = 0
-        // Compiled code has smaller frames than the interpreter.
-        repeat(50_000) {
-            ensureRoom(LOCK_ROOM)
-            sum += small(256)
-        }
-
-        /** The most that [call] gets through on the stack of this thread. */
-        fun most(call: (Int) -> Unit): Int {
-            var fits = 0
-            var tooMany = 1 shl 22
-            while (tooMany - fits > 1) {
-                val n = (fits + tooMany) / 2
-                try {
-                    call(n)
-                    fits = n
-                } catch (_: StackOverflowError) {
-                    tooMany = n
-                }
-            }
-            return fits
-        }
-        var large = 0
-        var small = 0
-        // Both on one stack, as a thread may get a larger one than it asks for.
-        Thread(null, {
-            large = most { ensureRoom(it) }
-            small = most { sum += small(it) }
-        }, "stack", 4L shl 20).run {
-            start()
-            join()
-        }
-        val worth = LOCK_ROOM.toLong() * small / large
-        assertTrue(worth >= 256, "$LOCK_ROOM large frames take as much as $worth small calls")
-    }
-
-    @Test
-    fun `a sender that runs out of stack still wakes the receiver`() {
-        val cell = ActorCell("a", null, null, nobody)
-        val none = CancelToken(null)
-        val got = java.util.concurrent.atomic.AtomicInteger()
-        var overflows = 0
-        var problem: String? = null
-        val receiver = Thread.startVirtualThread {
-            try {
-                while (true) cell.receive(none, null, { null }) { got.incrementAndGet() }
-            } catch (_: Unwind) {
-            }
-        }
-        fun dive(depth: Int): Int = if (depth > 0) 1 + dive(depth - 1) else {
-            cell.tell(1, Worker.current)
-            1 + dive(0)
-        }
-        val sender = Thread(null, {
-            repeat(300) {
-                try {
-                    dive(it * 7)
-                } catch (e: StackOverflowError) {
-                    overflows++
-                    toExit(e)
-                }
-                if (Worker.current.owed != null) problem = "a wake-up is still owed"
-                val end = System.nanoTime() + 5_000_000_000
-                while (!cell.isEmpty()) if (System.nanoTime() > end) return@Thread else Thread.onSpinWait()
-            }
-        }, "sender", 256 * 1024)
-        assertTimeoutPreemptively(Duration.ofSeconds(60)) {
-            sender.start()
-            sender.join()
-            assertTrue(cell.isEmpty(), "messages were left in the mailbox")
-            assertEquals(null, problem)
-            assertEquals(300, overflows)
-            assertTrue(got.get() > 0)
-            none.cancel()
-            receiver.join()
-        }
-    }
-
-    @Test
-    fun `a wake-up that is owed is not forgotten for the next message`() {
-        val first = ActorCell("a", null, null, nobody)
-        val second = ActorCell("b", null, null, nobody)
-        var got: Any? = null
-        val receiver = Thread.startVirtualThread { first.receive(CancelToken(null), null, { null }) { got = it } }
-        var sent = false
-        val sender = Thread(null, {
-            while (receiver.state != Thread.State.WAITING) Thread.onSpinWait()
-            // As if the stack had overflowed between this message and the wake-up for it.
-            @Suppress("UNCHECKED_CAST")
-            (ActorCell::class.java.getDeclaredField("open").also { it.isAccessible = true }.get(first) as java.util.Queue<Any>).add(1)
-            val w = Worker.current
-            w.owed = first
-            // The first send that works, from the bottom of a full stack upwards.
-            fun dive(): Boolean = try { dive() } catch (_: StackOverflowError) { second.tell(2, w) }
-            sent = dive()
-        }, "sender", 256 * 1024)
-        sender.start()
-        sender.join()
-        assertTrue(sent)
-        assertTrue(receiver.join(Duration.ofSeconds(5)), "the first actor was never woken")
-        assertEquals(1, got)
-    }
-
-    @Test
-    fun `an executable gives others some time before it waits`() {
-        val cell = ActorCell("a", null, null, nobody)
-        // The fastest of them, as any one can take long for other reasons.
-        val took = (1..100).minOf {
-            val start = System.nanoTime()
-            assertFalse(cell.receiveSoon(CancelToken(null)) { })
-            System.nanoTime() - start
-        }
-        // A JVM only yields a few times, which can be over at once.
-        if (isNative) assertTrue(took >= 10_000, "it took $took ns")
-        cell.tell(1, Worker.current)
-        var got: Any? = null
-        assertTrue(cell.receiveSoon(CancelToken(null)) { got = it })
-        assertEquals(1, got)
-    }
-
-    @Test
-    fun `nothing gets into a mailbox that is closed, and null is a message`() {
-        val cell = ActorCell("a", null, null, nobody)
-        cell.tell(null, Worker.current)
-        assertEquals("got null", cell.receive(CancelToken(null), 0, { "nothing" }) { "got $it" })
-        cell.close(Unit)
-        cell.tell(1, Worker.current)
-        cell.send(2)
-        assertEquals("nothing", cell.receive(CancelToken(null), 0, { "nothing" }) { "got $it" })
-    }
-
-    private fun size(of: Any, field: String) = when (val v = of.javaClass.getDeclaredField(field).also { it.isAccessible = true }.get(of)) {
-        is Map<*, *> -> v.values.sumOf { (it as? Map<*, *>)?.size ?: 1 }
-        else -> (v as Collection<*>).size
-    }
-
-    @Test
-    fun `watching keeps nobody in memory`() {
-        fun actor() = ActorCell("a", null, null, nobody)
-        val target = actor()
-        val by = actor()
-        repeat(3) { target.watchedBy(by, null) }
-        assertEquals(3, size(target, "watchers"))
-        by.close(null)
-        assertEquals(0, size(target, "watchers"))
-        val other = actor()
-        target.watchedBy(other, null)
-        target.close(null)
-        assertEquals(0, size(other, "closing"))
-        // Oneself, too.
-        other.watchedBy(other, null)
-        other.close(null)
-    }
-
     @Test
     fun `a crash is reported even if nobody waits for its actor or body`() {
         val out = run(
@@ -1501,87 +1308,6 @@ class ActorTest : KorvaiTest() {
             """,
         ),
     )
-
-    @Test
-    fun `starting actors on another node waits for room in the connection`() {
-        val sent = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
-        var room: WaitQueue? = WaitQueue()
-        val wire = object : Transport {
-            override fun send(from: ClusterNode, to: NodeId, message: ByteArray) { sent += message }
-            override fun busy(to: NodeId) = room
-            override fun now() = 0L
-        }
-        val a = ClusterNode(NodeId("a", 1), wire, nobody)
-        val b = NodeId("b", 1)
-        a.peerUp(b)
-        fun start() = java.util.concurrent.CompletableFuture<Any>().also { answer ->
-            kotlin.concurrent.thread(isDaemon = true) { answer.complete(a.spawnOn("b", EntryV("e", "t", null, null), 1L, CancelToken(null))) }
-        }
-        val first = start()
-        Thread.sleep(200)
-        assertEquals(0, sent.size)
-        locked { room.also { room = null }!!.signalAll() }
-        while (sent.isEmpty()) Thread.sleep(5)
-        // One that still waits when the node is lost is not sent at all.
-        val lost = WaitQueue()
-        locked { room = lost }
-        val second = start()
-        Thread.sleep(200)
-        locked { a.peerLost(b); lost.signalAll() }
-        for (r in listOf(first, second)) assertEquals(SpawnProblem.UNREACHABLE, r.get(10, java.util.concurrent.TimeUnit.SECONDS))
-        assertEquals(1, sent.size)
-    }
-
-    @Test
-    fun `what an old connection still has does not count`() {
-        val sent = ArrayList<ByteArray>()
-        val wire = object : Transport {
-            override fun send(from: ClusterNode, to: NodeId, message: ByteArray) { sent += message }
-            override fun now() = 0L
-        }
-        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, nobody) }
-        a.peerUp(b.id)
-        b.peerUp(a.id)
-        val name = ActorNameV("leader", "t")
-        val holder = ActorCell("holder", null, null, nobody, a)
-        assertTrue(a.register(name, holder, null))
-        val claim = sent.single()
-        b.receive(a.id, claim) { false }
-        assertEquals(null, b.lookup(name))
-        b.receive(a.id, claim) { true }
-        assertEquals(a.address(holder), b.lookup(name))
-        holder.close(null)
-        b.receive(a.id, sent.last())
-        assertEquals(null, b.lookup(name))
-    }
-
-    @Test
-    fun `watching on another node keeps nobody in memory`() {
-        val nodes = HashMap<NodeId, ClusterNode>()
-        val wire = object : Transport {
-            override fun send(from: ClusterNode, to: NodeId, message: ByteArray) = nodes.getValue(to).receive(from.id, message)
-            override fun now() = 0L
-        }
-        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, nobody).also { n -> nodes[n.id] = n } }
-        a.peerUp(b.id)
-        b.peerUp(a.id)
-        val target = ActorCell("target", null, null, nobody, b)
-        val by = List(3) { ActorCell("by", null, null, nobody, a) }
-        by.forEach { a.watch(b.address(target), it, null) }
-        fun left() = listOf(size(a, "watches"), size(b, "watchers"), size(target, "watchers"))
-        assertEquals(listOf(3, 3, 3), left())
-        by[0].close(null)
-        assertEquals(listOf(2, 2, 2), left())
-        b.peerLost(a.id)
-        assertEquals(listOf(2, 0, 0), left())
-        a.peerLost(b.id)
-        a.peerUp(b.id)
-        b.peerUp(a.id)
-        a.watch(b.address(target), by[1], null)
-        target.close(null)
-        assertEquals(listOf(0, 0, 0), left())
-        assertEquals(0, size(by[1], "closing"))
-    }
 
     @Test
     fun `a cancelled readLine leaves the line to the next one`() {
@@ -2011,6 +1737,9 @@ class CheckerTest : KorvaiTest() {
     fun `a generic function that sends messages is checked where it is used`() {
         val mk = "fun mk[M](body: () -> Unit / {Actor[M]}): Ref[M] / {Actors} = spawn(\"x\") { body() }\n"
         rejects("mk sends messages of this type, but () -> Unit cannot be a message type", mk + "fun f(r: Ref[Int]): Ref[() -> Unit] / {Actors} = mk({ (receive())() })")
+        // Neither its requests nor its answers.
+        rejects("ask sends messages of this type, but () -> Int cannot be a message type", "fun f[A](r: Ref[A], a: A) = { var got = []; recover({ ask(r, { to: Ref[() -> Int] -> { got = [to]; a } }, 1.second)() }) { _ -> 0 } }")
+        rejects("ask sends messages of this type, but () -> Int cannot be a message type", "fun f(r: Ref[() -> Int]) = recover({ ask(r, { to: Ref[Int] -> { 1 } }, 1.second) }) { _ -> 0 }")
         rejects(
             "cannot be a message type",
             mk + "fun mk2[M](body: () -> Unit / {Actor[M]}): Ref[M] / {Actors} = mk(body)\nfun f(): Ref[() -> Unit] / {Actors} = mk2({ (receive())() })",
@@ -2354,7 +2083,7 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `a type is not an address because of its name`() {
-        for (name in listOf("Ref", "ActorName", "ChildKey", "ReplySlot"))
+        for (name in listOf("Ref", "ActorName", "ChildKey"))
             rejects("cannot be shared", "record $name[A](value: A)\nfun main() = { var n = 0; val r = $name({ n = n + 1 }); par([1, 2]) { _ -> val f = r.value; f() }; () }")
     }
 
@@ -2793,7 +2522,6 @@ class SimulationTest : KorvaiTest() {
 
     @Test
     fun `how long a handler around a run takes changes nothing in it`() {
-        assumeTrue(FIBERS, "the old runtime counts the sleep of a clause as the run's own")
         assertEquals(
             "true true 45 180",
             main(
@@ -2814,7 +2542,6 @@ class SimulationTest : KorvaiTest() {
 
     @Test
     fun `cancelling reaches a run`() {
-        assumeTrue(FIBERS, "the old runtime goes on to the end of it")
         assertEquals(
             "cleanup\ntrue",
             main("val r = timeout(30.millis) { Runtime.deterministic(1).run { try { spin(900000) } finally { println(\"cleanup\") } } }\nprintln((r == None).toString)",
@@ -2824,9 +2551,8 @@ class SimulationTest : KorvaiTest() {
 
     @Test
     fun `a run cannot resume the body of a handler around it`() {
-        assumeTrue(FIBERS, "the old runtime calls it a deadlock")
         assertContains(panic("handle p(1) with P { p(n) -> Runtime.deterministic(1).run { resume(n) } }", "effect P { p(n: Int): Int }"), "a deterministic run cannot resume the body")
-        // And the other way round, which the old runtime can do.
+        // And the other way round.
         assertContains(
             panic(
                 "handle mid() with O { o(f) -> resume(7) }",
@@ -2844,7 +2570,7 @@ class SimulationTest : KorvaiTest() {
 
     @Test
     fun `a runtime in a function whose type does not say so`() {
-        val depth = if (FIBERS) 1500 else 100   // the interpreter needs far more stack
+        val depth = 1500
         val decls = """
             fun live(n: Int): Int = Runtime.live.run { val xs = par([1, 2, 3]) { i -> { Clock.sleep(1.millis); i * n } }; xs.fold(0) { a, b -> a + b } }
             fun det(n: Int): Int = Runtime.deterministic(n).run { val xs = par([1, 2, 3]) { i -> { Clock.sleep(1.minute); i * n } }; xs.fold(0) { a, b -> a + b } }
@@ -3018,7 +2744,7 @@ class LifetimeTest : KorvaiTest() {
 
     @Test
     fun `a function out of a record is not followed, so there it is a panic`() = assertEquals(
-        "Down(Crashed(\"the handler for Log has already returned${if (FIBERS) " (at test.krv:6:55)" else ""}\"))",
+        "Down(Crashed(\"the handler for Log has already returned (at test.krv:6:55)\"))",
         run(
             decls + """
             record Starter[e](go: () -> Ref[String] / e)
@@ -3149,11 +2875,9 @@ class GenTest : KorvaiTest() {
 
     @Test
     fun `the same failure is found whichever way the program runs`() {
-        // Compiled or not, on both runtimes, and with a pause at every operation.
+        // Compiled or not, and with a pause at every operation.
         val message = failure(lost, cell)
-        // Without the JDK's continuations, the old runtime has more to decide: when the body of a handler and its clauses take turns.
-        val last = if (!FIBERS && System.getProperty("korvai.fallback") != null) 17 else 10
-        assertEquals("2:0=1/2,1=1/101,2=1/2,$last=1/2", Regex("replay\\(\"(.*)\"\\)").find(message)!!.groupValues[1])
+        assertEquals("2:0=1/2,1=1/101,2=1/2,10=1/2", Regex("replay\\(\"(.*)\"\\)").find(message)!!.groupValues[1])
         assertEquals(message, failure(lost, cell))
     }
 
@@ -3183,7 +2907,6 @@ class GenTest : KorvaiTest() {
 
     @Test
     fun `cancelling ends a search`() {
-        assumeTrue(FIBERS, "the old runtime tries all seeds first")
         for (body in listOf("pure(1000); ()", "Runtime.deterministic(s).run { Clock.sleep(1.second) }")) assertEquals(
             "None",
             main("println((timeout(30.millis) { forAllSeeds(1_000_000_000) { s -> { $body } } }).toString)", "fun pure(n: Int): Int = if n == 0 { 0 } else { pure(n - 1) }"),
@@ -3236,125 +2959,6 @@ class GenTest : KorvaiTest() {
     }
 }
 
-class CodecTest : KorvaiTest() {
-    private object Nowhere : Transport {
-        override fun send(from: ClusterNode, to: NodeId, message: ByteArray) = Unit
-        override fun now() = 0L
-    }
-
-    /** A node that runs the given program. */
-    private fun node(source: String, name: String = "a"): ClusterNode {
-        val ctors = listOf(Korvai.prelude, Korvai.load("test.krv", source)).map { m -> m.ctors.values.map { it.tag } }
-        val fail = Korvai.prelude.effects.getValue("Fail").op("fail")!!.tag
-        return ClusterNode(NodeId(name, 1), Nowhere, Natives(ctors[0], ctors.flatten(), fail, Host()))
-    }
-
-    private fun encode(v: Any?, by: ClusterNode) = Encoder(by).also { it.value(v) }.toByteArray()
-
-    private val shapes = "type Shape = Dot | Box(w: Int, inner: Option[Shape])\nfun main() = ()"
-
-    private fun example(n: ClusterNode): Any? {
-        val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
-        fun box(w: Long, inner: Any?) = DataV(n.constructor("Shape", "Box")!!, arrayOf(w, DataV(n.constructor("prelude.Option", "Some")!!, arrayOf(inner))))
-        return TupleV(
-            arrayOf(
-                Unit, true, false, 0L, -1L, Long.MIN_VALUE, Long.MAX_VALUE, 300L, 1.5, Double.NaN, -0.0, "", "h\u00e9 \uD83D\uDE00\u0000", DurationV(-5),
-                persistentListOf<Any?>(1L, 2L), persistentMapOf<Any?, Any?>("k" to dot, "l" to persistentListOf<Any?>()),
-                box(1, box(2, dot)), RemoteRef(NodeId("b", -7), 9, "x"), ActorNameV("n", "00ff"),
-            ),
-        )
-    }
-
-    @Test
-    fun `values survive the trip`() {
-        val n = node(shapes)
-        val v = example(n)
-        val back = Decoder(encode(v, n), n)
-        assertEquals(show(v), show(back.value()))
-        assertTrue(back.atEnd())
-        assertEquals(v, Decoder(encode(v, n), node(shapes, "b")).value().let { Decoder(encode(it, n), n).value() })
-    }
-
-    @Test
-    fun `an actor is itself again on its own node`() {
-        val n = node(shapes)
-        val cell = ActorCell("x", null, null, natives(), n)
-        val there = Decoder(encode(cell, n), node(shapes, "b")).value()
-        assertEquals("Ref(a/x)", show(there))
-        assertTrue(Decoder(encode(there, node(shapes, "b")), n).value() === cell)
-        cell.close(Unit)
-        assertTrue(Decoder(encode(there, n), n).value() === cell)
-    }
-
-    private fun natives() = Natives(Korvai.prelude.ctors.values.map { it.tag }, emptyList(), Korvai.prelude.effects.getValue("Fail").op("fail")!!.tag, Host())
-
-    @Test
-    fun `data of a compiled program survives the trip, and a field of the wrong type is noticed`() {
-        val prelude = Korvai.prelude
-        val module = Korvai.load("test.krv", "$shapes\nrecord Mixed(d: Double, b: Boolean, i: Int)")
-        val modules = inOrder(module, prelude).map { it.compiled }
-        val loader = ProgramLoader(modules.flatMap { it.classes.entries }.associate { it.toPair() })
-        val natives = nativesFor(modules.map { Class.forName(it.className, true, loader) }, Host(), null)
-        val n = ClusterNode(NodeId("a", 1), Nowhere, natives)
-        val box = n.constructor("Shape", "Box")!!
-        val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
-        var v = DataV(box, arrayOf(Long.MIN_VALUE, dot))
-        repeat(1000) { v = DataV(box, arrayOf(it.toLong(), v)) }
-        assertTrue(v !is DataN)
-        val back = Decoder(encode(v, n), n).value()
-        assertEquals(v, back)
-        assertEquals(v.hashCode(), back.hashCode())
-        assertTrue(back !is DataN)
-        val mixed = n.constructor("Mixed", "Mixed")!!
-        assertEquals("Mixed(-1.5, true, 7)", show(Decoder(encode(DataV(mixed, arrayOf(-1.5, true, 7L)), n), n).value()))
-        for (fields in listOf(arrayOf<Any?>(1L, true, 7L), arrayOf<Any?>(1.5, "true", 7L), arrayOf<Any?>(1.5, true, 7.0))) {
-            val wrong = encode(DataN(mixed, fields), n)
-            assertContains(assertFailsWith<Undecodable> { Decoder(wrong, n).value() }.message!!, "a field of Mixed has a value of the wrong type")
-        }
-    }
-
-    @Test
-    fun `another version of a type is noticed`() {
-        val v = encode(example(node(shapes)), node(shapes))
-        assertContains(assertFailsWith<Undecodable> { Decoder(v, node("fun main() = ()")).value() }.message!!, "of type Shape is unknown")
-        val changed = node("type Shape = Dot | Box(width: Int, inner: Option[Shape])\nfun main() = ()")
-        assertContains(assertFailsWith<Undecodable> { Decoder(v, changed).value() }.message!!, "of type Shape is declared differently")
-    }
-
-    @Test
-    fun `what cannot be sent is refused`() {
-        val n = node(shapes)
-        assertContains(assertFailsWith<Panic> { encode(persistentListOf<Any?>(CtorFn(n.constructor("Shape", "Dot")!!)), n) }.msg, "a function cannot be sent")
-        var deep: Any? = 0L
-        repeat(100_000) { deep = persistentListOf(deep) }
-        assertContains(assertFailsWith<Panic> { encode(deep, n) }.msg, "too deeply")
-        fun box(inner: Any?) = DataV(n.constructor("Shape", "Box")!!, arrayOf(1L, inner))
-        var list: Any? = 0L
-        repeat(100_000) { list = box(list) }
-        var back = Decoder(encode(list, n), n).value()
-        var size = 0
-        while (back is DataV) { back = back.fields[1]; size++ }
-        assertEquals(100_000, size)
-    }
-
-    @Test
-    fun `garbage is only ever undecodable`() {
-        val n = node(shapes)
-        val good = encode(example(n), n)
-        val random = java.util.Random(1)
-        var refused = 0
-        repeat(200_000) {
-            val bytes = if (it % 2 == 0) good.copyOf(random.nextInt(good.size + 1)) else ByteArray(random.nextInt(60)).also(random::nextBytes)
-            repeat(if (it % 2 == 0) random.nextInt(4) else 0) { if (bytes.isNotEmpty()) bytes[random.nextInt(bytes.size)] = random.nextInt().toByte() }
-            try {
-                Decoder(bytes, n).value()
-            } catch (_: Undecodable) {
-                refused++
-            }
-        }
-        assertTrue(refused > 100_000)
-    }
-}
 
 class ClusterTest : KorvaiTest() {
     @Test
@@ -3513,7 +3117,6 @@ class ClusterTest : KorvaiTest() {
 
     @Test
     fun `a cancelled cluster cleans up on every node that is there`() {
-        assumeTrue(FIBERS, "the old runtime does not")
         val out = main(
             """
             val done = race([

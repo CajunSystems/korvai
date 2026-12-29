@@ -14,13 +14,8 @@ class Module(
     val tests = decls.filterIsInstance<TestDecl>()
 
     /** This module as JVM bytecode. */
-    val compiled by lazy { CompiledModule(this, Platform.THREADS) }
-    private val onFibers by lazy { CompiledModule(this, Platform.FIBERS) }
-    fun compiled(platform: Platform) = if (platform == Platform.THREADS) compiled else onFibers
-
-    private val forThreads by lazy { Lower(this, Platform.THREADS).also { it.lower() } }
-    private val forFibers by lazy { Lower(this, Platform.FIBERS).also { it.lower() } }
-    fun lowered(platform: Platform) = if (platform == Platform.THREADS) forThreads else forFibers
+    val compiled by lazy { CompiledModule(this) }
+    val lowered by lazy { Lower(this).also { it.lower() } }
 
     /** Built-in methods by receiver type and name. */
     val methods = HashMap<String, FunDecl>()
@@ -311,7 +306,6 @@ class Resolver(private val module: Module) {
             }
             expr(c.body, inner)
             c.tailResumptive = tailResumes(c.body).let { it != null && it == inner.resumeUses }
-            c.waits = inner.resumeUses > resumesAtEnd(c.body)
         }
     }
 
@@ -330,15 +324,6 @@ class Resolver(private val module: Module) {
         is If -> e.otherwise?.let { sum(listOf(e.then, it)) }
         is Match -> sum(e.arms.map { it.body })
         else -> null
-    }
-
-    /** How many of the calls of `resume` in [e] are tail calls. */
-    private fun resumesAtEnd(e: Expr): Int = when (e) {
-        is Call -> if ((e.fn as? Name)?.name == "resume") 1 else 0
-        is Block -> (e.stmts.lastOrNull() as? ExprStmt)?.let { resumesAtEnd(it.expr) } ?: 0
-        is If -> resumesAtEnd(e.then) + (e.otherwise?.let(::resumesAtEnd) ?: 0)
-        is Match -> e.arms.sumOf { resumesAtEnd(it.body) }
-        else -> 0
     }
 
     private fun sum(es: List<Expr>): Int? = es.fold(0 as Int?) { n, e -> tailResumes(e)?.let { n?.plus(it) } }

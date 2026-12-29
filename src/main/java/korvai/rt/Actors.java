@@ -107,6 +107,7 @@ public final class Actors {
         cx.check();
         if (onFull != null && capacity < 1) throw Exits.panic("a mailbox needs a capacity of at least 1");
         Bounded b = onFull == null ? null : new Bounded((int) Math.min(capacity, Integer.MAX_VALUE), onFull);
+        cx.fiber.hasOthers = true;
         Actor a = new Actor(cx.fiber.rt, name, cx.env.group(), supervisor, b, cx.env.actor().node);
         a.launch(cx.worker, null, cx.env.handlers(), body);
         return a;

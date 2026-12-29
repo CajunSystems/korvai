@@ -10,18 +10,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
-/** What `korvai run [--interpret] --node <name> <file>` does, on the new runtime. */
-object NodeMain {
-    @JvmStatic
-    fun main(args: Array<String>) {
-        val file = File(args.last())
-        val cluster = ClusterOptions().apply { take("--node", args[args.size - 2]) }.config(file.nameWithoutExtension)
-        val module = Korvai.load(file.path, file.readText())
-        val program = if ("--interpret" in args) FiberInterpreter(module, Korvai.prelude, Host(cluster = cluster)) else OnFibers(module, Korvai.prelude, Host(cluster = cluster))
-        if (!reportingExit(program::runMain)) kotlin.system.exitProcess(1)
-    }
-}
-
 /** Nodes in processes of their own, which can be paused and killed. */
 @OptIn(ExperimentalPathApi::class)
 class ClusterProcessTest {
@@ -50,7 +38,7 @@ class ClusterProcessTest {
         val log = home.resolve("$name.log").toFile()
         val korvai = if (isNative) listOf(NATIVE_KORVAI) else {
             val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
-            listOf(java, "--add-exports=java.base/jdk.internal.vm=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"), if (FIBERS) "korvai.NodeMain" else "korvai.MainKt")
+            listOf(java, "-cp", System.getProperty("java.class.path"), "korvai.MainKt")
         }
         val command = korvai + listOfNotNull("run", "--interpret".takeIf { System.getProperty("korvai.interpret") != null }, "--node", name, file.path)
         val p = ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).apply { environment()["KORVAI_HOME"] = home.resolve("home").toString() }.start()

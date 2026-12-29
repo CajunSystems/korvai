@@ -12,6 +12,10 @@ abstract class Fiber extends Task {
     Exit doom;
     /** Somebody may have a {@link Request} for a handler whose body this is in. */
     volatile boolean wanted;
+    /** It has started others, or taken over a body that may have. They can need the handlers that this is in. */
+    boolean hasOthers;
+    /** The call that blocks the thread this runs on, or null. */
+    volatile Blocking.Here call;
     /** For {@link Sim}: its node has crashed, so this must not do anything any more. */
     boolean dropped;
     /** For {@link Sim}: how many had started before this one. */

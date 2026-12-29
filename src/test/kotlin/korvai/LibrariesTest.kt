@@ -172,12 +172,21 @@ class LibrariesTest {
             "extern \"java.lang.Thread\" {\n  fun current(): T / {Blocking} = \"currentThread\"\n  fun loader(t: T): L / {Blocking} = \"getContextClassLoader\"\n}\n" +
             "extern \"java.lang.ClassLoader\" { fun toString(l: L): String / {Blocking} }\nfun main() = println(current().loader().toString())"
         assertEquals(before.toString(), run(source))
-        assertContains(run(source, shapes), "korvai.LibraryLoader")
     }
 
     @Test
-    fun `calls that run code of a library never have a worker's thread`() {
-        // The threads of workers are not virtual, and on the old runtime there are none.
+    fun `a call puts back what libraries find in its thread, which can be that of a worker`() {
+        val module = load("extern type T = \"java.lang.Object\"\nextern \"shapes.Square\" { fun square(a: Double): T / {Blocking} = \"new\" }\nfun main() = ()", shapes())
+        val before = Thread.currentThread().contextClassLoader
+        val call = (module.values.getValue("square") as FunDecl).java!!.call
+        val pos = Pos("", 1, 1)
+        call.callBlocking(call.given(arrayOf(1.0), module.libraries.loader, { it }, pos), { it }, pos)
+        assertEquals(before, Thread.currentThread().contextClassLoader)
+    }
+
+    @Test
+    fun `calls that may run code of a library do not hold up a fiber that others need`() {
+        // Each looks whether it has the thread of a worker, which is not virtual. That may only be where nobody can need the fiber.
         val slow = jar(
             "slow.jar",
             mapOf(
@@ -206,7 +215,9 @@ class LibrariesTest {
             }
             extern "java.util.TreeMap" { fun containsKey(m: M, k: String): Boolean / {Java}
               fun put(m: M, k: String, v: String): Option[String] / {Java} }
-            fun main() = {
+            effect Up { up(): Int }
+            fun main() = handle scope {
+              spawn("other") { receive[()](); up(); () }
               val l = list()
               l.sort(None)
               println(l.contains(s()).toString)
@@ -215,7 +226,7 @@ class LibrariesTest {
               m.put("a", "b")
               println(m.containsKey("c").toString)
               println(ok().toString)
-            }
+            } with Up { up() -> resume(1) }
         """.trimIndent()
         assertEquals("true\n2\ntrue\ntrue", run(source, slow))
     }

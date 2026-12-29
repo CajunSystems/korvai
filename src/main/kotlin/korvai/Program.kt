@@ -4,10 +4,11 @@ import java.io.File
 import java.io.PrintStream
 import java.lang.invoke.MethodHandles
 import java.lang.reflect.InvocationTargetException
+import korvai.rt.Native
 import kotlin.system.exitProcess
 
 /** Holds the classes of one program, so that every run has its own `val`s and natives. */
-internal open class ProgramLoader(private val classes: Map<String, ByteArray>) : ClassLoader(Standalone::class.java.classLoader) {
+internal class ProgramLoader(private val classes: Map<String, ByteArray>) : ClassLoader(Standalone::class.java.classLoader) {
     lateinit var natives: Natives
 
     override fun findClass(name: String): Class<*> {
@@ -60,8 +61,10 @@ object Standalone {
 
     private fun run(classes: List<Class<*>>, host: Host) {
         natives = nativesFor(classes, host, libraries())
-        classes.forEach { invoke(it, "\$init", natives) }
-        invoke(classes.last(), "\$main", natives)
+        natives.running {
+            classes.forEach { invoke(it, "\$init", natives) }
+            invoke(classes.last(), "\$main", natives)
+        }
     }
 }
 
@@ -103,14 +106,14 @@ fun reportingExit(program: () -> Unit): Boolean {
 }
 
 /** [modules] starts with the prelude. */
-internal fun nativesFor(modules: List<Class<*>>, host: Host, libraries: LibraryLoader?): Natives {
+internal fun nativesFor(modules: List<Class<*>>, host: Host, libraries: LibraryLoader? = null): Natives {
     val ctors = modules.map { m -> (m.getMethod("\$constructors").invoke(null) as Array<*>).map { it as Ctor } }
-    return Natives(ctors.first(), ctors.flatten(), modules.first().getField("op\$Fail\$fail").get(null) as Op, host, libraries)
+    return Natives(ctors.first(), ctors.flatten(), host, libraries)
 }
 
 /** Calls a method that every compiled module has: `$init` evaluates its `val`s, and `$main` runs its main function. */
-internal fun invoke(module: Class<*>, method: String, natives: Any) = try {
-    module.getMethod(method, natives.javaClass).invoke(null, natives)
+internal fun invoke(module: Class<*>, method: String, natives: Natives) = try {
+    module.getMethod(method, Natives::class.java).invoke(null, natives)
 } catch (e: InvocationTargetException) {
     throw e.targetException
 }
@@ -120,14 +123,15 @@ internal fun invoke(module: Class<*>, method: String, natives: Any) = try {
 @Suppress("UNUSED_PARAMETER")
 fun pos(lookup: MethodHandles.Lookup, name: String, type: Class<*>, file: String, line: Int, col: Int) = Pos(file, line, col)
 
+private fun nativesOf(lookup: MethodHandles.Lookup) = (lookup.lookupClass().classLoader as? ProgramLoader)?.natives ?: Standalone.natives
+
 /** The extern function that [name] stands for, with `-` for the dot that a constant's name cannot have. */
 @Suppress("UNUSED_PARAMETER")
-fun native(lookup: MethodHandles.Lookup, name: String, type: Class<*>): Native =
-    ((lookup.lookupClass().classLoader as? ProgramLoader)?.natives ?: Standalone.natives).extern(name.replace('-', '.'))
+fun native(lookup: MethodHandles.Lookup, name: String, type: Class<*>): Native = nativesOf(lookup).extern(name.replace('-', '.'))
 
 /** What calls the Java method that [call] describes. */
 @Suppress("UNUSED_PARAMETER")
-fun java(lookup: MethodHandles.Lookup, name: String, type: Class<*>, call: String): Native = JavaCall(call)
+fun java(lookup: MethodHandles.Lookup, name: String, type: Class<*>, call: String): Native = nativesOf(lookup).java(JavaCall(call))
 
 /** A top-level `val`, which is null until it is evaluated. */
 fun defined(v: Any?, name: String, pos: Pos): Any = v ?: throw Panic("'$name' is used before it is defined", pos)

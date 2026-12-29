@@ -44,12 +44,16 @@ public final class Region extends Member {
         if (parent != null) parent.children.remove(this);
     }
 
+    boolean isOf(Fiber f) { return fiber == f; }
+
     /** {@code from} is the worker that the caller runs on, or null. */
     void cancel(Worker from) {
         ArrayDeque<Region> rest = null;   // not a recursion, as scopes can be nested deeper than the stack
         for (Region r = this; r != null; r = rest == null ? null : rest.poll()) {
             r.cancelled = true;
             r.fiber.wake(from);
+            Blocking.Here call = r.fiber.call;
+            if (call != null) call.stop();
             Members cs = r.children;
             if (cs == null) continue;
             for (Member m = cs.first(); m != null; m = Members.after(m)) {

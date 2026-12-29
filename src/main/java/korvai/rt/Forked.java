@@ -73,6 +73,7 @@ public final class Forked extends Fiber implements Opaque {
         cx.check();
         Group g = cx.env.group();
         if (!g.isScope) throw Exits.panic("fork can only be used inside a scope");
+        cx.fiber.hasOthers = true;
         Forked f = new Forked(cx, body);
         f.rt.started(f);
         f.wake(cx.worker);

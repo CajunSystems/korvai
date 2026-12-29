@@ -58,7 +58,7 @@ def library() -> str:
         # A declaration starts in the first column, with the comments right above it.
         for chunk in re.findall(r"(?:^//.*\n)*^(?:pub|extern|fun|record|type|effect|val)\b.*\n(?:^(?:[ \t})|].*)?\n)*", body, flags=re.M):
             code = re.sub(r"^//.*\n", "", chunk, flags=re.M)
-            private = {"ReplySlot", "AnyKey", "AnyRef", "Boot", "ChildKey"}
+            private = {"AnyKey", "AnyRef", "Boot", "ChildKey"}
             method = re.match(r"extern fun (\w+)\.", code)
             if not (code.startswith("pub") or method and method[1] not in private):
                 continue
