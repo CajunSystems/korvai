@@ -8,6 +8,12 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import korvai.rt.RuntimeActorTest
+import korvai.rt.RuntimeFiberTest
+import korvai.rt.RuntimeRaceTest
+import korvai.rt.RuntimeSchedulerTest
+import korvai.rt.RuntimeSimTest
+import korvai.rt.RuntimeStressTest
 import kotlin.system.exitProcess
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -37,6 +43,10 @@ private val NATIVE = listOf(
 private val NOT_NATIVE = mapOf(
     NativeListTest::class to "looks for class files, which an executable does not have",
     JavaTest::class to "checks declarations against the class files of the JDK, which a native korvai cannot read yet",
+    *listOf(
+        RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
+        RuntimeStressTest::class,
+    ).map { it to "tests korvai.rt, which no program uses yet" }.toTypedArray(),
 )
 
 /** How many seconds a test can take. Building an executable takes longest. */

@@ -1,0 +1,163 @@
+package korvai.rt;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.util.SplittableRandom;
+import java.util.concurrent.locks.LockSupport;
+
+/**
+ * One thread of {@link Live}. It looks for work in its slot, in its own queue, in the queue for all and in those of others, and
+ * every 61st time in the queue for all first.
+ *
+ * <p>The slot holds the task that was woken last. If A sends to B, B runs next on the same processor, whose caches still have the
+ * message. Nobody else can steal it from there, and after 3 of these in a row it goes to the end of the queue.
+ */
+final class LiveWorker extends Worker implements Runnable {
+    private static final int SLOT_POLLS = 3, INJECTOR_INTERVAL = 61, BUDGET = 128;
+
+    /** What {@link Ctx#MAX_DEPTH} calls have to fit into. */
+    static final long STACK = 16 << 20;
+
+    private final Live live;
+    final Thread thread;
+    final LocalQueue local = new LocalQueue();
+    final Timers timers = new Timers(this);
+    private final SplittableRandom random;
+    private Task slot;
+    private int slotPolls, tick;
+    private boolean searching;
+    volatile boolean notified;
+    /** Odd while a task runs. For {@link Monitor}. */
+    private long polls;
+
+    private static final class WorkerThread extends Thread {
+        WorkerThread(Runnable r, String name) { super(null, r, name, STACK); }
+    }
+
+    LiveWorker(Live live, int index) {
+        super(live);
+        this.live = live;
+        random = new SplittableRandom(index * 0x9E3779B97F4A7C15L);
+        thread = new WorkerThread(this, "korvai-" + index);
+        thread.setDaemon(true);
+    }
+
+    static boolean isCurrent() { return Thread.currentThread() instanceof WorkerThread; }
+
+    @Override public void run() {
+        while (!live.shutdown) {
+            Task t = next();
+            if (t == null && startSearching()) t = steal();
+            if (t == null) {
+                park();
+                continue;
+            }
+            if (searching) stopSearching();
+            POLLS.setOpaque(this, polls + 1);
+            t.run(this);
+            POLLS.setOpaque(this, polls + 1);
+        }
+    }
+
+    private Task next() {
+        if (++tick % INJECTOR_INTERVAL == 0) {
+            if (!timers.isEmpty()) timers.advance();
+            Task t = live.injector.poll();
+            if (t != null) return t;
+        }
+        Task t = slot;
+        if (t != null) {
+            SLOT.setOpaque(this, null);
+            if (slotPolls++ < SLOT_POLLS) return t;
+            local.push(t, live.injector);
+        }
+        slotPolls = 0;
+        t = local.pop();
+        return t != null ? t : live.injector.poll();
+    }
+
+    @Override void schedule(Task t) {
+        Task last = slot;
+        SLOT.setOpaque(this, t);
+        if (last != null) yielded(last);
+    }
+
+    @Override void yielded(Task t) {
+        local.push(t, live.injector);
+        live.notifyParked();
+    }
+
+    @Override int budget() { return BUDGET; }
+    @Override boolean letOthers(Ctx cx) { return true; }
+    @Override long now() { return System.nanoTime(); }
+    @Override long date() { return System.currentTimeMillis() * 1_000_000; }
+    @Override void arm(Timer t, long nanos) { timers.arm(t, nanos); }
+    @Override void disarm(Timer t) { timers.disarm(t); }
+    @Override void disarmRemotely(Timer t) { timers.disarmRemotely(t); }
+
+    // ---- For the monitor ----
+
+    long polls() { return (long) POLLS.getOpaque(this); }
+    Task slot() { return (Task) SLOT.getOpaque(this); }
+
+    // ---- Without work ----
+
+    private boolean startSearching() {
+        if (searching) return true;
+        return searching = live.tryStartSearching();
+    }
+
+    /** Found some. The last one to stop wakes another, so that new work keeps spreading. */
+    private void stopSearching() {
+        searching = false;
+        if (live.stopSearching()) live.notifyParked();
+    }
+
+    private Task steal() {
+        LiveWorker[] all = live.workers;
+        int n = all.length, start = random.nextInt(n);
+        for (int i = 0; i < n; i++) {
+            LiveWorker v = all[(start + i) % n];
+            if (v == this) continue;
+            Task t = v.local.stealInto(local);
+            if (t != null) return t;
+        }
+        return live.injector.poll();
+    }
+
+    /**
+     * Says first that it is idle and then looks at every queue once more, while others add a task and then look who is idle. So
+     * either it finds the task or they find it.
+     */
+    private void park() {
+        if (searching) {
+            searching = false;
+            live.stopSearching();
+        }
+        boolean timed = false;
+        long deadline = 0;
+        if (!timers.isEmpty()) {
+            if (timers.advance()) return;   // that has woken something
+            timed = !timers.isEmpty();
+            if (timed) deadline = timers.nextDeadline();
+        }
+        live.addIdle(this);
+        if (live.hasWork() && live.removeIdle(this)) return;
+        while (!notified) {
+            if (live.shutdown) return;
+            if (!timed) {
+                LockSupport.park(live);
+                continue;
+            }
+            long left = deadline - System.nanoTime();
+            if (left > 0) LockSupport.parkNanos(live, left);
+            else if (live.removeIdle(this)) return;   // the next round fires what is due
+            else Thread.onSpinWait();                 // somebody has just taken this one, and says so in a moment
+        }
+        notified = false;
+        searching = true;   // whoever woke it has counted it already
+    }
+
+    private static final VarHandle SLOT = Handles.of(MethodHandles.lookup(), "slot", Task.class);
+    private static final VarHandle POLLS = Handles.of(MethodHandles.lookup(), "polls", long.class);
+}

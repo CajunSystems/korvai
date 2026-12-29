@@ -150,7 +150,7 @@ A function **can pause** if a call in it can, transitively, reach a pausing oper
 | `receive`, `ask`, `join`, `sleep`, `timeout`, `race`, `scope` (waits for children) | yes |
 | sending to a bounded mailbox with `OnFull.Block` | yes |
 | `Blocking` calls (new, section 4.7), I/O operations | yes |
-| `send` to an unbounded or drop-on-full mailbox, `spawn`, `fork`, `self` | no |
+| `send` to an unbounded or drop-on-full mailbox, `spawn`, `fork`, `self` | yes: see section 13 |
 | an operation of a user-defined effect | yes, unless every handler that can handle it ends each clause in `resume` (usually unknown statically: treat as yes) |
 | `Fail`, `Java` (non-blocking) | no |
 
@@ -702,3 +702,50 @@ one, so an idle worker could miss work that it might have stolen.
 - Which `masked` a clause has that goes on after `resume`, if the operation came from a `finally`. The spike restores that of the `handle`.
 - Operations in the `finally` blocks of a body that its handler has given up. The spike has them only if they do not unwind.
 - `serial` handlers, `resume` from another fiber, bounded mailboxes and supervision, which are for steps 1 and 3.
+
+## 13. What step 1 did
+
+The runtime is in [`src/main/java/korvai/rt/`](../src/main/java/korvai/rt/). No program uses it before step 2. `Ctx`, `Fiber`, `Region`, `Group` and
+`Actor` are the classes to read first.
+
+### How it was checked
+
+- **Tests for the guarantees** in `semantics.md` that do not need handlers or the compiler, in
+  [`RuntimeTest.kt`](../src/test/kotlin/korvai/rt/RuntimeTest.kt). Most run with 60 schedules and also live, on 1 to 4 workers. `Direct.kt` lets Kotlin's `suspend`
+  functions stand in for compiled code, and `Generated.java` is written out as the compiler will do it.
+- **Random programs** on 1, 2, 14 and 64 workers with assertions, and with `-Xcomp` and `-XX:-TieredCompilation`: `./gradlew stress`, with
+  `-Pseconds=60 -Pworkers=2,64` to choose. A short run is part of the tests.
+- **The same seed makes the same choices** in 100 runs, and the list of choices alone replays a run.
+- **Numbers** from `./gradlew runtimeBench`, on the machine of section 12, in nanoseconds:
+
+| | The spike | `korvai.rt` |
+|---|---|---|
+| ping_pong, all cores | 41 to 46 | 39 to 48 |
+| ping_pong, one thread | 42 to 47 | 38 to 42 |
+| ask, all cores | 196 | 155 to 183 |
+| ask, one thread | 174 to 193 | 152 to 194 |
+
+### What differs from the design
+
+1. **Every built-in effect operation can pause**, also `send`, `fork`, `spawn` and `self` (4.2). In a deterministic run each is a point where others may
+   go first. If `send` were not, two messages of one sender could never have one of another sender between them, and such mistakes
+   would not be found. It also makes a loop that only sends give way to others. So a function that performs any of them is pausable.
+2. **`Monitor`** solves the worker that computes for long (section 12). Every millisecond, unless all workers are idle, it looks for one that is
+   still in the same poll, hands on what is in its slot and fires its timers. Without it, a message and a timer were 300 ms late behind an actor that
+   computed for 300 ms.
+3. **Bounded mailboxes have a lock**, for a few instructions (4.5). To drop the oldest message, a sender has to take out what in a lock-free queue only the
+   receiver may take. All others have none.
+4. **Cancelling goes down the tree at once** (4.5). A flag that each fiber looks up through its parents would miss nested fibers under a
+   `finally` block, which is cut off from its parent.
+5. **An actor changes itself.** Others leave a request (stop, start again) and wake it. Its group has a lock-free set of actors rather than messages about them.
+6. **A runtime inside another** is a fiber of its own that its caller waits for, instead of code in the same fiber.
+7. **`releaseChild` closes the actor when its body has ended**, and does not cut a running one off from its mailbox.
+
+### What later steps have to know
+
+- **Step 2:** `ask` returns an `AskError`, which the compiled code turns into a `fail`. `Forked.fork` does not know about handlers for `Fail` between it and its scope
+  yet. Panics of the runtime have no position.
+- **Step 3:** evidence belongs in `Env`.
+- **Step 5:** `Sim` has the choices, but not yet the list of events for a report, nor lost nodes. A stack that is too deep cannot end a run any more.
+- **Step 8:** `Ref` is the interface for an actor on another node. Nobody but watchers and askers hears of an actor's end yet, which the cluster needs for names.
+- **Native executables have not been tried.** The runtime looks up its fields by name (`Handles.java`), which GraalVM may have to be told of.

@@ -58,6 +58,23 @@ val fallbackTest = testVariant("fallbackTest", "Runs the tests without the JDK's
 }
 tasks.check { dependsOn(interpreterTest, fallbackTest) }
 
+// ---- The new runtime, korvai.rt ----
+
+fun runtimeTool(name: String, about: String, main: String, configure: JavaExec.() -> Unit = {}) = tasks.register<JavaExec>(name) {
+    description = about
+    group = "verification"
+    mainClass = main
+    classpath = sourceSets.test.get().runtimeClasspath
+    configure()
+}
+
+runtimeTool("stress", "Runs random programs on korvai.rt, for -Pseconds=n with each of -Pworkers=n,n,...", "korvai.rt.Stress") {
+    enableAssertions = true
+    args(providers.gradleProperty("seconds").getOrElse("30"))
+    args(providers.gradleProperty("workers").getOrElse("1,2,14,64").split(','))
+}
+runtimeTool("runtimeBench", "Measures korvai.rt.", "korvai.rt.BenchKt")
+
 // ---- korvai itself as a native executable, in build/native ----
 
 val nativeResources = layout.buildDirectory.dir("native/resources")
