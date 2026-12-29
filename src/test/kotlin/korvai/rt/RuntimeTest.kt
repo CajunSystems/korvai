@@ -525,11 +525,13 @@ class RuntimeActorTest : RuntimeTest() {
     fun `an answer that comes too late, or twice, disturbs nobody`() = gives(listOf(TimedOut, 1, 2)) {
         val s = spawn("s") {
             val late = receive() as Get
-            sleep(10)
+            receive()   // the time is up
             repeat(2) { send(late.to, 0) }
             repeat(2) { val g = receive() as Get; repeat(2) { send(g.to, g.n) } }
         }
-        listOf(ask(s, 3) { Get(0, it) }, ask(s, 5000) { Get(1, it) }, ask(s, 5000) { Get(2, it) })
+        val first = ask(s, 3) { Get(0, it) }
+        send(s, "late")
+        listOf(first, ask(s, 5000) { Get(1, it) }, ask(s, 5000) { Get(2, it) })
     }
 
     @Test
@@ -712,18 +714,20 @@ class RuntimeSchedulerTest : RuntimeTest() {
     }
 
     @Test
-    fun `actors answer on the only worker while another one sleeps in a blocking call`() {
+    fun `actors answer on the only worker while another one waits in a blocking call`() {
+        val answered = java.util.concurrent.CountDownLatch(1)
         val r = live(1) { r ->
             scope {
                 val echo = spawn("echo") { repeat(200) { (receive() as Pair<*, *>).let { (from, n) -> send(from, n) } } }
                 val me = self()
-                spawn("sleeper") { send(me, blocking { Thread.sleep(500); "slept" }) }
+                spawn("sleeper") { send(me, blocking { answered.await(); "went on" }) }
                 repeat(200) { n -> send(echo, me to n); receive() }
                 r.say("answered")
+                answered.countDown()
                 r.say(receive())
             }
         }
-        assertEquals(listOf<Any?>("answered", "slept"), r.out)
+        assertEquals(listOf<Any?>("answered", "went on"), r.out)
     }
 
     @Test

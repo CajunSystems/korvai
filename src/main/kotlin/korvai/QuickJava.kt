@@ -23,7 +23,10 @@ object QuickJava {
         named("sun.nio.fs.", "UnixPath WindowsPath")
     private val PACKAGES_BEHIND_VALUES = listOf("jdk.internal.net.http.RequestPublishers\$", "sun.nio.cs.")
 
-    /** These hold objects of any class, and may call [OF_CONTENTS] for them. */
+    /**
+     * These hold objects of any class, and may call [OF_CONTENTS] for them. Others of their methods only compare what they hold with what they
+     * are given, or sort it. No class of the JDK waits in that. One of a library could, so this has to change before a program can use any.
+     */
     private val HOLDERS = named(
         "java.util.",
         "ArrayDeque ArrayList Arrays BitSet Collection Collections Deque HashMap HashSet LinkedHashMap LinkedHashSet LinkedList List Map Optional PriorityQueue Queue Set TreeMap TreeSet",
@@ -52,6 +55,8 @@ object QuickJava {
     fun isQuick(kind: JavaKind, owner: String, member: String, descriptor: String): Boolean = when {
         kind == JavaKind.FIELD -> true
         owner == "java.lang.System" -> member in OF_SYSTEM
+        // These wait for other threads, which do parts of the work.
+        member.startsWith("parallel") -> false
         // Every object has this one.
         member == "wait" || member in EXCEPT[owner].orEmpty() -> false
         // Looks for a file system, which can be one of a library.

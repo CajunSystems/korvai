@@ -420,6 +420,8 @@ class JavaTest : KorvaiTest() {
         for ((owner, function) in listOf(
             "java.lang.StringBuilder" to "fun wait(t: T): () / {Java, Fail[JavaError]}",
             "java.lang.System" to "fun gc(): () / {Java}",
+            "java.util.Arrays" to "fun parallelSort(xs: List[String]): () / {Java}",
+            "java.math.BigInteger" to "fun parallelMultiply(a: T, b: T): T / {Java}",
             "java.util.UUID" to "fun randomUUID(): T / {Java}",
             "java.nio.file.Path" to "fun toRealPath(t: T, o: List[O]): T / {Java, Fail[JavaError]}",
             "java.util.ArrayList" to "fun toString(t: T): String / {Java}",
@@ -486,17 +488,18 @@ class JavaTest : KorvaiTest() {
         // More of them than there are threads for fibers.
         val n = 4 * Runtime.getRuntime().availableProcessors()
         assertEquals(
-            "true\ntrue",
+            "went on\nend",
             main(
                 """
-                val start = Clock.now()
+                val p = permits(0)
                 scope {
-                  (1..$n).forEach { _ -> { fork { orSay { nap(1.second) } }; () } }
+                  [${(1..n).joinToString()}].forEach { _ -> { fork { orSay { acquire(p) } }; () } }
                   ticks(20)
-                  println((Clock.now() - start < 900.millis).toString)
+                  println("went on")
+                  [${(1..n).joinToString()}].forEach { _ -> release(p) }
                 }
-                println((Clock.now() - start < 3.seconds).toString)
-                """.replace("(1..$n)", "[${(1..n).joinToString()}]"),
+                println("end")
+                """,
                 blocking + "fun ticks(n: Int): () / {Clock} = if n > 0 { Clock.sleep(1.millis); ticks(n - 1) }",
             ),
         )

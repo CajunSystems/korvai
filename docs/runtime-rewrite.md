@@ -1064,7 +1064,7 @@ declarations have to change now.
 
 - **The tests for Java run on the new runtime**, compiled, interpreted, and with a pause at every operation: all of them except the one that needs a cluster.
 - **The example at the top of [`java.md`](java.md) is a test** now, with a server on the same machine.
-- **One worker:** an actor answers 200 messages there while another one sleeps in a blocking call. And four times as many fibers as there are processors sleep in calls while
+- **One worker:** an actor answers 200 messages there while another one waits in a blocking call. And four times as many fibers as there are processors wait in calls while
   another goes on.
 - **The list:** a test looks up every class on it, and others try what waits in these classes.
 
@@ -1094,3 +1094,4 @@ The two slow ones put threads to sleep and wake them for each call. As soon as t
 - **Step 9:** `isInstant` in `JavaCall` and `foreign` in `Runtime.kt` go. A program that reads many small files one after another gets slower then, as the last row shows.
 - **v0.5, `korvai build --library`:** its methods can call `Live.start`, and need a way to keep a `Live` between calls.
 - **v0.5, libraries on the class path:** none of their classes is on the list, so all their calls are `Blocking`, also cheap ones.
+  And `contains`, `sort` and the like of a collection must not be `Java` any more if it can hold their objects, as those can wait in `equals` or `compareTo`.
