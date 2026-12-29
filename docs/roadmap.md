@@ -12,6 +12,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | v0.3 | Pleasant every day | A command line tool that parses text can be written without helper functions, and `korvai fmt` leaves the examples alone |
 | v0.4 | Complete concurrency | Nothing in the spec's concurrency chapter is missing without a reason |
 | Runtime | Pausing decided when compiling | Fibers, actors and handlers need no threads, no JDK-internal API and no global lock, and the [targets](runtime-rewrite.md#3-goals-non-goals-targets) are met |
+| Mutation | A row that tells the whole truth | A function value that changes a captured `var` says so in its type, and "no row" means pure for function values too |
 | v0.5 | Part of the JVM | A program uses an ordinary Java library, and a Java program calls Korvai |
 | v0.6 | Clusters in production | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
 
@@ -82,9 +83,29 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 | 8 | Sockets and clusters without a thread each | M | |
 | 9 | Remove the old runtime, and measure | M | |
 
+## Mutation in the row
+
+**After the runtime rewrite, and before v0.5.** Breaking, L. A function value can change a `var` that it has captured, and
+[no row says so](semantics.md#what-a-row-leaves-out). A built-in effect will. With `Mutation` as its name for now, `counter` there would
+have to return `(Int) -> Int / {Mutation}`.
+
+- **What stays pure:** a function whose `var` does not get out, so most loops and handlers that use one should not change.
+- **What breaks:** code that returns or stores such a function, or passes it where a type has no row.
+- **What it gives:** "no row" holds for function values too, so something can rely on it, such as reusing results. And a signature says what
+  may not go to `fork` or `spawn`, which now takes the whole program to find out (`Sharing.kt`).
+- **Not in the middle of the rewrite,** as both change what the checker says about functions, and one could hide a mistake in the other. The
+  new effect never pauses, so it does not change which functions can.
+
+| | Step | Size |
+| --- | --- | --- |
+| 1 | Settle how the checker knows that a `var` does not get out, what it says when one does, and what it is called | M |
+| 2 | Count how many of the examples, tests and prelude functions would change. If it is most of them, think again | S |
+| 3 | The effect in the checker, with a `fix` for rows that lack it, and `korvai why` | L |
+| 4 | See what `Sharing.kt` no longer has to do | M |
+
 ## v0.5: Part of the JVM
 
-**Waits for the runtime rewrite**, whose step 7 changes how Java is called. Of 1, a program can call the JDK; [`java.md`](java.md#in-which-steps) has the steps.
+**Waits for the two before it**: step 7 of the rewrite changes how Java is called, and both change rows. Of 1, a program can call the JDK; [`java.md`](java.md#in-which-steps) has the steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
@@ -104,17 +125,6 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 ## At any time
 
 - **The JDK's `Continuation`.** Try each early build of a new JDK, until the runtime rewrite has removed it.
-
-## Perhaps later
-
-- **Show a captured `var` in the type. Breaking, L.** A function value can change a `var` that it has captured, and
-  [no row says so](semantics.md#what-a-row-leaves-out). A built-in effect, say `Local`, would: `counter` would have to return
-  `(Int) -> Int / {Local}`. A function whose `var` does not get out would stay pure, so most loops and handlers that use one should not
-  change. What breaks is code that returns or stores such a function, or passes it where a type has no row. The gain is that "no row"
-  holds for function values too, and that a signature says what may not go to `fork` or `spawn`, which now takes the whole program to
-  find out (`Sharing.kt`). To settle first: how the checker knows that a `var` does not get out, what it says when one does, and how many
-  of the programs there are would change. Look again when a real program is hurt by the gap, or before anything relies on "no row", such
-  as reusing results. If it is done, then before the language promises to stay compatible.
 
 ## Not planned
 
