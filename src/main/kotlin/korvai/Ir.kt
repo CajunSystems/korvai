@@ -19,6 +19,9 @@ class IrFun(val owner: String, val name: String, val captures: List<Local>, val 
     /** Its row has effects that can pause. If not, nothing in it pauses, though it may call what does elsewhere. */
     var mayPause = false
 
+    /** It runs a whole runtime, so it pauses whatever its row says. */
+    var runs = false
+
     /** Calling it can pause. */
     var pausable = false
 

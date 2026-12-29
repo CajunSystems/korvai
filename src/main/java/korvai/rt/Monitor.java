@@ -21,27 +21,24 @@ final class Monitor implements Runnable {
     }
 
     @Override public void run() {
-        long[] seen = new long[live.workers.length];
-        Task[] handed = new Task[seen.length];
         while (!live.shutdown) {
             // While all are idle there is nothing to do, and no reason to keep a processor from sleeping.
             asleep = true;
             while (live.allIdle() && !live.shutdown) LockSupport.park(this);
             asleep = false;
             LockSupport.parkNanos(this, INTERVAL);
-            for (int i = 0; i < seen.length; i++) {
-                LiveWorker w = live.workers[i];
+            for (LiveWorker w : live.workers) {
                 long polls = w.polls();
-                boolean stuck = (polls & 1) == 1 && polls == seen[i];
-                seen[i] = polls;
+                boolean stuck = (polls & 1) == 1 && polls == w.seen;
+                w.seen = polls;
                 if (!stuck) {
-                    handed[i] = null;
+                    w.handed = null;
                     continue;
                 }
                 w.timers.fireFor();
                 Task t = w.slot();
-                if (t == null || t == handed[i] || !t.isScheduled()) continue;
-                handed[i] = t;
+                if (t == null || t == w.handed || !t.isScheduled()) continue;
+                w.handed = t;
                 live.inject(t);
             }
         }

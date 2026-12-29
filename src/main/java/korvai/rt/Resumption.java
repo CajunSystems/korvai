@@ -40,7 +40,7 @@ final class Resumption implements Fn {
     /** {@code to} takes over the code around the clause, and the body with it, unless somebody has gone on with that. */
     void moveTo(Fiber to) {
         if (!STATE.compareAndSet(this, FRESH, MOVING)) return;
-        handler.owner = to;
+        handler.ownedBy(to);
         Handler.adopt(frames, to);
         state = FRESH;
     }
@@ -61,6 +61,7 @@ final class Resumption implements Fn {
     boolean usedBy(Fiber f) { return by == f; }
 
     @Override public Object enter(Ctx cx, Object[] args, Pos pos) {
+        if (handler.isOutside(cx.fiber)) throw new Panic("a deterministic run cannot resume the body of a handler around it", pos, List.of());
         if (!leaveFresh(USED)) throw new Panic(state == USED ? "resume was called twice" : "resume was called after its handler clause returned", pos, List.of());
         return resume(cx, args[0]);
     }

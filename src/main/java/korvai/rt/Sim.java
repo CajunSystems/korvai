@@ -1,11 +1,13 @@
 package korvai.rt;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.random.RandomGenerator;
 import java.util.random.RandomGeneratorFactory;
 import java.util.stream.Collectors;
@@ -16,10 +18,16 @@ import korvai.Exit;
  * Runs tasks one at a time, so that a run depends on nothing but the program, the seed and the {@link Decisions}. Before each
  * effect operation, and whenever a fiber waits, it chooses who goes on. Time is virtual: it moves only when everybody waits, and
  * then straight to the next timer.
+ *
+ * <p>All of it is on the heap between two tasks, so {@link Regions#deterministic} can run it as part of a fiber of {@link Live}.
+ * The handlers around the run belong to that world. While one of them has to do something for a task, nothing goes on in here,
+ * so how long that takes changes nothing.
  */
 public final class Sim extends Scheduler {
     private static final int MAX_STEPS = 1_000_000;
 
+    private final RandomGenerator schedule;
+    /** What the program's own {@code Random} draws from. Separate, so that changing the schedule does not change it. */
     private final RandomGenerator random;
     private final Decisions decisions;
     private final SimWorker worker = new SimWorker();
@@ -38,6 +46,13 @@ public final class Sim extends Scheduler {
     private final HashMap<Timer, Due> armed = new HashMap<>();
     private long now, timerCount;
 
+    /** Woken by others than the tasks in here. Only this may be touched while the run stands still, or by other threads. */
+    private final ConcurrentLinkedQueue<Task> arrivals = new ConcurrentLinkedQueue<>();
+    /** Those that wait for a handler around the run. */
+    private final ArrayDeque<Fiber> outside = new ArrayDeque<>();
+    /** The fiber that this is part of, or null. */
+    volatile Fiber driver;
+
     private Root root;
     private boolean over;
     private int steps;
@@ -49,15 +64,17 @@ public final class Sim extends Scheduler {
     public Sim(Host host, long seed, Decisions decisions) {
         super(host);
         this.decisions = decisions;
-        random = RandomGeneratorFactory.of("L64X128MixRandom").create(seed);
+        schedule = RandomGeneratorFactory.of("L64X128MixRandom").create(seed);
+        random = RandomGeneratorFactory.of("L64X128MixRandom").create(~seed);
     }
 
-    /** Runs {@code body} as the main actor, once. Whatever still runs when that has ended is dropped. */
+    /** Runs {@code body} as the main actor, once, on a thread of its own. Whatever still runs when that has ended is dropped. */
     public Object run(Body body) {
         Throwable[] failed = new Throwable[1];
         Thread t = new Thread(null, () -> {
             try {
-                loop(body);
+                start(null, body);
+                while (!drive(Integer.MAX_VALUE)) { }
             } catch (Throwable e) {
                 failed[0] = e;
             }
@@ -79,35 +96,61 @@ public final class Sim extends Scheduler {
         return root.value();
     }
 
-    private void loop(Body body) {
+    Root root() { return root; }
+
+    /** {@code handlers} are those around the run. */
+    void start(Node handlers, Body body) {
         root = new Root(this) {
             @Override void over(Worker w) { over = true; }
         };
-        root.start(null, null, null, body);
-        while (!over) {
-            Fiber f = chosen != null ? chosen : choose(null);
-            chosen = null;
-            scheduled.remove(f);
-            f.run(worker);
-            if (f.isDone()) {
-                fibers.remove(f);
-                names.remove(f);
-            }
-            if (broken != null) throw broken;
-        }
+        root.start(worker, null, handlers, body);
     }
+
+    /** Runs up to that many tasks. False if it is not over yet, either because of that or because it is {@link #isStuck stuck}. */
+    boolean drive(int tasks) {
+        while (!over) {
+            if (isStuck() || tasks-- == 0) return false;
+            if (!outside.isEmpty()) chosen = outside.poll();
+            step();
+        }
+        return true;
+    }
+
+    /** Whether a handler around the run has to do something first. */
+    boolean isStuck() { return !outside.isEmpty() && !outside.peek().isScheduled(); }
+
+    private void step() {
+        Fiber f = chosen != null ? chosen : choose(null);
+        chosen = null;
+        scheduled.remove(f);
+        f.run(worker);
+        if (f.isDone()) {
+            fibers.remove(f);
+            names.remove(f);
+        }
+        if (broken != null) throw broken;
+    }
+
+    /** {@code f}, which runs now, is about to wait for a handler around the run. */
+    void leaves(Fiber f) { outside.add(f); }
+
+    /** Cancels all of it, which is then driven to its end. */
+    void cancel() { root.region().cancel(worker); }
 
     /** Somebody who can go on, among them the one that is {@code running}, if any. */
     private Fiber choose(Fiber running) {
         for (;;) {
             ArrayList<Fiber> ready = new ArrayList<>();
             if (running != null) ready.add(running);
-            for (Fiber f : scheduled) if (f.canGoOn()) ready.add(f);
-            if (!ready.isEmpty()) return ready.get(decisions.choose(ready.size(), random));
-            for (Fiber f : fibers) assert !f.canGoOn() : names.get(f) + " was not woken";
+            for (Task t; (t = arrivals.poll()) != null; ) if (t.isScheduled()) scheduled.add((Fiber) t);
+            for (Fiber f : scheduled) if (!outside.contains(f) && f.canGoOn()) ready.add(f);
+            if (!ready.isEmpty()) return ready.get(decisions.choose(ready.size(), schedule));
+            for (Fiber f : fibers) assert f.isRunning() || outside.contains(f) || !f.canGoOn() : names.get(f) + " was not woken";
             if (timers.isEmpty()) {
-                root.doom = Exits.panic("deadlock: everything is waiting (" + String.join(", ", waiting()) + ")");
-                root.wake(null);
+                Exit deadlock = Exits.panic("deadlock: everything is waiting (" + String.join(", ", waiting()) + ")");
+                if (root.isRunning()) throw broken = deadlock;   // see await
+                root.doom = deadlock;
+                root.wake(worker);
                 continue;
             }
             now = Math.max(now, timers.firstKey().at);
@@ -129,13 +172,24 @@ public final class Sim extends Scheduler {
 
     @Override long random(long bound) { return random.nextLong(bound); }
 
-    @Override void inject(Task t) { scheduled.add((Fiber) t); }
+    @Override void inject(Task t) {
+        arrivals.add(t);
+        Fiber d = driver;
+        if (d != null) d.wake(null);
+    }
 
     private final class SimWorker extends Worker {
         SimWorker() { super(Sim.this); }
 
-        @Override void schedule(Task t) { inject(t); }
-        @Override void yielded(Task t) { inject(t); }
+        @Override void schedule(Task t) { scheduled.add((Fiber) t); }
+        @Override void yielded(Task t) { scheduled.add((Fiber) t); }
+
+        /** Runs the others here, on top of the fiber that waits. */
+        @Override void await(Fiber f, Wait w) {
+            while (!w.ready()) step();
+            chosen = null;
+        }
+
         @Override int budget() { return 0; }
 
         @Override boolean letOthers(Ctx cx) {
@@ -149,6 +203,9 @@ public final class Sim extends Scheduler {
             chosen = f;
             return true;
         }
+
+        /** So that the schedule stays the same. */
+        @Override void pausesAnyway(Ctx cx) { chosen = cx.fiber; }
 
         @Override long now() { return now; }
         @Override long date() { return now; }

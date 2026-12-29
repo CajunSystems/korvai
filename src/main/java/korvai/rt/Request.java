@@ -74,6 +74,7 @@ final class Request extends Wait {
             if (at++ == 0) {
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
+                if (to.isOutside(cx.fiber)) ((Sim) cx.fiber.rt).leaves(cx.fiber);
                 to.request(r, cx.worker);
                 return pause(cx, r);
             }

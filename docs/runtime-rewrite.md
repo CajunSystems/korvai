@@ -507,14 +507,16 @@ Hand-written frames stand in for compiled code.
 ### Step 4: concurrency semantics
 
 **Deliverable:** `fork`, `join`, `par`, `scope`, `race`, `timeout`, `spawn`, supervision and restarts with backoff,
-`ask`, `lookup` and bounded mailboxes, all on the new runtime.
+`ask` and bounded mailboxes, and `Runtime.deterministic(seed).run`, which most of their tests use, all on the new
+runtime. (`lookup` belongs to clusters, so it comes with step 8.)
 
 **Acceptance:** every test for `docs/semantics.md` passes, including `ActorTest` (29 cases), and `examples/booking.krv`
 passes.
 
 ### Step 5: deterministic runs
 
-**Deliverable:** `forAllSeeds`, shrinking, `replay`, fault injection, all on the runtime's deterministic mode.
+**Deliverable:** `forAllSeeds`, shrinking, `replay`, fault injection, all on `Runtime.deterministic`, which step 4 has
+brought.
 
 **Acceptance:**
 
@@ -877,3 +879,61 @@ nothing else waits for that worker. ping_pong, `ask` and spawn take as long as b
 - **Step 4:** most of it is there, since steps 1 to 3 needed it. `fibersTest` says what is still skipped.
 - **Step 5:** `LiveWorker` lets a task go on if nobody waits. `Sim` must not, as each operation is a choice there.
 - **Step 9:** compiled code finds handlers through `korvai.rt.Handler` only, so `Coroutine.java` can go with the old runtime.
+
+## 16. What step 4 did
+
+Fibers, actors, supervision and bounded mailboxes already worked, as steps 1 to 3 needed them. What was missing was `Runtime.deterministic(seed).run`: about 65 of
+the 96 tests that were still skipped use it. So that has moved here from step 5.
+
+A deterministic run ([`Sim.java`](../src/main/java/korvai/rt/Sim.java)) has no thread. It is an object on the heap, and the fiber that calls it runs its tasks one
+after the other. After 128 of them it lets others have the worker, if they want it.
+
+| | What happens |
+|---|---|
+| A handler around the run gets an operation from inside | The run stands still until it has the answer, so how long that takes changes nothing. Clauses that only compute are called directly |
+| The fiber that has the run is cancelled | The run is cancelled between two of its tasks, and its `finally` blocks run |
+| Every fiber in it waits | Its clock jumps to the next timer. Without one, it is a deadlock, and a panic |
+
+### Mistakes from before that this found
+
+`examples/booking.krv` hung, and its test had been skipped so far. The last of these came up in a new random test.
+
+- **A handler's request was forgotten** if a fiber was asked for two of its handlers at once, one inside the other. Whoever had asked waited for ever.
+- **A wake got lost** if a body moved on to a third fiber while something in it waited. What it waited for woke the first one, which passed that on to the
+  second only. Now each fiber that has had a body wakes the one that has it.
+- **`Runtime.live.run` in a function without effects** was an internal error. Such a runtime handles all that waits inside it, so the function's type does not say
+  that it pauses. The compiler now knows what comes to such a call (`runs` in [`Pause.kt`](../src/main/kotlin/korvai/Pause.kt)). If a function value hides it, the call
+  keeps its stack and blocks its thread, and another worker takes over meanwhile. In a deterministic run the other tasks run on top of it.
+
+### How it was checked
+
+- **The existing tests**: none for this step is skipped any more. `fibersTest` skips only what needs `forAllSeeds` or `replay` (step 5), Java (step 7) and clusters
+  (step 8).
+- **The examples** `booking.krv` and `race.krv` with a plain loop over the seeds instead of `forAllSeeds`: 2,000 evenings of `booking.krv` hold what it promises, and
+  `race.krv` finds its planted race. The programs in [`semantics.md`](semantics.md) print what they should.
+- **Random programs** in which several fibers share handlers that are inside each other, with 40 schedules each and live. They know how often each handler has to be
+  used. About 2,400 of them were right, with 2, 4 and 14 workers and with a pause at every operation. 961 ran on the old runtime too.
+
+### Numbers
+
+Milliseconds for a warm run on the machine of section 12, the median of 5.
+
+| | Old | New |
+|---|---|---|
+| 2,000 deterministic runs of an evening in `booking.krv` | 1,502 | 86 |
+
+Handlers, ping_pong, `ask` and spawn take as long as after step 3.
+
+### What differs from the old runtime
+
+1. **The same seed gives another schedule**, but still the same one each time.
+2. **Cancelling reaches a run.** Before, a `timeout` around one waited for its end.
+3. **A sleep in a handler around a run** takes real time, and not that of the run.
+4. **To `resume` the body of a handler from inside a deterministic run** is a panic that says so. It was reported as a deadlock.
+5. **Runs do not need a stack of their own**, so a hundred in actors with a deep recursion each no longer crash some of them.
+
+### What later steps have to know
+
+- **Step 5:** `Sim` takes a `Decisions`, as `forAllSeeds` needs it. The program's `Random` has a generator of its own, so another schedule does not change what it
+  draws. The list of events for a report and lost nodes are still missing. The two examples can use `forAllSeeds` again in `ExamplesTest`.
+- **Step 7:** what blocks a thread can use `LiveWorker.await` and `Live.blocks`, which start another worker if too few are left.

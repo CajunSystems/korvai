@@ -30,6 +30,20 @@ class RandomHandlersTest : KorvaiTest() {
         assertTrue(ran > 200, "only $ran programs were valid")
     }
 
+    @Test
+    fun `many fibers share many handlers`() {
+        assumeTrue(FIBERS, "tests the new runtime")
+        for (seed in 0 until 60) {
+            val source = SharedHandlers(seed).program()
+            val got = try {
+                output({ m, h, _ -> OnFibers(m, Korvai.prelude, h) }, Korvai.load("test.krv", source))
+            } catch (e: Throwable) {
+                throw AssertionError("seed $seed: $e\n\n$source", e)
+            }
+            if (got != "done\n") throw AssertionError("seed $seed prints\n$got\n\n$source")
+        }
+    }
+
     private fun output(program: (Module, Host, Boolean) -> Program, module: Module): String {
         val bytes = ByteArrayOutputStream()
         val out = PrintStream(bytes, true)
@@ -139,5 +153,83 @@ private class RandomHandlers(seed: Int) {
             ).random(random)
             else -> if (cleanups == 0) return "(match (timeout(2.millis) { try { Clock.sleep(1.minute); 1 } ${cleanup()} }) { Some(x) -> x; None -> 1000 })"
         }
+    }
+}
+
+/**
+ * Programs in which several fibers use the same handlers, which are inside each other. Each operation gives 1, so whatever the
+ * schedule is, it is known what they come to and how often each handler was used. They check that themselves.
+ */
+private class SharedHandlers(seed: Int) {
+    private val random = Random(seed)
+    private val layers = random.nextInt(1, 5)
+    /** How often the handler of each effect is used by one operation of each. */
+    private val uses = List(layers) { IntArray(layers) }
+    private val used = IntArray(layers)
+
+    fun program(): String {
+        // A body that goes on in another fiber may not use a `var` from here, so clauses in there count in another way.
+        var moves = false
+        // The outermost first, as the clauses of the others may use it.
+        val clauses = List(layers) { i ->
+            uses[i][i] = 1
+            fun outer(): String {
+                if (i == 0) return "Clock.sleep(1.millis)"
+                val o = random.nextInt(i)
+                for (k in 0 until layers) uses[i][k] += uses[o][k]
+                return "p$o()"
+            }
+            val count = if (moves) "count($i)" else "n$i = n$i + 1"
+            val kind = random.nextInt(7)
+            if (kind == 4) moves = true
+            "p$i() -> " + when (kind) {
+                0 -> "{ $count; resume(1) }"
+                1 -> "{ $count; Clock.sleep(${random.nextInt(3)}.millis); resume(1) }"
+                2 -> "{ $count; resume(${if (i == 0) "1" else outer()}) }"
+                3 -> "{ ${outer()}; val r = resume(1); $count; r }"
+                4 -> "{ $count; scope { val t = fork { resume(1) }; join(t) } }"
+                5 -> "try { resume(1) } finally { $count }"
+                else -> "{ $count; val r = resume(1); ${outer()}; r }"
+            }
+        }
+        val fibers = List(random.nextInt(2, 6)) { "{ ${part(3)} }" }
+        // `part` has counted what they perform.
+        val total = performed
+        val body = "sum(par([${fibers.joinToString()}]) { f -> f() })"
+        val handled = clauses.indices.reversed().fold(body) { b, i -> "(handle $b with E$i { ${clauses[i]} })" }
+        val counts = (0 until layers).joinToString(" else ") { "if i == $it { n$it = n$it + 1 }" }
+        return """
+            effect Count { count(i: Int): Unit }
+            ${(0 until layers).joinToString("\n") { "effect E$it { p$it(): Int }" }}
+            fun sum(xs: List[Int]): Int = xs.fold(0) { a, b -> a + b }
+            fun once(): Unit / {Fiber, Clock, Console} = {
+              ${(0 until layers).joinToString("; ") { "var n$it = 0" }}
+              val got = handle $handled with Count { count(i) -> { $counts; resume(()) } }
+              if (got, [${(0 until layers).joinToString { "n$it" }}]) != ($total, [${used.joinToString()}]) { println("got ${'$'}{got} ${(0 until layers).joinToString(" ") { "${'$'}{n$it}" }}") }
+            }
+            fun runs(seed: Int): Unit / {Console} = if seed > 0 { Runtime.deterministic(seed).run { once() }; runs(seed - 1) }
+            fun main() = { runs(40); once(); once(); println("done") }
+        """
+    }
+
+    private var performed = 0
+
+    private fun part(depth: Int): String = when (if (depth == 0) 0 else random.nextInt(9)) {
+        0, 1 -> {
+            val i = random.nextInt(layers)
+            for (k in 0 until layers) used[k] += uses[i][k]
+            performed++
+            "p$i()"
+        }
+        2, 3 -> "(${part(depth - 1)} + ${part(depth - 1)})"
+        4 -> "sum(par([1]) { _ -> ${part(depth - 1)} })"
+        5 -> "(if 1 < 2 { Clock.sleep(${random.nextInt(3)}.millis); ${part(depth - 1)} } else { 0 })"
+        6 -> "(match (timeout(1.minute) { ${part(depth - 1)} }) { Some(x) -> x; None -> 1000 })"
+        7 -> {
+            val before = performed
+            // What the block performs is not in the sum.
+            "(try { ${part(depth - 1)} } finally { ${part(0).also { performed-- }}; () })".also { check(performed >= before) }
+        }
+        else -> "scope { val a = fork { ${part(depth - 1)} }; val b = fork { ${part(depth - 1)} }; join(a) + join(b) }"
     }
 }

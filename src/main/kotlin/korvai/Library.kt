@@ -84,6 +84,7 @@ class Library(prelude: List<Ctor>) {
         "assert" to Simple { a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
 
         "Runtimes.live" to Simple { _, _ -> RuntimeStackV("live") },
+        "Runtimes.deterministic" to Simple { a, pos -> SeedV(int(a[1], pos)) },
         "actorName" to Simple { _, pos -> throw Panic("actorName must be called directly", pos) },
         "childKey" to Simple { a, pos -> ChildKeyV(string(a[0], pos)) },
         "ChildKey.name" to Simple { a, _ -> (a[0] as ChildKeyV).name },

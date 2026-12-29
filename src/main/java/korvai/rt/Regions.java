@@ -1,9 +1,11 @@
 package korvai.rt;
 
 import java.util.List;
+import korvai.Decisions;
 import korvai.Exit;
 import korvai.Failure;
 import korvai.Panic;
+import korvai.Pos;
 import korvai.Unwind;
 
 /** {@code scope}, {@code race}, {@code timeout} and {@code finally}. */
@@ -29,6 +31,12 @@ public final class Regions {
 
     /** Runs {@code body} as the main actor of a runtime inside this one, and waits for it and all that it has started. */
     public static Object runtime(Ctx cx, Body body) { return new Inner(body).start(cx); }
+
+    /** The same for a deterministic run, which this fiber runs by itself. */
+    public static Object deterministic(Ctx cx, long seed, Body body, Pos pos) {
+        if (cx.fiber.rt instanceof Sim) throw new Panic("a deterministic run cannot start another one", pos, List.of());
+        return new Deterministic(new Sim(cx.fiber.rt.host, seed, new Decisions()), body).start(cx);
+    }
 
     /** {@code cleanup} always runs, and cancelling does not interrupt it. */
     public static Object tryFinally(Ctx cx, Body body, Body cleanup) { return new Finally(body, cleanup).start(cx); }
@@ -352,11 +360,69 @@ public final class Regions {
                 root = new Root(cx.fiber.rt);
                 root.start(cx.worker, outer.region(), outer.handlers(), body);
                 Wait w = root.until(Actor.Phase.CLOSED, cx.fiber);
-                if (w != null) return pause(cx, w);
+                if (w != null) {
+                    w.hidden = true;
+                    return pause(cx, w);
+                }
             }
             cx.env = outer;
             if (x != null) throw x;
             return leave(cx, root.value(), root.exit());
+        }
+    }
+
+    private static final class Deterministic extends Machine {
+        /** How many tasks to run before others get to see whether they want a turn. */
+        private static final int SLICE = 128;
+
+        private final Sim sim;
+        private final Body body;
+        private Env outer;
+        private boolean cancelled;
+
+        Deterministic(Sim sim, Body body) {
+            this.sim = sim;
+            this.body = body;
+        }
+
+        private final Wait answer = new Wait() {
+            @Override boolean ready() { return !sim.isStuck(); }
+            @Override Object take(Ctx cx) { return null; }
+        };
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            if (at++ == 0) {
+                cx.check();
+                outer = cx.env;
+                cx.env = outer.masked(cx.fiber);
+                sim.start(outer.handlers(), body);
+                // Its tasks need the whole stack.
+                cx.push(this);
+                return cx.goOn(null, null);
+            }
+            while (x == null) {
+                sim.driver = cx.fiber;
+                // Only between two tasks, as nothing outside may change anything while one runs.
+                if (outer.region().cancelled && !cancelled) {
+                    cancelled = true;
+                    sim.cancel();
+                }
+                try {
+                    if (sim.drive(SLICE)) break;
+                } catch (Throwable t) {
+                    x = Exits.of(t);
+                    break;
+                }
+                if (sim.isStuck()) return pause(cx, answer);
+                if (cx.point()) {
+                    cx.defer(c -> null);
+                    cx.push(this);
+                    return null;
+                }
+            }
+            cx.env = outer;
+            if (x != null) throw x;
+            return leave(cx, sim.root().value(), sim.root().exit());
         }
     }
 }

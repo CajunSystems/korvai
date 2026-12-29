@@ -48,6 +48,8 @@ abstract class Fiber extends Task {
         wanted = false;
         Handler h = asked();
         if (h == null) return;
+        // The clause runs inside of these, which may have been asked too. Those inside of h have their turn when it resumes.
+        for (Handler i = h.enclosing(); i != null; i = i.enclosing()) if (i.isPending()) wanted = true;
         Wait w = cx.wait;
         cx.wait = null;
         cx.chain.pushFirst(h.serving(cx.chain.cut(h), cx.env, w));

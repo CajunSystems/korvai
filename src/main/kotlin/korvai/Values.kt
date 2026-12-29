@@ -100,6 +100,9 @@ class ChildKeyV(val name: String)
 class BootV(val start: Any?, val decide: Any?, val bound: Bound?)
 class RuntimeStackV(val name: String)
 
+/** `Runtime.deterministic(seed)`. */
+class SeedV(val seed: Long)
+
 /** A `var` that a function captures, which other fibers may see. */
 class Cell(@Volatile @JvmField var value: Any?)
 

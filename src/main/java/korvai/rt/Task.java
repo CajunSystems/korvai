@@ -3,6 +3,7 @@ package korvai.rt;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * What a scheduler runs. {@link #poll} does what it can and says whether the task is over (READY), waits for a {@link #wake}
@@ -28,11 +29,33 @@ abstract class Task {
 
     final boolean isScheduled() { return state == SCHEDULED; }
 
+    final boolean isRunning() {
+        int s = state;
+        return s == RUNNING || s == NOTIFIED;
+    }
+
+    /** The thread that is in {@link #block}. */
+    private volatile Thread blocked;
+
+    /** Blocks the thread that runs this until {@code w} is ready. */
+    final void block(Wait w) {
+        blocked = Thread.currentThread();
+        for (;;) {
+            // Whoever wakes this from now on finds it running, and then wakes the thread.
+            STATE.compareAndSet(this, NOTIFIED, RUNNING);
+            if (w.ready()) break;
+            LockSupport.park(w);
+        }
+        blocked = null;
+        // It may have been woken for something else too.
+        STATE.compareAndSet(this, RUNNING, NOTIFIED);
+    }
+
     /** Who else to wake, as they have taken over something from this one. Almost always null. */
     private volatile Handler.Forward[] forwards;
 
-    /** From now on {@code f} is woken whenever this is. Only one thread at a time calls this. */
-    final void forwardTo(Handler.Forward f) {
+    /** From now on {@code f} is woken whenever this is. Two handlers of this fiber can move at once. */
+    final synchronized void forwardTo(Handler.Forward f) {
         Handler.Forward[] old = forwards;
         ArrayList<Handler.Forward> all = new ArrayList<>();
         if (old != null) for (Handler.Forward o : old) if (o.to != null && o != f) all.add(o);
@@ -59,7 +82,11 @@ abstract class Task {
                     return;
                 }
             } else if (s == RUNNING) {
-                if (STATE.compareAndSet(this, RUNNING, NOTIFIED)) return;
+                if (STATE.compareAndSet(this, RUNNING, NOTIFIED)) {
+                    Thread t = blocked;
+                    if (t != null) LockSupport.unpark(t);
+                    return;
+                }
             } else return;
         }
     }

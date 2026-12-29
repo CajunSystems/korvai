@@ -510,7 +510,6 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "List.forEach" to Native { ctx, a, pos -> list(a[0]).forEach { call(a[1], it, ctx, pos) } },
         "List.fold" to Native { ctx, a, pos -> list(a[0]).fold(a[1]) { acc, x -> call(a[2], acc, x, ctx, pos) } },
 
-        "Runtimes.deterministic" to Native { _, a, pos -> SeedV(int(a[1], pos)) },
         "DeterministicRuntime.run" to Native { ctx, a, pos ->
             simulate(a[0] as SeedV, ctx, pos) {
                 runtime(ctx.handlers, CancelToken(null), false, exploring = ctx.exploring) { call(a[1], it, pos) }
@@ -560,10 +559,6 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val failOp: Op, priv
         "boot" to Native { _, a, pos -> BootV(a[0], a[1], bound(a[2], pos)) },
         "Boot.decide" to Native { ctx, a, pos -> call((a[0] as BootV).decide, a[1], ctx, pos) },
     )
-
-    // ---- Deterministic runs ----
-
-    private class SeedV(val seed: Long)
 
     // ---- Simulated clusters ----
 

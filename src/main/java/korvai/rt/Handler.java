@@ -81,6 +81,9 @@ public final class Handler extends Frame {
 
     Env outer() { return outer; }
 
+    /** Whether {@code f} is in a deterministic run and this is not. */
+    boolean isOutside(Fiber f) { return owner.rt != f.rt; }
+
     /** The body goes on inside of {@code e}. */
     void outer(Env e) {
         outer = e;
@@ -237,10 +240,11 @@ public final class Handler extends Frame {
     private Object performNow(Ctx cx, int op, Object[] args, Pos pos) {
         cx.at = pos;
         cx.check();
-        if (finished) throw exited();
+        if (finished) throw new Panic(exited().getMsg(), pos, java.util.List.of());
         boolean own = cx.fiber == owner;
         ClauseDef c = def.getClauses()[op];
-        if (c.getTailResumptive() && (own || !def.getSerial())) return direct(cx, op, args, own);
+        // What is around a deterministic run is not part of it, so only what cannot tell runs in there.
+        if (c.getTailResumptive() && (own || !def.getSerial() && (c.getSimple() || !isOutside(cx.fiber)))) return direct(cx, op, args, own);
         if (!own) return Request.send(cx, this, new Request(Request.Kind.PERFORM, cx, op, args, null), pos);
         this.op = op;
         this.args = args;
@@ -505,18 +509,25 @@ public final class Handler extends Frame {
 
     /** {@code f} goes on with the body, which another fiber has left. */
     void moveTo(Fiber f, Chain frames) {
-        Fiber last = owner;
-        if (forward == null) forward = new Forward();
-        forward.to = f;
-        last.forwardTo(forward);
-        owner = f;
+        ownedBy(f);
         adopt(frames, f);
         f.wanted = true;
     }
 
+    /**
+     * Also if it comes with a body around it, as it may leave that one later. All owners so far wake {@code f} from now on, each
+     * directly.
+     */
+    void ownedBy(Fiber f) {
+        if (forward == null) forward = new Forward();
+        forward.to = f;
+        owner.forwardTo(forward);
+        owner = f;
+    }
+
     static void adopt(Chain frames, Fiber f) {
         for (Frame x = frames.head; x != null; x = x.next) {
-            if (x instanceof Handler h) h.owner = f;
+            if (x instanceof Handler h) h.ownedBy(f);
             // A clause may not have gone on with its body yet, which is only there then.
             else if (x instanceof End e) e.r.moveTo(f);
         }
