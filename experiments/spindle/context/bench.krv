@@ -1,0 +1,271 @@
+// Korvai on Runtime.live: one virtual thread per actor, unbounded mailboxes (the default).
+// Same scenarios, sizes, env vars (MODE, BENCH, WARMUP, ITERS, SCALE) and CSV as the Rust and Cajun
+// benches. MODE only labels the output: run.sh limits the virtual-thread scheduler for MODE=single.
+
+extern "java.lang.System" {
+  fun nanoTime(): Int / {Java}
+  fun getenv(name: String): Option[String] / {Java}
+  fun getProperty(name: String): Option[String] / {Java}
+}
+
+// CPU time of the whole process: all threads, GC and JIT included.
+extern type OsBean = "com.sun.management.OperatingSystemMXBean"
+extern type JClass = "java.lang.Class"
+extern "java.lang.Class" {
+  fun forName(name: String): JClass / {Java, Fail[JavaError]}
+}
+extern "java.lang.management.ManagementFactory" {
+  fun getPlatformMXBean(c: JClass): OsBean / {Java}
+}
+extern "com.sun.management.OperatingSystemMXBean" {
+  fun getProcessCpuTime(b: OsBean): Int / {Java}
+}
+
+// What the benchmark driver (main's own actor) waits for.
+type Signal = Finished
+
+fun awaitAll(n: Int): Unit / {Actor[Signal]} =
+  if n == 0 { () } else { match receive() { Finished -> awaitAll(n - 1) } }
+
+// ---------- ping-pong (also used by pairs) ----------
+
+type PongerMsg =
+  | SetPeer(peer: Ref[PingerMsg])
+  | Ping
+  | Quit
+
+type PingerMsg = Go | Pong
+
+fun ponger(): Unit / {Actor[PongerMsg], Actors} = match receive() {
+  SetPeer(p) -> pongLoop(p)
+  Ping -> ponger()
+  Quit -> ()
+}
+
+fun pongLoop(p: Ref[PingerMsg]): Unit / {Actor[PongerMsg], Actors} = match receive() {
+  Ping -> { send(p, Pong); pongLoop(p) }
+  SetPeer(q) -> pongLoop(q)
+  Quit -> ()
+}
+
+fun pinger(peer: Ref[PongerMsg], left: Int, done: Ref[Signal]): Unit / {Actor[PingerMsg], Actors} =
+  match receive() {
+    Go -> { send(peer, Ping); pinger(peer, left, done) }
+    Pong ->
+      if left == 1 {
+        send(peer, Quit)
+        send(done, Finished)
+      } else {
+        send(peer, Ping)
+        pinger(peer, left - 1, done)
+      }
+  }
+
+fun startPair(rounds: Int, done: Ref[Signal]): Ref[PingerMsg] / {Actors} = {
+  val q = spawn("ponger") { ponger() }
+  val p = spawn("pinger") { pinger(q, rounds, done) }
+  send(q, SetPeer(p))
+  p
+}
+
+fun startPairs(i: Int, n: Int, rounds: Int, done: Ref[Signal], acc: List[Ref[PingerMsg]]): List[Ref[PingerMsg]] / {Actors} =
+  if i == n { acc } else { startPairs(i + 1, n, rounds, done, acc.append(startPair(rounds, done))) }
+
+// ---------- fan-in ----------
+
+type SinkMsg = Item(v: Int)
+type ProducerMsg = Produce(to: Ref[SinkMsg], count: Int)
+
+fun sink(left: Int, sum: Int, done: Ref[Signal]): Unit / {Actor[SinkMsg], Actors} = match receive() {
+  Item(v) -> if left == 1 { send(done, Finished) } else { sink(left - 1, sum + v, done) }
+}
+
+fun producer(): Unit / {Actor[ProducerMsg], Actors} = match receive() {
+  Produce(s, n) -> produceLoop(s, 0, n)
+}
+
+fun produceLoop(s: Ref[SinkMsg], i: Int, n: Int): Unit / {Actors} =
+  if i == n { () } else { send(s, Item(i)); produceLoop(s, i + 1, n) }
+
+fun startProducers(i: Int, n: Int, s: Ref[SinkMsg], per: Int): Unit / {Actors} =
+  if i == n { () } else {
+    send(spawn("producer") { producer() }, Produce(s, per))
+    startProducers(i + 1, n, s, per)
+  }
+
+// ---------- spawn ----------
+
+type CollectorMsg = Hello
+type WorkerMsg = Greet
+
+fun collector(left: Int, done: Ref[Signal]): Unit / {Actor[CollectorMsg], Actors} = match receive() {
+  Hello -> if left == 1 { send(done, Finished) } else { collector(left - 1, done) }
+}
+
+fun worker(c: Ref[CollectorMsg]): Unit / {Actor[WorkerMsg], Actors} = match receive() {
+  Greet -> send(c, Hello)
+}
+
+fun spawnWorkers(i: Int, n: Int, c: Ref[CollectorMsg]): Unit / {Actors} =
+  if i == n { () } else {
+    send(spawn("worker") { worker(c) }, Greet)
+    spawnWorkers(i + 1, n, c)
+  }
+
+// ---------- ask ----------
+
+type CounterMsg = Incr(replyTo: Ref[Int]) | Stop
+
+fun counter(n: Int): Unit / {Actor[CounterMsg], Actors} = match receive() {
+  Incr(r) -> { send(r, n + 1); counter(n + 1) }
+  Stop -> ()
+}
+
+fun askLoop(c: Ref[CounterMsg], i: Int, n: Int, last: Int): Int / {Actors, Fail[AskError]} =
+  if i == n { last } else { askLoop(c, i + 1, n, ask(c, { r -> Incr(r) }, 5.seconds)) }
+
+// ---------- the scenarios, timed ----------
+
+record Sizes(
+  pingPongRounds: Int,
+  fanInProducers: Int,
+  fanInPer: Int,
+  spawnActors: Int,
+  askRequests: Int,
+  pairs: Int,
+  pairRounds: Int
+)
+
+fun messages(bench: String, s: Sizes): Int =
+  if bench == "ping_pong" { 2 * s.pingPongRounds }
+  else if bench == "fan_in" { s.fanInProducers * s.fanInPer }
+  else if bench == "spawn" { s.spawnActors }
+  else if bench == "ask" { s.askRequests }
+  else { 2 * s.pairs * s.pairRounds }
+
+record Sample(wall: Int, cpu: Int)
+
+// Wall and CPU nanoseconds for one run of a scenario.
+fun runOnce(bench: String, s: Sizes, os: OsBean): Sample / {Actor[Signal], Actors, Java, Fail[AskError]} = {
+  val done = self()
+  val c = os.getProcessCpuTime()
+  val t = nanoTime()
+  if bench == "ping_pong" {
+    send(startPair(s.pingPongRounds, done), Go)
+    awaitAll(1)
+  } else if bench == "fan_in" {
+    val k = spawn("sink") { sink(s.fanInProducers * s.fanInPer, 0, done) }
+    startProducers(0, s.fanInProducers, k, s.fanInPer)
+    awaitAll(1)
+  } else if bench == "spawn" {
+    val c = spawn("collector") { collector(s.spawnActors, done) }
+    spawnWorkers(0, s.spawnActors, c)
+    awaitAll(1)
+  } else if bench == "ask" {
+    val c = spawn("counter") { counter(0) }
+    val last = askLoop(c, 0, s.askRequests, 0)
+    send(c, Stop)
+    assert(last == s.askRequests, "ask: wrong count")
+  } else {
+    startPairs(0, s.pairs, s.pairRounds, done, []).forEach { p -> send(p, Go) }
+    awaitAll(s.pairs)
+  }
+  val wall = nanoTime() - t
+  Sample(wall, os.getProcessCpuTime() - c)
+}
+
+fun samples(bench: String, s: Sizes, os: OsBean, warmup: Int, iters: Int, acc: List[Sample]): List[Sample] / {Actor[Signal], Actors, Java, Fail[AskError]} =
+  if warmup > 0 { runOnce(bench, s, os); samples(bench, s, os, warmup - 1, iters, acc) }
+  else if iters == 0 { acc }
+  else { samples(bench, s, os, 0, iters - 1, acc.append(runOnce(bench, s, os))) }
+
+// ---------- reporting ----------
+
+fun insert(x: Int, sorted: List[Int]): List[Int] = {
+  val smaller = sorted.filter { y -> y <= x }
+  val larger = sorted.filter { y -> y > x }
+  larger.fold(smaller.append(x)) { acc, y -> acc.append(y) }
+}
+
+fun sort(xs: List[Int]): List[Int] = xs.fold([]) { acc, x -> insert(x, acc) }
+
+fun at(xs: List[Int], i: Int): Int = match xs.drop(i).first {
+  Some(x) -> x
+  None -> 0
+}
+
+fun ms(ns: Int): String = {
+  val h = ns / 10000
+  val frac = h % 100
+  "${h / 100}.${if frac < 10 { "0" } else { "" }}${frac}"
+}
+
+fun report(mode: String, bench: String, msgs: Int, xs: List[Sample]): Unit / {Console} = {
+  val s = sort(xs.map { x -> x.wall })
+  val cpu = sort(xs.map { x -> x.cpu })
+  val median = at(s, s.size / 2)
+  val rate = msgs * 1000000000 / median
+  println("korvai,${mode},${bench},${msgs},${ms(median)},${ms(at(s, 0))},${ms(at(s, s.size - 1))},${rate},${ms(at(cpu, cpu.size / 2))}")
+}
+
+// ---------- configuration ----------
+
+fun env(name: String, default: String): String / {Java} = match getenv(name) {
+  Some(v) -> if v.isEmpty { default } else { v }
+  None -> default
+}
+
+fun scaled(base: Int, scale: Double): Int = {
+  val n = (base.toDouble * scale).toInt
+  if n < 1 { 1 } else { n }
+}
+
+fun intOr(s: String, d: Int): Int = match s.toInt {
+  Some(n) -> n
+  None -> d
+}
+
+// MODE=single needs one carrier thread; the others must not have it.
+fun checkMode(mode: String): Unit / {Java} = {
+  val one = match getProperty("jdk.virtualThreadScheduler.parallelism") {
+    Some(p) -> p == "1"
+    None -> false
+  }
+  if mode == "single" {
+    assert(one, "MODE=single needs -Djdk.virtualThreadScheduler.parallelism=1")
+  } else {
+    assert(mode == "default" || mode == "multi", "MODE must be default, single or multi")
+    assert(!one, "MODE=${mode} with one carrier thread")
+  }
+}
+
+type BenchError = Asked(e: AskError) | JavaFailed(e: JavaError)
+
+fun main(): Unit / {Console, Java, Fail[BenchError]} = {
+  val mode = env("MODE", "default")
+  checkMode(mode)
+  val os = mapFail({ getPlatformMXBean(forName("com.sun.management.OperatingSystemMXBean")) }) { e -> JavaFailed(e) }
+  val scale = match env("SCALE", "1.0").toDouble {
+    Some(x) -> x
+    None -> 1.0
+  }
+  val warmup = intOr(env("WARMUP", "3"), 3)
+  val iters = intOr(env("ITERS", "5"), 5)
+  val b = env("BENCH", "all")
+  val benches = if b == "all" { ["ping_pong", "fan_in", "spawn", "ask", "pairs"] } else { b.split(",").map { x -> x.trim } }
+  val s = Sizes(
+    scaled(500000, scale),
+    8,
+    scaled(250000, scale),
+    scaled(100000, scale),
+    scaled(200000, scale),
+    1000,
+    scaled(1000, scale)
+  )
+  println("framework,mode,bench,messages,median_ms,min_ms,max_ms,msgs_per_sec,cpu_ms")
+  mapFail({
+    Runtime.live.run {
+      benches.forEach { bench -> report(mode, bench, messages(bench, s), samples(bench, s, os, warmup, iters, [])) }
+    }
+  }) { e -> Asked(e) }
+}

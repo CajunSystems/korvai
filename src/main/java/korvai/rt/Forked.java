@@ -1,0 +1,111 @@
+package korvai.rt;
+
+import korvai.Exit;
+import korvai.Panic;
+import korvai.Unwind;
+
+/** What {@code fork} starts, and its {@code Task}. */
+public final class Forked extends Fiber {
+    /** What {@link #joinOption} gives if there is no value. */
+    public static final Object NONE = new Object();
+
+    private Body body;
+    private final Group group;
+    private final Region region;
+    private volatile boolean done;
+    private Object value;
+    private Exit exit;
+    private final Members joiners = new Members();
+
+    private Forked(Ctx by, Body body) {
+        super(by.fiber.rt);
+        this.body = body;
+        Env e = by.env;
+        group = e.group();
+        group.enter();
+        region = new Region(group.region, this);
+        cx.env = new Env(region, group, e.actor(), false, false);
+        region.link();
+    }
+
+    @Override String name() { return "fiber"; }
+
+    @Override boolean hasBody() { return body != null; }
+
+    @Override Body begin() {
+        Body b = body;
+        body = null;
+        return b;
+    }
+
+    @Override Poll resting() { return Poll.READY; }
+
+    @Override void ended(Object value, Exit exit) {
+        region.close();
+        if (exit != null && !(exit instanceof Unwind) && !group.fail(exit, cx.worker)) Group.unheard(rt.host, exit);
+        this.value = value;
+        this.exit = exit;
+        done = true;
+        for (Member m = joiners.close(); m != null; m = Members.after(m)) ((Join) m).fiber.wake(cx.worker);
+        group.leave(cx.worker);
+    }
+
+    // ---- Operations ----
+
+    public static Object fork(Ctx cx, Body body) {
+        return cx.point() ? cx.defer(c -> forkNow(c, body)) : forkNow(cx, body);
+    }
+
+    static Forked forkNow(Ctx cx, Body body) {
+        cx.check();
+        Group g = cx.env.group();
+        if (!g.isScope) throw Exits.panic("fork can only be used inside a scope");
+        Forked f = new Forked(cx, body);
+        f.rt.started(f);
+        f.wake(cx.worker);
+        return f;
+    }
+
+    public Object cancel(Ctx cx) { return cx.point() ? cx.defer(this::cancelNow) : cancelNow(cx); }
+
+    private Object cancelNow(Ctx cx) {
+        cx.check();
+        region.cancel(cx.worker);
+        return null;
+    }
+
+    /** Its value. Panics if there is none. */
+    public Object join(Ctx cx) { return cx.point() ? cx.defer(c -> joinNow(c, false)) : joinNow(cx, false); }
+
+    /** Its value, or {@link #NONE}. */
+    public Object joinOption(Ctx cx) { return cx.point() ? cx.defer(c -> joinNow(c, true)) : joinNow(cx, true); }
+
+    private Object joinNow(Ctx cx, boolean option) {
+        cx.check();
+        if (group.closed) throw Exits.panic("this Task has escaped the scope that created it");
+        Join j = new Join(cx.fiber, option);
+        return done || !joiners.add(j) ? j.take(cx) : cx.pause(j);
+    }
+
+    private final class Join extends Wait {
+        final Fiber fiber;
+        private final boolean option;
+
+        Join(Fiber fiber, boolean option) {
+            this.fiber = fiber;
+            this.option = option;
+        }
+
+        @Override boolean ready() { return done; }
+        @Override void abandon(Ctx cx) { joiners.remove(this); }
+
+        @Override Object take(Ctx cx) {
+            if (exit == null) return value;
+            boolean cancelled = exit instanceof Unwind;
+            // The scope is being cancelled, and raises the failure itself. A `finally` block goes on without a value.
+            if (!cancelled) cx.check();
+            if (option) return NONE;
+            throw Exits.panic("joined a task that " + (cancelled ? "was cancelled" : "has failed") + "; use joinOption");
+        }
+    }
+}

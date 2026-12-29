@@ -1,0 +1,30 @@
+package korvai.rt;
+
+import korvai.Exit;
+
+/** The main actor of a runtime. Whoever runs that gets to know how it ended, so nobody else is told. */
+class Root extends Actor {
+    private Object value;
+    private Exit exit;
+
+    Root(Scheduler rt) { super(rt, "main", null, null, null); }
+
+    /** {@code parent} is what it is cancelled with, or null. */
+    final void start(Worker from, Region parent, Body body) { launch(from, parent, body); }
+
+    /** It has ended, with all that it had started. */
+    void over(Worker w) { }
+
+    /** Once it has ended. */
+    final Object value() { return value; }
+    final Exit exit() { return exit; }
+
+    @Override void ended(Object value, Exit exit) {
+        this.value = value;
+        this.exit = exit;
+        super.ended(value, exit);
+        over(cx.worker);
+    }
+
+    @Override void unheard(Exit exit) { }
+}

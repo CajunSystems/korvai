@@ -1,0 +1,63 @@
+package korvai.rt;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.util.ArrayDeque;
+
+/**
+ * What can be cancelled as one: the whole of a fiber, or the part of it in a scope or under a time limit, with everything that
+ * was started in there. The fiber sees it at its next effect operation, or at once if it waits.
+ */
+public final class Region extends Member {
+    private final Region parent;
+    private final Fiber fiber;
+    volatile boolean cancelled;
+    private volatile Members children;
+
+    /** Belongs to {@code fiber}. Without a {@code parent} nothing outside can cancel it, as in a {@code finally} block. */
+    Region(Region parent, Fiber fiber) {
+        this.parent = parent;
+        this.fiber = fiber;
+    }
+
+    /**
+     * From now on it is cancelled with its parent, if it has one, which can wake the fiber at once. So a new fiber has to be
+     * complete by then.
+     */
+    Region link() {
+        if (parent == null) return this;
+        parent.children().add(this);
+        // Whoever cancels it sets this first and then goes through the children.
+        if (parent.cancelled) cancelled = true;
+        return this;
+    }
+
+    private Members children() {
+        Members c = children;
+        if (c != null) return c;
+        c = new Members();
+        return CHILDREN.compareAndSet(this, null, c) ? c : children;
+    }
+
+    /** It is over, and cancelling the parent need not come here any more. */
+    void close() {
+        if (parent != null) parent.children.remove(this);
+    }
+
+    /** {@code from} is the worker that the caller runs on, or null. */
+    void cancel(Worker from) {
+        ArrayDeque<Region> rest = null;   // not a recursion, as scopes can be nested deeper than the stack
+        for (Region r = this; r != null; r = rest == null ? null : rest.poll()) {
+            r.cancelled = true;
+            r.fiber.wake(from);
+            Members cs = r.children;
+            if (cs == null) continue;
+            for (Member m = cs.first(); m != null; m = Members.after(m)) {
+                if (rest == null) rest = new ArrayDeque<>();
+                rest.add((Region) m);
+            }
+        }
+    }
+
+    private static final VarHandle CHILDREN = Handles.of(MethodHandles.lookup(), "children", Members.class);
+}
