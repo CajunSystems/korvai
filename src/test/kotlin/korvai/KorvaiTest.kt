@@ -26,7 +26,7 @@ internal val FIBERS = System.getProperty("korvai.fibers") != null
 internal val INTERPRET = isNative || System.getProperty("korvai.interpret") != null
 
 internal fun program(module: Module, host: Host = Host()) =
-    if (FIBERS) OnFibers(module, Korvai.prelude, host) else Korvai.program(module, host, INTERPRET)
+    if (!FIBERS) Korvai.program(module, host, INTERPRET) else if (INTERPRET) FiberInterpreter(module, Korvai.prelude, host) else OnFibers(module, Korvai.prelude, host)
 
 /** Skips tests that need something that the new runtime does not have yet. */
 class NotYetSkips : TestExecutionExceptionHandler {
@@ -564,14 +564,16 @@ class CompilerTest : KorvaiTest() {
 
     @Test
     fun `a full stack is a panic, whatever filled it`() {
+        // The interpreter of the new runtime gets as deep, and takes longer for it.
+        val (often, step) = if (INTERPRET && FIBERS) 20 to 5_000 else 200 to 500
         val out = main(
             """
             [0, 1, 2, 3].forEach { kind -> {
               var died = 0
               var i = 0
-              count(if kind == 3 { 10 } else { 200 }, { n -> {
+              count(if kind == 3 { ${often / 20} } else { $often }, { n -> {
                 val sink = spawn("sink") { drain(0) }
-                val a = spawn("w") { if kind == 3 { flood(sink, n * 40) } else { once(kind, 1000 + n * 500) }; () }
+                val a = spawn("w") { if kind == 3 { flood(sink, n * 40) } else { once(kind, 1000 + n * $step) }; () }
                 watch(a) { e -> match e { Down(Crashed(_)) -> 1; _ -> 0 } }
                 died = died + receive()
               } })

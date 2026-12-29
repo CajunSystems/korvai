@@ -45,6 +45,8 @@ jobs:
             task: fallbackTest
           - engine: new runtime
             task: fibersTest pausesTest
+          - engine: new runtime, interpreter
+            task: fibersInterpreterTest pausesInterpreterTest
     steps:
       - uses: actions/checkout@v7
         with:
