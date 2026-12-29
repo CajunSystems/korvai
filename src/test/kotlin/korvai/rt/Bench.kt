@@ -4,7 +4,6 @@ import com.sun.management.OperatingSystemMXBean
 import java.lang.management.ManagementFactory
 import korvai.Korvai
 import korvai.Module
-import korvai.OnFibers
 import korvai.Program
 import kotlin.system.exitProcess
 
@@ -73,7 +72,6 @@ fun main() {
         })
         rt.shutdown()
     }
-    compiled("korvai.rt", 2_000_000) { OnFibers(it, Korvai.prelude, korvai.Host()) }
-    compiled("the old runtime", 100_000) { Korvai.program(it) }
+    compiled("korvai.rt", 2_000_000) { Korvai.program(it) }
     exitProcess(0)
 }

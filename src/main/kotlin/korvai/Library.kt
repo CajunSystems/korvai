@@ -5,7 +5,7 @@ import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentList
 
-/** A function of the prelude that neither waits nor calls any of the program, so it is the same on both runtimes. */
+/** A function of the prelude that neither waits nor calls any of the program. */
 fun interface Simple {
     operator fun invoke(args: Array<Any?>, pos: Pos): Any?
 }

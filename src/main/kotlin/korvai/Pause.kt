@@ -2,17 +2,9 @@ package korvai
 
 import java.util.IdentityHashMap
 
-// What the compiler does for the runtime korvai.rt, whose fibers have no thread to block (docs/runtime-rewrite.md, 4.2 and 4.3).
+// What the compiler does for the runtime, korvai.rt, whose fibers have no thread to block (docs/runtime-rewrite.md, 4.2 and 4.3).
 // A function pauses by saving its locals in a frame and returning. For that this finds out which calls can pause, gets
 // their operands off the JVM's stack, and says which locals are still needed after each.
-
-/** What compiled code runs on. */
-enum class Platform {
-    /** Fibers are virtual threads, see Runtime.kt. */
-    THREADS,
-    /** Fibers are tasks of `korvai.rt`. */
-    FIBERS,
-}
 
 /** Whether something whose effects are [row] can pause. All operations of the prelude's effects can, so that others get a turn. */
 fun pauses(row: Ty): Boolean {

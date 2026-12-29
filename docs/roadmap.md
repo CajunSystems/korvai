@@ -63,25 +63,25 @@ The design of Java interop (v0.5) was written during this version, because it co
 
 ## The runtime rewrite
 
-**In progress, before anything else.** Korvai is early, so this may break programs, the runtime and compiled jars.
+**All steps are written.** What is left is to measure on the machine that the [targets](runtime-rewrite.md#3-goals-non-goals-targets) are for.
 [`runtime-rewrite.md`](runtime-rewrite.md) has the design, what each step must pass, and when to stop.
 
-Today a fiber is a virtual thread, handlers that pause need the JDK's internal continuations, and all state is behind one lock.
-Instead, functions that can pause, which their rows tell, are compiled so that they save their locals and return. A scheduler of
+Before, a fiber was a virtual thread, handlers that pause needed the JDK's internal continuations, and all state was behind one lock.
+Now functions that can pause, which their rows tell, are compiled so that they save their locals and return. A scheduler of
 our own, which grows out of [`spindle`](../experiments/spindle/README.md), resumes them. It runs deterministic runs too.
 
 | | Step | Size | State |
 | --- | --- | --- | --- |
 | 0 | A spike: what the compiler would generate, written by hand, to check the numbers first | S | [Done](runtime-rewrite.md#12-what-step-0-found). The numbers are within their [limits](runtime-rewrite.md#13-what-step-1-did) |
 | 1 | The core of the runtime, `korvai.rt`: tasks, mailboxes, timers, scopes, cancelling, supervision, a deterministic mode | L | [Done](runtime-rewrite.md#13-what-step-1-did) |
-| 2 | The compiler: which functions can pause, and code that pauses and resumes them | L | [Done](runtime-rewrite.md#14-what-step-2-did). Beside the old one, which programs use until step 9 |
+| 2 | The compiler: which functions can pause, and code that pauses and resumes them | L | [Done](runtime-rewrite.md#14-what-step-2-did). Beside the old one until step 9 |
 | 3 | Handlers as plain objects in the context, and `resume` as a chain of frames | L | [Done](runtime-rewrite.md#15-what-step-3-did). No slower anywhere, and about 8 times faster where a clause goes on after `resume` |
 | 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | [Done](runtime-rewrite.md#16-what-step-4-did). With `Runtime.deterministic`, which their tests need |
 | 5 | `forAllSeeds`, shrinking and `replay` on it | M | [Done](runtime-rewrite.md#17-what-step-5-did). Faults need simulated clusters, so they come with step 8 |
 | 6 | The interpreter | M to L | [Done](runtime-rewrite.md#18-what-step-6-did). It can pause anywhere, so every test still runs on two engines |
 | 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | [Done](runtime-rewrite.md#19-what-step-7-did). `Java` only for what is known not to block. With an entry point for Java |
-| 8 | Sockets and clusters without a thread each, simulated ones and faults too | M | [Written](runtime-rewrite.md#20-what-step-8-did). An `ask` between two nodes takes about a third of the time |
-| 9 | Remove the old runtime, and measure | M | Next |
+| 8 | Sockets and clusters without a thread each, simulated ones and faults too | M | [Done](runtime-rewrite.md#20-what-step-8-did). An `ask` between two nodes takes about a third of the time |
+| 9 | Remove the old runtime, and measure | M | [Written](runtime-rewrite.md#21-what-step-9-did). Programs run on the new one, native executables too |
 
 ## Mutation in the row
 
@@ -124,7 +124,7 @@ have to return `(Int) -> Int / {Mutation}`.
 
 ## At any time
 
-- **The JDK's `Continuation`.** Try each early build of a new JDK, until the runtime rewrite has removed it.
+- **New JDKs.** Try each early build.
 
 ## Not planned
 

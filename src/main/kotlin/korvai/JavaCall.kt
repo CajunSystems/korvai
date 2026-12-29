@@ -32,7 +32,7 @@ enum class JavaKind { STATIC, METHOD, NEW, FIELD }
  * | `A`, a class and `,` | A List as an array of that class | | |
  * | `X` | An object of Java | `X`, a class and `,` | An object of that class |
  */
-class JavaCall(val encoded: String) : Native {
+class JavaCall(val encoded: String) {
     private val parts = encoded.split('\n')
     private val function = parts[0]
     val kind = JavaKind.valueOf(parts[1])
@@ -49,21 +49,11 @@ class JavaCall(val encoded: String) : Native {
         (RESULTS.findAll(parts[6]) + parts.drop(7).flatMap(ARRAYS::findAll)).map { m -> m.groupValues[1].let { nameOf(ClassDesc.ofDescriptor(if (it.startsWith("[")) it.replace('.', '/') else "L${it.replace('.', '/')};")) } }
     private val fails = "fails" in parts[5]
 
-    /** It has the effect `Blocking`, and not `Java`. Only the runtime `korvai.rt` makes a difference. */
+    /** It has the effect `Blocking`, and not `Java`. */
     val blocks = "blocks" in parts[5]
 
     /** For messages. */
     val name = shown(owner) + if (kind == JavaKind.NEW) "" else ".$member"
-
-    /**
-     * It is over at once whatever it is given, and runs no code but the JDK's own. So there is nothing to interrupt, and
-     * nobody who could be kept waiting. An object can still be of a class that extends [owner], see [isInstantOn].
-     */
-    internal val isInstant = (owner in INSTANT || owner == "java.lang.System" && member in CLOCKS) &&
-        (kind == JavaKind.FIELD || MethodTypeDesc.ofDescriptor(descriptor).parameterList().all { it.isPrimitive || it.descriptorString() == "Ljava/lang/String;" })
-
-    /** Whether [isInstant] holds for a call with these arguments. A class that extends [owner] may do anything in its methods. */
-    internal fun isInstantOn(given: Array<Any?>) = isInstant && (kind != JavaKind.METHOD || given[0]?.javaClass?.name == owner)
 
     private fun interface Conversion {
         fun convert(v: Any?, option: (Any?) -> Any?, at: Pos): Any?
@@ -97,26 +87,6 @@ class JavaCall(val encoded: String) : Native {
         }
         throw first!!
     }
-
-    override fun invoke(ctx: Ctx, args: Array<Any?>, pos: Pos): Any? {
-        if (ctx.simulated) throw Panic(refusal, pos)
-        ctx.token.check()
-        val option = ctx.natives::option
-        val given = given(args, option, pos)
-        return try {
-            // What is converted can be Java's own kind of list, so that is part of the call.
-            if (isInstantOn(given)) {
-                ctx.worker.serve()
-                ctx.token.check()
-                call(given, option, pos)
-            } else ctx.token.foreign(ctx.worker) { call(given, option, pos) }
-        } catch (e: Throwable) {
-            val (kinds, message) = failure(e, pos)
-            ctx.natives.failWith(kinds, message, ctx, pos)
-        }
-    }
-
-    // ---- For both runtimes ----
 
     val refusal get() = "a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that"
 
@@ -242,11 +212,6 @@ class JavaCall(val encoded: String) : Native {
             d.isPrimitive -> PRIMITIVES.getValue(d.descriptorString()[0])
             else -> d.descriptorString().removeSurrounding("L", ";").replace('/', '.')
         }
-
-        /** See [isInstant]. Not those that hold objects, whose `toString` can run anything. */
-        private val INSTANT = setOf("java.lang.Math", "java.lang.StrictMath") +
-            listOf("AtomicBoolean", "AtomicInteger", "AtomicIntegerArray", "AtomicLong", "AtomicLongArray", "DoubleAdder", "LongAdder").map { "java.util.concurrent.atomic.$it" }
-        private val CLOCKS = setOf("nanoTime", "currentTimeMillis")
 
         /** The names in the plan of a result, and in that of a parameter. */
         private val RESULTS = Regex("X([^,]*),")

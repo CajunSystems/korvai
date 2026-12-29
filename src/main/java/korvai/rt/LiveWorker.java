@@ -114,6 +114,9 @@ final class LiveWorker extends Worker implements Runnable {
         }
     }
 
+    @Override boolean tryCall() { return slot == null && local.isEmpty() && timers.isEmpty() && live.injector.isEmpty() && live.tryCall(); }
+    @Override void called() { live.called(); }
+
     @Override int budget() { return BUDGET; }
 
     /** Not if nobody waits here. The task would only wake another worker, which then takes it away from its caches. */

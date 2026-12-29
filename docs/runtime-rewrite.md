@@ -3,7 +3,8 @@
 **For:** a coding agent working in CajunSystems/korvai, starting from `main` at `acda89a`.
 **With it:** [`experiments/spindle/`](../experiments/spindle/), the scheduler prototype this design builds on (see its `README.md`). Its `context/` folder has
 the profiling notes and the Korvai benchmark program this document cites, so you don't need the `actor-perf` repository.
-**Status:** step 0 is written, see [what it found](#12-what-step-0-found); nothing here is implemented in Korvai yet. Korvai is early, so **breaking changes are allowed**,
+**Status:** all steps are written, and sections 12 to 21 say what each did and where it differs from the plan. Sections 1 to 3 describe Korvai before it.
+Korvai is early, so **breaking changes are allowed**,
 to the language, the runtime and the generated code. Where a choice belongs to the maintainers, it says so (section 10).
 
 ## 0. How to use this document
@@ -1151,3 +1152,69 @@ Sending and asking within one node costs what it did before this step.
 - **`Recipient` can go** and `RemoteRef` be a `Ref`. It is there so that jars for the old runtime do not get the new one too.
 - **`NodeMain` in the tests** stands in for `korvai run --node`.
 - **Native executables have still not been tried**, now with sockets and TLS too.
+
+## 21. What step 9 did
+
+Programs run on `korvai.rt`, compiled, interpreted, as jars and as native executables. The old runtime is gone: `Runtime.kt`, `Effects.kt`, `Simulation.kt`, `LiveCluster.kt`,
+`StackRoom` and `Coroutine`, with the old interpreter. That is some 3,500 lines of code and tests less. Nothing uses `jdk.internal` any more, so `--add-exports` is gone too.
+
+- **Virtual threads are left for what may block:** `Blocking` calls, `readLine`, looking up a host's name, the files of dead nodes, and telling Java that a program it has
+  started is over. Fibers have none.
+- **`ask` is a function of the runtime**, for all engines. Its messages and answers are checked as before: a function in either is an error.
+- **`Recipient` stays**, as what an actor here and one on another node have in common.
+- **CI** has four jobs instead of five: each engine once as it is, and once with a pause at every operation.
+
+### A lone blocking call
+
+Section 19 left one thing open: such a call took 40 µs, as it wakes two threads. A program that counts the words of 1,006 files took 0.59 s and not 0.43 s, so it did matter.
+
+- **To look for work before sleeping, the idea there, did not help.** A lone call took 8 µs then, but the program was as slow as before: as soon as a read, or what comes between
+  two, takes longer than the 20 µs, both threads sleep again.
+- **Instead, the worker makes the call itself** if its queues and timers are empty, no other worker is in such a call, and no other fiber could need a handler that the fiber
+  is in. Another worker takes its place, which is started for the first such call and then stays. All other calls get a virtual thread as before.
+- **What it costs:** one more thread. Programs that compute took as long with it as without. Cancelling interrupts the call under a lock, so that no later call sees the interrupt.
+
+| | Old runtime | Before this | Now |
+|---|---|---|---|
+| `Long.parseLong` as `Blocking`, one fiber | 0.9 µs | 41 µs | 0.6 to 0.9 µs |
+| `Files.readString` of a tiny file | 4.5 µs | 49 µs | 3.6 to 4 µs |
+| Counting the words of 1,006 files | 0.43 to 0.46 s | 0.59 s | 0.45 to 0.47 s |
+
+It still takes 40 µs with a timer on that worker, as inside `timeout`, or in a handler (but not `Fail`) of a fiber that has started others.
+
+### What native executables found
+
+They ran at the first try, but a cluster test failed now and then. A connection told the other node that it is alive only once it had nothing left to read. **A node that was sent more than
+it could take for 5 seconds was given up**, on a JVM too. It is in step 8, and showed here because TLS is slower in an executable. Now there is a test for it.
+
+### Numbers
+
+A cloud machine with 4 processors, not the one that the targets are for, and other programs than `actor-perf` runs. `runtimeBench` measures the runtime by itself, and does not say how
+`fan_in` and `pairs` do.
+
+| Nanoseconds | 4 workers | 1 worker | Compiled | Target |
+|---|---|---|---|---|
+| ping_pong, a message | 55 to 76 | 55 to 62 | 60 to 82 | 60 |
+| ask | 218 to 226 | 197 to 209 | 242 to 256 | 150 |
+| spawn, with a message and its reply | 451 to 491 | 276 to 301 | | 500 |
+
+**`ask` misses its target here**, as did the code before this step on the same day (216 ns). Whether it does on the machine of section 3 is still to be measured with `actor-perf`.
+ping_pong and `ask` keep one processor busy.
+
+A whole program as a jar and as an executable, in nanoseconds. A round is a message and its reply.
+
+| | Old jar | New jar | Old native | New native |
+|---|---|---|---|---|
+| Ping-pong, a round | 2,959 to 3,207 | 138 to 218 | 3,292 | 163 to 184 |
+| `ask` | 5,614 to 6,471 | 226 to 272 | 7,741 | 294 to 584 |
+| `spawn` with an `ask` | 16,512 to 17,577 | 336 to 549 | 22,229 | 494 to 791 |
+| Four fibers that send to one actor, a message | 314 to 361 | 139 to 189 | 440 | 167 to 199 |
+| Four pairs at once, a round | 782 to 866 | 63 to 75 | 714 | 112 to 199 |
+
+A jar has grown from 1.39 to 1.46 MB. To start and print a line takes 0.18 s, as before.
+
+### How it was checked
+
+- **All tests, on both engines, and again with a pause at every operation.** 325 of them in a native executable, with clusters over sockets and TLS.
+- **217 random programs with handlers** have to print what they printed on the old runtime, which was written to a file before it went.
+- **Faults put in on purpose** in what is new for blocking calls: each makes a test fail.

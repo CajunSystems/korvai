@@ -9,6 +9,8 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import org.opentest4j.TestAbortedException
+import korvai.rt.CodecTest
+import korvai.rt.NodeTest
 import korvai.rt.RuntimeActorTest
 import korvai.rt.RuntimeFiberTest
 import korvai.rt.RuntimeRaceTest
@@ -28,7 +30,7 @@ const val NATIVE_KORVAI = "build/native/korvai"
  * same whether a JVM or an executable made it.
  */
 private val NEED_A_JVM = setOf(
-    "both engines run the same schedules", "all that the classes in a jar refer to is there",
+    "both engines run the same schedules", "a schedule is the same run on both engines", "all that the classes in a jar refer to is there",
     "data of a compiled program survives the trip, and a field of the wrong type is noticed",
 )
 
@@ -36,19 +38,16 @@ private val NEED_A_JVM = setOf(
 private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
-    CodecTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
+    CodecTest::class, NodeTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
     ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, PauseTest::class,
-    NativeBuild::class,
+    RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
+    RuntimeStressTest::class, RandomHandlersTest::class, NativeBuild::class,
 )
 
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */
 private val NOT_NATIVE = mapOf(
     NativeListTest::class to "looks for class files, which an executable does not have",
     JavaTest::class to "checks declarations against the class files of the JDK, which a native korvai cannot read yet",
-    *listOf(
-        RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
-        RuntimeStressTest::class, RandomHandlersTest::class,
-    ).map { it to "tests korvai.rt, which korvai does not use yet" }.toTypedArray(),
 )
 
 /** How many seconds a test can take. Building an executable takes longest. */
@@ -126,16 +125,17 @@ class NativeListTest {
 
 /**
  * Runs the tests inside of a native executable, where there is no JUnit: `./gradlew nativeTest`. An argument picks the
- * classes that have it in their names.
+ * classes that have it in their names, or the tests if it has a space.
  */
 fun main(args: Array<String>) {
-    val classes = NATIVE.map { it.java }.filter { c -> args.isEmpty() || args.any { it in c.simpleName } }
+    val (tests, names) = args.partition { ' ' in it }
+    val classes = NATIVE.map { it.java }.filter { c -> names.isEmpty() || names.any { it in c.simpleName } }
     var passed = 0
     var failed = 0
     var skipped = 0
     for (c in classes) {
         val methods = c.methods.sortedBy { it.name }
-        for (m in methods.filter { it.isAnnotationPresent(Test::class.java) && it.name !in NEED_A_JVM }) {
+        for (m in methods.filter { it.isAnnotationPresent(Test::class.java) && it.name !in NEED_A_JVM && (tests.isEmpty() || tests.any { t -> t in it.name }) }) {
             val test = c.getConstructor().newInstance()
             val dir = Files.createTempDirectory("korvai-test").toFile()
             val run = FutureTask { m.invoke(test, *m.parameterTypes.map { dir }.toTypedArray()) }

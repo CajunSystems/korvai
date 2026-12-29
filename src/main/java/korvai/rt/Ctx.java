@@ -15,7 +15,7 @@ public final class Ctx {
     /** So many calls may be nested on the stack before a function that can pause moves them to the heap. */
     static final int MAX_DEPTH = Integer.getInteger("korvai.rt.depth", 2048);
     /** For tests: pauses at every operation, also if nobody waits for a turn. */
-    private static final boolean PAUSES = Boolean.getBoolean("korvai.rt.pauses");
+    static final boolean PAUSES = Boolean.getBoolean("korvai.rt.pauses");
     /** So many frames may be on the heap for one fiber. A recursion that goes deeper has most likely no end. */
     static final int MAX_FRAMES = 1 << 20;
 

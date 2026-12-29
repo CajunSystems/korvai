@@ -648,6 +648,6 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         const val PERFORMED = -2
 
         /** Their parameters are types of messages, which cannot hold functions. */
-        val NO_FUNCTIONS = setOf("Ref", "ActorName", "ChildKey", "ReplySlot")
+        val NO_FUNCTIONS = setOf("Ref", "ActorName", "ChildKey")
     }
 }

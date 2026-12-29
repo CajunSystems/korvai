@@ -26,6 +26,11 @@ abstract class Worker {
      */
     abstract void await(Fiber f, Wait w);
 
+    /** Whether the task may block this thread with a call, as nobody needs that meanwhile. Then {@link #called} has to follow. */
+    boolean tryCall() { return false; }
+
+    void called() { throw new AssertionError(); }
+
     /** The task pauses before its next operation, although {@link #letOthers} did not ask for that. Only for tests. */
     void pausesAnyway(Ctx cx, Object what) { }
 

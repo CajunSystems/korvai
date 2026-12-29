@@ -19,8 +19,8 @@ FAIL  no lost increments
       simplest schedule found, with 1 forced choice(s):
         main     spawn 19:11, fork, fork, join
         cell     receive 8:9
-        fiber 1  sendWithin
-        fiber 2  sendWithin
+        fiber 1  ask 14:11
+        fiber 2  ask 14:11
 ...
 1 passed, 1 failed
 ```
