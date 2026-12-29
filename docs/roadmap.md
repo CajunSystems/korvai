@@ -86,22 +86,22 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 ## Mutation in the row
 
 **After the runtime rewrite, and before v0.5.** Breaking, L. A function value can change a `var` that it has captured, and
-[no row says so](semantics.md#what-a-row-leaves-out). A built-in effect will. With `Mutation` as its name for now, `counter` there would
-have to return `(Int) -> Int / {Mutation}`.
+[no row says so](semantics.md#what-a-row-leaves-out). A built-in effect, `Mutation`, will: `counter` there
+would have to return `((Int) -> Int / {Mutation})`. [`mutation.md`](mutation.md) has the design.
 
 - **What stays pure:** a function whose `var` does not get out, so most loops and handlers that use one should not change.
 - **What breaks:** code that returns or stores such a function, or passes it where a type has no row.
-- **What it gives:** "no row" holds for function values too, so something can rely on it, such as reusing results. And a signature says what
-  may not go to `fork` or `spawn`, which now takes the whole program to find out (`Sharing.kt`).
+- **What it gives:** "no row" holds for function values too, so something can rely on it, such as reusing results. And a signature
+  without it says that a function may go to `fork` or `spawn`. With it, [`Sharing.kt` still has to look](mutation.md#what-it-does-not-do).
 - **Not in the middle of the rewrite,** as both change what the checker says about functions, and one could hide a mistake in the other. The
   new effect never pauses, so it does not change which functions can.
 
-| | Step | Size |
-| --- | --- | --- |
-| 1 | Settle how the checker knows that a `var` does not get out, what it says when one does, and what it is called | M |
-| 2 | Count how many of the examples, tests and prelude functions would change. If it is most of them, think again | S |
-| 3 | The effect in the checker, with a `fix` for rows that lack it, and `korvai why` | L |
-| 4 | See what `Sharing.kt` no longer has to do | M |
+| | Step | Size | State |
+| --- | --- | --- | --- |
+| 1 | Settle how the checker knows that a `var` does not get out, what it says when one does, and what it is called | M | [Designed](mutation.md) |
+| 2 | Count how many of the examples, tests and prelude functions would change. If it is most of them, think again | S | [Done](mutation.md#what-breaks): no example, 8 of 482 tests |
+| 3 | The effect in the checker, with a `fix` for rows that lack it, and `korvai why` | L | |
+| 4 | See what `Sharing.kt` no longer has to do | M | |
 
 ## v0.5: Part of the JVM
 
