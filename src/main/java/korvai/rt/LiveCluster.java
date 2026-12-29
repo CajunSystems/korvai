@@ -245,13 +245,17 @@ public final class LiveCluster implements Transport {
         }
     }
 
-    private Connection connection(SocketChannel c, Connection.Call called) throws IOException {
+    Connection connection(SocketChannel c, Connection.Call called) throws IOException {
         Connection all = new Connection(this, c, called);
         synchronized (node) {
-            if (stopping) throw new IOException("this node is stopping");
-            connections.add(all);
+            if (!stopping) {
+                connections.add(all);
+                return all;
+            }
         }
-        return all;
+        all.over(null);
+        all.closeNow();
+        throw new IOException("this node is stopping");
     }
 
     /**
@@ -308,15 +312,16 @@ public final class LiveCluster implements Transport {
         SocketChannel c = null;
         try {
             InetAddress at = InetAddress.getByName(a.getHost());
+            InetSocketAddress to = new InetSocketAddress(at, a.getPort());   // fails for a bad port
             c = SocketChannel.open();
             c.configureBlocking(false);
-            Connection to = connection(c, (peer, why) -> called(a, t, at, peer, why));
+            Connection made = connection(c, (peer, why) -> called(a, t, at, peer, why));
             try {
-                c.connect(new InetSocketAddress(at, a.getPort()));
+                c.connect(to);
             } catch (IOException e) {
-                to.fail(e);
+                made.fail(e);
             }
-            to.wake(null);
+            made.wake(null);
         } catch (IOException | RuntimeException e) {
             try {
                 if (c != null) c.close();
@@ -494,7 +499,10 @@ public final class LiveCluster implements Transport {
 
     void heardOf(byte[] member, Worker w) {
         Decoder d = new Decoder(member, node);
-        Address a = new Address(d.string(), (int) d.readLong());
+        String host = d.string();
+        long port = d.readLong();
+        if (port < 1 || port > 0xffff) throw new Undecodable("bad port");
+        Address a = new Address(host, (int) port);
         synchronized (node) {
             if (targets.putIfAbsent(a, new Target()) == null) changed(w);
         }

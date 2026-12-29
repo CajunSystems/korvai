@@ -56,9 +56,13 @@ final class Driver {
     }
 
     private static void ready(SelectionKey k, Worker by) {
-        if (!k.isValid()) return;
-        int ops = k.readyOps();
-        k.interestOpsAnd(~ops);
+        int ops;
+        try {
+            ops = k.readyOps();
+            k.interestOpsAnd(~ops);
+        } catch (CancelledKeyException e) {
+            return;   // whoever has the socket has just closed it
+        }
         ((Source) k.attachment()).ready(ops, by);
     }
 
