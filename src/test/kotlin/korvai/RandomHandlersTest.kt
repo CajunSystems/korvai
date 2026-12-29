@@ -5,9 +5,11 @@ import java.io.PrintStream
 import java.time.Duration
 import kotlin.random.Random
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.assertThrows
 
 /**
  * Runs random programs full of handlers on both runtimes, which must print the same. Each has only one fiber that does something at
@@ -23,7 +25,7 @@ class RandomHandlersTest : KorvaiTest() {
             // What it makes does not always have a type.
             val module = try { Korvai.load("test.krv", source) } catch (_: CompileErrors) { continue }
             val expected = output(Korvai::program, module)
-            val got = output({ m, h, _ -> OnFibers(m, Korvai.prelude, h) }, module)
+            val got = output({ m, h, _ -> program(m, h) }, module)
             if (got != expected) throw AssertionError("seed $seed prints\n$got\ninstead of\n$expected\n\n$source")
             ran++
         }
@@ -36,11 +38,100 @@ class RandomHandlersTest : KorvaiTest() {
         for (seed in 0 until 60) {
             val source = SharedHandlers(seed).program()
             val got = try {
-                output({ m, h, _ -> OnFibers(m, Korvai.prelude, h) }, Korvai.load("test.krv", source))
+                output({ m, h, _ -> program(m, h) }, Korvai.load("test.krv", source))
             } catch (e: Throwable) {
                 throw AssertionError("seed $seed: $e\n\n$source", e)
             }
             if (got != "done\n") throw AssertionError("seed $seed prints\n$got\n\n$source")
+        }
+    }
+
+    /**
+     * The clause of E2 uses E0, whose clause is a plain call in the fiber that has the body. While that sleeps, p1() comes from another
+     * fiber. The clause of E1 lets the body, with all that is in it, go on in a third one.
+     */
+    private fun moved(p0: String, p1: String, fibers: String, check: String) = main(
+        """
+        forAllSeeds(300) { seed -> Runtime.deterministic(seed).run {
+          var n = 0
+          val got = recover({
+            handle { val r = handle (handle par([{ p1() }, { p2() }$fibers]) { f -> f() } with E2 { p2() -> { p0(); val r = resume(1); r } })
+              with E1 { p1() -> { scope { val t = fork { resume(1) }; $p1 join(t) } } }; r.toString }
+            with E0 { p0() -> $p0 }
+          }) { e: String -> e }
+          assert($check, got + " " + n.toString)
+        } }
+        println("ok")
+        """,
+        "effect E0 { p0(): Int }\neffect E1 { p1(): Int }\neffect E2 { p2(): Int }",
+    )
+
+    @Test
+    fun `a clause does not start in the middle of one of a handler around it`() =
+        assertEquals("ok", moved("{ n = n + 1; Clock.sleep(1.millis); resume(1) }", "", ", { p0() }", "n == 2"))
+
+    @Test
+    fun `clauses take turns if they are for operations in clauses of other handlers`() =
+        assertEquals("ok", moved("{ val a = n; Clock.sleep(1.millis); n = a + 1; resume(1) }", "p0();", "", "n == 2"))
+
+    @Test
+    fun `a clause that takes turns and fails ends its own handle`() =
+        assertEquals("ok", moved("{ n = n + 1; Clock.sleep(1.millis); if n > 0 { fail(\"no\") } else { resume(1) } }", "", "", "got == \"no\""))
+
+    @Test
+    fun `a clause that fails in another fiber ends its own handle`() =
+        assertEquals("ok", moved("{ Clock.sleep(1.millis); if 1 > 0 { fail(\"no\") } else { resume(1) } }", "", "", "got == \"no\""))
+
+    @Test
+    fun `a clause that takes turns can wait for fibers that use a handler in it`() = assertEquals(
+        "6 2",
+        main(
+            """
+            var n = 0
+            val got = handle p0() + p0() with E0 { p0() -> {
+              n = n + 1
+              var m = 0
+              val r = handle (scope { val a = fork { p1() }; val b = fork { p1() }; join(a) + join(b) }) with E1 { p1() -> { m = m + 1; Clock.sleep(1.millis); resume(m) } }
+              resume(r)
+            } }
+            println("${'$'}{got} ${'$'}{n}")
+            """,
+            "effect E0 { p0(): Int }\neffect E1 { p1(): Int }",
+        ),
+    )
+
+    @Test
+    fun `a clause that takes turns cannot wait for a fiber that needs a handler in its body`() {
+        assumeTrue(FIBERS || System.getProperty("korvai.fallback") == null, "there each body has a thread of its own, so it can")
+        val e = assertThrows<Panic> {
+            main(
+                """
+                Runtime.deterministic(1).run {
+                  var n = 0
+                  handle (handle (scope { val t = fork { Clock.sleep(1.millis); p1() }; p0(t) }) with E1 { p1() -> { val r = resume(5); r } })
+                    with E0 { p0(t) -> { n = n + 1; val r = join(t); resume(r) } }
+                }
+                """,
+                "effect E0 { p0(t: Task[Int]): Int }\neffect E1 { p1(): Int }",
+            )
+        }
+        assertTrue("deadlock" in e.msg, e.msg)
+    }
+
+    @Test
+    fun `a schedule is the same run on both engines`() {
+        assumeTrue(FIBERS && !INTERPRET, "compares the engines of the new runtime, so only one of them has to run it")
+        for (seed in 0 until 60) {
+            val random = Random(seed)
+            val choices = (0 until 60).filter { random.nextInt(3) > 0 }.joinToString(",") { "$it=${random.nextInt(5)}/9" }
+            // It fails, so that the report says all that has happened.
+            val main = """fun main() = replay("$seed:$choices") { seed -> Runtime.deterministic(seed).run { once(); assert(false) } }"""
+            val source = SharedHandlers(seed).program().substringBefore("fun main()") + main
+            val module = Korvai.load("test.krv", source)
+            val expected = output({ m, h, _ -> OnFibers(m, Korvai.prelude, h) }, module)
+            val got = output({ m, h, _ -> FiberInterpreter(m, Korvai.prelude, h) }, module)
+            assertTrue("fork" in expected, expected)
+            if (got != expected) throw AssertionError("seed $seed gives\n$got\ninterpreted, and compiled\n$expected\n\n$source")
         }
     }
 
@@ -180,14 +271,18 @@ private class SharedHandlers(seed: Int) {
                 return "p$o()"
             }
             val count = if (moves) "count($i)" else "n$i = n$i + 1"
-            val kind = random.nextInt(7)
-            if (kind == 4) moves = true
+            val kind = random.nextInt(9)
+            // Clauses take turns, so nobody counts in between.
+            val slow = if (moves) "$count; Clock.sleep(1.millis)" else "val before = n$i; Clock.sleep(1.millis); n$i = before + 1"
+            if (kind == 4 || kind == 7) moves = true
             "p$i() -> " + when (kind) {
                 0 -> "{ $count; resume(1) }"
                 1 -> "{ $count; Clock.sleep(${random.nextInt(3)}.millis); resume(1) }"
                 2 -> "{ $count; resume(${if (i == 0) "1" else outer()}) }"
                 3 -> "{ ${outer()}; val r = resume(1); $count; r }"
                 4 -> "{ $count; scope { val t = fork { resume(1) }; join(t) } }"
+                7 -> "{ $count; scope { val t = fork { resume(1) }; ${outer()}; join(t) } }"
+                8 -> "{ $slow; resume(1) }"
                 5 -> "try { resume(1) } finally { $count }"
                 else -> "{ $count; val r = resume(1); ${outer()}; r }"
             }

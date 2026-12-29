@@ -41,6 +41,10 @@ public final class Handler extends Frame {
     private boolean givenUp;
     /** The owner runs a clause as a plain call that others have to wait for. */
     private boolean busy;
+    /** The innermost handler around the operation that {@link #busy} is about. */
+    private Handler asking;
+    /** One of those from {@link #asking} up to this has been asked for something, and has to wait until this is not busy. */
+    private boolean holdsUp;
 
     /** Created with the first request. */
     private volatile Mailbox<Request> requests;
@@ -260,7 +264,10 @@ public final class Handler extends Frame {
         if (own) {
             from = saved;
             direct = inner;
-            busy = serial;
+            if (serial) {
+                busy = true;
+                asking = saved.within();
+            }
         }
         int depth = cx.depth;
         cx.env = inner;
@@ -314,11 +321,15 @@ public final class Handler extends Frame {
 
         @Override Object go(Ctx cx, Object v, Exit x) {
             cx.env = saved;
-            if (at == 0 && own) {
+            if (at == 0 && own && def.getSerial()) {
+                assert owner == cx.fiber : "a clause that takes turns has left the owner of its handler";
                 busy = false;
-                if (isAsked()) cx.fiber.wanted = true;
-                if (x != null) return raise(cx, x);
-            } else if (at == 0 && x != null && (x instanceof Aborted || !(x instanceof Unwind))) {
+                if (holdsUp || isAsked()) cx.fiber.wanted = true;
+                holdsUp = false;
+            }
+            // Without turns, the body of a handler in there may have gone to another fiber meanwhile, and this with it.
+            if (at == 0 && x != null && own && owner == cx.fiber) return raise(cx, x);
+            if (at == 0 && x != null && (x instanceof Aborted || !(x instanceof Unwind))) {
                 // It belongs to the `handle`, so that is where its failure surfaces, and this is cancelled. A `finally` block in the
                 // clause waits for that.
                 at = 1;
@@ -469,8 +480,25 @@ public final class Handler extends Frame {
         return q != null && !q.isEmpty();
     }
 
-    /** Whether the owner, which is in the body, can do now what somebody else has asked for. */
-    boolean isPending() { return !busy && isAsked(); }
+    /**
+     * Whether the owner, which is in the body, can do now what somebody else has asked for. Not while it runs a clause of this, or of
+     * a handler around this for an operation in the body of this. The clause would be put aside with the body, and what runs instead
+     * could wait for its turn after it.
+     */
+    boolean isPending() {
+        if (busy || !isAsked()) return false;
+        for (Handler h = enclosing(); h != null; h = h.enclosing()) if (h.busy && h.isAskedThrough(this)) {
+            h.holdsUp = true;
+            return false;
+        }
+        return true;
+    }
+
+    /** False for the handlers in the clause itself. */
+    private boolean isAskedThrough(Handler inner) {
+        for (Handler h = asking; h != this; h = h.enclosing()) if (h == inner) return true;
+        return false;
+    }
 
     void request(Request r, Worker from) {
         Mailbox<Request> q = requests;

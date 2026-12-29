@@ -407,8 +407,7 @@ The same runtime with one worker:
 
 ### 4.10 The interpreter
 
-The tree-walking interpreter has to pause at the same points. There are two options; this is a decision for the
-maintainers (section 10):
+**Decided: the pausable one** (section 18). The tree-walking interpreter has to pause at the same points. There were two options:
 
 - **Pausable interpreter.** Make it an explicit-stack machine (CEK style), whose state is the frame chain. Most work,
   keeps two engines.
@@ -618,7 +617,7 @@ These come from bugs found while building spindle. Assert them where possible.
 
 1. **Default for Java externs:** `Blocking` (safe; a cheap call pays a hand-off) or `Java` (fast; a mistake stalls a
    worker). Or a list of known-safe classes (`java.lang.Math`, `String`, collections) that default to `Java`.
-2. **Interpreter scope:** fully pausable, or only for code that can't pause (4.10).
+2. **Interpreter scope:** fully pausable, or only for code that can't pause (4.10). **Decided in step 6:** fully pausable.
 3. **Specializing row-polymorphic functions** (4.2): only if step 2's measurements show the fast-path check matters.
 4. **Bounded mailboxes by default?** Today the default is unbounded. Cheap pausing makes `Block` affordable.
 
@@ -983,3 +982,63 @@ A thread that `Runtime.live.run` blocks inside a pure function now ends with the
 - **Step 8:** a node that is lost has to drop its fibers without running their `finally` blocks, which `Sim` cannot do yet. `Exploration.Event` has room for the
   node only in the name of the fiber, as before.
 - **Step 9:** `Exploration.kt` stays, and `Simulation.kt` goes.
+
+## 18. What step 6 did
+
+[`FiberInterpreter.kt`](../src/main/kotlin/korvai/FiberInterpreter.kt) runs programs on the new runtime without compiling them, and can pause anywhere. Programs use the old
+interpreter until step 9, like everything else.
+
+- **A call keeps what it still has to do in an object** (`Run`), and not on the stack. That object is also the frame that the runtime resumes, so
+  there is nothing to save when something pauses.
+- **It never asks what can pause.** The compiler tells that from types. Here any call may, so the two engines check each other in this too.
+- **It walks the syntax tree**, as the old one does, and shares only variables and patterns with it. It uses the first half of the compiler (`Lower.kt`) for one thing: to say
+  before a program runs that it needs something of a later step.
+
+### A mistake from step 3 that this found
+
+A clause that takes turns, and that the fiber with the body calls itself, is a plain call inside the body. While it waited for something, that fiber could start
+a clause of a handler *inside* that body, for another fiber. This put the body aside, and with it the clause that was not done. Then
+
+- the other clause could use the outer handler as well, so two of its clauses ran at once and a change to a `var` got lost,
+- or the first one ended in another fiber, and whoever waited for a turn waited forever, or a failure in the clause went to the wrong place.
+
+Now a handler inside waits until such a clause is done. That is what the old runtime does, and what the new one did already if another fiber had performed the
+operation. So a clause that takes turns cannot wait for a fiber that needs a handler in its body: that is a deadlock, as on the old runtime. Only without the
+JDK's continuations, where each body has a thread of its own, did the old one get through that.
+
+A failure also went to the wrong place if clauses do not take turns. They still do not wait for each other, but the failure now goes to its own `handle`.
+
+### How it was checked
+
+- **The existing tests** run on it: `./gradlew fibersInterpreterTest`, and `pausesInterpreterTest` with a pause at every operation and a stack that is full after three
+  calls. They skip what `fibersTest` skips: Java (step 7) and clusters (step 8). Both are part of `check` and of CI.
+- **500 random programs with random saved schedules** gave the same report, step by step, compiled, interpreted, and interpreted with a pause at every operation. A
+  smaller test of this kind stays.
+- **9,500 random programs in which fibers share handlers**, 42 runs of each, on both engines with and without those pauses. These found the mistake above. The programs now
+  also have clauses that wait between reading and writing a `var`, and clauses that use another handler while the body goes on in another fiber.
+
+### Numbers
+
+Milliseconds on the machine of section 12, the median of the last 9 of 25 runs in one process.
+
+| | Old interpreter | New | Compiled, new runtime |
+|---|---|---|---|
+| `fib(24)`, only calls | 16 | 30 | 1.4 |
+| 200,000 operations of a state handler | 40 | 63 | 2.8 |
+| A clause that goes on after `resume` | 202 | 99 | 18 |
+| `println` | 216 | 128 | 8 |
+| Failures that are caught | 245 | 122 | 17 |
+
+So it is up to 2 times slower where nothing pauses, and about 2 times faster where handlers do. That is what a native `korvai run` will be like after step 9. The mistake's
+fix changes nothing that can be measured in compiled code.
+
+### What differs from the old interpreter
+
+1. **Recursion goes as deep as in compiled code**, and long expressions need no stack.
+2. **A `finally` block, `ask` and a deterministic schedule** are those of the new runtime, as sections 15 to 17 say.
+
+### What later steps have to know
+
+- **Steps 7 and 8:** a new operation needs an entry in `FiberInterpreter.OPERATIONS`, and a test fails without it. Calls of Java have to be added in `function`.
+- **Step 9:** `Interpreter.kt` goes, but `Env` and `match` in it stay. The check with `Lower` goes too.
+- **Native executables have not been tried** with the new runtime, as in section 13. The interpreter itself looks up nothing by name.

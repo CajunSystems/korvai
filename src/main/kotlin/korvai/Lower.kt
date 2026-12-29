@@ -185,8 +185,15 @@ class Lower(private val module: Module, private val platform: Platform) {
         if (platform == Platform.FIBERS && (d.java != null || d.fullName !in Fibers.functions)) throw NotYet("'${d.fullName}'", pos)
         return if (d.java == null) ICallNative(d.fullName, args, pos, pauses(d.signature.row) || d.fullName in RUNS) else ICallJava(d.java.call, args, pos)
     }
-    private fun irFun(d: FunDecl) = funs[d] ?: home(d).compiled(platform).lower.funs.getValue(d)
-    private fun default(p: Param, home: Module) = defaults[p] ?: home.compiled(platform).lower.defaults.getValue(p)
+
+    private fun perform(op: OpDecl, args: List<Ir>, pos: Pos): Ir {
+        val effect = op.effect
+        if (platform == Platform.FIBERS && effect.tag.builtin && effect.name !in Fibers.effects) throw NotYet("the effect ${effect.name}", pos)
+        return IPerform(op, home(effect).name, args, pos)
+    }
+
+    private fun irFun(d: FunDecl) = funs[d] ?: home(d).lowered(platform).funs.getValue(d)
+    private fun default(p: Param, home: Module) = defaults[p] ?: home.lowered(platform).defaults.getValue(p)
 
     // ---- Expressions ----
 
@@ -232,7 +239,7 @@ class Lower(private val module: Module, private val platform: Platform) {
 
     private fun value(t: Target, name: String, pos: Pos): Ir = when (t) {
         LocalTarget -> IGet(fn.find(name)!!)
-        is OpTarget -> bridge(t.op, t.op.name, t.op.params.size, pos) { IPerform(t.op, home(t.op.effect).name, it, pos) }
+        is OpTarget -> bridge(t.op, t.op.name, t.op.params.size, pos) { perform(t.op, it, pos) }
         is DeclTarget -> when (val d = t.decl) {
             is FunDecl -> if (d.body == null) bridge(d, d.name, d.params.size, pos) { extern(d, it, pos) } else value(irFun(d))
             is CtorDecl -> if (d.params.isEmpty()) INew(d, home(d).name, emptyList())
@@ -265,7 +272,7 @@ class Lower(private val module: Module, private val platform: Platform) {
         }
         fun make(args: List<Ir>): Ir = when (t) {
             LocalTarget -> error("unreachable")
-            is OpTarget -> IPerform(t.op, home(t.op.effect).name, args, pos)
+            is OpTarget -> perform(t.op, args, pos)
             is DeclTarget -> when (val d = t.decl) {
                 is FunDecl -> if (d.body == null) extern(d, args + extra, pos) else ICall(irFun(d), args, pos)
                 else -> INew(d as CtorDecl, home(d).name, args)
@@ -379,13 +386,13 @@ class Lower(private val module: Module, private val platform: Platform) {
         }
     }
 
-    private companion object {
+    companion object {
         /** Functions of the prelude that [Platform.FIBERS] has a faster one for. */
         val REPLACED = setOf("ask")
 
         /** How many items of a list one method makes. */
-        const val MAX_ITEMS = 256
-        const val MAX_PAUSING_ITEMS = 16
+        private const val MAX_ITEMS = 256
+        private const val MAX_PAUSING_ITEMS = 16
 
         /** `resume` in a tail-resumptive clause, whose result is what it resumes with. */
         val RETURN = Local("resume", Kind.REF)

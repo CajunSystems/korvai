@@ -71,7 +71,19 @@ val pausesTest = testVariant("pausesTest", "Runs the tests on the new runtime, p
     systemProperty("korvai.rt.depth", "3")
     exclude(fibersTest.get().excludes)
 }
-tasks.check { dependsOn(interpreterTest, fallbackTest, fibersTest, pausesTest) }
+
+// The same two, on the interpreter.
+val fibersInterpreterTest = testVariant("fibersInterpreterTest", "Runs the tests on the new runtime and its interpreter.") {
+    systemProperties(fibersTest.get().systemProperties)
+    systemProperty("korvai.interpret", "true")
+    exclude(fibersTest.get().excludes)
+}
+val pausesInterpreterTest = testVariant("pausesInterpreterTest", "The same as pausesTest, on the interpreter.") {
+    systemProperties(pausesTest.get().systemProperties)
+    systemProperty("korvai.interpret", "true")
+    exclude(fibersTest.get().excludes)
+}
+tasks.check { dependsOn(interpreterTest, fallbackTest, fibersTest, pausesTest, fibersInterpreterTest, pausesInterpreterTest) }
 
 // ---- The new runtime, korvai.rt ----
 

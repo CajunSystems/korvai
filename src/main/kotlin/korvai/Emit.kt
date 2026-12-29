@@ -20,9 +20,8 @@ import java.lang.constant.MethodHandleDesc
 import java.lang.constant.MethodTypeDesc
 
 /** One module as a JVM class: a static method per function, and static fields for what its declarations stand for. */
-class CompiledModule(private val module: Module, platform: Platform) {
+class CompiledModule(module: Module, platform: Platform) {
     val className = className(module.name)
-    val lower = Lower(module, platform)
     val bytes: ByteArray
 
     /** The classes of the module's constructors, by name. */
@@ -35,8 +34,7 @@ class CompiledModule(private val module: Module, platform: Platform) {
     val classes get() = data + frames + (className to bytes)
 
     init {
-        lower.lower()
-        val emit = Emit(module, lower, platform)
+        val emit = Emit(module, module.lowered(platform), platform)
         bytes = try {
             emit.emit()
         } catch (e: IllegalArgumentException) {
@@ -753,7 +751,6 @@ private class Emit(private val module: Module, private val lower: Lower, platfor
                         val effect = e.op.effect
                         b.aload(ctx)
                         if (effect.tag.builtin) {
-                            if (effect.name !in Fibers.effects) throw NotYet("the effect ${effect.name}", e.pos)
                             e.args.forEach { emit(it, Kind.REF) }
                             pos(e.pos)
                             b.invokestatic(OPERATIONS, if (effect.name == "Gen") "gen" + e.op.name.replaceFirstChar(Char::uppercase) else e.op.name, MethodTypeDesc.of(OBJECT, listOf(CTX) + e.args.map { OBJECT } + POS))

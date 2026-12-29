@@ -3,15 +3,36 @@ package korvai
 import kotlinx.collections.immutable.toPersistentList
 
 /** One local binding; environments are linked lists of them, so closures share `var`s. */
-private class Env(val name: String, @Volatile var value: Any?, val next: Env?)
+internal class Env(val name: String, @Volatile var value: Any?, val next: Env?)
 
-private fun Env?.cell(name: String): Env {
+internal fun Env?.cell(name: String): Env {
     var e = this
     while (e != null) {
         if (e.name == name) return e
         e = e.next
     }
     error("unresolved local '$name'")
+}
+
+internal val NO_MATCH = Any()
+
+/** Returns [env] extended with the pattern's variables, or [NO_MATCH]. */
+internal fun match(p: Pattern, v: Any?, env: Env?): Any? = when (p) {
+    is WildPat -> env
+    is VarPat -> Env(p.name, v, env)
+    is LitPat -> if (p.value == v) env else NO_MATCH
+    is TuplePat -> if (v is TupleV && v.items.size == p.items.size) matchAll(p.items, v.items, env) else NO_MATCH
+    is CtorPat -> if (v is DataV && v.ctor === p.ctor.tag) matchAll(p.args, v.fields, env) else NO_MATCH
+}
+
+private fun matchAll(ps: List<Pattern>, vs: Array<Any?>, env: Env?): Any? {
+    var e = env
+    for (i in ps.indices) {
+        val m = match(ps[i], vs[i], e)
+        if (m === NO_MATCH) return NO_MATCH
+        e = m as Env?
+    }
+    return e
 }
 
 /**
@@ -158,7 +179,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
         val args = arrange(target?.let(::params), given, e.slots, hasSelf, ctx)
         (f as? Name)?.entryName?.let { return natives.entry(args[0], args[1], it, f.typeTag!!, e.pos) }
 
-        return if (tail && (fn is Closure || fn is Resumption)) TailCall(fn as Fn, args, e.pos)
+        return if (tail && (fn is Closure || fn is Resumption)) TailCall(fn, args, e.pos)
         else force((fn as Fn).enter(ctx, args, e.pos), ctx)
     }
 
@@ -203,27 +224,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
         return result
     }
 
-    /** Returns [env] extended with the pattern's variables, or [NO_MATCH]. */
-    private fun match(p: Pattern, v: Any?, env: Env?): Any? = when (p) {
-        is WildPat -> env
-        is VarPat -> Env(p.name, v, env)
-        is LitPat -> if (p.value == v) env else NO_MATCH
-        is TuplePat -> if (v is TupleV && v.items.size == p.items.size) matchAll(p.items, v.items, env) else NO_MATCH
-        is CtorPat -> if (v is DataV && v.ctor === p.ctor.tag) matchAll(p.args, v.fields, env) else NO_MATCH
-    }
-
-    private fun matchAll(ps: List<Pattern>, vs: Array<Any?>, env: Env?): Any? {
-        var e = env
-        for (i in ps.indices) {
-            val m = match(ps[i], vs[i], e)
-            if (m === NO_MATCH) return NO_MATCH
-            e = m as Env?
-        }
-        return e
-    }
-
     private companion object {
-        val NO_MATCH = Any()
         val NO_ARM = Any()
         val MISSING = Any()
 
