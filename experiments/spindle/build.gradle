@@ -1,0 +1,26 @@
+plugins { id 'java' }
+
+// JDK 21 or later. Fiber uses the JDK's internal continuations, so compiling and running need the export.
+def exports = '--add-exports=java.base/jdk.internal.vm=ALL-UNNAMED'
+java { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
+tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['--add-exports', 'java.base/jdk.internal.vm=ALL-UNNAMED'] }
+
+// MODE=single also limits the harness driver's virtual-thread scheduler to one carrier, as actor-perf's run.sh does.
+def oneCarrier = System.getenv('MODE') == 'single'
+    ? ['-Djdk.virtualThreadScheduler.parallelism=1', '-Djdk.virtualThreadScheduler.maxPoolSize=1'] : []
+
+def run = { String name, String main, List<String> extraJvm ->
+    tasks.register(name, JavaExec) {
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = main
+        jvmArgs = ['-Xmx4g', exports] + extraJvm
+        // Pass program arguments with --args="...", and MODE/BENCH/SCALE/WARMUP/ITERS as environment variables.
+    }
+}
+
+// ./gradlew stress --args="14 60"        workers, seconds [, seed]
+run('stress', 'bench.SpindleStress', ['-ea:spindle...'])   // with the double-poll assertion in Task.run
+// MODE=default ./gradlew bench           spindle with hand-written state machines
+run('bench', 'bench.SpindleBench', oneCarrier)
+// MODE=default ./gradlew fiberBench      spindle with direct-style actors on JDK continuations
+run('fiberBench', 'bench.SpindleFiberBench', oneCarrier)
