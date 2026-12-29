@@ -1082,6 +1082,29 @@ class ActorTest : KorvaiTest() {
         ),
     )
 
+    @Test
+    fun `a scope stops the latest actor first, whichever have ended before`() = assertEquals(
+        "b\nd\ne\nc\na",
+        main(
+            """
+            val me = self()
+            scope {
+              start("a", me)
+              val b = start("b", me)
+              start("c", me)
+              val d = start("d", me)
+              start("e", me)
+              end(b)
+              end(d)
+            }
+            """,
+            """
+            fun start(x: String, to: Ref[Int]) = { val a = spawn(x) { try { send(to, 0); val m: Int = receive(); () } finally { println(x) } }; receive(); a }
+            fun end(a: Ref[Int]) = { watch(a) { _ -> 1 }; send(a, 0); receive(); () }
+            """,
+        ),
+    )
+
     private val nobody = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SystemMessages::class.java)) { _, _, _ -> "x" } as SystemMessages
 
     /** The queue has no lock, so it is for the sender and the receiver to see each other in time. */

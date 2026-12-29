@@ -339,7 +339,8 @@ class TaskV(val group: Group, val token: CancelToken) {
 class Group(val token: CancelToken, val isScope: Boolean, /** Those around the scope. */ val handlers: HandlerNode? = null) {
     private var live = 0
     private val changed = WaitQueue()
-    private val actors = ArrayList<ActorCell>()
+    /** The latest last. A set, as there may be many and they end in any order. */
+    private val actors = LinkedHashSet<ActorCell>()
     private var closed = false
     var failure: Exit? = null
         private set
@@ -398,8 +399,10 @@ class Group(val token: CancelToken, val isScope: Boolean, /** Those around the s
         if (isScope) awaitUncancellable(changed) { live == 0 }
         while (true) {
             val last = locked {
-                if (actors.isEmpty()) closed = true
-                actors.lastOrNull()
+                if (actors.isEmpty()) {
+                    closed = true
+                    null
+                } else actors.getLast() // Kotlin's `last` would go through all of them
             } ?: break
             last.stop()
         }
