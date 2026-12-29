@@ -83,12 +83,14 @@ internal fun librariesFolder(jar: File) = File(jar.parentFile, jar.name.removeSu
 private fun copy(jars: List<File>, dir: File): List<String> {
     if (jars.isEmpty()) return emptyList()
     dir.mkdirs()
-    val names = LinkedHashSet<String>()
-    for (jar in jars) generateSequence(1) { it + 1 }.map { if (it == 1) jar.name else "${jar.name.removeSuffix(".jar")}-$it.jar" }.first(names::add)
+    val names = ArrayList<String>()
+    // On macOS and Windows, names that differ only in case are the same file.
+    val taken = HashSet<String>()
+    for (jar in jars) names += generateSequence(1) { it + 1 }.map { if (it == 1) jar.name else "${jar.name.removeSuffix(".jar")}-$it.jar" }.first { taken.add(it.lowercase()) }
     // Some may be in the folder already, under a name that another one gets. So nothing is written before all is read.
     val contents = jars.map { it.readBytes() }
     for ((name, bytes) in names.zip(contents)) File(dir, name).let { if (!it.isFile || !it.readBytes().contentEquals(bytes)) it.writeBytes(bytes) }
-    return names.toList()
+    return names
 }
 
 /**

@@ -125,6 +125,16 @@ class LibrariesTest {
     }
 
     @Test
+    fun `names of libraries that differ only in case do not meet in one file`() {
+        fun lib(name: String, c: String) = jar(name, mapOf("$c/A.java" to "package $c; public class A { public static String a() { return \"$c\"; } }"))
+        val source = "extern \"one.A\" { fun one(): String / {Blocking} = \"a\" }\nextern \"two.A\" { fun two(): String / {Blocking} = \"a\" }\nfun main() = println(one() + two())"
+        val app = File(dir, "app.jar")
+        buildJar(load(source, lib("x/Lib.jar", "one"), lib("y/lib.jar", "two")), Korvai.prelude, app, "app")
+        assertEquals(listOf("Lib.jar", "lib-2.jar"), File(dir, "app-libs").list()!!.sorted())
+        assertEquals(0 to "onetwo", runJar(app))
+    }
+
+    @Test
     fun `a library can bring its own version of Kotlin's`() {
         val old = jar("old.jar", mapOf("kotlin/KotlinVersion.java" to "package kotlin; public class KotlinVersion { public static String mine() { return \"0.1\"; } }"))
         val source = "extern \"kotlin.KotlinVersion\" { fun mine(): String / {Blocking} }\nfun main() = println(mine())"
@@ -208,6 +218,20 @@ class LibrariesTest {
             }
         """.trimIndent()
         assertEquals("true\n2\ntrue\ntrue", run(source, slow))
+    }
+
+    @Test
+    fun `what a collection may do with the objects of a library`() {
+        fun quick(o: Any, member: String) = QuickJava.isQuickWithLibraries(member, arrayOf(JavaV(o, "x")))
+        for (o in listOf(java.util.HashMap<String, String>(), java.util.LinkedHashMap<String, String>())) {
+            assertTrue(quick(o, "get") && quick(o, "containsKey") && quick(o, "size"))
+            // Many keys with the same hash go into a tree, which compares them.
+            assertTrue(!quick(o, "put") && !quick(o, "putIfAbsent"))
+        }
+        assertTrue(quick(java.util.HashSet<String>(), "contains") && !quick(java.util.HashSet<String>(), "add"))
+        assertTrue(quick(java.util.ArrayList<String>(), "add") && !quick(java.util.ArrayList<String>(), "sort"))
+        assertTrue(!quick(java.util.TreeSet<String>(), "contains") && !quick(java.util.PriorityQueue<String>(), "poll"))
+        assertTrue(quick(StringBuilder(), "append"))
     }
 
     @Test
