@@ -36,16 +36,20 @@ class Trace {
 
     /**
      * A call. [row] is what it performs, of which [effects] were known at the time, and [handled] does not get out of
-     * this place. [target] is null if what it calls is a value. [parts] has the arguments, and that value.
+     * this place. [target] is null if what it calls is a value. [parts] has the arguments, and that value. The use of a `var` from
+     * outside is one too, whose [target] is its [VarLabel].
      */
     class Step(
-        val what: String, val pos: Pos, val target: Any?, private val row: Ty, private val handled: Set<EffectDecl>, val parts: Span,
+        val what: String, val pos: Pos, val target: Any?, private val row: Ty, private val handled: Set<Any>, val parts: Span,
     ) : Item {
         private val effects = keys()
         private fun keys() = labels(row).first.map { it.key }.toSet()
 
         /** With [late], also if it was only found out later, which can be since something else around it performs [e]. */
-        fun performs(e: EffectDecl, late: Boolean) = e !in handled && (e in effects || late && e in keys())
+        fun performs(e: EffectDecl, late: Boolean): Boolean {
+            fun has(keys: Set<Any>) = keys.any { it !in handled && (it === e || it is VarLabel && e.isMutation) }
+            return has(effects) || late && has(keys())
+        }
     }
 }
 
@@ -53,7 +57,7 @@ class Trace {
 class Why(private val trace: Trace, private val main: Module, private val prelude: Module, private val effect: EffectDecl) {
     /** One call on the way. [passes] is what performs the effect if it is something passed to the call. */
     private class Hop(val owner: String, val step: Trace.Step, val passes: String?, val end: End?)
-    private enum class End { OPERATION, PRELUDE, JAVA, TYPE }
+    private enum class End { VAR, OPERATION, PRELUDE, JAVA, TYPE }
 
     /** Where a call may lead: into a [place], or to an [end]. */
     private class Way(val place: Trace.Place?, val end: End?, val passes: String?)
@@ -91,7 +95,7 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
     }
 
     private fun show(path: List<Hop>) = path.joinToString("\n") { h ->
-        val call = "  ${h.step.pos}: ${h.owner} calls ${h.step.what}" + h.passes?.let { " with $it" }.orEmpty()
+        val call = "  ${h.step.pos}: ${h.owner} ${if (h.end == End.VAR) "uses" else "calls"} ${h.step.what}" + h.passes?.let { " with $it" }.orEmpty()
         call + when (h.end) {
             End.PRELUDE -> ", which performs it in the prelude"
             End.JAVA -> ", which is ${(h.step.target as? FunDecl)?.java?.call?.name ?: "a function of Java"}"
@@ -138,6 +142,7 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
 
     /** Where [target] leads if it performs the effect by itself, and not because of what it is given. */
     private fun declared(target: Any?, passes: String?): Way? = when {
+        target is VarLabel -> Way(null, End.VAR, passes).takeIf { effect.isMutation }
         target is OpDecl -> Way(null, End.OPERATION, passes).takeIf { target.effect === effect || target.row?.effects.orEmpty().any { it.name == effect.name } }
         target !is FunDecl || !has(target) -> null
         else -> trace.places[target]?.let { Way(it, null, passes) } ?: Way(null, if (target.java == null) End.PRELUDE else End.JAVA, passes)

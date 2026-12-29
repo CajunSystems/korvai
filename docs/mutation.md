@@ -1,7 +1,6 @@
 # Mutation in the row
 
-The design for the [roadmap item](roadmap.md#mutation-in-the-row) of that name. Steps 1 and 2 are done: a prototype in the checker, which is not
-in this repository, ran every program there is. The rest is still to be written.
+How the [roadmap item](roadmap.md#mutation-in-the-row) of that name works, and why it is as it is.
 
 ## The rule
 
@@ -27,16 +26,16 @@ Each `var` gets a label of its own, which is an effect that only the checker see
 2. A lambda that uses `n` has the label in its row, and so has whatever calls it: `xs.forEach { ... }` performs it through `e`. All that is
    how effects work already.
 3. Where the block of `n` ends, its label turns into `Mutation` in the type of the block's result.
-4. Where a row is written, `Mutation` allows any label. Without it, the label is an error.
-5. If a function gets out by another way, such as a `var` further out, that is an error with a `fix`: write the type of that `var`, with `Mutation`.
+4. Where a row is written, `Mutation` allows any label. Without it, the label is an error. Data that has such functions may go to where the type
+   has `Mutation` too: a `List[() -> Int]` whose functions use a `var` is a `List[() -> Int / {Mutation}]`.
+5. If a function gets out by another way, that is an error with a `fix`: write the type, with `Mutation`. The ways are a `var` further out,
+   what is given to `fail`, `resume` or another operation, and a function whose own type is being inferred together with this one.
 
 `resume` has the row of the function around its handler, so labels get into that row without getting out. They are dropped at the end of the block.
 
 ## What breaks
 
-Counted with the prototype. All that does not have to change still passes; the 8 tests have not been changed yet:
-
-| | Programs | Have to change |
+| | Programs | Had to change |
 | --- | --- | --- |
 | `examples/` | 9 | 0 |
 | Code on the site | 50 | 1, the `counter` that shows today's gap |
@@ -44,7 +43,7 @@ Counted with the prototype. All that does not have to change still passes; the 8
 | Tests | 482 | 8 |
 
 The 8 put a function that uses a `var` into a type without a row: a record's field, an operation's parameter, or a `() -> Unit` parameter. Six of them
-test how a `var` moves around. **That is far from most programs, so the plan stands.**
+test how a `var` moves around. That is far from most programs, so the plan stood.
 
 ## What it costs
 
@@ -67,16 +66,20 @@ test how a `var` moves around. **That is far from most programs, so the plan sta
 - `Mutation`: not known. `fork { val add = counter(); add(1) }` is fine, as the `var` is the fiber's own, while a counter from outside is not.
   Rejecting both would forbid actors with such state, so the whole program is still looked at for these.
 
+It could skip functions whose type has no `Mutation`, but does not. It takes 1 to 4 ms for each of the examples, so there is little to gain. It also needs
+to know more of these functions than that: which operations they perform, and whether they pass on what they are given. And inside the block of a
+`var` the types do not say `Mutation` yet.
+
 ## Errors
 
 One for each function and `var`, not for each use, at the first use:
 
 ```
-field.krv:2:44: error: this function uses the var 'n' from outside, which is Mutation, but it must be pure here
-   = fix: write the type that it is passed to with / {Mutation}
+field.krv:2:39: error: using the var 'n' from outside performs Mutation, but the function passed here must be pure
+   = fix: write the type that it goes to with / {Mutation}
 ```
 
-If the `var` also gets to another fiber, that error comes first, as its `fix` is another one. `korvai why Mutation` ends at the use of the `var`,
+If the `var` also gets to another fiber and all is in one file, that error comes first, as its `fix` is another one. `korvai why Mutation` ends at the use of the `var`,
 and `--deny Mutation` works as for any effect.
 
 ## Steps
@@ -85,5 +88,8 @@ and `--deny Mutation` works as for any effect.
 | --- | --- | --- |
 | 1 | How it works, what it is called | This document. `Mutation`, as `Mut` would look like Rust's, which marks a variable |
 | 2 | Count what changes | [Done](#what-breaks) |
-| 3 | The checker, the errors, `korvai why`, `--deny`, and the docs | |
-| 4 | Let `Sharing.kt` skip what has no `Mutation`, if that makes it simpler or faster | |
+| 3 | The checker, the errors, `korvai why`, `--deny`, and the docs | Done |
+| 4 | Let `Sharing.kt` skip what has no `Mutation`, if that makes it simpler or faster | [It does neither](#what-it-does-not-do), so it stays as it is |
+
+`MutationTest` also makes functions at random, from others, `var`s and handlers. Each that the checker calls pure is called twice and has to give the
+same both times.

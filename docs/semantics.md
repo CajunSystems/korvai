@@ -19,14 +19,14 @@ is tested, on the deterministic runtime, so the times they print are exact. For 
 
 ## What a row leaves out
 
-No row means that a function performs no effects. Two things are not effects, so no row tells of them:
+No row means that a function performs no effects. A panic is not an effect, since it is a bug, so no row tells of it.
 
-- **A panic**, since it is a bug.
-- **A `var` that a function value has captured.** The function can remember something from one call to the next, so the same argument
-  can give another result:
+A `var` that a function uses only inside itself is nobody else's business, so no row tells of that either. A function value that uses a `var` from
+outside is another matter: it can remember something from one call to the next, so the same argument can give another result. Its row has the
+effect `Mutation`, also if it only reads the `var`:
 
 ```korvai run
-fun counter(): (Int) -> Int = {
+fun counter(): ((Int) -> Int / {Mutation}) = {
   var n = 0
   { x -> { n = n + x; n } }
 }
@@ -40,6 +40,9 @@ fun main() = {
 ```output
 1 2
 ```
+
+`counter` itself is pure, as each call makes a new `var`. The parentheses are needed, since a row after a result type belongs to the function
+that is declared. Nothing handles `Mutation`, and `main`, tests and entries may have it. [`mutation.md`](https://github.com/CajunSystems/korvai/blob/main/docs/mutation.md) has the details.
 
 Such a function cannot reach another fiber or actor: see [who can use a `var`](compiler.md#who-can-use-a-var).
 

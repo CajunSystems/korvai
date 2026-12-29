@@ -71,7 +71,8 @@ ok    runs out of coffee
 
 ## Rows
 
-- A function with a result type and no row is pure: `fun f(): Int = ...` can't print, fail or send. A function value may still change a `var` that it has captured, which no row shows, so calling it twice can give two results.
+- A function with a result type and no row is pure: `fun f(): Int = ...` can't print, fail or send.
+- A function value that uses a `var` from outside itself has the effect `Mutation`. Say so in the types that it goes to: `record Button(run: () -> Unit / {Mutation})`, and with parentheses as a result, `fun counter(): (() -> Int / {Mutation})`. A `var` that stays inside a function is in no row.
 - Write the row after the result type: `: Int / {Fail[String], Clock}`. Order doesn't matter.
 - Leave out the result type and the row together to have both inferred. Never do that on a `pub` function.
 - A row holds one `Fail`. Combine errors in a `type`, and convert with `mapFail(body, Wrapped)` where one layer calls another. See [errors.md]({{site}}/errors.md).

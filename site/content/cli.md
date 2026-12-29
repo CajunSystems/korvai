@@ -112,7 +112,7 @@ var 'n' at shared.krv:7:7 reaches another fiber or actor:
 ```
 
 - It answers for each `var` of that name in the program, also when none is shared.
-- Other errors have to be fixed first. One of them can be a `var` that the body of a `fork` or `spawn` uses itself: that error already says all there is.
+- Other errors have to be fixed first, but for those about `Mutation`. One of them can be a `var` that the body of a `fork` or `spawn` uses itself: that error already says all there is.
 
 ## Environment
 

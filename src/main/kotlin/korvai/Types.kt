@@ -25,9 +25,25 @@ class Var(val isRow: Boolean, var open: Boolean = false) : Ty() {
 }
 object REmpty : Ty()
 
-/** One member of a row: an [EffectDecl], or a [Rigid] row variable that stands for a set of effects. */
+/**
+ * Stands in a row for the use of one `var`, [name], from outside of the function that uses it. Where the block of that `var`
+ * ends this turns into the effect `Mutation`, so no program can write it or see it.
+ */
+class VarLabel(val name: String) {
+    /** Where a function first uses it that is further in than it is. */
+    var usedAt: Pos? = null
+
+    /** The block of the `var` has ended, and nothing outside has this in its type. The row of the function around it may, where it means nothing. */
+    var over = false
+}
+
+/** One member of a row: an [EffectDecl], a [VarLabel], or a [Rigid] row variable that stands for a set of effects. */
 class RExt(val key: Any, val args: List<Ty>, val tail: Ty) : Ty() {
-    val name get() = if (key is EffectDecl) key.name else (key as Rigid).name
+    val name get() = when (key) {
+        is EffectDecl -> key.name
+        is VarLabel -> "Mutation"
+        else -> (key as Rigid).name
+    }
 }
 
 fun prune(t: Ty): Ty {
@@ -40,7 +56,7 @@ fun labels(row: Ty): Pair<List<RExt>, Ty> {
     val out = ArrayList<RExt>()
     var r = prune(row)
     while (r is RExt) {
-        out += r
+        if ((r.key as? VarLabel)?.over != true) out += r
         r = prune(r.tail)
     }
     return out to r
@@ -101,7 +117,7 @@ class TypePrinter {
 
     fun row(t: Ty): String {
         val (ls, tail) = labels(t)
-        val effects = ls.filter { it.key is EffectDecl }.map { name(it.name, it.args) }.distinct().joinToString(", ")
+        val effects = ls.filter { it.key !is Rigid }.map { name(it.name, it.args) }.distinct().joinToString(", ")
         val tails = ls.filter { it.key is Rigid }.map { it.name }.distinct() + if (tail is Var && !tail.open) listOf(show(tail)) else emptyList()
         return when {
             tails.isEmpty() -> "{$effects}"

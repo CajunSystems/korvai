@@ -10,10 +10,13 @@ import java.util.IdentityHashMap
 fun pauses(row: Ty): Boolean {
     val (ls, tail) = labels(row)
     // An open tail stands for effects that the function does not have.
-    return tail is Var && !tail.open || ls.any { it.key !is EffectDecl || it.key.canPause }
+    return tail is Var && !tail.open || ls.any { it.key !is VarLabel && (it.key !is EffectDecl || it.key.canPause) }
 }
 
-val EffectDecl.canPause get() = !(tag.builtin && name == "Fail")
+val EffectDecl.canPause get() = !(tag.builtin && name == "Fail" || isMutation)
+
+/** Whether this is the effect of using a `var` from outside, which has no operations. */
+val EffectDecl.isMutation get() = tag.builtin && name == "Mutation"
 
 /**
  * Whether this very call can pause, in a function that can. Calling a function includes the tail calls that it leaves to its
