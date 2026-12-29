@@ -773,7 +773,8 @@ needs. [`Emit.kt`](../src/main/kotlin/korvai/Emit.kt) makes the two copies of a 
 - **The existing tests** run on the new runtime: `./gradlew fibersTest`. One that needs something of a later step is skipped and says what: handlers, deterministic
   runs, clusters or Java.
 - **With a pause at every operation**, and a stack that is full after three calls: `./gradlew pausesTest`. Otherwise a program pauses only where it
-  has to wait, and most code that goes on after a pause would never run.
+  has to wait, and most code that goes on after a pause would never run. `./gradlew stress` found nothing in the runtime with
+  `-Dkorvai.rt.pauses=true` either, only a random program that could lose a message by itself.
 - **[`PauseTest.kt`](../src/test/kotlin/korvai/PauseTest.kt)** has the cases of section 6, and runs on every engine.
 - **Numbers** from `./gradlew runtimeBench` on the machine of section 12, one run, in nanoseconds:
 
