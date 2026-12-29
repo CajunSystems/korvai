@@ -1,6 +1,7 @@
 package korvai.rt;
 
 import korvai.Exit;
+import korvai.Killed;
 import korvai.Unwind;
 
 /** A task that runs a {@link Body}, and resumes it whenever what it waits for has come. */
@@ -11,6 +12,8 @@ abstract class Fiber extends Task {
     Exit doom;
     /** Somebody may have a {@link Request} for a handler whose body this is in. */
     volatile boolean wanted;
+    /** For {@link Sim}: its node has crashed, so this must not do anything any more. */
+    boolean dropped;
     /** For {@link Sim}: how many had started before this one. */
     int order;
 
@@ -76,6 +79,7 @@ abstract class Fiber extends Task {
         }
         for (;; left = true) {
             if (left) {
+                if (dropped || thrown instanceof Killed) return Poll.PENDING;   // for good
                 if (!cx.unwinding) break;
                 Exit x = cx.overflow();
                 if (x != null) doom = x;

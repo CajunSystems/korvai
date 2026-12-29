@@ -18,6 +18,7 @@ import javax.net.ssl.ExtendedSSLSession
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLSession
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedTrustManager
 
@@ -51,9 +52,17 @@ class Tls(private val secret: ByteArray) {
         return s
     }
 
+    /** One end of a connection, for whoever reads and writes the socket itself. */
+    fun engine(client: Boolean): SSLEngine = context.createSSLEngine().apply {
+        useClientMode = client
+        enabledProtocols = arrayOf("TLSv1.3")
+    }
+
+    fun proof(s: SSLSocket, byClient: Boolean, hello: ByteArray) = proof(s.session, byClient, hello)
+
     /** Shows that the client or the server of the session [s] knows the secret and says [hello]. */
-    fun proof(s: SSLSocket, byClient: Boolean, hello: ByteArray): ByteArray {
-        val session = (s.session as ExtendedSSLSession).exportKeyingMaterialData("EXPERIMENTAL korvai cluster", ByteArray(0), 32)
+    fun proof(s: SSLSession, byClient: Boolean, hello: ByteArray): ByteArray {
+        val session = (s as ExtendedSSLSession).exportKeyingMaterialData("EXPERIMENTAL korvai cluster", ByteArray(0), 32)
         return Mac.getInstance("HmacSHA256").run {
             init(SecretKeySpec(secret, "HmacSHA256"))
             update(if (byClient) 1 else 2) // so that a side cannot be shown its own proof

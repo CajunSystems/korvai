@@ -79,9 +79,9 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 | 4 | Fibers, actors, `ask`, `race`, `timeout` and supervision on the new runtime | L | [Done](runtime-rewrite.md#16-what-step-4-did). With `Runtime.deterministic`, which their tests need |
 | 5 | `forAllSeeds`, shrinking and `replay` on it | M | [Done](runtime-rewrite.md#17-what-step-5-did). Faults need simulated clusters, so they come with step 8 |
 | 6 | The interpreter | M to L | [Done](runtime-rewrite.md#18-what-step-6-did). It can pause anywhere, so every test still runs on two engines |
-| 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | [Written](runtime-rewrite.md#19-what-step-7-did). `Java` only for what is known not to block. With an entry point for Java |
-| 8 | Sockets and clusters without a thread each, simulated ones and faults too | M | Next |
-| 9 | Remove the old runtime, and measure | M | |
+| 7 | `Java` for calls that do not block and `Blocking` for those that may. **Breaking** | M | [Done](runtime-rewrite.md#19-what-step-7-did). `Java` only for what is known not to block. With an entry point for Java |
+| 8 | Sockets and clusters without a thread each, simulated ones and faults too | M | [Written](runtime-rewrite.md#20-what-step-8-did). An `ask` between two nodes takes about a third of the time |
+| 9 | Remove the old runtime, and measure | M | Next |
 
 ## Mutation in the row
 

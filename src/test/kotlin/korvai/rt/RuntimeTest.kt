@@ -971,6 +971,79 @@ class RuntimeSchedulerTest : RuntimeTest() {
         assertTrue(done.await(30, TimeUnit.SECONDS))
         assertEquals(kept, Members.oldestFirst(all.close()).toSet())
     }
+
+    /** A node that calls [join], if that is not null. */
+    private fun node(join: korvai.Address?, body: (Live, LiveCluster) -> Unit) {
+        val folder = java.nio.file.Files.createTempDirectory("korvai")
+        val rt = Live(2, TestHost())
+        val home = korvai.ClusterHome(folder, "0123456789abcdef".repeat(2))
+        val cluster = LiveCluster(korvai.ClusterConfig("a", "test", korvai.Address("127.0.0.1", 0), listOfNotNull(join), home, null), rt)
+        try {
+            cluster.start()
+            body(rt, cluster)
+        } finally {
+            cluster.stop()
+            rt.shutdown()
+            folder.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `calls to an address that cannot be leave nothing behind`() = node(korvai.Address("127.0.0.1", 70_000)) { rt, _ ->
+        Thread.sleep(500)   // for some more calls
+        assertEquals(emptyList<Any>(), rt.jobs.filterIsInstance<Connection>())
+    }
+
+    @Test
+    fun `a caller that is gone at once leaves nothing behind`() = node(null) { rt, cluster ->
+        val c = java.nio.channels.SocketChannel.open()
+        c.close()
+        assertFailsWith<java.io.IOException> { cluster.connection(c, null) }
+        assertEquals(emptyList<Any>(), rt.jobs.filterIsInstance<Connection>())
+    }
+
+    @Test
+    fun `a member cannot pass on an address that cannot be`() = node(null) { _, cluster ->
+        for (port in listOf(-1L, 0L, 70_000L, (1L shl 32) + 80)) {
+            val e = korvai.Encoder(cluster.node())
+            e.string("127.0.0.1")
+            e.long(port)
+            assertFailsWith<korvai.Undecodable>("$port") { cluster.heardOf(e.toByteArray(), null) }
+        }
+    }
+
+    @Test
+    fun `a call that comes too late leaves nothing behind`() = node(null) { rt, cluster ->
+        cluster.stop()
+        val c = java.nio.channels.SocketChannel.open()
+        c.configureBlocking(false)
+        assertFailsWith<java.io.IOException> { cluster.connection(c) { _, _ -> } }
+        assertEquals(emptyList<Any>(), rt.jobs.filterIsInstance<Connection>())
+        assertEquals(false, c.isOpen)
+    }
+
+    @Test
+    fun `a socket can be closed while the driver looks at it`() {
+        val driver = Driver()
+        val current = java.util.concurrent.atomic.AtomicReference<java.nio.channels.Pipe.SourceChannel?>()
+        val over = java.util.concurrent.atomic.AtomicBoolean()
+        val closer = kotlin.concurrent.thread { while (!over.get()) current.getAndSet(null)?.close() }
+        try {
+            val end = System.nanoTime() + 1_000_000_000
+            while (System.nanoTime() < end) {
+                val pipe = java.nio.channels.Pipe.open()
+                pipe.sink().write(java.nio.ByteBuffer.wrap(byteArrayOf(1)))
+                driver.want(driver.add(pipe.source()) { _, _ -> }, java.nio.channels.SelectionKey.OP_READ)
+                current.set(pipe.source())
+                driver.poll(null, 0)
+                pipe.sink().close()
+            }
+        } finally {
+            over.set(true)
+            closer.join()
+            driver.close()
+        }
+    }
 }
 
 class RuntimeSimTest : RuntimeTest() {

@@ -57,11 +57,10 @@ val fallbackTest = testVariant("fallbackTest", "Runs the tests without the JDK's
     systemProperty("korvai.fallback", "true")
 }
 
-// The new runtime does not have everything yet: tests that need more are skipped, and say what for.
 val fibersTest = testVariant("fibersTest", "Runs the tests on the new runtime, korvai.rt.") {
     systemProperty("korvai.fibers", "true")
-    // Clusters come last, and the others do not run programs in this process.
-    exclude("korvai/LiveCluster*", "korvai/rt/*", "korvai/Shrink*")
+    // These do not run programs.
+    exclude("korvai/rt/*", "korvai/Shrink*")
 }
 
 // Otherwise a program pauses only where it has to wait, and hardly any code that goes on after a pause would run.

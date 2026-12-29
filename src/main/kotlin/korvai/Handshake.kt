@@ -14,7 +14,9 @@ import java.security.MessageDigest
  */
 internal class Refused(
     message: String, val peer: NodeId? = null, val report: Boolean = false, val nameTaken: Boolean = false, val holder: Hello? = null,
-) : Exception(message)
+) : RuntimeException(message)
+
+internal fun otherSecret(file: Path) = Refused("it has a different cluster secret (see KORVAI_SECRET or $file)", report = true)
 
 /** What the caller wants: to be a member of the cluster, or only to ask how it is doing. */
 internal enum class Purpose { MEMBER, STATUS }
@@ -57,7 +59,7 @@ internal class Channel(tls: Tls, plain: Socket, client: Boolean, mine: Hello, se
         write(tls.proof(socket, client, hello))
         val answer = read()
         if (!MessageDigest.isEqual(read(), tls.proof(socket, !client, answer)))
-            throw Refused("it has a different cluster secret (see KORVAI_SECRET or $secretFile)", report = true)
+            throw otherSecret(secretFile)
         theirs = Hello.read(answer)
     }
 

@@ -41,6 +41,9 @@ class TestHost : Host {
     override fun some(value: Any?) = listOf(value)
     override fun none() = listOf<Any?>()
     override fun timeout() = TimedOut
+    override fun data(constructor: String, vararg fields: Any?) = throw UnsupportedOperationException()
+    override fun constructor(type: String, name: String) = null
+    override fun entry(name: String) = null
     override fun println(line: String) = kotlin.io.println(line)
     override fun readLine() = ""
     override fun report(actor: String, exit: Exit) = report("$actor: ${describe(exit)}")

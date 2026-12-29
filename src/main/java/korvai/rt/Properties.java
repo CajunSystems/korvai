@@ -5,6 +5,7 @@ import java.util.List;
 import korvai.Attempt;
 import korvai.Exit;
 import korvai.Exploration;
+import korvai.Killed;
 import korvai.Panic;
 import korvai.Pos;
 import korvai.Unwind;
@@ -41,7 +42,7 @@ public final class Properties {
                     at = 0;
                     cx.env = outer;
                     cx.depth = depth;
-                    if (x instanceof Unwind) throw x;
+                    if (x instanceof Unwind || x instanceof Killed) throw x;
                     attempt.setExit(x);
                     x = null;
                     // A body that only computes would keep the others waiting.

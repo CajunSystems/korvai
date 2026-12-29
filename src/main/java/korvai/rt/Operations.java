@@ -2,13 +2,19 @@ package korvai.rt;
 
 import java.util.List;
 import java.util.function.Supplier;
+import korvai.ActorNameV;
 import korvai.DataV;
 import korvai.DurationV;
+import korvai.EntryV;
 import korvai.Exit;
 import korvai.Failure;
+import korvai.NodeId;
 import korvai.Panic;
 import korvai.Pos;
+import korvai.RemoteRef;
+import korvai.SpawnProblem;
 import kotlin.Unit;
+import kotlinx.collections.immutable.ExtensionsKt;
 
 /**
  * The operations of the prelude's effects, by their names, which compiled code calls directly. Each does what it means by default,
@@ -183,21 +189,28 @@ public final class Operations {
         Handler h = handler(cx, "Actor");
         if (h != null) return h.perform(cx, "watch", pos, target, message);
         return perform(cx, "watch", pos, c -> {
+            RemoteRef far = ClusterNode.far((Recipient) target, c);
+            Actor.Map to = (x, event) -> Code.callNow(x, message, event, pos);
+            if (far != null) {
+                c.check();
+                ClusterNode.of(c).watch(far, c.env.actor(), to, c.worker);
+                return Unit.INSTANCE;
+            }
             if (!(target instanceof Actor a)) throw Exits.panic("this is where an answer goes, and not an actor that can be watched");
-            return Actors.watchNow(c, a, (x, event) -> Code.callNow(x, message, event, pos));
+            return Actors.watchNow(c, a, to);
         });
     }
 
     public static Object send(Ctx cx, Object to, Object message, Pos pos) {
         Handler h = handler(cx, "Actors");
         if (h != null) return h.perform(cx, "send", pos, to, message);
-        return perform(cx, "send", pos, c -> Actors.sendNow(c, (Ref) to, message));
+        return perform(cx, "send", pos, c -> Actors.sendNow(c, (Recipient) to, message));
     }
 
     public static Object sendWithin(Ctx cx, Object to, Object message, Object d, Pos pos) {
         Handler h = handler(cx, "Actors");
         if (h != null) return h.perform(cx, "sendWithin", pos, to, message, d);
-        return then(cx, perform(cx, "sendWithin", pos, c -> Actors.sendWithinNow(c, (Ref) to, message, nanos(d))), pos, (c, sent) -> {
+        return then(cx, perform(cx, "sendWithin", pos, c -> Actors.sendWithinNow(c, (Recipient) to, message, nanos(d))), pos, (c, sent) -> {
             if (sent == Boolean.TRUE) return Unit.INSTANCE;
             return fail(c, host(c).timeout(), pos);
         });
@@ -205,7 +218,7 @@ public final class Operations {
 
     /** The prelude's function. */
     public static Object ask(Ctx cx, Object[] args, Pos pos) {
-        Ref to = (Ref) args[0];
+        Recipient to = (Recipient) args[0];
         Actor.Map request = (x, answer) -> Code.callNow(x, args[1], answer, pos);
         long nanos = nanos(args[2]);
         Handler h = handler(cx, "Actors");
@@ -238,6 +251,107 @@ public final class Operations {
                 default -> OnFull.DROP_OLDEST;
             });
         }
+    }
+
+    /** What an {@link EntryV} has as its mailbox. */
+    public static Object limit(Object mailbox) { return Limit.of(mailbox); }
+
+    /** The mailbox for that, or null if it has no limit. */
+    static Bounded mailbox(Object limit) { return limit instanceof Limit l ? new Bounded((int) Math.min(l.capacity, Integer.MAX_VALUE), l.onFull) : null; }
+
+    // ---- Cluster ----
+
+    private interface OnNode { Object apply(ClusterNode n, Ctx cx); }
+
+    private static Object onNode(Ctx cx, String what, Pos pos, OnNode op) {
+        return perform(cx, what, pos, c -> {
+            c.check();
+            return op.apply(ClusterNode.of(c), c);
+        });
+    }
+
+    private static Object node(Ctx cx, String name) { return host(cx).data("Node", name); }
+    private static String name(Object node) { return (String) ((DataV) node).get(0); }
+
+    public static Object node(Ctx cx, Pos pos) {
+        Handler h = handler(cx, "Cluster");
+        if (h != null) return h.perform(cx, "node", pos);
+        return onNode(cx, "node", pos, (n, c) -> node(c, n.name()));
+    }
+
+    public static Object nodes(Ctx cx, Pos pos) {
+        Handler h = handler(cx, "Cluster");
+        if (h != null) return h.perform(cx, "nodes", pos);
+        return onNode(cx, "nodes", pos, (n, c) -> ExtensionsKt.toPersistentList(n.reachable().stream().map(p -> node(c, p)).toList()));
+    }
+
+    public static Object lookup(Ctx cx, Object name, Pos pos) {
+        Handler h = handler(cx, "Cluster");
+        if (h != null) return h.perform(cx, "lookup", pos, name);
+        return onNode(cx, "lookup", pos, (n, c) -> {
+            Object found = n.lookup((ActorNameV) name);
+            if (found == null) return host(c).data("NotFound");
+            return found instanceof NodeId o ? host(c).data("OtherType", node(c, o.getName())) : host(c).data("Found", found);
+        });
+    }
+
+    public static Object members(Ctx cx, Object group, Pos pos) {
+        Handler h = handler(cx, "Cluster");
+        if (h != null) return h.perform(cx, "members", pos, group);
+        return onNode(cx, "members", pos, (n, c) -> ExtensionsKt.toPersistentList(n.members((ActorNameV) group)));
+    }
+
+    public static Object register(Ctx cx, Object name, Object lost, Pos pos) {
+        Handler h = handler(cx, "Cluster");
+        if (h != null) return h.perform(cx, "register", pos, name, lost);
+        return onNode(cx, "register", pos, (n, c) -> n.register((ActorNameV) name, c.env.actor(), (x, winner) -> Code.callNow(x, lost, winner, pos), c.worker));
+    }
+
+    public static Object joinGroup(Ctx cx, Object group, Pos pos) {
+        Handler h = handler(cx, "Cluster");
+        if (h != null) return h.perform(cx, "joinGroup", pos, group);
+        return onNode(cx, "joinGroup", pos, (n, c) -> {
+            n.join((ActorNameV) group, c.env.actor(), c.worker);
+            return Unit.INSTANCE;
+        });
+    }
+
+    public static Object spawnOn(Ctx cx, Object node, Object entry, Object arg, Pos pos) {
+        Handler h = handler(cx, "Cluster");
+        if (h != null) return h.perform(cx, "spawnOn", pos, node, entry, arg);
+        return then(cx, onNode(cx, "spawnOn", pos, (n, c) -> n.spawnOn(c, name(node), (EntryV) entry, arg)), pos,
+            (c, v) -> v instanceof SpawnProblem p ? fail(c, host(c).data(p.getCtor()), pos) : v);
+    }
+
+    // ---- Network ----
+
+    public static Object partition(Ctx cx, Object a, Object b, Pos pos) {
+        Handler h = handler(cx, "Network");
+        if (h != null) return h.perform(cx, "partition", pos, a, b);
+        return perform(cx, "partition", pos, c -> {
+            c.check();
+            Nodes.partition(c, name(a), name(b));
+            return Unit.INSTANCE;
+        });
+    }
+
+    public static Object heal(Ctx cx, Object a, Object b, Pos pos) {
+        Handler h = handler(cx, "Network");
+        if (h != null) return h.perform(cx, "heal", pos, a, b);
+        return perform(cx, "heal", pos, c -> {
+            c.check();
+            Nodes.heal(c, name(a), name(b));
+            return Unit.INSTANCE;
+        });
+    }
+
+    public static Object crash(Ctx cx, Object node, Pos pos) {
+        Handler h = handler(cx, "Network");
+        if (h != null) return h.perform(cx, "crash", pos, node);
+        return perform(cx, "crash", pos, c -> {
+            c.check();
+            return Nodes.crash(c, name(node), Unit.INSTANCE);
+        });
     }
 
     // ---- Supervision ----

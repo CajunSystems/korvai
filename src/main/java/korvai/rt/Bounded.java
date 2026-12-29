@@ -11,7 +11,10 @@ import kotlin.Unit;
  * drop the oldest message, a sender has to take out what only the receiver may take from a {@link Mailbox}.
  */
 final class Bounded {
-    static final Sender STUCK = new Sender(null, null, null);
+    static final Sender STUCK = new Sender(null, null, null, null);
+
+    /** Hears that there was room for a message. */
+    interface In { void isIn(Worker from); }
 
     private final int capacity;
     private final OnFull onFull;
@@ -31,19 +34,23 @@ final class Bounded {
     static final class Sender extends Timer {
         private final Bounded mailbox;
         private final Object message;
+        /** Instead of a fiber that waits, or null. */
+        private final In in;
         /** Whether its sender wants to know if this is {@link #done}. */
         boolean answers;
         private volatile boolean done;
 
-        private Sender(Bounded mailbox, Fiber fiber, Object message) {
+        private Sender(Bounded mailbox, Fiber fiber, Object message, In in) {
             super(fiber);
             this.mailbox = mailbox;
             this.message = message;
+            this.in = in;
         }
 
         private void done(Worker from) {
             done = true;
             if (fiber != null) fiber.wake(from);
+            if (in != null) in.isIn(from);
         }
 
         @Override boolean ready() { return done || due; }
@@ -69,12 +76,14 @@ final class Bounded {
      * Null if the message is in or dropped, or else what it waits as, on behalf of {@code by}. If that is the {@code receiver},
      * it does not wait, and this is {@link #STUCK}. Asking first would not do, as others can fill the mailbox in between.
      */
-    synchronized Sender offer(Object message, Fiber by, boolean receiver) {
+    Sender offer(Object message, Fiber by, boolean receiver) { return offer(message, by, receiver, null); }
+
+    synchronized Sender offer(Object message, Fiber by, boolean receiver, In in) {
         if (closed) return null;
         if (held == capacity) switch (onFull) {
             case BLOCK -> {
                 if (receiver) return STUCK;
-                Sender s = new Sender(this, by, message);
+                Sender s = new Sender(this, by, message, in);
                 senders.add(s);
                 return s;
             }
@@ -91,6 +100,9 @@ final class Bounded {
         queue.add(message);
         return null;
     }
+
+    /** How many messages of one other node may be on their way to this at once, or 0 if nobody waits for room. */
+    long window() { return onFull == OnFull.BLOCK ? Math.min(capacity, ClusterNode.WINDOW) : 0; }
 
     synchronized boolean isEmpty() { return queue.isEmpty(); }
 

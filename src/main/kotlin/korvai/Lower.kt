@@ -182,15 +182,10 @@ class Lower(private val module: Module, private val platform: Platform) {
     fun value(f: IrFun) = bridge(f, f.name, f.params.size, f.pos) { ICall(f, it, f.pos) }
 
     private fun extern(d: FunDecl, args: List<Ir>, pos: Pos): Ir {
-        if (platform == Platform.FIBERS && d.java == null && d.fullName !in Fibers.functions) throw NotYet("'${d.fullName}'", pos)
         return if (d.java == null) ICallNative(d.fullName, args, pos, pauses(d.signature.row) || d.fullName in RUNS) else ICallJava(d.java.call, args, pos)
     }
 
-    private fun perform(op: OpDecl, args: List<Ir>, pos: Pos): Ir {
-        val effect = op.effect
-        if (platform == Platform.FIBERS && effect.tag.builtin && effect.name !in Fibers.effects) throw NotYet("the effect ${effect.name}", pos)
-        return IPerform(op, home(effect).name, args, pos)
-    }
+    private fun perform(op: OpDecl, args: List<Ir>, pos: Pos) = IPerform(op, home(op.effect).name, args, pos)
 
     private fun irFun(d: FunDecl) = funs[d] ?: home(d).lowered(platform).funs.getValue(d)
     private fun default(p: Param, home: Module) = defaults[p] ?: home.lowered(platform).defaults.getValue(p)

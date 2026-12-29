@@ -32,6 +32,8 @@ public class Actor extends Fiber implements Ref {
     private final Group owner;
     private final Group.Owned owned = new Group.Owned(this);
     private final Actor supervisor;
+    /** The node of a cluster that it is on, or null. */
+    final ClusterNode node;
 
     private final Mailbox<Object> open;
     /** Instead of {@link #open} if it has a limit. */
@@ -57,16 +59,18 @@ public class Actor extends Fiber implements Ref {
     /** Written before {@link #closed}. */
     private Object reason;
 
-    Actor(Scheduler rt, String name, Group owner, Actor supervisor, Bounded bounded) {
+    Actor(Scheduler rt, String name, Group owner, Actor supervisor, Bounded bounded, ClusterNode node) {
         super(rt);
         this.name = name;
         this.owner = owner;
         this.supervisor = supervisor;
         this.bounded = bounded;
+        this.node = node;
         open = bounded == null ? new Mailbox<>() : null;
     }
 
     @Override public String name() { return name; }
+    @Override public ClusterNode node() { return node; }
     public long incarnation() { return incarnation; }
     Region region() { return region; }
 
@@ -77,6 +81,7 @@ public class Actor extends Fiber implements Ref {
         prepare(parent, handlers, body);
         if (owner != null && !owner.actors.add(owned)) throw new Unwind();
         rt.started(this);
+        if (node != null && owner != null) node.running.increment();
         wake(from);
     }
 
@@ -209,13 +214,14 @@ public class Actor extends Fiber implements Ref {
         boolean watched = false;
         Member last = listeners.close();
         if (last != null) for (Member m : Members.oldestFirst(last)) {
-            watched |= m instanceof Watcher;
+            watched |= m.watches();
             m.hear(this, Sign.CLOSED, w);
         }
         if (!watched && exit != null && !(exit instanceof Unwind)) unheard(exit);
         if (owner != null) {
             owner.actors.remove(owned);
             owned.clear();
+            if (node != null) node.running.decrement();
         }
         become(Phase.CLOSED);   // last, as whoever has stopped it goes on then
     }
@@ -249,6 +255,8 @@ public class Actor extends Fiber implements Ref {
             this.by = by;
             this.to = to;
         }
+
+        @Override boolean watches() { return true; }
 
         @Override void hear(Actor a, Sign sign, Worker from) {
             Actor by = this.by;
@@ -287,6 +295,20 @@ public class Actor extends Fiber implements Ref {
         Event e = new Event(event, to);
         if (open != null) open.offer(e); else bounded.add(e);
         wake(from);
+    }
+
+    /** For a message of another node: {@code in} is told once there was room for it, or no need for any more. */
+    final void deliver(Object message, Worker from, Bounded.In in) {
+        Object m = message == null ? NULL : message;
+        if (!closed && bounded != null) {
+            Bounded.Sender s = bounded.offer(m, null, false, in);
+            wake(from);
+            if (s != null) return;   // it hears of it later
+        } else if (!closed) {
+            open.offer(m);
+            wake(from);
+        }
+        if (in != null) in.isIn(from);
     }
 
     @Override public final void deliver(Object message, Ctx from) {
