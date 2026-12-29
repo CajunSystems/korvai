@@ -10,6 +10,8 @@ import java.util.ArrayDeque;
  * drop the oldest message, a sender has to take out what only the receiver may take from a {@link Mailbox}.
  */
 final class Bounded {
+    static final Sender STUCK = new Sender(null, null, null);
+
     private final int capacity;
     private final OnFull onFull;
     private final ArrayDeque<Object> queue = new ArrayDeque<>();
@@ -25,14 +27,16 @@ final class Bounded {
     }
 
     /** A message for which there was no room. Its sender waits for that, unless it is null. */
-    final class Sender extends Timer {
+    static final class Sender extends Timer {
+        private final Bounded mailbox;
         private final Object message;
         /** Whether its sender wants to know if this is {@link #done}. */
         boolean answers;
         private volatile boolean done;
 
-        private Sender(Fiber fiber, Object message) {
+        private Sender(Bounded mailbox, Fiber fiber, Object message) {
             super(fiber);
+            this.mailbox = mailbox;
             this.message = message;
         }
 
@@ -45,13 +49,13 @@ final class Bounded {
 
         @Override Object take(Ctx cx) {
             disarm(cx);
-            if (!done) giveUp(this);
+            if (!done) mailbox.giveUp(this);
             return answers ? done : null;
         }
 
         @Override void abandon(Ctx cx) {
             disarm(cx);
-            giveUp(this);
+            mailbox.giveUp(this);
         }
     }
 
@@ -60,12 +64,16 @@ final class Bounded {
     /** Never held up. */
     synchronized void add(Actor.Event e) { if (!closed) queue.add(e); }
 
-    /** Null if the message is in or dropped, or else what it waits as, on behalf of {@code by}. */
-    synchronized Sender offer(Object message, Fiber by) {
+    /**
+     * Null if the message is in or dropped, or else what it waits as, on behalf of {@code by}. If that is the {@code receiver},
+     * it does not wait, and this is {@link #STUCK}. Asking first would not do, as others can fill the mailbox in between.
+     */
+    synchronized Sender offer(Object message, Fiber by, boolean receiver) {
         if (closed) return null;
         if (held == capacity) switch (onFull) {
             case BLOCK -> {
-                Sender s = new Sender(by, message);
+                if (receiver) return STUCK;
+                Sender s = new Sender(this, by, message);
                 senders.add(s);
                 return s;
             }
@@ -82,9 +90,6 @@ final class Bounded {
         queue.add(message);
         return null;
     }
-
-    /** Whether a sender would have to wait. */
-    synchronized boolean blocks() { return onFull == OnFull.BLOCK && !closed && held == capacity; }
 
     synchronized boolean isEmpty() { return queue.isEmpty(); }
 

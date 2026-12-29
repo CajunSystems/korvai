@@ -57,9 +57,7 @@ public final class Actors {
             to.deliver(message, cx);
             return null;
         }
-        if (a == cx.env.actor() && cx.env.ownsMailbox() && a.bounded.blocks())
-            throw Exits.panic("actor '" + a.name() + "' would wait forever: its own mailbox is full, and only it can make room");
-        Wait w = a.offer(message, cx);
+        Wait w = a.offer(message, cx, a == cx.env.actor() && cx.env.ownsMailbox());
         return w == null ? null : cx.pause(w);
     }
 
@@ -74,7 +72,7 @@ public final class Actors {
             to.deliver(message, cx);
             return true;
         }
-        Bounded.Sender s = a.offer(message, cx);
+        Bounded.Sender s = a.offer(message, cx, false);
         if (s == null) return true;
         s.answers = true;
         s.arm(cx, nanos);

@@ -289,13 +289,17 @@ public class Actor extends Fiber implements Ref {
         Worker w = from == null ? null : from.worker;
         if (closed) return;
         Object m = message == null ? NULL : message;
-        if (open != null) open.offer(m); else bounded.offer(m, null);
+        if (open != null) open.offer(m); else bounded.offer(m, null, false);
         wake(w);
     }
 
-    /** For a sender that waits if it has to: null if it does not, or else for what. */
-    final Bounded.Sender offer(Object message, Ctx from) {
-        Bounded.Sender s = bounded.offer(message == null ? NULL : message, from.fiber);
+    /**
+     * For a sender that waits if it has to: null if it does not, or else for what. It is a panic if it has to and is the
+     * {@code receiver}, as it would wait forever.
+     */
+    final Bounded.Sender offer(Object message, Ctx from, boolean receiver) {
+        Bounded.Sender s = bounded.offer(message == null ? NULL : message, from.fiber, receiver);
+        if (s == Bounded.STUCK) throw Exits.panic("actor '" + name + "' would wait forever: its own mailbox is full, and only it can make room");
         if (s == null) wake(from.worker);
         return s;
     }

@@ -600,6 +600,18 @@ class RuntimeActorTest : RuntimeTest() {
             receive()
         }
 
+    /** In one step, or somebody could fill the mailbox after the actor has seen room in it, and it would wait for itself. */
+    @Test
+    fun `sending to a full mailbox of its own never waits, whoever filled it`() {
+        val full = Bounded(1, BLOCK)
+        assertEquals(null, full.offer("from another", null, false))
+        assertEquals(Bounded.STUCK, full.offer("its own", null, true))
+        assertEquals("from another", full.poll(null))
+        assertEquals(null, full.poll(null))
+        assertEquals(null, full.offer("its own", null, true))
+        assertEquals("its own", full.poll(null))
+    }
+
     @Test
     fun `a finally block does not wait for room, and its message still comes`() = gives(listOf(1, 2)) {
         val me = self()
@@ -720,6 +732,7 @@ class RuntimeSchedulerTest : RuntimeTest() {
         val rt = Live(1, TestHost())
         assertFailsWith<Panic> { rt.run(body { rt.run(body { }) }) }
         rt.shutdown()
+        assertFailsWith<IllegalStateException> { rt.run(body { }) }
     }
 
     /** Not a tail call: {@code 1 + count(n - 1)}, which waits [every] so many calls and at the end. */

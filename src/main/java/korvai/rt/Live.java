@@ -31,6 +31,7 @@ public final class Live extends Scheduler {
     /** Runs {@code body} as the main actor and waits for it and all that it has started. Not for a thread of a runtime. */
     public Object run(Body body) {
         if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
+        if (shutdown) throw new IllegalStateException("the runtime has been shut down");
         CountDownLatch over = new CountDownLatch(1);
         Root root = new Root(this) {
             @Override void over(Worker w) { over.countDown(); }
