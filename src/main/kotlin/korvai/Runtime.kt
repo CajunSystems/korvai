@@ -619,11 +619,14 @@ class ActorCell(
         ensureRoom(LOCK_ROOM)
         // That took long enough for another processor to have sent something.
         open.poll()?.let { return it }
-        repeat(YIELDS) {
-            Thread.yield()
-            by.check()
-            open.poll()?.let { return it }
-        }
+        val start = if (isNative) System.nanoTime() else 0
+        do {
+            repeat(YIELDS) {
+                Thread.yield()
+                by.check()
+                open.poll()?.let { return it }
+            }
+        } while (isNative && System.nanoTime() - start < PATIENCE)
         return null
     }
 
@@ -746,11 +749,15 @@ class ActorCell(
     }
 
     private companion object {
+        /** How often others may run before a thread waits. On a JVM more than this made some programs slower. */
+        const val YIELDS = 4
+
         /**
-         * How often others may run before a thread waits. More than this gained little on 4 cores, and takes time from those
-         * that compute. An executable gets through its turns faster than through the work that an answer takes.
+         * An executable goes on with that for so many nanoseconds, as it gets through its turns long before most answers
+         * come. This is a time and not a number of turns, as how long those take changes with all the code around them.
+         * 3,000 were too few for an `ask` on 4 cores.
          */
-        val YIELDS = if (isNative) 16 else 8
+        const val PATIENCE = 10_000L
 
         /** Stands for null, which the queue does not take. */
         val NULL = Any()
