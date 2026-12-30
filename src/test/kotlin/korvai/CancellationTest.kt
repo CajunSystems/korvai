@@ -94,7 +94,7 @@ class CancellationTest : KorvaiTest() {
         "race" to "{ race([{ long() }, { Clock.sleep(1.millis); 1 }]); () }",
         "try" to "try { Clock.sleep(1.millis) } finally { note(\"x\"); Clock.sleep(1.millis); drop(\"x\") }",
         "recover" to "recover({ Clock.sleep(1.millis); fail(1) }) { _: Int -> Clock.sleep(1.millis) }",
-        "ask" to "scope { val a = echo(); recover({ ask(a, { r -> r }, 1.second); () }) { _ -> note(\"wrong\") } }",
+        "ask" to "scope { val a = echo(); recover({ ask(a, { r -> r }, 1.minute); () }) { _ -> note(\"wrong\") } }",
         "receive" to "{ alone { val m: Option[Int] = receiveWithin(2.millis); num(m) }; () }",
         "a handler" to "{ var n = 0; handle { par([1, 2]) { _ -> op() }; () } with Op { op() -> { n = n + 1; Clock.sleep(1.millis); resume(n) } } }",
         "a clause that gives up" to "handle scope { fork { op() }; long(); () } with Op { op() -> () }",
@@ -105,23 +105,39 @@ class CancellationTest : KorvaiTest() {
         "fail" to "failIn(\"cleanup\")",
     )
 
+    /** These cannot be in a deterministic run. They are not combined with each other, as none of them can be in another one. */
+    private val liveWaits = mapOf(
+        "a deterministic run that uses a handler around it" to "handle Runtime.deterministic(1).run { op() } with Op { op() -> { long(); resume(1) } }",
+        "fibers of a deterministic run that use a handler around it" to
+            "{ var n = 0; handle Runtime.deterministic(1).run { par([1, 2, 3]) { _ -> loop { op() } }.size } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
+        "a search" to "{ forAllSeeds(1_000_000_000) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) } } }; 1 }",
+    )
+    private val liveEnds = mapOf(
+        "a handler around a deterministic run gives up" to "handle Runtime.deterministic(1).run { scope { fork { askers() }; body(); () } } with Stop { stop() -> () }",
+        "a handler around a deterministic run fails" to
+            "recover({ handle Runtime.deterministic(1).run { scope { fork { askers() }; body(); () } } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
+    )
+    private val liveCleanups = mapOf(
+        "a deterministic run" to "Runtime.deterministic(1).run { par([1, 2]) { _ -> Clock.sleep(1.second) }; () }",
+        "a file" to "withFilesOnDisk { recover({ listFolder(\"\"); () }) { _: FileError -> note(\"wrong\") } }",
+    )
+
     /**
      * What the prelude has that is in none of these, and why. Whatever can wait, or runs something that can, belongs into the maps
      * above. If it cannot be there, a test of its own has to show what happens if it is cancelled, and is named here.
      */
     private val elsewhere = mapOf(
         "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation",
-        "only for searches: `cancelling ends a search`" to "forAllSeeds replay int bool string oneOf list",
+        "only for searches, as `a search` is there" to "replay int bool string oneOf list",
         "waits for a person: `a cancelled readLine leaves the line to the next one`" to "readLine",
         "a cluster: `a cancelled cluster cleans up on every node that is there`, and LiveClusterTest" to
             "DeterministicRuntime.cluster entry spawnOn partition heal crash",
-        "calls that block: FilesTest and `a blocking call in a finally block is not interrupted`" to
-            "withFilesOnDisk fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove",
-        "ends in one of the operations of Files" to "readBytes writeBytes appendText listFolder createFolder fileInfo deleteFile moveFile",
+        "calls that block: `a file that nobody writes to can be cancelled, and holds up nobody` and `files in a finally block`" to
+            "fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove",
+        "ends in one of the operations of Files" to "readBytes writeBytes appendText createFolder fileInfo deleteFile moveFile",
         "what `supervise` performs" to "startChild restartChild haltChild releaseChild",
         "only asks: `ask` is there" to "findChild",
         "`fail` with another error" to "mapFail",
-        "always there, as the runs are" to "DeterministicRuntime.run",
     )
 
     @Test
@@ -132,7 +148,7 @@ class CancellationTest : KorvaiTest() {
         val names = decls.filterIsInstance<EffectDecl>().flatMap { e -> e.ops.map { it.name } } + decls.filterIsInstance<FunDecl>()
             .filter { f -> (f.isPub || f.receiver != null) && (f.row.waits() || f.row?.effects?.isNotEmpty() == true || f.params.any { p -> (p.type as? FunType)?.row.waits() }) }.map { it.fullName }
         val said = elsewhere.values.flatMap { it.split(' ') }
-        val code = (waits.values + ends.values + cleanups.values).joinToString("\n")
+        val code = listOf(waits, ends, cleanups, liveWaits, liveEnds, liveCleanups).flatMap { it.values }.joinToString("\n")
         val used = names.filter { Regex("(?<![A-Za-z])${it.substringAfter('.')}(?![A-Za-z])").containsMatchIn(code) }
         assertEquals("", (names - used.toSet() - said.toSet()).distinct().joinToString(), "a new way to wait has to be in `waits`, `ends` and `cleanups`, see .claude/skills/scenarios")
         assertEquals("", (said - names.toSet()).joinToString(), "the prelude does not have these any more")
@@ -142,7 +158,7 @@ class CancellationTest : KorvaiTest() {
     private fun table(cases: Map<String, String>, param: String) = "[\n" + cases.entries.joinToString(",\n") { (name, code) -> "(\"$name\", { $param$code })" } + ",\n]"
 
     private fun source(live: Boolean, main: String): String {
-        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]}"
+        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]${if (live) ", Blocking" else ""}}"
         return """
             effect Log { note(s: String): Unit; drop(s: String): Unit; seen(s: String): Boolean }
             effect Quit { quit(): Int }
@@ -163,14 +179,14 @@ class CancellationTest : KorvaiTest() {
             fun full(): Ref[Ref[Int]] / {Actors, Clock} = { val a = spawn("full", mailbox = Bounded(1)) { long() }; send(a, me()); a }
             // In an actor, as only they can receive.
             fun alone[e](body: () -> Int / {Actor[Int], Actors, Clock | e}): Int / {Fiber, Actors, Clock | e} = Runtime.live.run { body() }
-            fun waits(): List[(String, () -> Int / $row)] = ${table(waits, "")}
-            fun ends(): List[(String, (() -> Int / $row) -> Unit / $row)] = ${table(ends, "body -> ")}
-            fun cleanups(): List[(String, () -> Unit / $row)] = ${table(cleanups, "")}
+            fun waits(): List[(String, () -> Int / $row)] = ${table(if (live) waits + liveWaits else waits, "")}
+            fun ends(): List[(String, (() -> Int / $row) -> Unit / $row)] = ${table(if (live) ends + liveEnds else ends, "body -> ")}
+            fun cleanups(): List[(String, () -> Unit / $row)] = ${table(if (live) cleanups + liveCleanups else cleanups, "")}
             fun work(wait: () -> Int / $row, cleanup: () -> Unit / $row): Int / $row =
               try {
                 try { note("in"); wait(); note("late"); 1 } finally { note("a"); cleanup(); note("b") }
               } finally { note("c") }
-            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock} = {
+            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock${if (live) ", Blocking" else ""}} = {
               var log = []
               handle {
                 handle (recover({ end({ work(wait, cleanup) }); 0 }) { _ -> 0 }) with Quit { quit() -> 0 }
@@ -231,8 +247,9 @@ class CancellationTest : KorvaiTest() {
             true,
             """
             fun main() = {
+              val alone = ${(liveWaits + liveEnds + liveCleanups).keys.joinToString(", ", "[", "]") { "\"$it\"" }}
               waits().forEach { y -> val (wait, w) = y
-                par(ends()) { x -> val (end, by) = x; par(cleanups()) { z -> val (cleanup, c) = z; check(end, wait, cleanup, cell(by, w, c)) } }
+                par(ends()) { x -> val (end, by) = x; par(cleanups()) { z -> val (cleanup, c) = z; val apart = [end, wait, cleanup].filter { s -> alone.contains(s) }.size < 2; if apart { check(end, wait, cleanup, cell(by, w, c)) } } }
               }
               println("done")
             }

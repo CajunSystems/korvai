@@ -71,6 +71,8 @@ The handler in memory must not promise more than a disk does, or tests pass and 
 - **A write can stop half way,** when the disk is full or the fiber is cancelled. To replace a file so that others see the old or the new one,
   write another file next to it and use `moveFile`. It does this in one step, and fails if the two are on different disks.
 - **Two fibers that write to one file at once** leave one of the two texts, or a mixture. An actor for the file avoids that.
+- **A pipe can be read and written** like a file, and waits for whoever has its other end. Cancelling ends that. A thread may stay behind until somebody
+  comes to that end.
 - **Paths** are strings with `/`. Those that do not begin with one start from the folder where the program runs.
 - **Whole files only,** up to 2 GB. Larger ones need streams, which are not in the first version, and neither are links, permissions and
   watching a folder.

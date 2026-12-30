@@ -104,6 +104,51 @@ class FilesTest : KorvaiTest() {
     }
 
     @Test
+    fun `a file that nobody writes to can be cancelled, and holds up nobody`() {
+        // A pipe. Windows has none in a folder.
+        if (File.separatorChar != '/') return
+        val pipes = List(40) { file("pipe$it").path }
+        fun make() = assertEquals(0, ProcessBuilder(listOf("mkfifo") + pipes).start().waitFor())
+        for (operation in listOf("readText(p); ()", "writeText(p, \"x\")")) assertEquals(
+            "None 40 done".also { make() },
+            main(
+                """
+                val r = timeout(200.millis) { par([${pipes.joinToString { "\"$it\"" }}]) { p -> try { recover({ $operation }) { e -> println(e.toString) } } finally { recover({ writeText(p + ".end", "x"); deleteFile(p) }) { e -> println(e.toString) } } } }
+                println("${'$'}{r} ${'$'}{listFolder("$base").filter { f -> f.contains(".end") }.size} done")
+                """.let { "recover({ $it }) { e -> println(e.toString) }" },
+            ),
+        )
+        make()
+        // With somebody at the other end it is a file like any other.
+        val writer = kotlin.concurrent.thread { file("pipe0").writeText("from outside") }
+        assertEquals("from outside", main("println(recover({ readText(\"${pipes[0]}\") }) { e -> e.toString })"))
+        writer.join()
+    }
+
+    @Test
+    fun `files in a finally block`() {
+        // With the disk around the run too, as a deterministic one cannot have it inside.
+        for (runtime in listOf("Runtime.live", "Runtime.deterministic(1)")) for (n in listOf("1", "2")) {
+            val name = "$base/${runtime.length}-$n"
+            assertEquals("a b", main("""
+                withFilesOnDisk { $runtime.run {
+                  timeout(5.millis) { par([1, 2, 3]) { i -> try { Clock.sleep(1.minute) } finally { if i == $n { recover({ writeText("$name", "a"); Clock.sleep(2.millis); appendText("$name", " b") }) { e -> println(e.toString) } } } } }
+                  println(recover({ readText("$name") }) { e -> e.toString })
+                } }
+            """))
+        }
+    }
+
+    @Test
+    fun `what may not be read or written`() {
+        val secret = file("secret").apply { writeText("x"); setReadable(false, false); setWritable(false, false) }
+        // Root may do all.
+        if (secret.canRead()) return
+        for (body in listOf("readText(\"$base/secret\")", "writeText(\"$base/secret\", \"y\"); \"\""))
+            assertContains(main("println(recover({ $body }) { e -> e.toString })"), "NoAccess")
+    }
+
+    @Test
     fun `files in memory are there with their folders`() {
         val files = "emptyMap().put(\"/a/b.txt\", \"x\".toBytes).put(\"c\", \"\".toBytes)"
         assertEquals("[\"a\", \"c\"] x x", main("withFilesInMemory($files) { println(recover({ \"${'$'}{listFolder(\"\")} ${'$'}{readText(\"a/b.txt\")} ${'$'}{readText(\"../a/b.txt\")}\" }) { e -> e.toString }) }"))

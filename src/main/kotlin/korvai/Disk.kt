@@ -1,6 +1,7 @@
 package korvai
 
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.nio.file.AccessDeniedException
 import java.nio.file.DirectoryIteratorException
 import java.nio.file.DirectoryNotEmptyException
@@ -14,6 +15,8 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 import kotlinx.collections.immutable.toPersistentList
 
 /** What the operations of the prelude's effect `Files` do without a handler. `withFilesInMemory` there has to agree with this. */
@@ -26,8 +29,8 @@ class Disk(private val library: Library) {
         return try {
             val path = Path.of(name)
             val value: Any? = when (op) {
-                "fileRead" -> BytesV(read(path))
-                "fileWrite" -> write(path, args[1] as BytesV, args[2] as Boolean)
+                "fileRead" -> BytesV(cancellable(path) { read(path) })
+                "fileWrite" -> cancellable(path) { write(path, args[1] as BytesV, args[2] as Boolean) }
                 "fileList" -> Files.newDirectoryStream(path).use { all -> all.map { it.fileName.toString() } }.sorted().toPersistentList()
                 "fileStat" -> library.option(info(path)?.let { library.data("FileInfo", if (it.isDirectory) 0L else it.size(), it.isDirectory) })
                 "folderCreate" -> create(path)
@@ -49,6 +52,24 @@ class Disk(private val library: Library) {
             failed(at, e)
         } catch (e: SecurityException) {
             failed(at, e)
+        }
+    }
+
+    /**
+     * To open a pipe waits for whoever has its other end, and an interrupt does not end that. So another thread does it, which is left
+     * behind then. A virtual one would keep others from running.
+     */
+    private fun <T> cancellable(path: Path, work: () -> T): T {
+        if (!Files.exists(path) || Files.isRegularFile(path) || Files.isDirectory(path)) return work()
+        val task = FutureTask(work)
+        val thread = Thread.ofPlatform().daemon().name("korvai-pipe").start(task)
+        try {
+            return task.get()
+        } catch (e: ExecutionException) {
+            throw e.cause!!
+        } catch (e: InterruptedException) {
+            thread.interrupt()
+            throw InterruptedIOException()
         }
     }
 
