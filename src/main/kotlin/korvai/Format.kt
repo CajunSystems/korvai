@@ -150,7 +150,7 @@ object Format {
             val kind = frames.last().kind
             if (sign) return false
             if (p.type == T.SYMBOL) when (p.text) {
-                "(", "[", "." -> return false
+                "(", "[", ".", ".." -> return false
                 "{" -> return kind != Kind.ROW && kind != Kind.IMPORT
             }
             if (t.type == T.SYMBOL) when (t.text) {

@@ -68,9 +68,40 @@ fun main() = {
 
 - A `type` has one or more constructors. A `record` has one, and its fields can be read with a dot. Fields of a `type` are only reached by matching.
 - `match` has to cover every case, and the error names the missing one. Guards don't count towards that.
-- Patterns are constructors, tuples, literals, names and `_`.
+- Patterns are constructors, tuples, lists, literals, names and `_`.
 - `==` compares by value. Lists, maps and records never change.
 - There is no null. What may be missing is an `Option`: `Some(x)` or `None`.
+
+A list is matched by its length and its items. `..` stands for any number of items at its end, and a name after it gives them:
+
+```korvai run
+fun total(prices: List[Int]): Int = match prices {
+  [] -> 0
+  [first, ..rest] -> first + total(rest)
+}
+
+fun order(line: String): String = match line.split(",") {
+  [name, "gift", ..] -> "a gift for ${name}"
+  [name, count] -> "${count} for ${name}"
+  other -> "not an order: ${other}"
+}
+
+fun main() = {
+  println(total([3, 4, 5]).toString)
+  println(order("Ada,2"))
+  println(order("Bo,gift,wrapped"))
+  println(order("?"))
+}
+```
+
+```output
+12
+2 for Ada
+a gift for Bo
+not an order: ["?"]
+```
+
+A `match` has to cover every length too: without the case for `[]`, the error would be `match does not cover []`. The rest is not a copy, so going through a list like this takes linear time.
 
 ## Functions as values
 

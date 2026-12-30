@@ -627,7 +627,31 @@ class Parser(private val toks: List<Token>) {
                     else -> TuplePat(items, t.pos)
                 }
             }
+            accept("[") -> listPattern(t.pos)
             else -> fail("expected a pattern but found ${t.describe()}")
         }
     }
+
+    /** After its `[`. */
+    private fun listPattern(pos: Pos): Pattern {
+        var rest: Pattern? = null
+        val items = commaList("]") {
+            val t = tok
+            when {
+                !accept("..") -> pattern().also { if (rest != null) throw restNotLast(rest!!.pos) }
+                rest != null -> throw restNotLast(rest!!.pos)
+                else -> {
+                    val name = tok
+                    rest = if (at("]") || at(",")) WildPat(t.pos)
+                    else if (name.type == T.LOWER) next().let { if (it.text == "_") WildPat(t.pos) else VarPat(it.text, it.pos) }
+                    else fail("expected a name for the rest of the list after '..', but found ${name.describe()}")
+                    null
+                }
+            }
+        }
+        return ListPat(items.filterNotNull(), rest, pos)
+    }
+
+    private fun restNotLast(pos: Pos) =
+        KorvaiError(pos, "the rest of a list has to be the last thing in its pattern", "for the end of a list, use `last`, or match `xs.reverse`")
 }

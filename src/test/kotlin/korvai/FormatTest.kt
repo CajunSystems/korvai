@@ -50,6 +50,7 @@ class FormatTest {
           val a = -1 - (-2) - 3; c = !b && !(a < 2)
           val t = (1, "x${'$'}{ a+1 }", [{ 1 }, { x: Int -> -x }], emptyList[Int]())
           match a { -1 -> f(x = 2); Some(_) if b -> { } }
+          match t { [] -> 1; [a, [_, ..], ..rest] -> 2 }
           handle { 1 } with Fail[E] { fail(e) -> 0; return r -> r }
         }
         """,
@@ -62,6 +63,7 @@ class FormatTest {
         val a=- 1-( - 2 )-3 ;c=! b&&! ( a<2 )
         val t=( 1,"x${'$'}{ a+1 }",[ {1},{x:Int->- x} ],emptyList [Int] ( ) )
         match a{- 1->f ( x=2 );Some( _ )if b->{}}
+        match t{[ ]->1;[ a,[_,.. ],.. rest ]->2}
         handle{1}with Fail [ E ]{fail( e )->0;return r->r}
         }
         """,

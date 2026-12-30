@@ -124,13 +124,13 @@ reach its goal: a tool that parses text still needed helper functions.
 | --- | --- | --- | --- |
 | 1 | More `List` methods: `concat`, `prepend`, `distinct`, `sort`, `sortBy`, `get`, `take`, `last`, `contains`, `any`, `all`, `zip`, `flatMap`, `groupBy`, `join` | M | Done. What has an order is `Int`, `Double`, `String`, `Duration` and tuples of these; sorting anything else is an error when checking. **Breaking** for a program that calls a function of its own with one of these names as a method |
 | 2 | Numbers from a `Duration`: `toMillis`, `toSeconds` and `toMinutes`, and `*` and `/` by an `Int` | S | Done. The program asked `java.time.Duration`, which a deterministic run cannot |
-| 3 | List patterns: `[]`, `[a, b]`, `[first, ..rest]` | M | For `match` on lists, such as the fields of a line of CSV. The check that a `match` is complete has to know about lengths |
+| 3 | List patterns: `[]`, `[a, b]`, `[first, ..rest]` | M | Done. For `match` on lists, such as the fields of a line of CSV. The check that a `match` is complete knows about lengths. A rest, and what `drop` gives, shares the items of the list, as recursion would take quadratic time otherwise |
 | 4 | A copy of a record with some fields changed | M | Only syntax to choose: `seat.copy(taken = true)` or `{ seat with taken = true }`. It replaces helpers such as `withSeat`, which have to list every field and change whenever one is added |
 | 5 | Say clearly that functions work as methods | S | Done, in the guide for agents and the tour. To look at: two types in a file cannot both have a function of the same name |
 | 6 | `Bytes`, and an effect for files with a default handler | L | Read, write, list and delete, with failures in the row. A second handler keeps the files in memory, so that tests and deterministic runs touch no disk. Until then [the guide](https://cajunsystems.github.io/korvai/calling-java/) shows how to declare `java.nio.file` |
 | 7 | An effect for HTTP requests | L | The same for a client, over the one of the JDK. Needs 6 for `Bytes`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
 
-3 and 4 come first. 6 needs a short design, as its handler for tests decides what the operations can promise.
+4 comes next. 6 needs a short design, as its handler for tests decides what the operations can promise.
 
 ## v0.6: Clusters in production
 

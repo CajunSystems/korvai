@@ -29,6 +29,11 @@ internal fun match(p: Pattern, v: Any?, env: Env?): Any? = when (p) {
     is VarPat -> Env(p.name, v, env)
     is LitPat -> if (p.value == v) env else NO_MATCH
     is TuplePat -> if (v is TupleV && v.items.size == p.items.size) matchAll(p.items, v.items, env) else NO_MATCH
+    is ListPat ->
+        if (!Suffix.fits(v, p.items.size, p.rest != null)) NO_MATCH
+        else matchAll(p.items, Array(p.items.size) { Suffix.item(v, it) }, env).let {
+            if (it !== NO_MATCH && p.rest is VarPat) Env(p.rest.name, Suffix.drop(v, p.items.size), it as Env?) else it
+        }
     is CtorPat -> if (v is DataV && v.ctor === p.ctor.tag) matchAll(p.args, v.fields, env) else NO_MATCH
 }
 

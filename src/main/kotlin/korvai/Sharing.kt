@@ -610,6 +610,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
             is WildPat, is LitPat -> Unit
             is VarPat -> bind(p, p.name, s, if (canHold(p.ty)) v else emptySet(), mutable, pos = p.pos)
             is TuplePat -> p.items.forEach { pattern(it, v, s, mutable) }
+            is ListPat -> (p.items + listOfNotNull(p.rest)).forEach { pattern(it, v, s, mutable) }
             is CtorPat -> p.args.forEach { pattern(it, v, s, mutable) }
         }
     }
