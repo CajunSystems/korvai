@@ -1,6 +1,6 @@
 // The scenes on the front page. Without this file, or with reduced motion, each shows how it ends, with the whole
 // story below it. A scene plays once when it comes into view, and can be paused and replayed.
-import { cloth, LENGTH } from "./cloth.js";
+import { cloth, LENGTH, REST } from "./cloth.js";
 
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -48,28 +48,29 @@ const scenes = {
   // The clock is an animation as well, so that the button pauses the cloth with everything else.
   async cloth(s) {
     const says = [
-      [0, "Threads are stretched on the loom: maroon for the body, gold for the border."],
-      [1.6, "Each is woven by itself, from its own side."],
-      [4.3, "Now they meet. The border's gold goes into the body's threads."],
-      [6.2, "Neither lies on the other. They are locked together, row by row."],
-      [9.4, "One cloth. A pull on either side is held by both."],
+      [0, "The gold border is already locked into the maroon body."],
+      [1.2, "Now the mark is woven in, a row at a time: white from the left, gold from the right."],
+      [6.4, "Where they cross, each row holds both."],
     ];
-    const clock = s.el.animate([{}, {}], { duration: LENGTH * 1000 });
+    // To weave it again, the mark is unpicked first.
+    const unpick = s.woven && !still.matches ? 1.6 : 0;
+    s.woven = true;
+    const clock = s.el.animate([{}, {}], { duration: (LENGTH + unpick) * 1000 });
     let said = -1;
     s.cloth.play(() => {
-      const t = Math.min(LENGTH, (clock.currentTime ?? LENGTH * 1000) / 1000), n = says.findLastIndex(([from]) => from <= t);
+      const now = (clock.currentTime ?? (LENGTH + unpick) * 1000) / 1000;
+      if (now < unpick) return LENGTH * (1 + Math.cos(Math.PI * now / unpick)) / 2;
+      const t = Math.min(LENGTH, now - unpick), n = says.findLastIndex(([from]) => from <= t);
       if (n !== said) s.say(says[said = n][1]);
       // With reduced motion there is a picture for each sentence, and nothing moves in between.
-      return still.matches ? [1, 3.6, 5.2, 7.4, LENGTH][n] : t;
+      return still.matches ? [0, 4, LENGTH][n] : t;
     });
     await clock.finished;
     if (still.matches) return;
     // From here on it hangs in a light wind, until it is paused or woven again.
     s.say("One cloth. Pull at it: both sides hold.");
     s.again.hidden = false;
-    const wind = s.el.animate([{}, {}], { duration: 1000, iterations: Infinity });
-    s.cloth.play(() => LENGTH, wind);
-    await wind.finished;
+    await s.el.animate([{}, {}], { duration: 1000, iterations: Infinity }).finished;
   },
 
   async race(s) {
@@ -147,8 +148,10 @@ function weaveCloth(s) {
   const canvas = document.createElement("canvas"), silk = cloth(canvas);
   if (!silk) return false;
   const picture = s.el.querySelector("img");
-  let time = () => (still.matches ? LENGTH : 0), frame = 0, last = 0, extra = 0, shown = "", slow = 0, wind = null, breeze = 0, seen = true, pull = 0, held = false;
+  let time = () => (still.matches ? LENGTH : 0), frame = 0, last = 0, phase = REST, shown = "", slow = 0, breeze = 0, seen = true, pull = 0, held = false;
   const hand = [0, 0, 0];   // where the pointer is, and how lively it was
+  const WIND = 0.55, blows = () => s.el.getAnimations().some(a => a.playState === "running");
+  if (!still.matches) phase -= WIND * LENGTH;   // so that the first weaving ends where the folds lie best
   const draw = now => {
     const dt = Math.min(0.05, (now - last) / 1000), t = time();
     if (dt > 0.026) { if (++slow > 12) { silk.coarser(); slow = 0; } } else slow = Math.max(0, slow - 1);
@@ -156,17 +159,17 @@ function weaveCloth(s) {
     pull = held ? 1.8 : pull * Math.exp(-1.6 * dt);
     if (pull < 0.004) pull = 0;
     hand[2] = Math.abs(pull - hand[2]) < 0.004 ? pull : hand[2] + (pull - hand[2]) * (1 - Math.exp(-9 * dt));
-    breeze += ((wind?.playState === "running" ? 0.55 : 0) - breeze) * (1 - Math.exp(-1.2 * dt));
+    breeze += ((blows() ? WIND : 0) - breeze) * (1 - Math.exp(-1.2 * dt));
     if (breeze < 0.004) breeze = 0;
-    extra += dt * (Math.min(1, hand[2]) + breeze);
-    const key = [t, extra, ...hand, canvas.clientWidth, canvas.clientHeight].join();
-    if (key !== shown) silk.draw(t, hand, extra);
+    phase += dt * (Math.min(1, hand[2]) + breeze);
+    const key = [t, phase, ...hand, canvas.clientWidth, canvas.clientHeight].join();
+    if (key !== shown) silk.draw(t, hand, phase);
     shown = key;
-    const busy = seen && (pull || hand[2] || breeze || s.el.getAnimations().some(a => a.playState === "running"));
+    const busy = seen && (pull || hand[2] || breeze || blows());
     frame = busy ? requestAnimationFrame(draw) : 0;
   };
   const wake = () => { if (!frame) { last = performance.now(); frame = requestAnimationFrame(draw); } };
-  s.cloth = { play(clock, blows = null) { time = clock; wind = blows; wake(); } };
+  s.cloth = { play(clock) { time = clock; wake(); } };
   picture.replaceWith(canvas);
   new ResizeObserver(wake).observe(canvas);
   canvas.addEventListener("webglcontextlost", () => { canvas.replaceWith(picture); s.button.hidden = s.again.hidden = true; });
@@ -188,7 +191,7 @@ function weaveCloth(s) {
   s.again = Object.assign(document.createElement("button"), { type: "button", textContent: "Weave again", hidden: true });
   s.button.parentElement.append(s.again);
   s.wake = wake;
-  if (!still.matches) s.say("Threads are stretched on the loom: maroon for the body, gold for the border.");
+  if (!still.matches) s.say("The gold border is already locked into the maroon body.");
   return true;
 }
 
