@@ -25,6 +25,8 @@ Here the body is your functions, and the border is the handlers that decide what
 
 ## A type that tells all
 
+An effect is anything that a function does besides giving back a result: ask the shelf, print, wait, start a thread. In most languages you find out by reading the code, and all the code that it calls. In Korvai the type says it.
+
 `serve` takes a name and gives back a sentence. What stands after the `/` is its row, the list of its effects. This one uses the `Shelf`, and nothing else: it cannot print, wait or start a thread.
 
 Leave the row out, and the program does not compile. The error comes with the fix.
@@ -89,11 +91,21 @@ That is the core of Korvai. The rest of the page is about many things at once, a
 
 ## A race replays from its seed
 
-Let the customers come all at once and take the cups themselves. That looks fine, and passes when you try it with one of them. With several, two see the same last cup.
-
-A deterministic run depends only on its seed, so Korvai can try a thousand schedules, report one that fails, and replay it whenever you ask. Time is virtual there, and waiting takes none.
+Let the customers come all at once and take the cups themselves. One customer alone is always fine. With several, two can see the same last cup.
 
 {{motion race}}
+
+Whether that happens depends on who gets to go first, and normally the machine decides that anew each time. So the test passes all week, fails once, and passes again when you look.
+
+In a Korvai test, a number decides it: the seed. This is called a deterministic run.
+
+- **One seed, one order.** Think of a deck of cards that is shuffled by number. The same number always gives the same order, on any machine.
+- **Many seeds, many orders.** `forAllSeeds` below goes through up to a thousand, and stops at the first that fails. Here that is seed 0, the very first.
+- **A failure you can keep.** Run that seed again, and the same customers get in each other's way at the same moment, as often as you need to see why.
+
+The code under test does not change for this. Taking turns and waiting are effects, so the test handles them, as it did with the shelf. It handles the clock too, so the 20 milliseconds in `help` pass at once.
+
+A thousand good runs are strong evidence, not a proof. [Testing](testing.md) shows how to replay a seed and how to read a failure.
 
 {{show self-service.krv | fun help}}
 
@@ -110,7 +122,7 @@ FAIL  never sells a cup that is not there
 
 ## An actor takes one message at a time
 
-So the shop hires a clerk, who is an actor: something that runs by itself and handles its messages one by one. Nobody else can take a cup between the look at the shelf and the sale.
+So the shop hires a clerk, who is an actor: something that runs by itself and does what its messages ask. They queue in its mailbox, and it takes one at a time. The shelf is now the clerk's alone, so nobody else can take a cup between the look at the shelf and the sale. All that customers have is a `Ref`, an address to send messages to.
 
 `receive` waits for the next message, and `clerk` calls itself to wait for another. There is no callback, no `async` and no `await`, and waiting [costs next to nothing](runtime.md).
 
@@ -124,7 +136,9 @@ ok    never sells a cup that is not there
 
 ## A restart keeps the mailbox
 
-`shop` starts a supervisor with one child, and trips the clerk before anyone is served. The supervisor starts the clerk again on the same mailbox. Callers keep the `Ref` they had, and what they sent is still there.
+Things go wrong that nobody thought of. Instead of guarding every line, you let the actor fail and start it again from a clean state. That is the work of a supervisor, an actor that looks after others.
+
+Here `shop` starts one, called `owner`, and trips the clerk before anyone is served. The clerk comes back with the same mailbox. Only the message that it stumbled over is gone. Customers keep the `Ref` they had, those who were waiting get their answer, and nobody has to ask again.
 
 `scope` holds it all together: when it ends, everything that was started in it has ended too.
 
@@ -150,7 +164,9 @@ Four functions of the shop with a clerk, `examples/clerk.krv`, and five of its e
 
 ## The same calls between machines
 
-Run one program under several names and the nodes find each other. `send`, `ask` and `watch` work between them as they do within one. In a test, the whole cluster runs in one process, and you cut the links yourself. This is from another program, `examples/leader.krv`:
+One machine is not always enough. Run the program several times, each under a name of its own, and these nodes find each other. A `Ref` can then point to an actor on another node, and `send`, `ask` and `watch` work as before.
+
+What is hard about it is a network that breaks: both sides go on, and neither knows about the other. In a test the whole cluster runs in one process, with a seed as above, and you cut the links yourself. In `examples/leader.krv` three nodes choose a leader, the leader is cut off for a while, and afterwards all have to agree again:
 
 {{motion partition}}
 
@@ -170,9 +186,11 @@ ok    every node agrees on the leader after a partition
 
 ## What it runs on
 
-Early Korvai ran each fiber on a virtual thread, and a message took 511 ns. To see where that time went, we built [Tokio](https://tokio.rs)'s scheduler in 500 lines of Java, and a message took 12 ns. It was never Java that was slow. That scheduler is now [Spindle](https://cajunsystems.github.io/spindle/), a library that you can use from Java without Korvai.
+A fiber is a light thread. Early Korvai gave each fiber and each actor a virtual thread of the JVM, and a message took 511 ns. To see where that time went, we built [Tokio](https://tokio.rs)'s scheduler in 500 lines of Java, and a message took 12 ns. It was never Java that was slow. That scheduler is now [Spindle](https://cajunsystems.github.io/spindle/), a library that you can use from Java without Korvai.
 
-The catch: such code has to be cut into steps by hand. But a row already says where a function can wait, so Korvai's compiler does the cutting. You write plain functions like the clerk above, and get this:
+The catch: such code has to be cut into steps by hand. But a row already says where a function can wait, so Korvai's compiler does the cutting. You write plain functions like the clerk above, and get the first line of this table.
+
+A message is sent and forgotten, an `ask` waits for the answer, and the last column is what it takes to start an actor. Less is better:
 
 | ns, on 14 cores | a message | an `ask` | an actor |
 | --- | --- | --- | --- |
