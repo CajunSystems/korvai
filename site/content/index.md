@@ -87,7 +87,7 @@ fun main() = {
 
 That is the core of Korvai. The rest of the page is about many things at once, and uses the same idea.
 
-## When customers help themselves, a race
+## A race fails the same way every time
 
 Let the customers come all at once and take the cups themselves. That looks fine, and passes when you try it with one of them. With several, two see the same last cup.
 
