@@ -1763,7 +1763,7 @@ class CheckerTest : KorvaiTest() {
             "fun main() = fixed({ Clock.sleep(1.second) })"
         assertEquals("nothing performs Clock, or the program handles it", why(source, "Clock"))
         assertEquals("'fixed' does not perform Clock", why(source, "Clock", "fixed"))
-        assertEquals("'main' performs Console:\n  test.krv:2:14: 'main' calls fixed\n  test.krv:1:87: 'fixed' calls Console.println", why(source, "Console"))
+        assertEquals("'main' performs Console:\n  test.krv:2:14: 'main' calls fixed\n  test.krv:1:96: 'fixed' calls Console.println", why(source, "Console"))
     }
 
     @Test

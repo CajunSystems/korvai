@@ -115,6 +115,8 @@ recover({ register(body.parseJson[Signup]) }) { e ->
 
 ### Rules
 
+- **All rules of one record or value give the same type.** Either all give texts, or all give an `EmailError`, and then none can leave out its `else`. So a type has one kind of error, and
+  one that mixes them does not compile: `this gives a StayError, but the rule above gives an EmailError`. Records inside have their own.
 - **The row still says `Fail[Invalid]`,** whatever is inside. So an `Email`, a `Stay` and a `Date` go into one record, and `parseJson` puts what is missing into the same list.
 - **Without `describe`, the message is the value as it is printed:** `email: NotAnEmail("ann")`. That is fit for a log. For people:
 
@@ -127,7 +129,10 @@ e.describe { x: EmailError -> match x {
 
 - **The type has to be known at the call,** as for `parseJson`.
 - **Asking for a type that no rule gives does not compile.** `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
-- **What the compiler does not say** is that somebody forgot to ask for `StayError`. Its problems are still in `e.problems` and in `e.message`, so they are not lost.
+- **A `match` on an `EmailError` has to be complete,** as every `match`. As all rules of `Email` give one, it covers all that can be wrong with an `Email`, and a new case in the type
+  shows every place that has to handle it.
+- **Across types nothing is complete.** The compiler does not say that somebody forgot to ask for `StayError`, as the row has only `Invalid`. Its problems are still in `e.problems` and in
+  `e.message`, so they are not lost, and what `parseJson` finds itself is only there.
 - **The value after `else` is as pure as the rule,** and only made if the rule is broken.
 - **Constants stay errors when compiling:** `this Email is not valid: NotAnEmail("ann")`.
 
@@ -150,7 +155,7 @@ a third, and `parseJson` has problems of its own. So all rules of a program woul
 2. `describe`.
 3. The check that some rule gives the type that is asked for.
 
-Tests: errors of several types in one record, at several places and in lists; a text and a value on the same type; types of the same name in two modules; `copy`; constants; between nodes with and without
+Tests: errors of several types in one record, at several places and in lists; rules of one type that give different ones; types of the same name in two modules; `copy`; constants; between nodes with and without
 the type; and all of it in the compiler and the interpreter.
 
 ## Later: rules that the compiler proves
