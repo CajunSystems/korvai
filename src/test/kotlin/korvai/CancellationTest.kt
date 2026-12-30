@@ -43,6 +43,9 @@ class CancellationTest : KorvaiTest() {
         "a body in another fiber" to "handle { op(); long() } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a body in another fiber that others use" to "handle { op(); par([1, 2]) { _ -> op() + long() }.size } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a runtime" to "Runtime.live.run { long() }",
+        "a runtime in a function that cannot pause" to "hide({ Runtime.live.run { long() } })",
+        "fibers of a runtime in a function that cannot pause" to
+            "hide({ var n = 0; handle Runtime.live.run { par([1, 2, 3]) { _ -> op() }; long() } with Op { op() -> { n = n + 1; resume(n) } } })",
         "a runtime that uses a handler around it" to "handle Runtime.live.run { op() } with Op { op() -> { long(); resume(1) } }",
         "a finally block" to "{ try { () } finally { Clock.sleep(20.millis) }; long() }",
         "a clause that gives up" to "handle { op(); 1 } with Op { op() -> long() }",
@@ -101,6 +104,7 @@ class CancellationTest : KorvaiTest() {
         "a clause that fails" to "recover({ handle scope { fork { op() }; long(); () } with Op { op() -> failIn(\"s\") } }) { _: String -> () }",
         "a body in another fiber" to "handle { op(); Clock.sleep(1.millis) } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a runtime" to "Runtime.live.run { Clock.sleep(1.millis) }",
+        "a runtime in a function that cannot pause" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
         "fail" to "failIn(\"cleanup\")",
     )
@@ -168,6 +172,8 @@ class CancellationTest : KorvaiTest() {
             // Nothing interrupts a clause that takes turns, and only virtual time is quick.
             fun turn(): Unit / {Clock} = Clock.sleep(${if (live) "5.millis" else "60.minutes"})
             fun deep(n: Int): Int / {Clock} = if n == 0 { long() } else { deep(n - 1) + 1 }
+            // By its type it does not wait, and nobody can see what it calls. So it blocks its thread.
+            fun hide(f: () -> Int): Int = f()
             fun num(x: Option[Int]): Int = match x { Some(n) -> n; None -> 0 }
             fun failIn[A](s: String): A / {Fail[String]} = fail(s)
             // The body has begun, and has had some time to wait.
