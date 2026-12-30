@@ -78,7 +78,8 @@ fun main() = {
   val evens = [1, 2, 3, 4].filter { n -> n % 2 == 0 }
   val sum = evens.fold(0) { acc, n -> acc + n }
   println("${evens} ${sum}")
-  println(twice({ n -> n * 10 }, 7).toString)
+  val seven = ({ 7 })
+  println(twice({ n -> n * 10 }, seven()).toString)
 }
 ```
 
@@ -87,7 +88,7 @@ fun main() = {
 700
 ```
 
-A function value is written in braces with an arrow, and one that takes no arguments is just `{ ... }`. A function value that comes last can follow the parentheses. That is not possible in the head of an `if` or `match`; put parentheses around the call there: `match (xs.find { x -> x > 1 }) { ... }`.
+A function value is written in braces with an arrow, like `{ n -> n * 10 }`. One that takes no arguments is written `({ ... })`, like `seven` above, since after `=` or `->` and as a statement, braces alone are a block. As an argument, `{ ... }` is enough. A function value that comes last can follow the parentheses. That is not possible in the head of an `if` or `match`; put parentheses around the call there: `match (xs.find { x -> x > 1 }) { ... }`.
 
 There are no loops in the syntax. Use `map`, `fold` and `forEach`, or recursion: tail calls take no stack.
 

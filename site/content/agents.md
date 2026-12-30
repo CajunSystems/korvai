@@ -64,6 +64,7 @@ ok    runs out of coffee
 | `null` | `Option`: `Some(x)`, `None` | There is no null |
 | `if xs.map { x -> x }.isEmpty { }` | `if (xs.map { x -> x }).isEmpty { }` | No trailing function in the head of `if` or `match` |
 | `(x) => x + 1`, `fn`, `lambda` | `{ x -> x + 1 }` | One syntax for function values |
+| `val f: () -> Int = { 1 }`, or `{ 1 }` as a result | `({ 1 })` | After `=` or `->` and as a statement, braces are a block. Parentheses make them a function without arguments |
 | `class`, `interface`, `object` | `record`, `type`, `effect` | There are no classes |
 | `/* ... */` | `// ...` | One kind of comment |
 | `1 + 2.0` | `1.toDouble + 2.0` | No conversion of numbers |
