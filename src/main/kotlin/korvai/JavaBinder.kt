@@ -1,5 +1,6 @@
 package korvai
 
+import java.io.File
 import java.lang.classfile.Attributes
 import java.lang.classfile.ClassFile
 import java.lang.classfile.ClassModel
@@ -8,6 +9,8 @@ import java.lang.classfile.MethodSignature
 import java.lang.classfile.Signature
 import java.lang.constant.ClassDesc
 import java.lang.reflect.AccessFlag
+import java.util.jar.JarFile
+import java.util.zip.ZipFile
 
 /** A type in the signature of a Java method. [name] is that of the class without generics, as [Class.forName] takes it. */
 private sealed class JType {
@@ -34,26 +37,31 @@ private sealed class JType {
 
 private const val OBJECT = "java.lang.Object"
 
-/** The public classes of the JDK, read from its class files. None of their code runs. */
-private object JavaClasses {
-    class Info(val name: String, val model: ClassModel) {
+/** The classes of the JDK and of [jars], read from their class files. None of their code runs. */
+internal class JavaClasses(jars: List<File>) {
+    class Info(val name: String, val model: ClassModel, /** Whether other modules can use its package. */ val isExported: Boolean) {
         val isInterface = model.flags().has(AccessFlag.INTERFACE)
         val isAbstract = model.flags().has(AccessFlag.ABSTRACT)
         val supers = listOfNotNull(model.superclass().orElse(null)).map { it.asInternalName().replace('/', '.') }
         val interfaces = model.interfaces().map { it.asInternalName().replace('/', '.') }
     }
 
-    private val modules = ModuleLayer.boot().modules().flatMap { m -> m.packages.map { it to m } }.toMap()
+    // As the JVM reads them, which can hold other classes for newer versions of it.
+    private val jars by lazy { jars.map { JarFile(it, false, ZipFile.OPEN_READ, java.lang.Runtime.version()) } }
     private val known = HashMap<String, Info?>()
+    val isJdkOnly = jars.isEmpty()
 
     /** The class with this name, where `$` stands before that of a nested class. */
     fun get(name: String): Info? = known.getOrPut(name) {
-        val m = modules[name.substringBeforeLast('.', "")] ?: return@getOrPut null
-        m.getResourceAsStream(name.replace('.', '/') + ".class")?.use { Info(name, ClassFile.of().parse(it.readBytes())) }
+        val path = name.replace('.', '/') + ".class"
+        val pack = name.substringBeforeLast('.', "")
+        val m = MODULES[pack]
+        m?.getResourceAsStream(path)?.use { return@getOrPut Info(name, ClassFile.of().parse(it.readBytes()), m.isExported(pack)) }
+        jars.firstNotNullOfOrNull { jar -> jar.getJarEntry(path)?.let { e -> Info(name, ClassFile.of().parse(jar.getInputStream(e).use { it.readBytes() }), true) } }
     }
 
     fun isPublic(c: Info): Boolean {
-        if (modules[c.name.substringBeforeLast('.', "")]?.isExported(c.name.substringBeforeLast('.')) != true) return false
+        if (!c.isExported) return false
         val self = c.name.replace('.', '/')
         val nested = c.model.findAttribute(Attributes.innerClasses()).orElse(null)?.classes()?.firstOrNull { it.innerClass().asInternalName() == self }
             ?: return c.model.flags().has(AccessFlag.PUBLIC)
@@ -71,13 +79,17 @@ private object JavaClasses {
 
     /** What is in arrays of the class [a], unless that is `int` or the like. */
     private fun item(a: String) = a.substring(1).let { if (it.startsWith("[")) it else if (it.startsWith("L")) it.substring(1, it.length - 1) else null }
+
+    private companion object {
+        val MODULES = ModuleLayer.boot().modules().flatMap { m -> m.packages.map { it to m } }.toMap()
+    }
 }
 
 /** Why a declaration does not fit the class that it is about. */
 internal class JavaMismatch(val msg: String, val fix: String? = null) : Exception(msg)
 
 /** Finds what the declarations of `extern` types and functions mean in Java. Works for the module that has the [prelude]. */
-internal class JavaBinder(private val prelude: Module) {
+internal class JavaBinder(private val prelude: Module, private val classes: JavaClasses) {
     /** A method or constructor. */
     private inner class Method(val owner: JavaClasses.Info, val model: MethodModel, val kind: JavaKind) {
         val name: String = model.methodName().stringValue()
@@ -127,9 +139,12 @@ internal class JavaBinder(private val prelude: Module) {
         if (isNative) throw JavaMismatch("this korvai is a native executable, which cannot look at the classes of Java yet", "use a korvai that runs on a JVM")
         // The last names can be those of nested classes.
         val parts = written.split('.')
-        val c = (parts.size downTo 1).firstNotNullOfOrNull { n -> JavaClasses.get(parts.take(n).joinToString(".") + parts.drop(n).joinToString("") { "$$it" }) }
-            ?: throw JavaMismatch("the JDK has no class $written", if (parts.size == 1) "write it with its package, as in java.net.URI" else null)
-        if (!JavaClasses.isPublic(c)) throw JavaMismatch("the class $written is not public")
+        val c = (parts.size downTo 1).firstNotNullOfOrNull { n -> classes.get(parts.take(n).joinToString(".") + parts.drop(n).joinToString("") { "$$it" }) }
+            ?: throw JavaMismatch(
+                if (classes.isJdkOnly) "the JDK has no class $written" else "neither the JDK nor the class path has a class $written",
+                if (parts.size == 1) "write it with its package, as in java.net.URI" else if (classes.isJdkOnly && parts[0] != "java") "if it is from a library, name its jar with --class-path" else null,
+            )
+        if (!classes.isPublic(c)) throw JavaMismatch("the class $written is not public")
         return c
     }
 
@@ -165,7 +180,7 @@ internal class JavaBinder(private val prelude: Module) {
             )
         }
         if (found.kind == JavaKind.NEW && owner.isAbstract) throw JavaMismatch("$shownOwner is abstract, so it has no objects of its own")
-        val checked = found.throws.firstOrNull { !JavaClasses.isA(it, "java.lang.RuntimeException") && !JavaClasses.isA(it, "java.lang.Error") }
+        val checked = found.throws.firstOrNull { !classes.isA(it, "java.lang.RuntimeException") && !classes.isA(it, "java.lang.Error") }
         if (checked != null && !fails) throw JavaMismatch("$target can throw ${JavaCall.shown(checked)}, which '${d.name}' does not say", "add Fail[JavaError] to its row")
         val descriptor = found.model.methodType().stringValue()
         checkQuick(d, type, found.kind, owner, name, descriptor)
@@ -224,8 +239,8 @@ internal class JavaBinder(private val prelude: Module) {
             if (i >= 0 || j >= 0) return i >= 0 && (j < 0 || i <= j)
         }
         // Those that take a list as it is come before arrays, as in String.join.
-        fun isList(t: JType) = t.name != OBJECT && t is JType.Ref && JavaClasses.isA("java.util.List", t.name)
-        return isList(p) && q is JType.Arr || JavaClasses.isA(p.name, q.name)
+        fun isList(t: JType) = t.name != OBJECT && t is JType.Ref && classes.isA("java.util.List", t.name)
+        return isList(p) && q is JType.Arr || classes.isA(p.name, q.name)
     }
 
     // ---- Members ----
@@ -246,7 +261,7 @@ internal class JavaBinder(private val prelude: Module) {
                 // Java finds it through c, even if the class that has it is not public.
                 out.getOrPut(m.methodType().stringValue().substringBefore(')')) { Method(c, m, if (static) JavaKind.STATIC else JavaKind.METHOD) }
             }
-            (k.supers + k.interfaces).forEach { n -> JavaClasses.get(n)?.let(::visit) }
+            (k.supers + k.interfaces).forEach { n -> classes.get(n)?.let(::visit) }
         }
         visit(c)
         return out.values.toList()
@@ -261,7 +276,7 @@ internal class JavaBinder(private val prelude: Module) {
             val has = if (kind == JavaKind.FIELD) k.model.fields().any { it.fieldName().equalsString(member) && it.fieldType().equalsString(descriptor) }
             else k.model.methods().any { it.methodName().equalsString(member) && it.methodType().equalsString(descriptor) }
             if (has) out += k.name
-            (k.supers + k.interfaces).forEach { n -> JavaClasses.get(n)?.let(::visit) }
+            (k.supers + k.interfaces).forEach { n -> classes.get(n)?.let(::visit) }
         }
         if (kind != JavaKind.NEW) visit(c)
         return out.joinToString(",")
@@ -270,7 +285,7 @@ internal class JavaBinder(private val prelude: Module) {
     /** The type of the public static field [name]. */
     private fun field(c: JavaClasses.Info, name: String): JType? {
         val f = c.model.fields().firstOrNull { it.fieldName().equalsString(name) && it.flags().has(AccessFlag.PUBLIC) && it.flags().has(AccessFlag.STATIC) }
-        if (f == null) return (c.supers + c.interfaces).firstNotNullOfOrNull { n -> JavaClasses.get(n)?.let { field(it, name) } }
+        if (f == null) return (c.supers + c.interfaces).firstNotNullOfOrNull { n -> classes.get(n)?.let { field(it, name) } }
         return f.findAttribute(Attributes.signature()).orElse(null)?.let { type(it.asTypeSignature(), f.fieldTypeSymbol()) } ?: type(f.fieldTypeSymbol())
     }
 
@@ -316,7 +331,7 @@ internal class JavaBinder(private val prelude: Module) {
     /** How a value of type [t] becomes one of [j], as a plan for [JavaCall], or null if it cannot. */
     private fun toJava(t: Ty, j: JType): String? {
         val p = prune(t) as? TCon ?: return null
-        fun takes(natural: String) = j !is JType.Prim && JavaClasses.isA(natural, j.name)
+        fun takes(natural: String) = j !is JType.Prim && classes.isA(natural, j.name)
         return when {
             isCon(p, "Int") -> INTS[j.name]?.toString() ?: "J".takeIf { takes("java.lang.Long") }
             isCon(p, "Double") -> when {
@@ -355,15 +370,15 @@ internal class JavaBinder(private val prelude: Module) {
             isCon(p, "Option") -> if (j is JType.Prim) null else fromJava(p.args[0], j)?.takeIf { it[0] != 'O' }?.let { "O$it" }
             isCon(p, "List") -> when {
                 j is JType.Arr -> if (j.item is JType.Prim) null else fromJava(p.args[0], j.item)
-                j is JType.Ref && (j.unknown || j.name == "java.lang.Iterable" || JavaClasses.isA(j.name, "java.util.Collection")) ->
+                j is JType.Ref && (j.unknown || j.name == "java.lang.Iterable" || classes.isA(j.name, "java.util.Collection")) ->
                     fromJava(p.args[0], j.args.singleOrNull() ?: JType.Ref(OBJECT))
                 else -> null
             }?.let { "L$it" }
-            isCon(p, "Map") -> if (j !is JType.Ref || !j.unknown && !JavaClasses.isA(j.name, "java.util.Map")) null else {
+            isCon(p, "Map") -> if (j !is JType.Ref || !j.unknown && !classes.isA(j.name, "java.util.Map")) null else {
                 val (k, v) = j.args.takeIf { it.size == 2 } ?: List(2) { JType.Ref(OBJECT) }
                 fromJava(p.args[0], k)?.let { a -> fromJava(p.args[1], v)?.let { "M$a$it" } }
             }
-            else -> isJava(p)?.let { c -> "X$c,".takeIf { j !is JType.Prim && (j.unknown || JavaClasses.isA(j.name, c)) } }
+            else -> isJava(p)?.let { c -> "X$c,".takeIf { j !is JType.Prim && (j.unknown || classes.isA(j.name, c)) } }
         }
     }
 

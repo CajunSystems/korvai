@@ -5,6 +5,7 @@ class Module(
     /** Unique in a program, and empty for the file being run. */
     val name: String,
     val decls: List<Decl>, val parent: Module?, val imports: List<Pair<Import, Module>> = emptyList(),
+    val libraries: Libraries = Libraries.NONE,
 ) {
     val values = HashMap<String, Decl>()
     val types = HashMap<String, TypeDecl>()

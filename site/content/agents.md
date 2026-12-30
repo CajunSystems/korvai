@@ -131,11 +131,12 @@ Declare what you call, with Korvai types; [the tour](tour.md#java) shows how. `k
 - Every such function has `Blocking` in its row, or `Java` if it never waits for anything: `korvai check` allows that for classes like `Math`, `String`, `StringBuilder`, collections and `java.time`. It also has `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.
 - Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
+- For a library, give every command `--class-path` with its jar and those of what it needs: `korvai check --class-path 'lib/*' app.krv`.
 - `Java` and `Blocking` cannot be handled, and a deterministic run cannot call Java. Put it behind an effect of your own, which tests handle.
 
 ## Do not use what is not there
 
-These appear in the draft spec or in similar languages, and are not built: `Channel`, `use`, Java libraries other than the JDK, functions of Korvai that Java calls back, a real `Net` effect (`examples/chat.krv` declares its own), a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
+These appear in the draft spec or in similar languages, and are not built: `Channel`, `use`, functions of Korvai that Java calls back, a real `Net` effect (`examples/chat.krv` declares its own), a package manager, and a REPL. If a function isn't in [library.md]({{site}}/library.md), it doesn't exist; write it.
 
 ## Where to look
 

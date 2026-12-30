@@ -61,7 +61,19 @@ class JavaCall(val encoded: String) {
 
     private class Ready(val handle: MethodHandle, val params: List<Conversion>, val result: Conversion)
 
-    private val ready by lazy { Ready(handle(), parts.drop(7).map { toJava(Plan(it.substringBefore(' ')), it.substringAfter(' ')) }, fromJava(Plan(parts[6]))) }
+    @Volatile
+    private var ready: Ready? = null
+
+    /** Where classes come from, if not from where this one does. Every run of a program has the same. */
+    @Volatile
+    private var libraries: LibraryLoader? = null
+
+    private fun ready(libraries: LibraryLoader?): Ready = ready ?: run {
+        this.libraries = libraries
+        Ready(handle(), parts.drop(7).map { toJava(Plan(it.substringBefore(' ')), it.substringAfter(' ')) }, fromJava(Plan(parts[6]))).also { ready = it }
+    }
+
+    private fun load(name: String): Class<*> = Class.forName(name, false, libraries ?: JavaCall::class.java.classLoader)
 
     /** The member as a function of an array of all arguments. */
     internal fun handle(): MethodHandle {
@@ -71,8 +83,8 @@ class JavaCall(val encoded: String) {
 
     /** Java finds it in [owner]. A native executable does not look in the interfaces of a class, so this goes on to the other [holders]. */
     private fun find(): MethodHandle {
-        val lookup = MethodHandles.lookup()
-        val type = MethodType.fromMethodDescriptorString(if (kind == JavaKind.FIELD) "()$descriptor" else descriptor, JavaCall::class.java.classLoader)
+        val lookup = libraries?.lookup ?: MethodHandles.lookup()
+        val type = MethodType.fromMethodDescriptorString(if (kind == JavaKind.FIELD) "()$descriptor" else descriptor, libraries ?: JavaCall::class.java.classLoader)
         var first: ReflectiveOperationException? = null
         for (holder in holders) try {
             val c = load(holder)
@@ -90,12 +102,14 @@ class JavaCall(val encoded: String) {
 
     val refusal get() = "a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that"
 
-    /** What Java gets for [args]. [option] makes an `Option` of what can be null. */
-    fun given(args: Array<Any?>, option: (Any?) -> Any?, pos: Pos): Array<Any?> {
+    /** What Java gets for [args]. [libraries] has the classes that are not the JDK's, and [option] makes an `Option` of what can be null. */
+    fun given(args: Array<Any?>, libraries: LibraryLoader?, option: (Any?) -> Any?, pos: Pos): Array<Any?> {
         val r = try {
-            ready
+            ready(libraries)
         } catch (e: ReflectiveOperationException) {
-            throw Panic("'$function' cannot call $name, which this version of Java does not have: $e", pos)
+            throw Panic("'$function' cannot call $name, which this version of Java or of the library does not have: $e", pos)
+        } catch (e: TypeNotPresentException) {
+            throw Panic("'$function' cannot call $name, as there is no class ${e.typeName()}", pos)
         } catch (e: LinkageError) {
             throw Panic("'$function' cannot call $name: $e", pos)
         }
@@ -104,8 +118,23 @@ class JavaCall(val encoded: String) {
 
     /** Calls it. After [given], and maybe in another thread. */
     fun call(given: Array<Any?>, option: (Any?) -> Any?, pos: Pos): Any? {
-        val result: Any? = ready.handle.invokeExact(given)
-        return ready.result.convert(result, option, pos)
+        val r = ready!!
+        val result: Any? = r.handle.invokeExact(given)
+        return r.result.convert(result, option, pos)
+    }
+
+    /** The same for a call that may run code of a library. */
+    fun callBlocking(given: Array<Any?>, option: (Any?) -> Any?, pos: Pos): Any? {
+        val loader = libraries ?: return call(given, option, pos)
+        // Libraries look here for others that add to them. The thread can be that of a worker, which does other things later.
+        val thread = Thread.currentThread()
+        val before = thread.contextClassLoader
+        thread.contextClassLoader = loader
+        try {
+            return call(given, option, pos)
+        } finally {
+            thread.contextClassLoader = before
+        }
     }
 
     /** The fields of the `JavaError` for [e], which [call] threw, or throws what else it stands for. */
@@ -198,8 +227,6 @@ class JavaCall(val encoded: String) {
     }
 
     companion object {
-        private fun load(name: String): Class<*> = Class.forName(name, false, JavaCall::class.java.classLoader)
-
         /** The name of a class, as in a program: `a.B.C` for `a.B$C`, and `byte[]` for `[B`. */
         fun shown(name: String): String = when {
             !name.startsWith("[") -> name.replace('$', '.')

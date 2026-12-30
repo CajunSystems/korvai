@@ -23,19 +23,19 @@ import java.lang.constant.MethodTypeDesc
 import java.lang.reflect.AccessFlag
 
 /** Whose static functions can go one by one: Kotlin keeps all of them for a purpose, such as arrays, in a few classes. */
-private val LIBRARIES = listOf("kotlin/", "kotlinx/")
+internal val LIBRARIES = listOf("kotlin/", "kotlinx/")
 
 /**
  * Takes the classes out of [entries], the files of a jar, that the classes [roots] do not need, and from those of the
  * libraries the static functions. What is looked up by name while a program runs has to be in [roots], or be a class
- * that a string constant names.
+ * that a string constant names. The [whole] libraries stay as they are.
  */
-internal fun shrink(entries: MutableMap<String, ByteArray>, roots: List<String>) = Shrinker(entries).run {
-    roots.forEach(::needClass)
+internal fun shrink(entries: MutableMap<String, ByteArray>, roots: List<String>, whole: List<String> = emptyList()) = Shrinker(entries, LIBRARIES - whole.toSet()).run {
+    (roots + entries.keys.filter { p -> whole.any(p::startsWith) && p.endsWith(".class") }.map { it.removeSuffix(".class") }).forEach(::needClass)
     finish()
 }
 
-private class Shrinker(private val entries: MutableMap<String, ByteArray>) {
+private class Shrinker(private val entries: MutableMap<String, ByteArray>, private val libraries: List<String>) {
     private val file = ClassFile.of()
     private val models = HashMap<String, ClassModel>()
 
@@ -73,7 +73,7 @@ private class Shrinker(private val entries: MutableMap<String, ByteArray>) {
     }
 
     /** `values` and `valueOf` are also looked up by the JDK, for enums. */
-    private fun canGo(owner: String, m: MethodModel) = LIBRARIES.any(owner::startsWith) && m.flags().has(AccessFlag.STATIC) &&
+    private fun canGo(owner: String, m: MethodModel) = libraries.any(owner::startsWith) && m.flags().has(AccessFlag.STATIC) &&
         m.methodName().stringValue() !in setOf("<clinit>", "values", "valueOf")
 
     private fun key(name: String, type: String) = name + type

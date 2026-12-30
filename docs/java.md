@@ -1,7 +1,7 @@
 # Java interop
 
-**Partly built.** A program can call the classes of the JDK, as described under *Declarations*, *Types*, *`null` and exceptions*, *The
-effects `Java` and `Blocking`* and *Blocking and cancellation*. Libraries, a native `korvai`, and Korvai from Java are still a design, see
+**Partly built.** A program can call the classes of the JDK and of libraries, as described under *Declarations*, *Types*, *`null` and exceptions*, *The
+effects `Java` and `Blocking`* and *Blocking and cancellation*. A native `korvai` that checks such programs, and Korvai from Java, are still a design, see
 [the steps](#in-which-steps). "Measured" marks what was tried on JDK 25 while writing the design.
 
 ## In short
@@ -187,20 +187,26 @@ is interrupted in. Reading from `System.in` or a plain file does not notice inte
 
 ## Running and building
 
-**Built so far:** `run`, `test`, `check` and `build` with a `korvai` that runs on a JVM, for the JDK's classes. The programs can be built to
-native executables. A native `korvai` says that it cannot look at Java classes yet. A constant that a class gets from an
+**Built so far:** `run`, `test`, `check`, `why` and `build` with a `korvai` that runs on a JVM, for the JDK's classes and for libraries. The programs
+can be built to native executables. A native `korvai` says that it cannot look at Java classes yet. A constant that a class gets from an
 interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native executable.
 
 - **Checking reads class files and runs nothing.** For the JDK's classes a native `korvai` uses `lib/ct.sym` of the JDK in `JAVA_HOME`,
   the file that `javac --release` uses. Measured: Java can read it as a zip file of class files, with types, generics and `throws`.
 - **A native `korvai` cannot run such programs**, because it cannot load classes. `run` and `test` say so. `check` and
   `build` work.
-- **Libraries** come from the manifest of v0.5. Until then `--class-path` names jars.
-- **A built program with libraries** is `app.jar` and a folder `app-libs/` next to it, which the manifest of `app.jar` names.
-  Signed jars, service files and versions for several JDKs stay as they are, and `native-image -jar` can still use it.
-- **Libraries are not shrunk**, since they may look up classes by name. If one of them uses Kotlin's
-  library, `app.jar` must not have a shrunk one: the newer of the two goes in whole.
-- **Classes of the package `korvai`** cannot be declared.
+- **Libraries** will come from the manifest of v0.5. Until then `--class-path` names jars: all of them, as nothing looks for what a library needs
+  itself.
+- **A built program with libraries** is `app.jar` and a folder `app-libs/` next to it, which holds copies of the jars.
+  Signed jars, service files and versions for several JDKs stay as they are. `app.jar` lists them, also in a way that `native-image -jar`
+  understands. `korvai build` removes nothing from that folder, so jars from earlier builds stay until you delete them.
+- **Libraries see the JDK and each other, and nothing of Korvai.** They have a class loader of their own, both in `korvai run` and in a built
+  program, so a library can bring another version of Kotlin's library. It is also the one that they find as the context class loader.
+- **What a library's class does needs `Blocking`,** as only classes of the JDK are known never to wait. In a program with libraries, calls with
+  `Java` that sort or compare what a collection holds run as if they had `Blocking` too, since that may be an object of a library.
+- **Libraries are not shrunk**, since they may look up classes by name. A native executable has room for only one version of a class. So if a
+  library comes with Kotlin's, `app.jar` has all of the version that Korvai uses, which comes first there.
+- **A library in a native executable** has to tell `native-image` itself what it looks up by name. Many do.
 
 ## Korvai from Java
 
@@ -241,7 +247,7 @@ Each is a PR of its own:
 
 1. **Done.** `extern type` and `extern "..." { }` for the JDK's classes: checking, conversions, `null`, exceptions; compiler and interpreter
 2. **Done.** Cancellation, and blocking inside handlers
-3. `--class-path`, and `korvai build` with libraries
+3. **Done.** `--class-path`, and `korvai build` with libraries
 4. A native `korvai`: `check` and `build`
 5. A guide with files, HTTP and JDBC, and an example with tests that need no Java
 6. `korvai build --library`

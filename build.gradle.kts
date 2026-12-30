@@ -20,7 +20,8 @@ kotlin {
 application {
     mainClass = "korvai.MainKt"
     applicationName = "korvai"
-    applicationDefaultJvmArgs = listOf("-Xss16m")
+    // Libraries of a program may load code that is not for the JVM.
+    applicationDefaultJvmArgs = listOf("-Xss16m", "--enable-native-access=ALL-UNNAMED")
 }
 
 tasks.withType<Test>().configureEach {

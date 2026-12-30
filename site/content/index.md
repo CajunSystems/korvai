@@ -133,7 +133,7 @@ Read {{site}}/agents.md before you write any Korvai. After every change run `kor
 Korvai is young: phases 1 to 5 of its draft spec are built, and there are no releases yet, so you build it from source.
 
 - **Works today:** type and effect checking, JVM bytecode and native executables, actors, supervision, bounded mailboxes, deterministic tests, and clusters, real and simulated.
-- **Begun:** calling Java, so far only the classes of the JDK.
-- **Not yet:** libraries of other languages for the JVM, and a network effect.
+- **Begun:** calling Java, the JDK as well as libraries.
+- **Not yet:** calling Korvai from Java, a manifest for dependencies, and a network effect.
 
 The [design notes](spec-review.md) keep the full list, with the reasons.
