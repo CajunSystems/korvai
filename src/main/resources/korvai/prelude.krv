@@ -30,6 +30,10 @@ extern fun Int.minute(n: Int): Duration
 extern fun Int.minutes(n: Int): Duration
 extern fun Double.toInt(x: Double): Int
 
+extern fun Duration.toMillis(d: Duration): Int   // whole ones, as for the next two: the rest is cut off
+extern fun Duration.toSeconds(d: Duration): Int
+extern fun Duration.toMinutes(d: Duration): Int
+
 extern fun Double.abs(x: Double): Double
 extern fun Double.floor(x: Double): Double   // the next whole number that is not above it
 extern fun Double.ceil(x: Double): Double    // and not below it
@@ -57,11 +61,30 @@ extern fun String.toDouble(s: String): Option[Double]                    // also
 extern fun List.size[A](xs: List[A]): Int
 extern fun List.isEmpty[A](xs: List[A]): Boolean
 extern fun List.first[A](xs: List[A]): Option[A]
-extern fun List.drop[A](xs: List[A], count: Int): List[A]
+extern fun List.last[A](xs: List[A]): Option[A]
+extern fun List.get[A](xs: List[A], index: Int): Option[A]   // the first one is at 0
+extern fun List.contains[A](xs: List[A], x: A): Boolean
+extern fun List.take[A](xs: List[A], count: Int): List[A]   // the first ones, as far as there are any
+extern fun List.drop[A](xs: List[A], count: Int): List[A]   // all but those
 extern fun List.append[A](xs: List[A], x: A): List[A]
+extern fun List.prepend[A](xs: List[A], x: A): List[A]
+extern fun List.concat[A](xs: List[A], ys: List[A]): List[A]
 extern fun List.reverse[A](xs: List[A]): List[A]
+extern fun List.distinct[A](xs: List[A]): List[A]                   // keeps the first of those that are equal
+extern fun List.zip[A, B](xs: List[A], ys: List[B]): List[(A, B)]   // as long as the shorter one
+extern fun List.join(xs: List[String], separator: String = ""): String
+
+// What has an order: Int, Double, String, Duration, and tuples of these, whose first items count first. Items that are equal
+// stay in their order. For the reverse of a number, sort by -n.
+extern fun List.sort[A](xs: List[A]): List[A]
+extern fun List.sortBy[A, K, e](xs: List[A], key: (A) -> K / e): List[A] / e
+
 extern fun List.map[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / e
 extern fun List.filter[A, e](xs: List[A], f: (A) -> Boolean / e): List[A] / e
+extern fun List.flatMap[A, B, e](xs: List[A], f: (A) -> List[B] / e): List[B] / e
+extern fun List.groupBy[A, K, e](xs: List[A], key: (A) -> K / e): Map[K, List[A]] / e   // the keys in the order that they come up
+extern fun List.any[A, e](xs: List[A], f: (A) -> Boolean / e): Boolean / e              // asks no more than it needs, as `all` does
+extern fun List.all[A, e](xs: List[A], f: (A) -> Boolean / e): Boolean / e
 extern fun List.find[A, e](xs: List[A], f: (A) -> Boolean / e): Option[A] / e
 extern fun List.forEach[A, B, e](xs: List[A], f: (A) -> B / e): Unit / e
 extern fun List.fold[A, B, e](xs: List[A], init: B, f: (B, A) -> B / e): B / e

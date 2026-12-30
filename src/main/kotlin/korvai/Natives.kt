@@ -147,6 +147,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         private val waiting = mapOf(
             "List.map" to Native { cx, a, pos -> Lists.map(cx, a[0], a[1], pos) },
             "List.filter" to Native { cx, a, pos -> Lists.filter(cx, a[0], a[1], pos) },
+            "List.flatMap" to Native { cx, a, pos -> Lists.flatMap(cx, a[0], a[1], pos) },
+            "List.sortBy" to Native { cx, a, pos -> Lists.sortBy(cx, a[0], a[1], pos) },
+            "List.groupBy" to Native { cx, a, pos -> Lists.groupBy(cx, a[0], a[1], pos) },
+            "List.any" to Native { cx, a, pos -> Lists.any(cx, a[0], a[1], pos) },
+            "List.all" to Native { cx, a, pos -> Lists.all(cx, a[0], a[1], pos) },
             "List.find" to Native { cx, a, pos -> Lists.find(cx, a[0], a[1], pos) },
             "List.forEach" to Native { cx, a, pos -> Lists.forEach(cx, a[0], a[1], pos) },
             "List.fold" to Native { cx, a, pos -> Lists.fold(cx, a[0], a[1], a[2], pos) },

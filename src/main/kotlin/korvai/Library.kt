@@ -32,6 +32,8 @@ class Library(prelude: List<Ctor>) {
     /** Those of `StrictMath` give the same on every computer, so a deterministic run does too. The ones of `Math` that are used here do as well. */
     private fun maths(f: (Double) -> Double) = Simple { a, _ -> oneZero(f(a[0] as Double)) }
 
+    private fun count(v: Any?, pos: Pos) = int(v, pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+
     /** An empty [separator] splits [s] into its characters, and leaves those whole that take two places. */
     private fun split(s: String, separator: String): List<String> =
         if (separator.isEmpty()) s.codePoints().toArray().map(Character::toString) else s.split(separator)
@@ -58,6 +60,9 @@ class Library(prelude: List<Ctor>) {
         "Double.sin" to maths(StrictMath::sin),
         "Double.cos" to maths(StrictMath::cos),
         "Double.tan" to maths(StrictMath::tan),
+        "Duration.toMillis" to Simple { a, pos -> duration(a[0], pos).nanos / 1_000_000 },
+        "Duration.toSeconds" to Simple { a, pos -> duration(a[0], pos).nanos / 1_000_000_000 },
+        "Duration.toMinutes" to Simple { a, pos -> duration(a[0], pos).nanos / 60_000_000_000 },
         "String.size" to Simple { a, pos -> string(a[0], pos).length.toLong() },
         "String.isEmpty" to Simple { a, pos -> string(a[0], pos).isEmpty() },
         "String.contains" to Simple { a, pos -> string(a[1], pos) in string(a[0], pos) },
@@ -83,8 +88,18 @@ class Library(prelude: List<Ctor>) {
         "List.size" to Simple { a, _ -> list(a[0]).size.toLong() },
         "List.isEmpty" to Simple { a, _ -> list(a[0]).isEmpty() },
         "List.first" to Simple { a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it[0]) } },
-        "List.drop" to Simple { a, pos -> list(a[0]).drop(int(a[1], pos).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()).toPersistentList() },
+        "List.last" to Simple { a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it.last()) } },
+        "List.get" to Simple { a, pos -> list(a[0]).let { xs -> int(a[1], pos).let { if (it in xs.indices) some(xs[it.toInt()]) else none } } },
+        "List.contains" to Simple { a, _ -> list(a[0]).contains(a[1]) },
+        "List.take" to Simple { a, pos -> list(a[0]).take(count(a[1], pos)).toPersistentList() },
+        "List.drop" to Simple { a, pos -> list(a[0]).drop(count(a[1], pos)).toPersistentList() },
         "List.append" to Simple { a, _ -> list(a[0]).adding(a[1]) },
+        "List.prepend" to Simple { a, _ -> list(a[0]).addingAt(0, a[1]) },
+        "List.concat" to Simple { a, _ -> list(a[0]).addingAll(list(a[1])) },
+        "List.distinct" to Simple { a, _ -> list(a[0]).distinct().toPersistentList() },
+        "List.zip" to Simple { a, _ -> list(a[0]).zip(list(a[1])) { x, y -> TupleV(arrayOf(x, y)) }.toPersistentList() },
+        "List.join" to Simple { a, pos -> list(a[0]).joinToString(string(a[1], pos)) { string(it, pos) } },
+        "List.sort" to Simple { a, _ -> list(a[0]).sortedWith(::order).toPersistentList() },
         "List.reverse" to Simple { a, _ -> list(a[0]).reversed().toPersistentList() },
         "emptyMap" to Simple { _, _ -> persistentMapOf<Any?, Any?>() },
         "Map.size" to Simple { a, _ -> map(a[0]).size.toLong() },

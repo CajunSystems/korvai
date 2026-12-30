@@ -1,12 +1,16 @@
 package korvai.rt;
 
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import korvai.Exit;
+import korvai.Operators;
 import korvai.Pos;
 import kotlin.Unit;
 import kotlinx.collections.immutable.ExtensionsKt;
 import kotlinx.collections.immutable.PersistentList;
+import kotlinx.collections.immutable.PersistentMap;
 
 /** The methods of lists that call a function for each item, which may pause. */
 public final class Lists {
@@ -65,6 +69,56 @@ public final class Lists {
                 return true;
             }
             @Override Object result() { return out.build(); }
+        }.start(cx);
+    }
+
+    public static Object flatMap(Ctx cx, Object xs, Object f, Pos pos) {
+        return new Loop(xs, f, pos) {
+            private final PersistentList.Builder<Object> out = builder();
+            @Override boolean took(Object v) {
+                out.addAll((List<?>) v);
+                return true;
+            }
+            @Override Object result() { return out.build(); }
+        }.start(cx);
+    }
+
+    /** Asks for each key once. */
+    public static Object sortBy(Ctx cx, Object xs, Object f, Pos pos) {
+        record Keyed(Object key, Object item) { }
+        return new Loop(xs, f, pos) {
+            private final ArrayList<Keyed> all = new ArrayList<>();
+            @Override boolean took(Object v) { return all.add(new Keyed(v, item)); }
+            @Override Object result() {
+                all.sort((a, b) -> Operators.order(a.key, b.key));
+                PersistentList.Builder<Object> out = builder();
+                for (Keyed k : all) out.add(k.item);
+                return out.build();
+            }
+        }.start(cx);
+    }
+
+    public static Object groupBy(Ctx cx, Object xs, Object f, Pos pos) {
+        return new Loop(xs, f, pos) {
+            private final LinkedHashMap<Object, PersistentList.Builder<Object>> groups = new LinkedHashMap<>();
+            @Override boolean took(Object v) { return groups.computeIfAbsent(v, _ -> builder()).add(item); }
+            @Override Object result() {
+                PersistentMap.Builder<Object, Object> out = ExtensionsKt.persistentMapOf().builder();
+                groups.forEach((k, g) -> out.put(k, g.build()));
+                return out.build();
+            }
+        }.start(cx);
+    }
+
+    public static Object any(Ctx cx, Object xs, Object f, Pos pos) { return isSome(cx, xs, f, pos, true); }
+    public static Object all(Ctx cx, Object xs, Object f, Pos pos) { return isSome(cx, xs, f, pos, false); }
+
+    /** Looks for one for which the function gives {@code wanted}, and gives that if there is one. */
+    private static Object isSome(Ctx cx, Object xs, Object f, Pos pos, boolean wanted) {
+        return new Loop(xs, f, pos) {
+            private boolean found;
+            @Override boolean took(Object v) { return !(found = (Boolean) v == wanted); }
+            @Override Object result() { return found == wanted; }
         }.start(cx);
     }
 
