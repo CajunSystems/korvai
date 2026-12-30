@@ -120,6 +120,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "BadRequest" -> "this cannot be sent: ${p[0]}"
         "NoConnection" -> "no connection"
         "Interrupted" -> "the connection was lost: ${p[0]}"
+        "TookTooLong" -> "it took longer than its timeLimit"
         "BadStatus" -> "the server answered ${p[0]}"
         "BadBody" -> lines(p[0] as DataV).joinToString("; ")
         else -> p[0] as String

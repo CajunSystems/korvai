@@ -148,7 +148,7 @@ ok    every message counts
 
 - `httpGet(url, headers = [("Accept", "text/csv")])`, `httpDelete`, `httpPost(url, bytes)`, `httpPut` and `httpPostJson(url, value)` give an `HttpResponse`, with `Http` and `Fail[HttpError]` in the row. Anything else: `httpRequest(HttpRequest("PATCH", url, headers, body))`. `main` needs no handler and no Java.
 - A 404 is a response and not a failure. Write `httpGet(url).orBadStatus.json[Order]()` if only 200 to 299 will do. `.text` and `.header(name)` are there too.
-- Put `timeout(10.seconds) { ... }` around it: there is no limit by itself, and nothing is tried again.
+- A request fails with `TookTooLong` after 30 seconds, body included. For more or less: `httpGet(url, timeLimit = 5.minutes)`. Nothing is tried again by itself.
 - In tests: `withHttpAnswers({ request -> jsonResponse(200, value) }) { ... }`. For a server that is not there, handle `Http` with `httpSend(_) -> resume(HttpFailed(NoConnection))`.
 
 ## Calling Java

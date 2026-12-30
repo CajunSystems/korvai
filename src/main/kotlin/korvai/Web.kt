@@ -10,6 +10,9 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.net.http.HttpResponse.BodyHandlers
 import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.collections.immutable.toPersistentList
 
 /** What the prelude's effect `Http` does without a handler, with the client of the JDK. */
@@ -26,20 +29,34 @@ class Web(private val library: Library) {
         } catch (e: IllegalArgumentException) {
             return failed("BadRequest", e.message ?: e.toString())
         }
-        return try {
-            library.data("HttpOk", response(client.send(made, BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_BODY))))
+        val sent = try {
+            client.sendAsync(made, BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_BODY))
         } catch (e: IllegalArgumentException) {
+            return failed(e)
+        }
+        return try {
+            // The limit that a request of the JDK can have ends where the body begins.
+            library.data("HttpOk", response(sent.get((request[4] as DurationV).nanos, TimeUnit.NANOSECONDS)))
+        } catch (_: TimeoutException) {
+            library.data("HttpFailed", library.data("TookTooLong"))
+        } catch (e: ExecutionException) {
+            failed(e.cause ?: e)
+        } finally {
+            // Closes the connection if there is something to come yet.
+            sent.cancel(true)
+        }
+    }
+
+    private fun failed(e: Throwable): DataV {
+        val all = generateSequence(e) { it.cause }.take(10).toList()
+        return when {
+            all.any { it is ConnectException || it is HttpConnectTimeoutException } -> library.data("HttpFailed", library.data("NoConnection"))
+            all.any { it is javax.net.ssl.SSLException } -> failed("OtherHttpProblem", all.last().let { it.message ?: it.toString() })
+            all.any { it.message == TOO_LONG } -> failed("OtherHttpProblem", "the body is longer than 100 MB")
             // What the program asked for is checked by now, so this is from the server.
-            failed("OtherHttpProblem", "$NONSENSE: ${e.message}")
-        } catch (e: IOException) {
-            val all = generateSequence(e as Throwable) { it.cause }.take(10).toList()
-            when {
-                all.any { it is ConnectException || it is HttpConnectTimeoutException } -> library.data("HttpFailed", library.data("NoConnection"))
-                all.any { it is javax.net.ssl.SSLException } -> failed("OtherHttpProblem", all.last().let { it.message ?: it.toString() })
-                all.any { it.message == TOO_LONG } -> failed("OtherHttpProblem", "the body is longer than 100 MB")
-                all.any { it is RuntimeException && it !is UncheckedIOException || it.message == NO_ADDRESS } -> failed("OtherHttpProblem", "$NONSENSE: ${all.last().message}")
-                else -> failed("Interrupted", all.firstNotNullOfOrNull { it.message } ?: e.toString())
-            }
+            all.any { it is RuntimeException && it !is UncheckedIOException || it.message == NO_ADDRESS } -> failed("OtherHttpProblem", "$NONSENSE: ${all.last().message}")
+            all.any { it is IOException } -> failed("Interrupted", all.firstNotNullOfOrNull { it.message } ?: e.toString())
+            else -> throw e
         }
     }
 

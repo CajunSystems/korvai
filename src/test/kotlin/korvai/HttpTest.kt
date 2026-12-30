@@ -85,6 +85,17 @@ internal class TestServer : AutoCloseable {
                 send("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nthe start")
                 wait()
             }
+            "/drips" -> {
+                send("HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+                try {
+                    repeat(100_000) {
+                        send("a")
+                        Thread.sleep(20)
+                    }
+                } catch (_: IOException) {
+                    left.incrementAndGet()
+                }
+            }
             "/short" -> {
                 send("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nthe start")
                 s.close()
@@ -338,10 +349,30 @@ class HttpTest : KorvaiTest() {
         for (path in listOf("/slow", "/stuck")) {
             val before = server.left.get()
             assertEquals("None", live("timeout(300.millis) { told { httpGet(at(\"$path\")) } }.toString"))
-            val end = System.nanoTime() + 10_000_000_000
-            while (server.left.get() == before && System.nanoTime() < end) Thread.sleep(5)
-            assertEquals(before + 1, server.left.get(), path)
+            awaitLeft(before + 1)
         }
+    }
+
+    private fun awaitLeft(n: Int) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (server.left.get() < n && System.nanoTime() < end) Thread.sleep(5)
+        assertEquals(n, server.left.get())
+    }
+
+    @Test
+    fun `a request has a time limit, to the end of its body`() {
+        for (path in listOf("/slow", "/stuck", "/drips")) {
+            val before = server.left.get()
+            assertEquals("$path: it took longer than its timeLimit", live("told { httpGet(at(\"$path\"), timeLimit = 300.millis) }"))
+            awaitLeft(before + 1)
+        }
+        assertEquals("hello", live("told { httpGet(at(\"/a\"), timeLimit = 10.seconds).text }"))
+        for (none in listOf("0.seconds", "0.seconds - 1.second")) assertEquals("/slow: it took longer than its timeLimit", live("told { httpGet(at(\"/slow\"), timeLimit = $none) }"))
+        // Each function has the same limit by itself, and passes on what it is given.
+        val calls = listOf("httpGet(\"u\"%s)", "httpDelete(\"u\"%s)", "httpPost(\"u\", \"\".toBytes%s)", "httpPut(\"u\", \"\".toBytes%s)", "httpPostJson(\"u\", 1%s)", "httpPutJson(\"u\", 1%s)", "httpRequest(HttpRequest(\"GET\", \"u\"%s))")
+        for (c in calls) for ((given, millis) in listOf("" to "30000", ", timeLimit = 2.minutes" to "120000"))
+            assertEquals(millis, live("withHttpAnswers({ r -> HttpResponse(200, body = r.timeLimit.toMillis.toString.toBytes) }) { told { ${c.format(given)}.text } }"), c)
+        assertEquals("u: it took longer than its timeLimit", live("handle told { httpGet(\"u\") } with Http { httpSend(_) -> resume(HttpFailed(TookTooLong)) }"))
     }
 
     @Test

@@ -13,7 +13,7 @@ Korvai reads files and talks to servers itself. For databases and everything els
 {{show links.krv | type Answer | fun problem}}
 
 - **A 404 is an answer.** `httpGet` only fails if none came. Here both are worth a line in the report, so `ask` makes one type of them.
-- **`timeout` ends the request.** When the ten seconds are over the connection is closed, and nothing goes on behind the program's back.
+- **`timeLimit`** is for the whole request, to the end of its answer. When it is over the connection is closed, and nothing goes on behind the program's back. Without it, it is 30 seconds.
 - **A fiber that waits for a server holds up nobody else.**
 
 ```console skip
@@ -25,7 +25,7 @@ http://localhost:1/: no connection
 
 ### Test it without a network
 
-For most tests `withHttpAnswers({ request -> HttpResponse(200) }) { ... }` is enough. This program is about servers that behave badly, so its tests handle `Http` themselves. One server takes half an hour to answer, and one is down for two seconds:
+For most tests `withHttpAnswers({ request -> HttpResponse(200) }) { ... }` is enough. This program is about servers that behave badly, so its tests handle `Http` themselves. One server is too slow, and one is down for two seconds:
 
 {{show links.krv | fun pretend | test "a server may restart"}}
 

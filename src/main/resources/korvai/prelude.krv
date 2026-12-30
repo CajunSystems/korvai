@@ -327,14 +327,22 @@ pub fun mapFail[E, F, A, e](body: () -> A / {Fail[E] | e}, f: (E) -> F): A / {Fa
 
 // ---- HTTP ----
 
+// `timeLimit` is for all of it, from connecting to the end of the answer.
+pub record HttpRequest(
+  method: String,
+  url: String,
+  headers: List[(String, String)] = [],
+  body: Bytes = "".toBytes,
+  timeLimit: Duration = 30.seconds,
+)
 // `url` is the one that was asked for, also if the server sent the request on to another.
-pub record HttpRequest(method: String, url: String, headers: List[(String, String)] = [], body: Bytes = "".toBytes)
 pub record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
 pub record HttpError(url: String, problem: HttpProblem)
 pub type HttpProblem =
   | BadRequest(message: String)    // it cannot be sent: the URL makes no sense, or a header is not allowed
   | NoConnection                   // the server is not there
   | Interrupted(message: String)   // it was, but its answer did not come, or only a part of it
+  | TookTooLong                    // it was, but took longer than the timeLimit
   | BadStatus(status: Int)         // from orBadStatus
   | BadBody(invalid: Invalid)      // from text and json
   | OtherHttpProblem(message: String)
@@ -358,20 +366,20 @@ pub fun httpRequest(request: HttpRequest): HttpResponse / {Http, Fail[HttpError]
   HttpOk(response) -> response.copy(url = request.url)
   HttpFailed(problem) -> fail(HttpError(request.url, problem))
 }
-pub fun httpGet(url: String, headers: List[(String, String)] = []): HttpResponse / {Http, Fail[HttpError]} =
-  httpRequest(HttpRequest("GET", url, headers))
-pub fun httpDelete(url: String, headers: List[(String, String)] = []): HttpResponse / {Http, Fail[HttpError]} =
-  httpRequest(HttpRequest("DELETE", url, headers))
-pub fun httpPost(url: String, body: Bytes, headers: List[(String, String)] = []): HttpResponse / {Http, Fail[HttpError]} =
-  httpRequest(HttpRequest("POST", url, headers, body))
-pub fun httpPut(url: String, body: Bytes, headers: List[(String, String)] = []): HttpResponse / {Http, Fail[HttpError]} =
-  httpRequest(HttpRequest("PUT", url, headers, body))
+pub fun httpGet(url: String, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("GET", url, headers, timeLimit = timeLimit))
+pub fun httpDelete(url: String, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("DELETE", url, headers, timeLimit = timeLimit))
+pub fun httpPost(url: String, body: Bytes, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("POST", url, headers, body, timeLimit))
+pub fun httpPut(url: String, body: Bytes, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("PUT", url, headers, body, timeLimit))
 
 // These take any `value` that has JSON: the compiler adds its `toJson` where they are called.
-pub fun httpPostJson(url: String, value: Json, headers: List[(String, String)] = []): HttpResponse / {Http, Fail[HttpError]} =
-  httpPost(url, value.toText.toBytes, sayJson(headers))
-pub fun httpPutJson(url: String, value: Json, headers: List[(String, String)] = []): HttpResponse / {Http, Fail[HttpError]} =
-  httpPut(url, value.toText.toBytes, sayJson(headers))
+pub fun httpPostJson(url: String, value: Json, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpPost(url, value.toText.toBytes, sayJson(headers), timeLimit)
+pub fun httpPutJson(url: String, value: Json, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpPut(url, value.toText.toBytes, sayJson(headers), timeLimit)
 pub fun jsonResponse(status: Int, value: Json, headers: List[(String, String)] = []): HttpResponse =
   HttpResponse(status, sayJson(headers), value.toText.toBytes)
 

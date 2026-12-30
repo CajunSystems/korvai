@@ -21,33 +21,32 @@ fun listed(found: List[String], problem: Option[String]): List[String] = match p
 type Answer = Status(code: Int) | NoAnswer(why: String)
 
 fun ask(url: String): Answer / {Http} =
-  recover({ Status(httpGet(url).status) }) { e -> NoAnswer(e.message) }
+  recover({ Status(httpGet(url, timeLimit = 10.seconds).status) }) { e -> NoAnswer(e.message) }
 
 // What is wrong with a link, if anything. A server in trouble gets another chance.
 fun problem(url: String, tries: Int): Option[String]
-    / {Http, Fiber, Clock} =
-  match (timeout(10.seconds) { ask(url) }) {
-    Some(Status(code)) if code < 400 -> None
-    Some(Status(code)) if code < 500 -> Some("${url}: ${code}")
+    / {Http, Clock} =
+  match ask(url) {
+    Status(code) if code < 400 -> None
+    Status(code) if code < 500 -> Some("${url}: ${code}")
     _ if tries > 1 -> {
       Clock.sleep(1.second)
       problem(url, tries - 1)
     }
-    Some(Status(code)) -> Some("${url}: ${code}")
-    Some(NoAnswer(why)) -> Some(why)
-    None -> Some("${url}: takes too long")
+    Status(code) -> Some("${url}: ${code}")
+    NoAnswer(why) -> Some(why)
   }
 
 // ---- Tests ----
 
-// Servers for the tests: one is always slow, and one is down for the first two seconds.
+// Servers for the tests: one is too slow, and one is down for the first two seconds.
 fun pretend[A, e](body: () -> A / {Http, Clock | e}): A / {Clock | e} = {
   val start = Clock.now()
   handle body() with Http {
     httpSend(request) -> {
-      if request.url == "slow" { Clock.sleep(30.minutes) }
       resume(match request.url {
         "gone" -> HttpOk(HttpResponse(404))
+        "slow" -> HttpFailed(TookTooLong)
         "down" -> HttpFailed(NoConnection)
         "restarts" if Clock.now() < start + 2.seconds -> HttpOk(HttpResponse(503))
         _ -> HttpOk(HttpResponse(200))
@@ -68,7 +67,7 @@ test "tells broken links from good ones" {
       assert(problem("good", 3) == None)
       assert(problem("gone", 3) == Some("gone: 404"))
       assert(problem("down", 3) == Some("down: no connection"))
-      assert(problem("slow", 3) == Some("slow: takes too long"))
+      assert(problem("slow", 3) == Some("slow: it took longer than its timeLimit"))
     }
   }
 }

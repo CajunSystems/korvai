@@ -507,7 +507,7 @@ ok    a shop that is full
 - **`response.text`, `response.json[Order]()` and `response.header("Location")`** read it, and `response.body` has the `Bytes`.
 - **`httpPostJson` and `httpPutJson`** take any value that has [JSON](#json). `httpPost` and `httpPut` take `Bytes`, and `httpRequest(HttpRequest("PATCH", url, headers, body))` is for everything else.
 - **`e.problem` says what went wrong,** such as `NoConnection` or `BadStatus(503)`. `e.message` is for people.
-- **No time limit but the one you set:** `timeout(10.seconds) { httpGet(url) }` really ends the request. Nothing is tried again by itself.
+- **After 30 seconds a request fails** with `TookTooLong`. That is for all of it, with the body, and `httpGet(url, timeLimit = 5.minutes)` sets another limit. Nothing is tried again by itself.
 - **Redirects are followed,** but not from https to http. Another server gets neither `Authorization` nor `Cookie`, but all other headers.
 - **A test has to say what the server answers,** with `withHttpAnswers`. `withHttpOnNetwork { ... }` asks a real one.
 

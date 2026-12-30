@@ -24,10 +24,10 @@ No Java is declared, and the test touches no network.
 ## Functions
 
 ```korvai
-record HttpRequest(method: String, url: String, headers: List[(String, String)] = [], body: Bytes = "".toBytes)
+record HttpRequest(method: String, url: String, headers: List[(String, String)] = [], body: Bytes = "".toBytes, timeLimit: Duration = 30.seconds)
 record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
 record HttpError(url: String, problem: HttpProblem)
-type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | BadStatus(status: Int) | BadBody(invalid: Invalid) | OtherHttpProblem(message: String)
+type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | TookTooLong | BadStatus(status: Int) | BadBody(invalid: Invalid) | OtherHttpProblem(message: String)
 
 effect Http { httpSend(request: HttpRequest): HttpResult }
 ```
@@ -52,7 +52,9 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 - **A deterministic run** panics without a handler, as with files.
 - **Headers are a list of pairs,** as one name may come several times. `httpPostJson` sets `Content-Type`, unless the program gives one.
 - **Whole bodies**, up to a limit of 100 MB. Streams come later, for files and HTTP together.
-- **No limit on the time by itself.** `timeout(10.seconds) { httpGet(url) }` is there already, and really ends the request. Only connecting has a limit, 10 seconds.
+- **30 seconds for a request**, from connecting to the last byte, and then `TookTooLong`. `timeLimit = 5.minutes` sets another one. The first design had no limit, but a
+  program that forgets one would wait for ever for a server that does not answer. Connecting has 10 seconds of it, and then it is `NoConnection`. `timeout` around
+  several requests works too. A handler of a test gets the `timeLimit` with the request, but nobody measures it there: it can answer `HttpFailed(TookTooLong)`.
 - **Redirects are followed**, but not from https to http. Another server, or another port of the same one, gets neither `Authorization` nor `Cookie`. It does get
   all other headers, so a key in a header such as `X-Api-Key` goes along.
 - **Nothing is tried again.** Only the program knows whether a POST may be sent twice.
