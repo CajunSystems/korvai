@@ -96,8 +96,8 @@ object Embedded {
         val jdk = Runtime.version()
         check(!losesWakeUps(jdk)) { "Korvai needs JDK 25.0.3 or later, but this is $jdk, which can hang (JDK-8369227)" }
         val classes = resource(Standalone.MODULES)!!.lines().map { Class.forName(it) }
-        val libraries = if (resource(Standalone.LIBRARIES) == null) null else LibraryLoader(emptyList(), outside)
-        natives = nativesFor(classes, Host(), libraries)
+        // Also if it was built without one: a collection that the Java program passes in can compare with code of that, which may call this again.
+        natives = nativesFor(classes, Host(), LibraryLoader(emptyList(), outside))
         Standalone.natives = natives
         val live = natives.open()
         try {

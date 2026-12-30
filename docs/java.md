@@ -263,7 +263,7 @@ try {
   can use another version of Kotlin, and several libraries of Korvai. Only the few classes in `korvai.library` are shared.
   The price is that a Java program with such a library cannot become a native executable, since there it could load no classes.
 - **With `--class-path`** the jars are copied to a folder next to the new one, as for a program. Objects of their classes can be passed in and out.
-- **Java that Korvai calls can call Korvai again.** If it does so in a function that is declared with `Java` and not `Blocking`, a thread of the runtime waits meanwhile.
+- **Java that Korvai calls can call Korvai again.**
 
 ## Not in the first version
 

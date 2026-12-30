@@ -77,9 +77,9 @@ class JavaApiTest {
     }
 
     /** What the class `app.Main` in [source] prints. */
-    private fun run(source: String, vararg jars: File): String {
+    private fun run(source: String, vararg jars: File, options: List<String> = emptyList()): String {
         val path = listOf(compile(source, *jars)) + jars
-        val p = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path, "-cp", path.joinToString(File.pathSeparator), "app.Main").redirectErrorStream(true).start()
+        val p = ProcessBuilder(listOf(File(System.getProperty("java.home"), "bin/java").path) + options + listOf("-cp", path.joinToString(File.pathSeparator), "app.Main")).redirectErrorStream(true).start()
         val out = p.inputStream.readBytes().decodeToString().lines().filter { !it.startsWith("Picked up") }.joinToString("\n").trim()
         assertEquals(0, p.waitFor(), out)
         return out
@@ -199,6 +199,19 @@ class JavaApiTest {
                 *jars,
             ),
         )
+    }
+
+    /** The only worker is in the outer call then. */
+    @Test
+    fun `what a collection of the caller compares with can call back`() {
+        val source = """
+            extern type Tree = "java.util.TreeMap"
+            extern "java.util.TreeMap" { fun containsKey(t: Tree, key: String): Boolean / {Java} }
+            pub fun has(t: Tree, key: String): Boolean / {Java} = containsKey(t, key)
+            pub fun compare(a: String, b: String): Int = if a < b { -1 } else if a == b { 0 } else { 1 }
+        """.trimIndent()
+        val calls = "var t = new TreeMap<String, String>((a, b) -> (int) Tree.compare(a, b)); t.put(\"a\", \"b\"); System.out.println(Tree.has(t, \"a\") + \" \" + Tree.has(t, \"c\"));"
+        assertEquals("true false", run(main(calls), build("tree", "com.acme", mapOf("tree" to source)), options = listOf("-XX:ActiveProcessorCount=1")))
     }
 
     @Test

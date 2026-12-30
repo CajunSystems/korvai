@@ -171,7 +171,6 @@ internal fun buildLibrary(main: Module, prelude: Module, out: File, api: JavaApi
     inside[Embedded.EXPORTS] = api.exports().toByteArray()
     val dir = librariesFolder(out)
     val libraries = copy(main.libraries.jars, dir).map { "${dir.name}/$it" }
-    if (libraries.isNotEmpty()) inside[Standalone.LIBRARIES] = libraries.joinToString("\n").toByteArray()
     val manifest = Manifest()
     manifest.mainAttributes[Attributes.Name.MANIFEST_VERSION] = "1.0"
     if (libraries.isNotEmpty()) manifest.classPath(libraries)
