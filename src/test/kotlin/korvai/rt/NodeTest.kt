@@ -224,9 +224,10 @@ class NodeTest {
         assertEquals(null, b.lookup(name))
     }
 
-    /** How many there are in a map, or in the maps in it. */
-    private fun size(of: Any, field: String) =
+    /** How many there are in a map, or in the maps in it. Other threads change these, but only with the lock. */
+    private fun size(of: ClusterNode, field: String) = synchronized(of) {
         (of.javaClass.getDeclaredField(field).also { it.isAccessible = true }.get(of) as Map<*, *>).values.sumOf { (it as? Map<*, *>)?.size ?: 1 }
+    }
 
     @Test
     fun `watching on another node keeps nobody in memory`() {

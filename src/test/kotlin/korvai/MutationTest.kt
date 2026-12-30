@@ -103,7 +103,10 @@ class MutationTest : KorvaiTest() {
         assertEquals("nothing performs Mutation, or the program handles it", Korvai.why("test.krv", inside, "Mutation").single())
     }
 
-    /** Makes functions in many ways. If the checker says that one is pure, it has to give the same each time. */
+    /**
+     * Makes functions in many ways. If the checker says that one is pure, it has to give the same each time, and a `tick` that nothing
+     * handles would end the run. No error can be about `Cell`, as each program handles that.
+     */
     @Test
     fun `random functions without Mutation always give the same`() {
         var pure = 0
@@ -113,7 +116,7 @@ class MutationTest : KorvaiTest() {
             val module = try {
                 Korvai.load("test.krv", source)
             } catch (e: CompileErrors) {
-                assertTrue(e.errors.all { it.mutation }, "seed $seed: $e\n\n$source")
+                assertTrue(e.errors.all { it.mutation || "Tick" in it.msg }, "seed $seed: $e\n\n$source")
                 not++
                 continue
             }
@@ -136,6 +139,7 @@ private class RandomFunctions(private val random: Random) {
     fun program() = """
         record Box[e](f: () -> Int / e)
         effect Cell[A] { get(): A; put(a: A): Unit }
+        effect Tick { tick(): Int }
         fun id[A](a: A): A = a
         fun once[A, e](f: () -> A / e): A / e = f()
         fun wrap[e](f: () -> Int / e): (() -> Int / e) = ({ f() + 1 })
@@ -161,9 +165,10 @@ private class RandomFunctions(private val random: Random) {
             in 0..3 -> v.numbers.last().let { "({ $it = $it + 1; $it })" }
             4 -> "({ ${v.numbers.random(random)} })"
             5 -> v.functions.random(random)
+            6 -> "({ tick() })"
             else -> "({ ${random.nextInt(9)} })"
         }
-        return when (random.nextInt(17)) {
+        return when (random.nextInt(20)) {
             0 -> "id(${f()})"
             1 -> "wrap(${f()})"
             2 -> "hold(${f()})"
@@ -182,6 +187,10 @@ private class RandomFunctions(private val random: Random) {
             13 -> name('v').let { "recover({ var $it = 0; if ${v.numbers.random(random)} > 0 { ${f()} } else { fail(${f(View(v.numbers + it, v.vars, v.functions))}) } }) { x -> x }" }
             14 -> name('v').let { "once { handle { get() } with Cell { get() -> { var $it = 0; resume(${f(View(v.numbers + it, v.vars, v.functions))}) }; put(_) -> resume(()) } }" }
             15 -> name('c').let { "once { var $it = ${f()}; handle { put(${f()}); get() } with Cell { get() -> resume($it); put(x) -> { $it = x; resume(()) } } }" }
+            16 -> "({ handle { (${f()})() + tick() } with Tick { tick() -> resume(1) } })"
+            17 -> name('t').let { "once { val $it = handle { (${f()})() } with Tick { tick() -> resume(1) }; ({ $it }) }" }
+            // Calls what is in a variable before something else gets there.
+            18 -> name('h').let { h -> name('t').let { t -> "once { var $h = ${f()}; val $t = handle { $h() + tick() } with Tick { tick() -> resume(1) }; $h = ${f()}; if $t > 3 { $h } else { ({ $t }) } }" } }
             else -> name('t').let { "once { val $it = ${f()}; ${f(View(v.numbers, v.vars, v.functions + it))} }" }
         }
     }
