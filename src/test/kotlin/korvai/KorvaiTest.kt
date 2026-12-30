@@ -2309,7 +2309,7 @@ class CheckerTest : KorvaiTest() {
     @Test
     fun `list patterns are for lists, and the rest comes last`() {
         rejects("expected List[?1] but found Int", "fun f(n: Int): Int = match n { [] -> 1; _ -> 2 }")
-        rejects("expected List[Int] but found Int", "fun f(xs: List[Int]): Int = match xs { [_, ..rest] -> rest; _ -> 2 }")
+        rejects("expected Int but found List[Int]", "fun f(xs: List[Int]): Int = match xs { [_, ..rest] -> rest; _ -> 2 }")
         rejects("expected String but found Int", "fun f(xs: List[String]): Int = match xs { [1] -> 1; _ -> 2 }")
         rejects("the name 'x' is in this pattern twice", "fun f(xs: List[Int]): Int = match xs { [x, ..x] -> 1; _ -> 2 }")
         for (p in listOf("[..xs, x]", "[.., x]", "[..a, ..b]", "[a, ..b, c, ..d]"))
@@ -4001,7 +4001,8 @@ class DataTest : KorvaiTest() {
             """,
             """
             fun slow(xs: List[Int]): List[Int] / {Clock} = match xs { [x, ..rest] -> { Clock.sleep(1.millis); slow(rest).prepend(x) }; [] -> [] }
-            fun total(xs: List[Int]): Int / {Clock} = match xs { [x, ..rest] if { Clock.sleep(1.millis); x > 0 } -> x + total(rest); _ -> 0 }
+            fun total(xs: List[Int]): Int / {Clock} = match xs { [x, ..rest] if later(x) > 0 -> x + total(rest); _ -> 0 }
+            fun later(x: Int): Int / {Clock} = { Clock.sleep(1.millis); x }
             """,
         ),
     )
