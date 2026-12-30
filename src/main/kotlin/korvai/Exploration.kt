@@ -10,9 +10,9 @@ internal fun generator(seed: Long) = RandomGeneratorFactory.of<RandomGenerator>(
 /**
  * The decisions of a run that a program cannot control: which fiber goes next, how long a message takes, and what its
  * generated inputs are. Decision 0 is always the dull one, so a run is simplified by replacing decisions with 0 and is
- * replayed by listing them.
+ * replayed by listing them. If nobody will ask for the list, a long run need not [keep][keeps] it in memory.
  */
-class Decisions(private val forced: ((Int) -> Long)? = null) {
+class Decisions(private val keeps: Boolean = true, private val forced: ((Int) -> Long)? = null) {
     private val made = ArrayList<Long>()
     private val offered = ArrayList<Long>()
     private val inputs = ArrayList<Boolean>()
@@ -20,7 +20,7 @@ class Decisions(private val forced: ((Int) -> Long)? = null) {
     /** Without the dull ones at the end. */
     val list get() = made.subList(0, made.indexOfLast { it != 0L } + 1).toLongArray()
 
-    constructor(list: LongArray) : this({ list.getOrElse(it) { 0 } })
+    constructor(list: LongArray) : this(forced = { list.getOrElse(it) { 0 } })
 
     fun choose(options: Int, random: RandomGenerator) = decide(options.toLong(), false) { random.nextInt(options).toLong() }.toInt()
 
@@ -31,6 +31,7 @@ class Decisions(private val forced: ((Int) -> Long)? = null) {
     @Synchronized
     private fun decide(options: Long, input: Boolean, pick: () -> Long): Long {
         if (options <= 1) return 0
+        if (!keeps) return pick()
         val choice = if (forced == null) pick() else forced(made.size).let { if (it < options) it else 0 }
         made += choice
         offered += options
@@ -63,7 +64,7 @@ class SavedSchedule(val seed: Long, val choices: List<Choice>) {
     override fun toString() = "$seed:" + choices.joinToString(",") { "${it.at}=${it.choice}/${it.options}" }
 
     companion object {
-        private val FORM = Regex("(-?\\d{1,18}):((\\d{1,7}=\\d{1,19}/\\d{1,19}(,(?=\\d)|$))*)")
+        private val FORM = Regex("(-?\\d{1,18}):((\\d{1,9}=\\d{1,19}/\\d{1,19}(,(?=\\d)|$))*)")
 
         /** Null if [text] is not a schedule. */
         fun of(text: String): SavedSchedule? {

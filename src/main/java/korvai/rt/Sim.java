@@ -6,7 +6,6 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 import java.util.random.RandomGenerator;
@@ -29,8 +28,6 @@ import korvai.Pos;
  * so how long that takes changes nothing.
  */
 public final class Sim extends Scheduler {
-    private static final int MAX_STEPS = 1_000_000;
-
     private final RandomGenerator schedule;
     /** What the program's own {@code Random} draws from. Separate, so that changing the schedule does not change it. */
     private final RandomGenerator random;
@@ -41,8 +38,12 @@ public final class Sim extends Scheduler {
     private final LinkedHashSet<Fiber> fibers = new LinkedHashSet<>();
     private final HashMap<Fiber, String> names = new HashMap<>();
     private int count, forks;
-    /** Those that have been woken, by their {@link Fiber#order}. */
-    private final TreeSet<Fiber> scheduled = new TreeSet<>((a, b) -> Integer.compare(a.order, b.order));
+    /**
+     * Those that have been woken: who can go on, which stays so until it runs, and who could not when last asked. To wake one of those
+     * again does nothing, so each step asks them all. They are few: most are woken only when they can go on.
+     */
+    private final Ready ready = new Ready();
+    private final LinkedHashSet<Fiber> woken = new LinkedHashSet<>();
 
     private record Due(long at, long order) implements Comparable<Due> {
         @Override public int compareTo(Due o) { return at != o.at ? Long.compare(at, o.at) : Long.compare(order, o.order); }
@@ -64,14 +65,17 @@ public final class Sim extends Scheduler {
     /** If this run is one. */
     Nodes.Simulated cluster;
     private boolean over;
-    private int steps;
+    private final long maxSteps;
+    private long steps;
     /** Who goes next, if the last one has chosen already. */
     private Fiber chosen;
     /** Why the run cannot go on. */
     private Exit broken;
 
-    public Sim(Host host, long seed, Decisions decisions) {
+    /** After {@code maxSteps} operations the run has most likely no end, and fails. */
+    public Sim(Host host, long seed, long maxSteps, Decisions decisions) {
         super(host);
+        this.maxSteps = maxSteps;
         this.decisions = decisions;
         schedule = RandomGeneratorFactory.of("L64X128MixRandom").create(seed);
         random = RandomGeneratorFactory.of("L64X128MixRandom").create(~seed);
@@ -135,7 +139,7 @@ public final class Sim extends Scheduler {
     private void step() {
         Fiber f = chosen != null ? chosen : choose(null);
         chosen = null;
-        scheduled.remove(f);
+        unschedule(f);
         f.run(worker);
         if (f.isDone()) {
             fibers.remove(f);
@@ -153,12 +157,21 @@ public final class Sim extends Scheduler {
     /** Somebody who can go on, among them the one that is {@code running}, if any. */
     private Fiber choose(Fiber running) {
         for (;;) {
-            ArrayList<Fiber> ready = new ArrayList<>();
-            if (running != null) ready.add(running);
             for (Task t; (t = arrivals.poll()) != null; ) if (t.isScheduled()) worker.schedule(t);
-            for (Fiber f : scheduled) if (!outside.contains(f) && f.canGoOn()) ready.add(f);
-            if (!ready.isEmpty()) return ready.get(decisions.choose(ready.size(), schedule));
-            for (Fiber f : fibers) assert f.isRunning() || outside.contains(f) || !f.canGoOn() : names.get(f) + " was not woken";
+            woken.removeIf(f -> {
+                if (outside.contains(f) || !f.canGoOn()) return false;
+                ready.add(f);
+                return true;
+            });
+            int first = running == null ? 0 : 1, all = first + ready.size();
+            if (all > 0) {
+                int i = decisions.choose(all, schedule);
+                if (i < first) return running;
+                Fiber f = ready.get(i - first);
+                assert f.canGoOn() : names.get(f) + " could go on before";
+                return f;
+            }
+            assert allWoken();
             if (timers.isEmpty()) {
                 Exit deadlock = Exits.panic("deadlock: everything is waiting (" + String.join(", ", waiting()) + ")");
                 if (root.isRunning()) throw broken = deadlock;   // see await
@@ -175,9 +188,24 @@ public final class Sim extends Scheduler {
         }
     }
 
+    private void unschedule(Fiber f) {
+        ready.remove(f);
+        woken.remove(f);
+    }
+
+    /** Only for an assertion, as it asks everybody. */
+    private boolean allWoken() {
+        for (Fiber f : fibers) assert f.isRunning() || outside.contains(f) || !f.canGoOn() : names.get(f) + " was not woken";
+        return true;
+    }
+
     private List<String> waiting() { return fibers.stream().map(names::get).distinct().collect(Collectors.toList()); }
 
     @Override void started(Fiber f) {
+        if (count == ready.room()) {
+            ready.renumber(fibers);
+            count = fibers.size();
+        }
         f.order = count++;
         fibers.add(f);
         ClusterNode n = nodeOf(f);
@@ -194,7 +222,7 @@ public final class Sim extends Scheduler {
             if (nodeOf(f) != n) continue;
             f.dropped = true;
             fibers.remove(f);
-            scheduled.remove(f);
+            unschedule(f);
             outside.remove(f);
             names.remove(f);
             if (chosen == f) chosen = null;
@@ -225,7 +253,7 @@ public final class Sim extends Scheduler {
     private final class SimWorker extends Worker {
         SimWorker() { super(Sim.this); }
 
-        @Override void schedule(Task t) { if (!((Fiber) t).dropped) scheduled.add((Fiber) t); }
+        @Override void schedule(Task t) { if (!((Fiber) t).dropped) woken.add((Fiber) t); }
         @Override void yielded(Task t) { schedule(t); }
 
         /** Runs the others here, on top of the fiber that waits. */
@@ -241,9 +269,9 @@ public final class Sim extends Scheduler {
         @Override int budget() { return 0; }
 
         @Override boolean letOthers(Ctx cx, Object what, Pos pos) {
-            if (++steps > MAX_STEPS) {
+            if (++steps > maxSteps) {
                 // Only the whole run can fail with this: a supervisor would go on, or the test would never look at the actor.
-                broken = Exits.panic("still running after " + MAX_STEPS + " steps");
+                broken = Exits.panic("still running after " + maxSteps + " steps; Runtime.deterministic(seed, maxSteps = ...) allows more");
                 return true;
             }
             Fiber f = choose(cx.fiber);

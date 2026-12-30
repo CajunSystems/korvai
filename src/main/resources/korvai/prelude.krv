@@ -184,7 +184,8 @@ pub extern type RuntimeStack
 pub extern type DeterministicRuntime
 pub extern val Runtime: Runtimes
 extern fun Runtimes.live(r: Runtimes): RuntimeStack
-extern fun Runtimes.deterministic(r: Runtimes, seed: Int): DeterministicRuntime
+// A run that comes to more effect operations than `maxSteps` panics, as it most likely has no end.
+extern fun Runtimes.deterministic(r: Runtimes, seed: Int, maxSteps: Int = 1_000_000): DeterministicRuntime
 extern fun RuntimeStack.run[A, M, e](
   r: RuntimeStack,
   body: () -> A / {Fiber, Actor[M], Actors, Supervision, Clock, Random | e}

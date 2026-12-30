@@ -120,8 +120,8 @@ interface Opaque {
 class ChildKeyV(val name: String)
 class RuntimeStackV(val name: String)
 
-/** `Runtime.deterministic(seed)`. */
-class SeedV(val seed: Long)
+/** `Runtime.deterministic(seed, maxSteps)`. */
+class DeterministicV(val seed: Long, val maxSteps: Long)
 
 /** A `var` that a function captures, which other fibers may see. */
 class Cell(@Volatile @JvmField var value: Any?)

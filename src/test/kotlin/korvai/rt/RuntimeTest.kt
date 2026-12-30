@@ -19,6 +19,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
+private const val MAX_STEPS = 1_000_000L
+
 /** What docs/semantics.md guarantees, as far as the runtime alone can. */
 abstract class RuntimeTest {
     /** One run of a program. */
@@ -40,8 +42,8 @@ abstract class RuntimeTest {
         }
     }
 
-    fun simulated(seed: Long, block: suspend Do.(Run) -> Any?) = Run(TestHost()).also { run ->
-        ending(run) { Sim(run.host, seed, Decisions()).run(body { block(run) }) }
+    fun simulated(seed: Long, maxSteps: Long = MAX_STEPS, block: suspend Do.(Run) -> Any?) = Run(TestHost()).also { run ->
+        ending(run) { Sim(run.host, seed, maxSteps, Decisions()).run(body { block(run) }) }
     }
 
     fun live(threads: Int = 3, block: suspend Do.(Run) -> Any?) = Run(TestHost()).also { run ->
@@ -55,7 +57,7 @@ abstract class RuntimeTest {
     /** Runs a program with many schedules and also live. All times in it are in milliseconds, and real ones there. */
     fun always(block: suspend Do.(Run) -> Any?, check: (Run) -> Unit) {
         for (seed in 0L until 60) try {
-            check(simulated(seed, block))
+            check(simulated(seed, block = block))
         } catch (e: Throwable) {
             throw AssertionError("seed $seed: ${e.message}", e)
         }
@@ -1242,11 +1244,11 @@ class RuntimeSimTest : RuntimeTest() {
         repeat(4) { r.say(receive()) }
     }
 
-    private fun run(seed: Long, d: Decisions) = Run(TestHost()).also { r -> Sim(r.host, seed, d).run(body { program(r) }) }
+    private fun run(seed: Long, d: Decisions) = Run(TestHost()).also { r -> Sim(r.host, seed, MAX_STEPS, d).run(body { program(r) }) }
 
     @Test
     fun `a pause before something without a name takes nothing out of the trace`() {
-        val sim = Sim(TestHost(), 1, Decisions()).apply { trace() }
+        val sim = Sim(TestHost(), 1, MAX_STEPS, Decisions()).apply { trace() }
         val pos = Pos("t.krv", 1, 1)
         sim.run { cx ->
             for (what in listOf("a", null, "b")) {
@@ -1275,6 +1277,68 @@ class RuntimeSimTest : RuntimeTest() {
             out
         }
         assertTrue(outs.toSet().size > 40)
+    }
+
+    /** Or else saved schedules would mean others. */
+    @Test
+    fun `a seed makes the choices that it always has`() {
+        val digests = (0L until 3).map { seed ->
+            val d = Decisions()
+            val r = Run(TestHost())
+            Sim(r.host, seed, MAX_STEPS, d).run(body {
+                val me = self()
+                repeat(3) { round ->
+                    scope {
+                        repeat(100) { i ->
+                            fork {
+                                sleep((i % 7).toLong())
+                                timeout(i % 5L) { ensuring({ sleep(2) }) { sleep(3) } }
+                                r.say(round * 100 + i)
+                                send(me, i)
+                            }
+                        }
+                    }
+                    repeat(100) { r.say(receive()) }
+                }
+            })
+            listOf(r.out.toList().hashCode(), d.list.contentHashCode(), d.list.size)
+        }
+        assertEquals("[[-1326140947, -2026387527, 3397], [-463302023, 2116074401, 3406], [413429423, 1759845283, 3401]]", digests.toString())
+    }
+
+    @Test
+    fun `those that can go on are found by their order`() {
+        val sim = Sim(TestHost(), 1, MAX_STEPS, Decisions())
+        val random = java.util.SplittableRandom(1)
+        val ready = Ready()
+        val live = ArrayList<Fiber>()
+        val expected = HashSet<Fiber>()
+        var count = 0
+        repeat(20_000) {
+            if (random.nextInt(4) == 0) {
+                if (count == ready.room()) {
+                    ready.renumber(live)
+                    count = live.size
+                }
+                live += Actor(sim, "a", null, null, null, null).also { it.order = count++ }
+            }
+            if (live.isEmpty()) return@repeat
+            val f = live[random.nextInt(live.size)]
+            when (random.nextInt(4)) {
+                0 -> { ready.remove(f); expected -= f; if (live.size > 100) live -= f }
+                1 -> { ready.remove(f); expected -= f }
+                else -> { ready.add(f); expected += f }
+            }
+            assertEquals(expected.size, ready.size())
+            if (it % 50 == 0) assertEquals(live.filter { f -> f in expected }, (0 until ready.size()).map(ready::get))
+        }
+    }
+
+    @Test
+    fun `many fibers that can go on at once cost little`() {
+        val start = System.nanoTime()
+        simulated(1) { scope { repeat(50_000) { fork { sleep(1) } } } }
+        assertTrue(System.nanoTime() - start < 10_000_000_000)
     }
 
     @Test
@@ -1322,8 +1386,8 @@ class RuntimeSimTest : RuntimeTest() {
 
     @Test
     fun `a run without end is stopped`() = assertEquals(
-        Crashed("still running after 1000000 steps"),
-        simulated(1) { spawn("sup") { try { while (true) yield() } catch (_: Panic) { } }; forever { yield() } }.result,
+        Crashed("still running after 1000 steps; Runtime.deterministic(seed, maxSteps = ...) allows more"),
+        simulated(1, 1000) { spawn("sup") { try { while (true) yield() } catch (_: Panic) { } }; forever { yield() } }.result,
     )
 
     @Test

@@ -159,8 +159,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             "race" to Native { cx, a, pos -> Operations.race(cx, a[0], pos) },
             "timeLimit" to Native { cx, a, pos -> Operations.timeLimit(cx, a[0], a[1], pos) },
             "RuntimeStack.run" to Native { cx, a, pos -> Regions.runtime(cx, Code.body(a[1], pos)) },
-            "DeterministicRuntime.run" to Native { cx, a, pos -> Regions.deterministic(cx, (a[0] as SeedV).seed, Code.body(a[1], pos), pos) },
-            "DeterministicRuntime.cluster" to Native { cx, a, pos -> Regions.cluster(cx, (a[0] as SeedV).seed, (a[1] as List<*>).map { string(it, pos) }, a[2], pos) },
+            "DeterministicRuntime.run" to Native { cx, a, pos -> (a[0] as DeterministicV).let { Regions.deterministic(cx, it.seed, it.maxSteps, Code.body(a[1], pos), pos) } },
+            "DeterministicRuntime.cluster" to Native { cx, a, pos ->
+                val names = (a[1] as List<*>).map { string(it, pos) }
+                (a[0] as DeterministicV).let { Regions.cluster(cx, it.seed, it.maxSteps, names, a[2], pos) }
+            },
             "ask" to Native(Operations::ask),
             "boot" to Native(Operations::boot),
             "Boot.decide" to Native(Operations::decide),

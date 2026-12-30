@@ -2150,7 +2150,7 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `too many steps end the whole run, whoever takes them`() = assertEquals(
-        "still running after 1000000 steps",
+        "still running after 1000000 steps; Runtime.deterministic(seed, maxSteps = ...) allows more",
         // `main` never gets to a next step, and a supervisor would start the actor again.
         panic("Runtime.deterministic(1).run { spawn(\"sup\") { supervise(OneForOne(3, 10.seconds), [child(k, { spin() })]) }; Clock.sleep(1.second) }", "val k: ChildKey[Int] = childKey(\"k\")\nfun spin(): Unit / {Fiber} = { yield(); spin() }"),
     )
@@ -2488,6 +2488,31 @@ class SimulationTest : KorvaiTest() {
         assertContains(panic("Runtime.deterministic(1).run { loop { Clock.sleep(1.second) } }"), "still running after")
 
     @Test
+    fun `a run can be allowed more steps or fewer`() {
+        val sleeps = "fun sleeps(n: Int): Unit / {Clock} = if n > 0 { Clock.sleep(1.millis); sleeps(n - 1) }"
+        assertEquals("ok", main("Runtime.deterministic(1, maxSteps = 1_100_000).run { sleeps(1_000_001) }\nprintln(\"ok\")", sleeps))
+        assertEquals("ok", main("Runtime.deterministic(1, maxSteps = 10).run { sleeps(10) }\nprintln(\"ok\")", sleeps))
+        for (run in listOf("run { sleeps(11) }", "cluster([\"a\"]) { _ -> sleeps(11) }"))
+            assertContains(panic("Runtime.deterministic(1, maxSteps = 10).$run", sleeps), "still running after 10 steps")
+        assertContains(panic("Runtime.deterministic(1, maxSteps = 0).run { () }"), "maxSteps must be at least 1")
+    }
+
+    @Test
+    fun `the schedule does not depend on how many steps a run may take`() = assertEquals(
+        "true",
+        main(
+            """
+            val runs = [1_000_000, 500].map { max -> [1, 2, 3, 4, 5, 6, 7, 8, 9].map { s -> Runtime.deterministic(s, maxSteps = max).run {
+              val me = self()
+              scope { [1, 2, 3, 4].forEach { n -> fork { yield(); send(me, n) } } }
+              [receive(), receive(), receive(), receive()]
+            } } }
+            println((runs.first() == runs.drop(1).first()).toString)
+            """,
+        ),
+    )
+
+    @Test
     fun `failures, handlers and cancellation work as in the live runtime`() = assertEquals(
         "cleanup\ncaught bad\n(3, 3)\nouter 5",
         main(
@@ -2666,7 +2691,7 @@ class SimulationTest : KorvaiTest() {
         assertEquals(steps(found), steps(again))
         run(source(replay, "send(c, Add(1))"))
         // The program does not come to that many decisions.
-        run(source("replay(\"0:9999=1/2\")", "send(c, Add(1))"), emptyList()) { _, err ->
+        for (at in listOf(9999, 20_000_000)) run(source("replay(\"0:$at=1/2\")", "send(c, Add(1))"), emptyList()) { _, err ->
             assertContains(err, "the program has changed since the schedule at test.krv:")
         }
         run(source("replay(\"3:\")", "send(c, Add(1))"), emptyList()) { _, err -> assertEquals("", err) }
@@ -3968,6 +3993,8 @@ class DataTest : KorvaiTest() {
         fun problem(body: String) = assertFailsWith<Exception> { main("println(($body).toString)") }.let { (it as? CompileErrors)?.errors?.single()?.msg ?: it.message!! }
         assertContains(problem("1.minute / 0"), "division by zero")
         assertContains(problem("1_000_000.minutes * 1_000_000"), "duration out of range")
+        // The lowest one there is.
+        assertContains(problem("((-9_223_372_036_854).millis - 1.millis * 775_808 / 1_000_000) / -1"), "duration out of range")
         assertEquals("'*' takes a Duration and an Int, but found Duration and Double", problem("1.minute * 1.5"))
         assertEquals("'*' needs both sides to have the same type, but found Int and Duration", problem("3 * 1.minute"))
         assertEquals("'%' does not work on Duration", problem("1.minute % 1.minute"))

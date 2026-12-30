@@ -18,7 +18,7 @@ abstract class Fiber extends Task {
     volatile Blocking.Here call;
     /** For {@link Sim}: its node has crashed, so this must not do anything any more. */
     boolean dropped;
-    /** For {@link Sim}: how many had started before this one. */
+    /** For {@link Sim}: less than that of those that have started later. */
     int order;
 
     Fiber(Scheduler rt) { super(rt); }

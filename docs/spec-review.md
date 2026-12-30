@@ -41,7 +41,7 @@ They had to be settled before phase 2, because the checker turns each one into a
   `var` cannot reach another fiber, so nothing is missed.
 - **Seeds sample, they do not prove.** 10,000 passing seeds are strong evidence, not all interleavings.
 - **The schedule is simplified, the seed is not.** `--seed` replays the original run and simplifies it again.
-- **A deadlock is a panic** that names the waiting fibers. So is a run of more than a million steps.
+- **A deadlock is a panic** that names the waiting fibers. So is a run of more than a million steps, unless `maxSteps` allows more.
 - **Handlers from outside the run** keep working, but `readLine` on the real terminal is refused.
 - **No trailing lambda in an `if` or `match` head** is easy to trip over; the error should suggest parentheses.
 
