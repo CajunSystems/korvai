@@ -134,7 +134,7 @@ class Page:
         starts = [i for i, t in enumerate(tokens) if t.type == "heading_open" and t.tag == "h2"] + [len(tokens)]
         out = []
         for a, b in zip([0] + starts, starts):
-            says, shows, i, weave = [], [], a, False
+            says, shows, i, weave, wide = [], [], a, False, ""
             while i < b:
                 if tokens[i].type == "fence":
                     shows.append(tokens[i])
@@ -143,7 +143,10 @@ class Page:
                     i += 2
                 elif tokens[i].type == "paragraph_open" and (m := re.fullmatch(r"\{\{motion (\w+)\}\}", tokens[i + 1].content)):
                     out_scene = scene(m[1])[1]
-                    says.append(type(tokens[i])("html_block", "", 0, content=out_scene))
+                    if m[1] == "cloth":
+                        wide = out_scene
+                    else:
+                        says.append(type(tokens[i])("html_block", "", 0, content=out_scene))
                     i += 2
                 else:
                     says.append(tokens[i])
@@ -154,6 +157,9 @@ class Page:
                 out.append(f'<div class="hero"><div class="intro">{intro}</div>{show}</div>')
                 continue
             slug = tokens[a].attrGet("id")
+            if wide:
+                out.append(f'<section class="part whole" aria-labelledby="{slug}"><div class="say">{render(says)}</div>{wide}</section>')
+                continue
             if weave:
                 out.append(f'<section class="part" aria-labelledby="{slug}">{self.weave(render(says))}</section>')
                 continue
@@ -289,6 +295,8 @@ def main():
         shutil.copy(ROOT / "assets/logo" / name, OUT / "assets")
     shutil.copytree(ROOT / "examples", OUT / "examples")
     version = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((SITE / "assets").glob("*.*")))).hexdigest()[:8]
+    motion = OUT / "assets/motion.js"
+    motion.write_text(motion.read_text().replace('"./cloth.js"', f'"./cloth.js?{version}"'))
 
     pages = [Page("index", "Korvai", CONTENT / "index.md", ABOUT)] + [Page(*p) for p in PAGES]
     files, search = {}, []

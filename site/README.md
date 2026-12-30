@@ -20,6 +20,7 @@ prints. It needs `./gradlew installDist` first. The words after ```` ```korvai `
 | `build.py` | Makes `build/site`: HTML, Markdown, `llms.txt`, `llms-full.txt`, the search index and the sitemap. Stops at a broken link |
 | `content/` | The pages. `index.md` is the front page |
 | `scenes/`, `assets/motion.js` | The animated diagrams: how each ends, and how it gets there |
+| `assets/cloth.js`, `assets/cloth.webp` | The woven cloth, drawn with WebGL, and a picture of its end for browsers without it |
 | `assets/tokens.css` | Colours, type and spacing |
 
 `.github/workflows/site.yml` publishes it from `main` to GitHub Pages. `SITE_URL` sets another address.
