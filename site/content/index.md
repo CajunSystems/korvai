@@ -122,7 +122,7 @@ ok    never sells a cup that is not there
 1 passed, 0 failed
 ```
 
-## The clerk stumbles, the shop goes on
+## A restart keeps the mailbox
 
 `shop` starts a supervisor with one child, and trips the clerk before anyone is served. The supervisor starts the clerk again on the same mailbox. Callers keep the `Ref` they had, and what they sent is still there.
 
