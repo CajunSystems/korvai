@@ -102,18 +102,22 @@ object Embedded {
         val live = natives.open()
         try {
             translating { classes.forEach { invoke(it, "\$init", natives) } }
+            val exports = exports()
+            return BiFunction { name, args -> exports.getValue(name).call(live, args) }
         } catch (e: Throwable) {
             live.shutdown()
             throw e
         }
+    }
+
+    private fun exports(): Map<String, Export> {
         val fns = HashMap<String, Array<*>>()
-        val exports = resource(EXPORTS)!!.lines().associate { line ->
+        return resource(EXPORTS)!!.lines().associate { line ->
             val parts = line.split('\t')
             val (module, index, name) = parts
             val all = fns.getOrPut(module) { Class.forName(module).getMethod("\$exports").invoke(null) as Array<*> }
             name to Export(name, all[index.toInt()] as Fn, Pos(parts[3], parts[4].toInt(), parts[5].toInt()), parts.drop(6))
         }
-        return BiFunction { name, args -> exports.getValue(name).call(live, args) }
     }
 
     /** What [block] gives, or the exception that says in Java why there is nothing. */
