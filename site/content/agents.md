@@ -58,7 +58,10 @@ ok    runs out of coffee
 | `return x` | `x` | A block's last expression is its value |
 | `"n = " + n`, `"n = $n"` | `"n = ${n}"` | `+` converts nothing, and `$` needs the braces |
 | `println(1 + 2)` | `println("${1 + 2}")` | `println` takes a `String` |
-| `xs[0]` | `xs.first`, which is an `Option` | `[ ]` is for types and list literals |
+| `xs[0]`, `xs[i]` | `xs.first`, `xs.get(i)`, which are an `Option` | `[ ]` is for types and list literals |
+| `xs + ys`, `[x] + xs` | `xs.concat(ys)`, `xs.prepend(x)` | `+` is not for lists |
+| `xs.sortWith { a, b -> ... }`, `sortByDescending` | `xs.sortBy { x -> (x.day, -x.size) }` | The key is an `Int`, `Double`, `String` or `Duration`, or a tuple of these |
+| `fun Point.up(): Point` | `fun up(p: Point): Point`, and then `p.up()` | Every function can be called as a method of its first argument |
 | `for`, `while` | `xs.forEach { x -> ... }`, `fold`, or tail recursion | There are no loops |
 | `try { } catch { }` | `recover({ ... }) { err -> ... }` | Failure is the effect `Fail` |
 | `null` | `Option`: `Some(x)`, `None` | There is no null |
@@ -68,6 +71,7 @@ ok    runs out of coffee
 | `class`, `interface`, `object` | `record`, `type`, `effect` | There are no classes |
 | `/* ... */` | `// ...` | One kind of comment |
 | `1 + 2.0` | `1.toDouble + 2.0` | No conversion of numbers |
+| `2 * 5.seconds`, `d1 / d2` | `5.seconds * 2`, `d1.toMillis / d2.toMillis` | A duration comes first, and is multiplied or divided by an `Int` |
 | `Int?`, `List<Int>` | `Option[Int]`, `List[Int]` | Types take square brackets |
 
 ## Rows

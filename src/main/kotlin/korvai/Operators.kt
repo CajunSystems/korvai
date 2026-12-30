@@ -36,8 +36,22 @@ fun binary(op: String, l: Any?, r: Any?, pos: Pos): Any = when (op) {
         }
         l is Double && r is Double -> when (op) { "+" -> l + r; "-" -> l - r; "*" -> oneZero(l * r); "/" -> oneZero(l / r); else -> oneZero(l % r) }
         l is DurationV && r is DurationV -> DurationV(if (op == "+") l.nanos + r.nanos else l.nanos - r.nanos)
+        l is DurationV -> scaled(op, l.nanos, r as Long, pos)
         else -> l as String + r as String
     }
+}
+
+private fun scaled(op: String, nanos: Long, by: Long, pos: Pos): DurationV = try {
+    DurationV(if (op == "*") Math.multiplyExact(nanos, by) else divide(nanos, by, pos))
+} catch (_: ArithmeticException) {
+    throw Panic("duration out of range", pos)
+}
+
+/** What lists are sorted by: as [compare], and also Doubles, where NaN comes last, and tuples. */
+fun order(l: Any?, r: Any?): Int = when (l) {
+    is Double -> l.compareTo(r as Double)
+    is TupleV -> l.items.indices.firstNotNullOfOrNull { i -> order(l.items[i], (r as TupleV).items[i]).takeIf { it != 0 } } ?: 0
+    else -> compare(l, r)
 }
 
 /** Orders two values of the same type, which is Int, String or Duration. */

@@ -1079,6 +1079,24 @@ class Checker {
         if (!test()) later += { if (!test()) unify(t, int) }
     }
 
+    /** The methods of lists that need more of the type of what they compare than a signature says: by name, which of their type parameters that is. */
+    private fun compares(decl: Any, name: String, vars: List<Rigid>, map: Map<Rigid, Ty>, pos: Pos) {
+        fun on(methods: Map<String, Int>) = methods.entries.firstOrNull { prelude.methods["List.${it.key}"] === decl }?.let { map.getValue(vars[it.value]) }
+        on(SORTING)?.let { t ->
+            later += {
+                unordered(t)?.let { error(pos, "'$name' needs values that have an order, but ${TypePrinter().show(it)} has none", "use sortBy, with a function that gives an Int, Double, String or Duration, or a tuple of these") }
+            }
+        }
+        on(MATCHING)?.let { t -> later += { if (any(t) { it is TFun }) error(pos, "functions cannot be compared") } }
+    }
+
+    /** What in [t] has no order, or null. */
+    private fun unordered(t: Ty): Ty? = when (val p = prune(t)) {
+        is Var -> null
+        is TTuple -> p.items.firstNotNullOfOrNull(::unordered)
+        else -> p.takeIf { listOf("Int", "Double", "String", "Duration", "Nothing").none { isCon(p, it) } }
+    }
+
     private fun binary(e: Binary, env: Env, at: Allowed): Ty {
         if (e.op == "&&" || e.op == "||") {
             check(e.left, bool, env, at)
@@ -1088,9 +1106,17 @@ class Checker {
         val t = infer(e.left, env, at)
         val r = infer(e.right, env, at)
         val p = TypePrinter()
+        if (isCon(t, "Duration") && (e.op == "*" || e.op == "/")) {
+            if (!unify(r, int)) error(e.pos, "'${e.op}' takes a Duration and an Int, but found ${p.show(t)} and ${p.show(r)}")
+            return t
+        }
         val message = "'${e.op}' needs both sides to have the same type, but found ${p.show(t)} and ${p.show(r)}"
         if (!unify(t, r)) {
-            error(e.pos, message, "convert one side; .toString() makes a String".takeIf { isCon(t, "String") || isCon(r, "String") })
+            error(e.pos, message, when {
+                isCon(t, "String") || isCon(r, "String") -> "convert one side; .toString() makes a String"
+                e.op == "*" && isCon(t, "Int") && isCon(r, "Duration") -> "put the Duration first"
+                else -> null
+            })
             return if (e.op in setOf("+", "-", "*", "/", "%")) t else bool
         }
         return when (e.op) {
@@ -1114,6 +1140,7 @@ class Checker {
         fun known(vars: List<Rigid>, type: TFun, params: List<Param>?, decl: Any): Callee {
             val (t, map) = instantiate(vars, type)
             if (vars.isNotEmpty()) uses += Use(name, map, pos)
+            compares(decl, name, vars, map, pos)
             if (typeArgs != null) {
                 val wanted = vars.filter { !it.isRow }
                 if (typeArgs.size != wanted.size) error(pos, "$name takes ${wanted.size} type argument(s) but got ${typeArgs.size}")
@@ -1337,6 +1364,9 @@ class Checker {
     }
 
     private companion object {
+        val SORTING = mapOf("sort" to 0, "sortBy" to 1)
+        val MATCHING = mapOf("contains" to 0, "distinct" to 0, "groupBy" to 1)
+
         /** Types that grow with every call of a function would never come to an end. */
         const val MAX_LIMITS = 100
         const val MAX_SIZE = 1_000

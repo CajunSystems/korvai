@@ -3851,6 +3851,92 @@ class DataTest : KorvaiTest() {
     )
 
     @Test
+    fun `lists can be taken apart and put together`() = assertEquals(
+        """
+        Some(3) None Some(1) None None
+        [1, 2] [] [1, 2, 3] true false
+        [0, 1, 2, 3] [1, 2, 3, 4, 5] [1, 2, 3]
+        [3, 1, 2] [(1, "a"), (2, "b")] a, b ab []
+        """.trimIndent(),
+        main(
+            """
+            val xs = [1, 2, 3]
+            val none: List[Int] = []
+            println("${'$'}{xs.last} ${'$'}{none.last} ${'$'}{xs.get(0)} ${'$'}{xs.get(3)} ${'$'}{xs.get(-1)}")
+            println("${'$'}{xs.take(2)} ${'$'}{xs.take(-1)} ${'$'}{xs.take(9)} ${'$'}{xs.contains(2)} ${'$'}{xs.contains(4)}")
+            println("${'$'}{xs.prepend(0)} ${'$'}{xs.concat([4, 5])} ${'$'}{none.concat(xs)}")
+            println("${'$'}{[3, 1, 3, 2, 1].distinct} ${'$'}{xs.zip(["a", "b"])} ${'$'}{["a", "b"].join(", ")} ${'$'}{["a", "b"].join()} ${'$'}{none.flatMap({ x -> [x] })}")
+            """,
+        ),
+    )
+
+    @Test
+    fun `lists are sorted by what has an order`() = assertEquals(
+        """
+        [1, 2, 3] ["B", "a", "b"] [1.5, 2.0, NaN] [1s, 60s]
+        [(1, "b"), (2, "a"), (2, "b")]
+        ["bb", "aa", "b", "a"] ["b", "a", "bb", "aa"]
+        """.trimIndent(),
+        main(
+            """
+            println("${'$'}{[3, 1, 2].sort} ${'$'}{["b", "a", "B"].sort} ${'$'}{[0.0 / 0.0, 2.0, 1.5].sort} ${'$'}{[1.minute, 1.second].sort}")
+            println([(2, "b"), (1, "b"), (2, "a")].sort.toString)
+            val words = ["b", "bb", "a", "aa"]
+            println("${'$'}{words.sortBy({ w -> -w.size })} ${'$'}{words.sortBy { w -> w.size }}")
+            """,
+        ),
+    )
+
+    @Test
+    fun `lists ask a function about their items`() = assertEquals(
+        "asked 1\nasked 2\ntrue\nasked 1\nfalse\nfalse true\n[1, 1, 2, 2]\n[1, 0] [[1, 3], [2]]\nkey 2\nkey 1\n[1, 2]",
+        main(
+            """
+            val xs = [1, 2, 3]
+            val none: List[Int] = []
+            println(xs.any({ x -> { println("asked ${'$'}{x}"); x == 2 } }).toString)
+            println(xs.all({ x -> { println("asked ${'$'}{x}"); x > 1 } }).toString)
+            println("${'$'}{none.any({ x -> true })} ${'$'}{none.all({ x -> false })}")
+            println([1, 2].flatMap({ x -> [x, x] }).toString)
+            val byRest = xs.groupBy({ x -> x % 2 })
+            println("${'$'}{byRest.keys} ${'$'}{byRest.values}")
+            println([2, 1].sortBy({ x -> { println("key ${'$'}{x}"); x } }).toString)
+            """,
+        ),
+    )
+
+    @Test
+    fun `what has no order cannot be sorted`() {
+        fun problem(body: String, last: String = "xs.last") =
+            assertFailsWith<CompileErrors> { main(body, "record P(x: Int)\nfun biggest[A](xs: List[A]): Option[A] = $last") }.errors.single().msg
+        assertEquals("'sort' needs values that have an order, but P has none", problem("println([P(1)].sort.toString)"))
+        assertEquals("'sort' needs values that have an order, but Boolean has none", problem("println([(1, true)].sort.toString)"))
+        assertEquals("'sortBy' needs values that have an order, but Option[Int] has none", problem("println([1].sortBy({ x -> Some(x) }).toString)"))
+        assertEquals("'sort' needs values that have an order, but A has none", problem("()", "xs.sort.last"))
+        assertEquals("functions cannot be compared", problem("println([{ x: Int -> x }].distinct.size.toString)"))
+    }
+
+    @Test
+    fun `durations become numbers and are multiplied and divided by them`() {
+        assertEquals(
+            "90500 90 1 -1\n180s 20s 90s",
+            main(
+                """
+                val d = 90_500.millis
+                println("${'$'}{d.toMillis} ${'$'}{d.toSeconds} ${'$'}{d.toMinutes} ${'$'}{(-d).toMinutes}")
+                println("${'$'}{1.minute * 3} ${'$'}{1.minute / 3} ${'$'}{[30.seconds, 1.minute].fold(0.seconds, { a, b -> a + b })}")
+                """,
+            ),
+        )
+        fun problem(body: String) = assertFailsWith<Exception> { main("println(($body).toString)") }.let { (it as? CompileErrors)?.errors?.single()?.msg ?: it.message!! }
+        assertContains(problem("1.minute / 0"), "division by zero")
+        assertContains(problem("1_000_000.minutes * 1_000_000"), "duration out of range")
+        assertEquals("'*' takes a Duration and an Int, but found Duration and Double", problem("1.minute * 1.5"))
+        assertEquals("'*' needs both sides to have the same type, but found Int and Duration", problem("3 * 1.minute"))
+        assertEquals("'%' does not work on Duration", problem("1.minute % 1.minute"))
+    }
+
+    @Test
     fun `patterns look into fields of every kind`() = assertEquals(
         "zero\nfalse 2.5\nleft 3\nleaf",
         main(
