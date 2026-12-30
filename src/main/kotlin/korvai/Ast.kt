@@ -170,6 +170,9 @@ sealed interface Member
 class FieldMember(val index: Int, val ctor: CtorDecl) : Member
 class FunMember(val target: Target) : Member
 
+/** `value.copy(name = ...)` of a record, which is only ever called. Argument number i is for the field number `fields[i]`. */
+class CopyMember(val ctor: CtorDecl, val fields: IntArray) : Member
+
 class Lambda(val params: List<Param>, val body: Expr, override val pos: Pos) : Expr()
 class Block(val stmts: List<Stmt>, override val pos: Pos) : Expr()
 class If(val cond: Expr, val then: Expr, val otherwise: Expr?, override val pos: Pos) : Expr()
@@ -211,7 +214,7 @@ private fun isSimple(e: Expr): Boolean = when (e) {
     is Select -> e.target?.let(::isSimple) == true && isSimple(e.member)
     is Call -> e.args.all { isSimple(it.value) } && when (val f = e.fn) {
         is Name -> f.target == LocalTarget && f.name == "resume" || (f.target as? DeclTarget)?.decl is CtorDecl
-        is Select -> isSimple(f) && f.member is FunMember
+        is Select -> isSimple(f) && f.member !is FieldMember
         else -> false
     }
     is Block -> e.stmts.all { s ->
@@ -228,7 +231,7 @@ private fun isSimple(e: Expr): Boolean = when (e) {
 
 private fun isSimple(m: Member?): Boolean = when (m) {
     null -> false
-    is FieldMember -> true
+    is FieldMember, is CopyMember -> true
     // A built-in method that is not given a function.
     is FunMember -> ((m.target as? DeclTarget)?.decl as? FunDecl)?.let { d -> d.body == null && d.receiver != null && d.params.none { it.type is FunType } && d.receiver in PURE_TYPES } == true
 }

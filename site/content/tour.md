@@ -69,7 +69,7 @@ fun main() = {
 - A `type` has one or more constructors. A `record` has one, and its fields can be read with a dot. Fields of a `type` are only reached by matching.
 - `match` has to cover every case, and the error names the missing one. Guards don't count towards that.
 - Patterns are constructors, tuples, lists, literals, names and `_`.
-- `==` compares by value. Lists, maps and records never change.
+- `==` compares by value. Lists, maps and records never change. `p.copy(x = 5)` gives a record like `p` with another `x`; name as many fields as you like.
 - There is no null. What may be missing is an `Option`: `Some(x)` or `None`.
 
 A list is matched by its length and its items. `..` stands for any number of items at its end, and a name after it gives them:

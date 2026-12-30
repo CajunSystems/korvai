@@ -251,6 +251,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
                     when (val m = e.member!!) {
                         is FieldMember -> value = (self as DataV).fields[m.index]
                         is FunMember -> arrange(params(m.target), arrayOf(self), null, true) { call(value(m.target, e.name, env), it, e.pos) }
+                        is CopyMember -> error("unreachable")
                     }
                 }
                 is Block -> block(e, env, 0)
@@ -304,6 +305,11 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
                 when (val m = f.member!!) {
                     is FieldMember -> go((self as DataV).fields[m.index], null, arrayOfNulls(e.args.size), false)
                     is FunMember -> go(value(m.target, f.name, env), m.target, arrayOfNulls<Any?>(e.args.size + 1).also { it[0] = self }, true)
+                    is CopyMember -> all(e.args, { it.value }, env, arrayOfNulls(e.args.size)) { new ->
+                        val fields = (self as DataV).fields.copyOf()
+                        new.forEachIndexed { i, v -> fields[m.fields[i]] = v }
+                        value = DataV(self.ctor, fields)
+                    }
                 }
             } else then(f, env) { fn -> go(fn, (f as? Name)?.target ?: (f as? Select)?.resolved, arrayOfNulls(e.args.size), false) }
         }

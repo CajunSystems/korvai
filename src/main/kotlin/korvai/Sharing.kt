@@ -530,6 +530,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
     private fun call(e: Call, s: Scope): Set<Atom> {
         val f = e.fn
+        if (f is Select && f.member is CopyMember) return all(listOf(f.target!!) + e.args.map { it.value }, s)
         val self = (f as? Select)?.target
         val member = (f as? Select)?.member as? FunMember
         val offset = if (member != null) 1 else 0

@@ -58,6 +58,7 @@ ok    runs out of coffee
 | `return x` | `x` | A block's last expression is its value |
 | `"n = " + n`, `"n = $n"` | `"n = ${n}"` | `+` converts nothing, and `$` needs the braces |
 | `println(1 + 2)` | `println("${1 + 2}")` | `println` takes a `String` |
+| `{ ...p, x: 5 }`, `{ p with x = 5 }`, `p.x = 5` | `p.copy(x = 5, y = 6)` | Records never change, and `copy` needs the names of the fields. A `type` with several constructors has no `copy` |
 | `xs[0]`, `xs[i]` | `xs.first`, `xs.get(i)`, which are an `Option` | `[ ]` is for types and list literals |
 | `x :: rest`, `[x, *rest]`, `[x, ...rest]` | `[x, ..rest]` | In patterns only, and the rest comes last. To build a list, use `rest.prepend(x)` |
 | `xs + ys`, `[x] + xs` | `xs.concat(ys)`, `xs.prepend(x)` | `+` is not for lists |

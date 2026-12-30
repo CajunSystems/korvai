@@ -1182,6 +1182,34 @@ class Checker {
         return subst(s.type.params[i], s.vars.zip(t.args).toMap())
     }
 
+    /** How to call `copy` for a [record]. */
+    private fun howToCopy(record: CtorDecl) = "call it with named values for the fields to change, as in copy(${record.params.firstOrNull()?.name ?: "name"} = ...)"
+
+    /** The type of `value.copy(name = ...)` if the value is a record. */
+    private fun copy(e: Call, f: Select, self: Ty, env: Env, at: Allowed): Ty? {
+        if (f.name != "copy") return null
+        val t = prune(self) as? TCon ?: return null
+        val rec = t.decl.ctors.singleOrNull()?.takeIf { it.isRecord } ?: return null
+        val own = f.resolved?.let { "; to call the function 'copy' of this program, write copy(value, ...)" }.orEmpty()
+        val fields = e.args.map { a -> rec.params.indexOfFirst { it.name == a.name } }
+        val given = HashSet<Int>()
+        if (e.args.isEmpty()) error(f.pos, "copy needs a field to change", howToCopy(rec) + own)
+        if (f.typeArgs != null) error(f.pos, "copy takes no type arguments")
+        e.args.zip(fields) { a, i ->
+            if (a.name == null) error(a.value.pos, "copy needs the name of the field that this is for", howToCopy(rec) + own)
+            else if (i < 0) error(a.value.pos, "${rec.name} has no field '${a.name}'", "its fields are ${rec.params.joinToString { it.name }}$own")
+            else if (!given.add(i)) error(a.value.pos, "'${a.name}' is given twice")
+        }
+        f.member = CopyMember(rec, fields.toIntArray())
+        val s = ctors.getValue(rec)
+        val vars = s.vars.zip(t.args).toMap()
+        // As for a constructor, lambdas go last.
+        for ((a, i) in e.args.zip(fields).sortedBy { it.first.value is Lambda }) {
+            if (i < 0) infer(a.value, env, at) else check(a.value, subst(s.type.params[i], vars), env, if (a.value is Lambda) at.passing(at.catches) else at)
+        }
+        return t
+    }
+
     /** What `value.name` calls: a built-in method, or a function that takes the value first. */
     private fun method(e: Select, self: Ty, env: Env, at: Allowed, isCall: Boolean): Callee? {
         val t = prune(self)
@@ -1190,7 +1218,12 @@ class Checker {
         if (target == null) {
             val type = TypePrinter().show(t)
             if (t is Var) error(e.pos, "the type of this value is not known here, so '${e.name}' cannot be looked up", "write the type of the parameter or val")
-            else error(e.pos, "$type has no field or method '${e.name}'")
+            else error(
+                e.pos, "$type has no field or method '${e.name}'",
+                if (e.name != "copy" || t !is TCon || t.decl.ctors.isEmpty()) null
+                else if (t.decl.ctors[0].isRecord) howToCopy(t.decl.ctors[0])
+                else "only a record can be copied with changes; match this, and make a new value",
+            )
             return null
         }
         if (target === e.resolved) e.ambiguity?.let { error(e.pos, it) }
@@ -1216,6 +1249,7 @@ class Checker {
         var c = when {
             f is Select && f.target != null -> infer(f.target!!, env, at).let { self ->
                 val field = field(f, self)
+                if (field == null) copy(e, f, self, env, at)?.let { return it }
                 if (field != null) calleeOf(field, f.name, e.args, f.pos, null) else method(f, self, env, at, isCall = true)
             }
             f is Name || f is Select -> {
