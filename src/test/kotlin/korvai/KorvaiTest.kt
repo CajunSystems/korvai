@@ -3906,6 +3906,43 @@ class DataTest : KorvaiTest() {
     )
 
     @Test
+    fun `functions that lists ask can wait`() = assertEquals(
+        """
+        [1, 2, 3] 6s
+        [1, 0] 6s
+        [[3, 1], [2]] 6s
+        [3, 3, 1, 1, 2, 2] 6s
+        true 4s
+        false 4s
+        false 6s
+        true 6s
+        """.trimIndent(),
+        main(
+            """
+            val xs = [3, 1, 2]
+            Runtime.deterministic(1).run {
+              timed { xs.sortBy { x -> wait(x, x) } }
+              timed { xs.groupBy({ x -> wait(x, x % 2) }).keys }
+              timed { xs.groupBy({ x -> wait(x, x % 2) }).values }
+              timed { xs.flatMap { x -> wait(x, [x, x]) } }
+              timed { xs.any { x -> wait(x, x == 1) } }
+              timed { xs.all { x -> wait(x, x > 1) } }
+              timed { xs.any { x -> wait(x, x == 9) } }
+              timed { xs.all { x -> wait(x, x > 0) } }
+            }
+            """,
+            """
+            fun wait[A](n: Int, x: A): A / {Clock} = { Clock.sleep(n.seconds); x }
+            fun timed[A](body: () -> A / {Clock, Console}): Unit / {Clock, Console} = {
+              val start = Clock.now()
+              val x = body()
+              println("${'$'}{x} ${'$'}{Clock.now() - start}")
+            }
+            """,
+        ),
+    )
+
+    @Test
     fun `what has no order cannot be sorted`() {
         fun problem(body: String, last: String = "xs.last") =
             assertFailsWith<CompileErrors> { main(body, "record P(x: Int)\nfun biggest[A](xs: List[A]): Option[A] = $last") }.errors.single().msg
