@@ -86,6 +86,13 @@ class TestLit(val value: Local, val literal: Any) : Step()
 
 /** Takes a field into a new variable, or an item of a tuple if [ctor] is null. [owner] is the module of [ctor]. */
 class Take(val into: Local, val from: Local, val index: Int, val ctor: CtorDecl?, val owner: String) : Step()
+
+/** That a list has [size] items, or at least that many if there can be [more]. */
+class TestList(val value: Local, val size: Int, val more: Boolean) : Step()
+class TakeItem(val into: Local, val from: Local, val index: Int) : Step()
+
+/** All but the first [count] items of a list. */
+class TakeRest(val into: Local, val from: Local, val count: Int) : Step()
 class Rename(val into: Local, val from: Local) : Step()
 
 /** What the tail positions of [e] are, innermost first come last. */

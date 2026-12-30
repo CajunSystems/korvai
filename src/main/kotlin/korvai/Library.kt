@@ -92,7 +92,7 @@ class Library(prelude: List<Ctor>) {
         "List.get" to Simple { a, pos -> list(a[0]).let { xs -> int(a[1], pos).let { if (it in xs.indices) some(xs[it.toInt()]) else none } } },
         "List.contains" to Simple { a, _ -> list(a[0]).contains(a[1]) },
         "List.take" to Simple { a, pos -> list(a[0]).take(count(a[1], pos)).toPersistentList() },
-        "List.drop" to Simple { a, pos -> list(a[0]).drop(count(a[1], pos)).toPersistentList() },
+        "List.drop" to Simple { a, pos -> Suffix.drop(a[0], count(a[1], pos)) },
         "List.append" to Simple { a, _ -> list(a[0]).adding(a[1]) },
         "List.prepend" to Simple { a, _ -> list(a[0]).addingAt(0, a[1]) },
         "List.concat" to Simple { a, _ -> list(a[0]).addingAll(list(a[1])) },

@@ -2290,6 +2290,63 @@ class CheckerTest : KorvaiTest() {
     }
 
     @Test
+    fun `a match on a list has to cover every length`() {
+        fun f(arms: String, item: String = "Int") = "fun f(xs: List[$item]): Int = match xs { $arms }"
+        rejects("match does not cover []", f("[_, .._] -> 1"))
+        rejects("match does not cover [_, ..]", f("[] -> 1"))
+        rejects("match does not cover [_]", f("[] -> 1; [_, _, ..] -> 2"))
+        rejects("match does not cover [_, _, _, ..]", f("[] -> 1; [_] -> 2; [_, _] -> 3"))
+        rejects("match does not cover [_, _]", f("[1, ..] -> 1; [] -> 2; [_] -> 3; [_, _, _, ..] -> 4"))
+        rejects("match does not cover [Some(_), None, ..]", f("[] -> 1; [None, ..] -> 2; [_, Some(_), ..] -> 3; [_] -> 4", "Option[Int]"))
+        rejects("this case can never match", f("[] -> 1; [_, ..] -> 2; [_, _] -> 3"))
+        rejects("this case can never match", f("[_] -> 1; [] -> 2; [_, _, ..] -> 3; _ -> 4"))
+        rejects("this case can never match", f("[..all] -> 1; [] -> 2"))
+        ok(f("[] -> 1; [true, ..] -> 2; [false] -> 3; [false, x, ..rest] -> if x { 4 } else { f(rest) }", "Boolean"))
+        rejects("this pattern does not match []", "fun f(xs: List[Int]): Int = { val [x, ..] = xs; x }")
+        ok("fun f(xs: List[Int]): List[Int] = { val [..all] = xs; all }")
+    }
+
+    @Test
+    fun `list patterns are for lists, and the rest comes last`() {
+        rejects("expected List[?1] but found Int", "fun f(n: Int): Int = match n { [] -> 1; _ -> 2 }")
+        rejects("expected List[Int] but found Int", "fun f(xs: List[Int]): Int = match xs { [_, ..rest] -> rest; _ -> 2 }")
+        rejects("expected String but found Int", "fun f(xs: List[String]): Int = match xs { [1] -> 1; _ -> 2 }")
+        rejects("the name 'x' is in this pattern twice", "fun f(xs: List[Int]): Int = match xs { [x, ..x] -> 1; _ -> 2 }")
+        for (p in listOf("[..xs, x]", "[.., x]", "[..a, ..b]", "[a, ..b, c, ..d]"))
+            rejects("the rest of a list has to be the last thing in its pattern", "fun f(xs: List[Int]): Int = match xs { $p -> 1; _ -> 2 }")
+        rejects("expected a name for the rest of the list after '..', but found '1'", "fun f(xs: List[Int]): Int = match xs { [..1] -> 1; _ -> 2 }")
+    }
+
+    /** Against trying all values, for patterns that look at no more than two items of a list. */
+    @Test
+    fun `what a match covers is what its patterns match`() {
+        val pos = Pos("test.krv", 1, 1)
+        val random = java.util.SplittableRandom(1)
+        fun lists(items: List<Any?>): List<Any?> = (0..3).flatMap { n -> (0 until n).fold(listOf(emptyList<Any?>())) { all, _ -> all.flatMap { l -> items.map { l + it } } } }.map { listOf(it.toTypedArray()) }
+        val inner = lists(listOf(true, false))
+        val values = lists(inner)
+        fun list(item: () -> Pattern) = ListPat(List(random.nextInt(3)) { item() }, listOf(null, WildPat(pos), VarPat("r", pos))[random.nextInt(3)], pos)
+        fun pattern(depth: Int): Pattern = when {
+            random.nextInt(4) == 0 -> WildPat(pos)
+            depth == 0 -> LitPat(random.nextInt(2) == 0, pos)
+            else -> list { pattern(depth - 1) }
+        }
+        var covered = 0
+        repeat(1500) {
+            val rows = List(1 + random.nextInt(7)) { pattern(2) }
+            var left = values
+            rows.forEachIndexed { i, p ->
+                val (now, later) = left.partition { match(p, it, null) !== NO_MATCH }
+                assertEquals(now.isNotEmpty(), Exhaustive.useful(rows.take(i), p))
+                left = later
+            }
+            assertEquals(left.isEmpty(), Exhaustive.missing(rows) == null)
+            if (left.isEmpty()) covered++
+        }
+        assertTrue(covered in 100..1400, "$covered")
+    }
+
+    @Test
     fun `val patterns must always match`() = rejects("this pattern does not match None", "fun f(o: Option[Int]): Int = { val Some(x) = o; x }")
 
     @Test
@@ -3894,6 +3951,113 @@ class DataTest : KorvaiTest() {
             """,
         ),
     )
+
+    @Test
+    fun `lists are matched by their items`() = assertEquals(
+        """
+        nothing; one 7; 1 and 2; 1, then [2, 3]; zero first
+        add 2 3; say "a, b"; quit; ? ["add", "x"]
+        6 [1, 2, 3] 2.5 true
+        (1, [(2, 3)]) [[2], [3]] none
+        """.trimIndent(),
+        main(
+            """
+            println([[], [7], [1, 2], [1, 2, 3], [0, 5, 6]].map({ xs -> tell(xs) }).join("; "))
+            println(["add,2,3", "say,a,b", "quit", "add,x"].map({ s -> command(s.split(",")) }).join("; "))
+            val [..all] = [1, 2, 3]
+            println("${'$'}{sum(all, 0)} ${'$'}{all} ${'$'}{match [2.5, 1.0] { [d, ..] -> d; [] -> 0.0 }} ${'$'}{match [true] { [b] if b -> b; _ -> false }}")
+            val a = match [(1, 0), (2, 3)] { [(x, 0), ..rest] -> (x, rest); _ -> (0, []) }
+            val b = match [[1, 2], [1, 3]] { [[1, ..p], [1, ..q]] -> [p, q]; _ -> [] }
+            println("${'$'}{a} ${'$'}{b} ${'$'}{match [Some([1])] { [Some([2, ..])] -> "two"; [Some([]), ..] -> "empty"; _ -> "none" }}")
+            """,
+            """
+            fun tell(xs: List[Int]): String = match xs {
+              [] -> "nothing"
+              [0, ..] -> "zero first"
+              [x] -> "one ${'$'}{x}"
+              [x, y] -> "${'$'}{x} and ${'$'}{y}"
+              [x, ..rest] -> "${'$'}{x}, then ${'$'}{rest}"
+            }
+            fun command(words: List[String]): String = match words {
+              ["add", a, b] -> "add ${'$'}{a} ${'$'}{b}"
+              ["say", ..rest] -> "say \"${'$'}{rest.join(", ")}\""
+              ["quit"] -> "quit"
+              other -> "? ${'$'}{other}"
+            }
+            fun sum(xs: List[Int], acc: Int): Int = match xs { [] -> acc; [x, ..rest] -> sum(rest, acc + x) }
+            """,
+        ),
+    )
+
+    /** Items and rest are variables like any other: a fiber keeps them while it waits, and functions can take them along. */
+    @Test
+    fun `parts of a list outlive a pause`() = assertEquals(
+        "[1, 2, 3, 4] 10\n[2, 3, 4]",
+        main(
+            """
+            println("${'$'}{slow([1, 2, 3, 4])} ${'$'}{total([1, 2, 3, 4])}")
+            val later = match [1, 2, 3, 4] { [_, ..rest] -> ({ rest }); [] -> ({ [] }) }
+            println("${'$'}{later()}")
+            """,
+            """
+            fun slow(xs: List[Int]): List[Int] / {Clock} = match xs { [x, ..rest] -> { Clock.sleep(1.millis); slow(rest).prepend(x) }; [] -> [] }
+            fun total(xs: List[Int]): Int / {Clock} = match xs { [x, ..rest] if { Clock.sleep(1.millis); x > 0 } -> x + total(rest); _ -> 0 }
+            """,
+        ),
+    )
+
+    /** It would take minutes if each step copied the list. */
+    @Test
+    fun `to go through a list one by one takes linear time`() = assertEquals(
+        "300000 300000 400000",
+        main(
+            """
+            val xs = "x".repeated(300_000).split("")
+            println("${'$'}{count(xs, 0)} ${'$'}{drops(xs, 0)} ${'$'}{queue(xs, 400_000)}")
+            """,
+            """
+            fun repeated(s: String, n: Int): String = if n == 0 { "" } else if n % 2 == 1 { s + s.repeated(n - 1) } else { (s + s).repeated(n / 2) }
+            fun count(xs: List[String], n: Int): Int = match xs { [] -> n; [_, ..rest] -> count(rest, n + 1) }
+            fun drops(xs: List[String], n: Int): Int = if xs.isEmpty { n } else { drops(xs.drop(1), n + 1) }
+            fun queue(xs: List[String], n: Int): Int = match xs { [x, ..rest] if n > 0 -> queue(rest.append(x), n - 1); _ -> 400_000 - n }
+            """,
+        ),
+    )
+
+    @Test
+    fun `what is left of a list is a list like any other`() {
+        val random = java.util.SplittableRandom(1)
+        var shared = 0
+        repeat(300) {
+            var mine: Any = listOf(Array(random.nextInt(200)) { it })
+            var model = List(list(mine).size) { it as Any? }
+            repeat(30) {
+                val n = random.nextInt(-1, 12)
+                val at = random.nextInt(model.size + 1)
+                val some = List(random.nextInt(3)) { "s" }
+                val l = list(mine)
+                when (random.nextInt(9)) {
+                    0 -> { mine = l.adding(n); model = model + n }
+                    1 -> { mine = l.addingAll(some); model = model + some }
+                    2 -> { mine = l.addingAt(at, n); model = model.take(at) + n + model.drop(at) }
+                    3 -> { mine = l.builder().apply { add(n) }.build(); model = model + n }
+                    else -> { mine = Suffix.drop(mine, n); model = model.drop(maxOf(n, 0)) }
+                }
+                if (mine is Suffix) shared++
+                val now = list(mine)
+                assertEquals(model, now.toList())
+                assertEquals(model.size, now.size)
+                assertTrue(now == model && model == now && now.hashCode() == model.hashCode())
+                val plain = listOf(model.toTypedArray())
+                assertTrue(mine == plain && plain == mine)
+                assertEquals(model.lastOrNull(), now.lastOrNull())
+                if (at < model.size) assertEquals(listOf(model[at], model.subList(at, model.size)), listOf(now[at], now.subList(at, now.size)))
+                assertFailsWith<IndexOutOfBoundsException> { now[model.size] }
+                assertFailsWith<IndexOutOfBoundsException> { now[-1] }
+            }
+        }
+        assertTrue(shared > 1000, "$shared")
+    }
 
     @Test
     fun `lists are sorted by what has an order`() = assertEquals(

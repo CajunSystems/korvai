@@ -353,6 +353,7 @@ class Resolver(private val module: Module) {
                 s.names[p.name] = mutable
             }
             is TuplePat -> p.items.forEach { pattern(it, s, mutable, names) }
+            is ListPat -> (p.items + listOfNotNull(p.rest)).forEach { pattern(it, s, mutable, names) }
             is CtorPat -> {
                 val c = ctor(p.name, p.pos)
                 if (c != null) p.ctor = c

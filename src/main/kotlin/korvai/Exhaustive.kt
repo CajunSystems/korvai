@@ -8,7 +8,10 @@ object Exhaustive {
     /** Whether [p] can match something that [earlier] do not. */
     fun useful(earlier: List<Pattern>, p: Pattern) = useful(earlier.map { listOf(it) }, listOf(p))
 
-    /** The constructor at the head of a pattern: a [CtorDecl], a tuple size or a literal; null for a variable. */
+    /** The lists with [size] items, or with that many or [more]. Patterns that look at fewer items see no difference between the latter. */
+    private data class Length(val size: Int, val more: Boolean)
+
+    /** The constructor at the head of a pattern: a [CtorDecl], a tuple size or a literal; null for a variable. Lists have none, see [cases]. */
     private fun head(p: Pattern): Any? = when (p) {
         is CtorPat -> p.ctor
         is TuplePat -> p.items.size
@@ -16,34 +19,43 @@ object Exhaustive {
         else -> null
     }
 
-    private fun args(p: Pattern) = when (p) {
-        is CtorPat -> p.args
-        is TuplePat -> p.items
+    private fun isOpen(p: Pattern) = p is WildPat || p is VarPat
+
+    /** Patterns for the parts of a value with the head [h], or null if [p] does not match any of these. */
+    private fun args(p: Pattern, h: Any): List<Pattern>? = when {
+        isOpen(p) -> List(arity(h)) { WildPat(p.pos) }
+        p is ListPat -> {
+            val more = (h as Length).size - p.items.size
+            if (if (p.rest == null) h.more || more != 0 else more < 0) null else p.items + List(more) { WildPat(p.pos) }
+        }
+        head(p) != h -> null
+        p is CtorPat -> p.args
+        p is TuplePat -> p.items
         else -> emptyList()
     }
 
     private fun arity(h: Any) = when (h) {
         is CtorDecl -> h.params.size
         is Int -> h
+        is Length -> h.size
         else -> 0
     }
 
-    private fun specialize(rows: List<List<Pattern>>, h: Any) = rows.mapNotNull { r ->
-        when (head(r[0])) {
-            null -> List(arity(h)) { WildPat(r[0].pos) } + r.drop(1)
-            h -> args(r[0]) + r.drop(1)
-            else -> null
-        }
-    }
+    private fun specialize(rows: List<List<Pattern>>, h: Any) = rows.mapNotNull { r -> args(r[0], h)?.plus(r.drop(1)) }
 
-    private fun defaults(rows: List<List<Pattern>>) = rows.filter { head(it[0]) == null }.map { it.drop(1) }
+    private fun defaults(rows: List<List<Pattern>>) = rows.filter { isOpen(it[0]) }.map { it.drop(1) }
 
     /** Every head a value of this column can have, or null if there is no finite list. */
     private fun allHeads(rows: List<List<Pattern>>): List<Any>? {
-        val p = rows.map { it[0] }.firstOrNull { head(it) != null } ?: return null
+        val p = rows.map { it[0] }.firstOrNull { !isOpen(it) } ?: return null
         return when (p) {
             is CtorPat -> if (rows.any { (it[0] as? CtorPat)?.onAny == true }) null else p.ctor.type.ctors
             is TuplePat -> listOf(p.items.size)
+            is ListPat -> {
+                // From here on no pattern asks for an exact length, or for more items.
+                val last = rows.maxOf { (it[0] as? ListPat)?.run { if (rest == null) items.size + 1 else items.size } ?: 0 }
+                List(last) { Length(it, false) } + Length(last, true)
+            }
             is LitPat -> if (p.onAny) null else when (p.value) {
                 is Boolean -> listOf(listOf(true), listOf(false))
                 Unit -> listOf(listOf(Unit))
@@ -56,6 +68,7 @@ object Exhaustive {
     private fun describe(h: Any, args: List<String>) = when (h) {
         is CtorDecl -> h.name + if (args.isEmpty()) "" else args.joinToString(", ", "(", ")")
         is Int -> args.joinToString(", ", "(", ")")
+        is Length -> (if (h.more) args + ".." else args).joinToString(", ", "[", "]")
         else -> show((h as List<*>)[0], true)
     }
 
@@ -74,8 +87,7 @@ object Exhaustive {
     private fun useful(rows: List<List<Pattern>>, p: List<Pattern>): Boolean {
         if (p.isEmpty()) return rows.isEmpty()
         val h = head(p[0])
-        if (h != null) return useful(specialize(rows, h), args(p[0]) + p.drop(1))
-        val heads = allHeads(rows) ?: return useful(defaults(rows), p.drop(1))
-        return heads.any { useful(specialize(rows, it), List(arity(it)) { _ -> WildPat(p[0].pos) } + p.drop(1)) }
+        val heads = if (h != null) listOf(h) else allHeads(rows + listOf(p)) ?: return useful(defaults(rows), p.drop(1))
+        return heads.any { args(p[0], it)?.let { a -> useful(specialize(rows, it), a + p.drop(1)) } == true }
     }
 }

@@ -269,6 +269,7 @@ internal class Lifetimes(private val modules: List<Module>) {
             is WildPat, is LitPat -> Unit
             is VarPat -> s.names[p.name] = null
             is TuplePat -> p.items.forEach { pattern(it, s) }
+            is ListPat -> (p.items + listOfNotNull(p.rest)).forEach { pattern(it, s) }
             is CtorPat -> p.args.forEach { pattern(it, s) }
         }
     }

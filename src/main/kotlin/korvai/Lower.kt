@@ -342,18 +342,24 @@ class Lower(private val module: Module) {
         val out = ArrayList<Step>()
         fun visit(p: Pattern, v: Local) {
             fun owner(c: CtorDecl?) = if (c == null) "" else home(c).name
-            fun parts(ps: List<Pattern>, ctor: CtorDecl?) = ps.forEachIndexed { i, q ->
-                if (q is VarPat) out += Take(bind(q.name, kind(q.ty), mutable), v, i, ctor, owner(ctor))
+            fun each(ps: List<Pattern>, ctor: CtorDecl?, take: (Local, Int) -> Step) = ps.forEachIndexed { i, q ->
+                if (q is VarPat) out += take(bind(q.name, kind(q.ty), mutable), i)
                 else if (q !is WildPat) Local("part", kind(ctor?.paramTypes?.get(i))).let {
-                    out += Take(it, v, i, ctor, owner(ctor))
+                    out += take(it, i)
                     visit(q, it)
                 }
             }
+            fun parts(ps: List<Pattern>, ctor: CtorDecl?) = each(ps, ctor) { into, i -> Take(into, v, i, ctor, owner(ctor)) }
             when (p) {
                 is WildPat -> Unit
                 is VarPat -> out += Rename(bind(p.name, v.kind, mutable), v)
                 is LitPat -> out += TestLit(v, p.value)
                 is TuplePat -> parts(p.items, null)
+                is ListPat -> {
+                    if (p.items.isNotEmpty() || p.rest == null) out += TestList(v, p.items.size, p.rest != null)
+                    each(p.items, null) { into, i -> TakeItem(into, v, i) }
+                    if (p.rest is VarPat) out += TakeRest(bind(p.rest.name, Kind.REF, mutable), v, p.items.size)
+                }
                 is CtorPat -> {
                     if (p.onAny || p.ctor.type.ctors.size > 1) out += TestCtor(v, p.ctor, home(p.ctor).name)
                     parts(p.args, p.ctor)

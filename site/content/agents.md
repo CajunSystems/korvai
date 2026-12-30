@@ -59,6 +59,7 @@ ok    runs out of coffee
 | `"n = " + n`, `"n = $n"` | `"n = ${n}"` | `+` converts nothing, and `$` needs the braces |
 | `println(1 + 2)` | `println("${1 + 2}")` | `println` takes a `String` |
 | `xs[0]`, `xs[i]` | `xs.first`, `xs.get(i)`, which are an `Option` | `[ ]` is for types and list literals |
+| `x :: rest`, `[x, *rest]`, `[x, ...rest]` | `[x, ..rest]` | In patterns only, and the rest comes last. To build a list, use `rest.prepend(x)` |
 | `xs + ys`, `[x] + xs` | `xs.concat(ys)`, `xs.prepend(x)` | `+` is not for lists |
 | `xs.sortWith { a, b -> ... }`, `sortByDescending` | `xs.sortBy { x -> (x.day, -x.size) }` | The key is an `Int`, `Double`, `String` or `Duration`, or a tuple of these |
 | `fun Point.up(): Point` | `fun up(p: Point): Point`, and then `p.up()` | Every function can be called as a method of its first argument |

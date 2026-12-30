@@ -260,6 +260,9 @@ class LitPat(val value: Any, override val pos: Pos) : Pattern {
     var onAny = false
 }
 class TuplePat(val items: List<Pattern>, override val pos: Pos) : Pattern
+
+/** Of a list with exactly these [items], or with these at its start if there is a [rest]: a [VarPat] for all others, or a [WildPat]. */
+class ListPat(val items: List<Pattern>, val rest: Pattern?, override val pos: Pos) : Pattern
 class CtorPat(val name: String, val args: List<Pattern>, override val pos: Pos) : Pattern {
     lateinit var ctor: CtorDecl
 

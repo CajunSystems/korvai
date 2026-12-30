@@ -83,6 +83,7 @@ private val OPERATORS = type("korvai.Operators")
 private val FRAME = type("korvai.rt.Frame")
 private val CODE = type("korvai.rt.Code")
 private val LISTS = type("korvai.rt.Lists")
+private val SUFFIX = type("korvai.Suffix")
 private val OPERATIONS = type("korvai.rt.Operations")
 private val HANDLERS = type("korvai.rt.Handler")
 private val CTX = type("korvai.rt.Ctx")
@@ -890,7 +891,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 if (arm.guard != null) condition(arm.guard, next)
                 body(arm.body)
                 b.labelBinding(next)
-                open = arm.guard != null || arm.steps.any { it is TestCtor || it is TestLit }
+                open = arm.guard != null || arm.steps.any { it is TestCtor || it is TestLit || it is TestList }
             }
             if (open) noMatch(e.subject, e.pos) else b.aconst_null().athrow()
         }
@@ -908,6 +909,20 @@ private class Emit(private val module: Module, private val lower: Lower) {
                     b.instanceOf(dataClass(s.owner, s.ctor)).ifeq(fail)
                 }
                 is TestLit -> equal(s.value.kind, { load(s.value, it) }, { constant(s.literal, it) }, fail)
+                is TestList -> {
+                    load(s.value, Kind.REF)
+                    b.loadConstant(s.size).loadConstant(if (s.more) 1 else 0).invokestatic(SUFFIX, "fits", method(BOOLEAN, OBJECT, INT, BOOLEAN)).ifeq(fail)
+                }
+                is TakeItem -> define(s.into) { want ->
+                    load(s.from, Kind.REF)
+                    b.loadConstant(s.index).invokestatic(SUFFIX, "item", method(OBJECT, OBJECT, INT))
+                    convert(Kind.REF, want)
+                }
+                is TakeRest -> define(s.into) { want ->
+                    load(s.from, Kind.REF)
+                    b.loadConstant(s.count).invokestatic(SUFFIX, "drop", method(OBJECT, OBJECT, INT))
+                    convert(Kind.REF, want)
+                }
                 is Rename -> define(s.into) { load(s.from, it) }
                 is Take -> define(s.into) { want ->
                     load(s.from, Kind.REF)

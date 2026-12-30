@@ -1005,6 +1005,12 @@ class Checker {
                 expect(t, TTuple(items), p.pos)
                 p.items.zip(items) { i, it -> pattern(i, it, env, mutable, value) }
             }
+            is ListPat -> {
+                val item = Var(false)
+                expect(t, con("List", item), p.pos)
+                p.items.forEach { pattern(it, item, env, mutable, value) }
+                p.rest?.let { pattern(it, t, env, mutable, value) }
+            }
             is CtorPat -> {
                 val s = ctors.getValue(p.ctor)
                 val (type, _) = instantiate(s.vars, s.type)
