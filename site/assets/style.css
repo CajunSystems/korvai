@@ -163,7 +163,11 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .whole .scene { margin-top: 0; margin-inline: calc(50% - 50vw); }
 .whole .stage { height: clamp(16rem, 68svh, 40rem); border: 0; border-radius: 0; }
 .whole canvas, .whole img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 55% 50%; }
-.whole figcaption { width: min(100%, var(--page)); margin-inline: auto; padding-inline: var(--gutter); min-height: 4rem; }
+.whole figcaption { width: min(100%, var(--page)); margin-inline: auto; padding-inline: var(--gutter); min-height: 4rem; display: flex; flex-wrap: wrap; }
+.whole figcaption p { flex: 1 1 12rem; }
+.whole figcaption button + p + button { width: auto; padding-inline: var(--space-md); }
+.whole canvas { cursor: grab; touch-action: pan-y; user-select: none; }
+.whole canvas:active { cursor: grabbing; }
 
 /* The section for agents: the loom turned over. */
 .part:nth-last-child(2) {

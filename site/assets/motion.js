@@ -63,6 +63,13 @@ const scenes = {
       return still.matches ? [1, 3.6, 5.2, 7.4, LENGTH][n] : t;
     });
     await clock.finished;
+    if (still.matches) return;
+    // From here on it hangs in a light wind, until it is paused or woven again.
+    s.say("One cloth. Pull at it: both sides hold.");
+    s.again.hidden = false;
+    const wind = s.el.animate([{}, {}], { duration: 1000, iterations: Infinity });
+    s.cloth.play(() => LENGTH, wind);
+    await wind.finished;
   },
 
   async race(s) {
@@ -140,35 +147,46 @@ function weaveCloth(s) {
   const canvas = document.createElement("canvas"), silk = cloth(canvas);
   if (!silk) return false;
   const picture = s.el.querySelector("img");
-  let time = () => (still.matches ? LENGTH : 0), frame = 0, last = 0, extra = 0, shown = "", slow = 0;
+  let time = () => (still.matches ? LENGTH : 0), frame = 0, last = 0, extra = 0, shown = "", slow = 0, wind = null, breeze = 0, seen = true, pull = 0, held = false;
   const hand = [0, 0, 0];   // where the pointer is, and how lively it was
   const draw = now => {
     const dt = Math.min(0.05, (now - last) / 1000), t = time();
     if (dt > 0.026) { if (++slow > 12) { silk.coarser(); slow = 0; } } else slow = Math.max(0, slow - 1);
     last = now;
-    hand[2] *= Math.exp(-1.6 * dt);
-    if (hand[2] < 0.004) hand[2] = 0;
-    extra += dt * hand[2];
+    pull = held ? 1.8 : pull * Math.exp(-1.6 * dt);
+    if (pull < 0.004) pull = 0;
+    hand[2] = Math.abs(pull - hand[2]) < 0.004 ? pull : hand[2] + (pull - hand[2]) * (1 - Math.exp(-9 * dt));
+    breeze += ((wind?.playState === "running" ? 0.55 : 0) - breeze) * (1 - Math.exp(-1.2 * dt));
+    if (breeze < 0.004) breeze = 0;
+    extra += dt * (Math.min(1, hand[2]) + breeze);
     const key = [t, extra, ...hand, canvas.clientWidth, canvas.clientHeight].join();
     if (key !== shown) silk.draw(t, hand, extra);
     shown = key;
-    const busy = hand[2] || s.el.getAnimations().some(a => a.playState === "running");
+    const busy = seen && (pull || hand[2] || breeze || s.el.getAnimations().some(a => a.playState === "running"));
     frame = busy ? requestAnimationFrame(draw) : 0;
   };
   const wake = () => { if (!frame) { last = performance.now(); frame = requestAnimationFrame(draw); } };
-  s.cloth = { play(clock) { time = clock; wake(); } };
+  s.cloth = { play(clock, blows = null) { time = clock; wind = blows; wake(); } };
   picture.replaceWith(canvas);
   new ResizeObserver(wake).observe(canvas);
-  canvas.addEventListener("webglcontextlost", () => { canvas.replaceWith(picture); s.button.hidden = true; });
+  canvas.addEventListener("webglcontextlost", () => { canvas.replaceWith(picture); s.button.hidden = s.again.hidden = true; });
   // The cloth gives way under the pointer, and comes to rest again.
-  s.el.addEventListener("pointermove", e => {
+  const feel = e => {
     if (still.matches) return;
     const r = canvas.getBoundingClientRect();
     hand[0] = (e.clientX - r.x - r.width / 2) / r.height;
     hand[1] = 0.5 - (e.clientY - r.y) / r.height;
-    hand[2] = Math.min(1, hand[2] + 0.06);
+    held = e.type === "pointerdown" || (held && e.type === "pointermove");
+    pull = Math.max(pull, Math.min(1, pull + 0.06));
     wake();
-  });
+  };
+  s.el.addEventListener("pointermove", feel);
+  s.el.addEventListener("pointerdown", feel);
+  for (const end of ["pointerup", "pointercancel"]) addEventListener(end, () => { held = false; });
+  // Nobody sees it move when it is scrolled away.
+  new IntersectionObserver(([e]) => { seen = e.isIntersecting; if (seen) wake(); }).observe(s.el);
+  s.again = Object.assign(document.createElement("button"), { type: "button", textContent: "Weave again", hidden: true });
+  s.button.parentElement.append(s.again);
   s.wake = wake;
   if (!still.matches) s.say("Threads are stretched on the loom: maroon for the body, gold for the border.");
   return true;
@@ -186,6 +204,12 @@ for (const figure of document.querySelectorAll(".scene")) {
     scene(s).catch(() => {}).finally(() => become("ended"));
   };
   button.hidden = false;
+  s.again?.addEventListener("click", () => {
+    s.again.hidden = true;
+    button.focus({ preventScroll: true });
+    running().forEach(a => a.cancel());
+    setTimeout(play);   // once the old scene has ended
+  });
   button.addEventListener("click", () => {
     if (state === "ended") play();
     else if (state === "playing") { running().forEach(a => a.pause()); become("paused"); }
