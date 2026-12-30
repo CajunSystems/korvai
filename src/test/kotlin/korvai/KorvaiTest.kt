@@ -3993,6 +3993,8 @@ class DataTest : KorvaiTest() {
         fun problem(body: String) = assertFailsWith<Exception> { main("println(($body).toString)") }.let { (it as? CompileErrors)?.errors?.single()?.msg ?: it.message!! }
         assertContains(problem("1.minute / 0"), "division by zero")
         assertContains(problem("1_000_000.minutes * 1_000_000"), "duration out of range")
+        // The lowest one there is.
+        assertContains(problem("((-9_223_372_036_854).millis - 1.millis * 775_808 / 1_000_000) / -1"), "duration out of range")
         assertEquals("'*' takes a Duration and an Int, but found Duration and Double", problem("1.minute * 1.5"))
         assertEquals("'*' needs both sides to have the same type, but found Int and Duration", problem("3 * 1.minute"))
         assertEquals("'%' does not work on Duration", problem("1.minute % 1.minute"))

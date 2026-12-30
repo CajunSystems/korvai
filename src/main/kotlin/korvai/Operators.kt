@@ -42,7 +42,7 @@ fun binary(op: String, l: Any?, r: Any?, pos: Pos): Any = when (op) {
 }
 
 private fun scaled(op: String, nanos: Long, by: Long, pos: Pos): DurationV = try {
-    DurationV(if (op == "*") Math.multiplyExact(nanos, by) else divide(nanos, by, pos))
+    DurationV(if (op == "*") Math.multiplyExact(nanos, by) else if (by == -1L) Math.negateExact(nanos) else divide(nanos, by, pos))
 } catch (_: ArithmeticException) {
     throw Panic("duration out of range", pos)
 }
