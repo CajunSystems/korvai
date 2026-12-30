@@ -51,6 +51,9 @@ public final class Code {
         return cx -> force(f.enter0(cx, pos), cx);
     }
 
+    /** The same for a function that takes {@code args}. */
+    public static Body body(Fn fn, Object[] args, Pos pos) { return cx -> force(fn.enter(cx, args, pos), cx); }
+
     /** {@code t}, which says where it comes from if nothing has yet. The runtime itself does not know. */
     static Throwable at(Throwable t, Pos pos) { return t instanceof Panic p && p.getPos() == null && pos != null && !p.isReport() ? new Panic(p.getMsg(), pos, List.copyOf(p.getTrace())) : t; }
 }

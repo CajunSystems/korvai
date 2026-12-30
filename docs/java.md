@@ -1,8 +1,7 @@
 # Java interop
 
-**Partly built.** A program can call the classes of the JDK and of libraries, as described under *Declarations*, *Types*, *`null` and exceptions*, *The
-effects `Java` and `Blocking`* and *Blocking and cancellation*. Korvai from Java is still a design, see
-[the steps](#in-which-steps). "Measured" marks what was tried on JDK 25 while writing the design.
+A program can call the classes of the JDK and of libraries, and [Java can call Korvai](#korvai-from-java). What is
+[left out](#not-in-the-first-version) is at the end. "Measured" marks what was tried on JDK 25 while writing the design.
 
 To write such a program, start with the guide [Files, HTTP and databases](https://cajunsystems.github.io/korvai/calling-java/). This page has the rules and the
 reasons.
@@ -216,15 +215,55 @@ constant that a class gets from an interface that is not public, such as `JarEnt
 
 ## Korvai from Java
 
-**Not built yet**, except for what it needs of the runtime: `Live.start` runs a function of Korvai for a thread of Java and gives a
-`CompletableFuture`. A thread of the runtime cannot call it, since it must not wait.
+`korvai build --library` makes a jar with a Java class for each module and a static method for each `pub` function that Java can call. This is
+`shop.krv`:
 
-`korvai build --library` makes a jar with a Java class for each module and a static method for each `pub` function that Java can call:
+```korvai
+pub type Problem = SoldOut(tea: String)
 
-- Its effects all have default handlers, and its parameters and result are types from the table above. For the others `korvai build` says why not.
-- A failure is thrown as `KorvaiFailure`, a panic as `KorvaiPanic`. Both are unchecked.
-- **Each call is like a run of `main`:** actors that it spawns are stopped when it returns. Actors that live longer
-  need an object that owns them, which is left for later.
+pub fun total(prices: List[Int], discount: Option[Double]): Double = {
+  val sum = prices.fold(0, { a, b -> a + b }).toDouble
+  match discount {
+    Some(d) -> sum * (1.0 - d)
+    None -> sum
+  }
+}
+
+pub fun buy(tea: String, cups: Int): Int / {Fail[Problem], Console} =
+  if cups > 3 { fail(SoldOut(tea)) } else { cups * 4 }
+```
+
+```
+$ korvai build --library --package com.example.shop shop.krv
+built shop.jar
+  com.example.shop.Shop: total, buy
+```
+
+```java
+double total = Shop.total(List.of(3L, 4L), null);
+try {
+    Shop.buy("mint", 5);
+} catch (KorvaiFailure e) {
+    System.out.println(e.getMessage());   // SoldOut("mint")
+}
+```
+
+- **Which functions:** all of their effects have default handlers, or are `Fail`, and their parameters and results are types from the table above. An `Int` is a `long`, or
+  a `Long` in a list, and `Option` is an object that may be `null`. Functions with type parameters are left out too. `korvai build` says which it leaves out and
+  why. Every parameter has to be given, also one with a default.
+- **Names:** the class is called after the file, so `util/tea-shop.krv` is `util.TeaShop` in the package that `--package` names. Without that, the package
+  is the name of the program.
+- **A failure is thrown as `KorvaiFailure`, a panic as `KorvaiPanic`.** Both are unchecked, are in the package `korvai.library`, and have only a text. `null` where the declaration
+  has no `Option` is a `NullPointerException` that says which argument it was.
+- **Each call is like a run of `main`:** the caller waits, and actors that it spawns are stopped when it returns. Actors that live longer
+  need an object that owns them, which is left for later. Top-level `val`s are computed once, at the first call.
+- **Any thread can call,** also several at once. Interrupting one cancels its call, which throws a `CancellationException`.
+- **A call costs a hand-over to a thread of the runtime and back:** about 40 µs on a virtual machine with 4 cores. So give a function a whole list rather than call it for every item.
+- **Nothing of the inside is to be seen.** The runtime, the program and Kotlin's library are loaded by a class loader of their own, from a folder in the jar. So a Java program
+  can use another version of Kotlin, and several libraries of Korvai. Only the few classes in `korvai.library` are shared.
+  The price is that a Java program with such a library cannot become a native executable, since there it could load no classes.
+- **With `--class-path`** the jars are copied to a folder next to the new one, as for a program. Objects of their classes can be passed in and out.
+- **Java that Korvai calls can call Korvai again.** If it does so in a function that is declared with `Java` and not `Blocking`, a thread of the runtime waits meanwhile.
 
 ## Not in the first version
 
@@ -244,7 +283,7 @@ constant that a class gets from an interface that is not public, such as `JarEnt
 | v0.5, the manifest | Has to name jars as well as Korvai packages, also pinned by hash |
 | Smaller jars (done) | Libraries stay whole, and so does Kotlin's library if one of them needs it |
 | New: `Bytes` in the prelude | Files and sockets need it. An opaque `byte[]` can only be passed on |
-| New: `sqrt`, `pow` and the like in the prelude | So that arithmetic does not need `Java` |
+| `sqrt`, `pow` and the like in the prelude | Done, so that arithmetic does not need `Java` |
 | The runtime rewrite, step 7 | Done. `Java` was one effect for all calls before, so a declaration of one that may wait has to say `Blocking` now |
 
 ## In which steps
@@ -256,4 +295,4 @@ Each is a PR of its own:
 3. **Done.** `--class-path`, and `korvai build` with libraries
 4. **Done.** A native `korvai`: `check`, `why` and `build`, and tests that need no Java
 5. **Done.** [A guide](https://cajunsystems.github.io/korvai/calling-java/) with files, HTTP and JDBC, and two examples with tests that need no Java
-6. `korvai build --library`
+6. **Done.** `korvai build --library`

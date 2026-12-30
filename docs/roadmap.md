@@ -104,12 +104,12 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 
 ## v0.5: Part of the JVM
 
-Of 1, a program can call the JDK and libraries; [`java.md`](java.md#in-which-steps) has the steps.
+1 and 2 are done; [`java.md`](java.md#in-which-steps) has the steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Call Java through the effects `Java` and `Blocking` | L | In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
-| 2 | Call Korvai from Java | M | Only `pub` functions whose effects have default handlers |
+| 1 | Call Java through the effects `Java` and `Blocking` | L | Done. In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
+| 2 | Call Korvai from Java | M | Done: `korvai build --library`. Only `pub` functions whose effects have default handlers, see [java.md](java.md#korvai-from-java) |
 | 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry. Names jars too |
 | 4 | A version policy for the language and the JDK | S | |
 

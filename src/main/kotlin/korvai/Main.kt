@@ -118,6 +118,8 @@ private const val USAGE = """usage: korvai <command> <file>
   build <file>            compile the file to a jar in the current folder, for java -jar
   build -o <out> <file>   the same, naming what to make
   build --native <file>   compile the file to an executable that needs no Java; needs GraalVM to build it
+  build --library <file>  compile the file to a jar with classes that Java programs can call
+  build --library --package <name> <file>  the same, naming the package of these classes
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON
   check --deny <Effect> <file>  the same, but the program must not have that effect; can be given several times
@@ -141,7 +143,7 @@ for clusters, with run and with jars:
   --cluster <name>        which cluster to be in, if not that of the file's name
 Nodes on several machines need the same KORVAI_SECRET in the environment, or the same ~/.korvai/secret."""
 
-private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val cluster: ClusterOptions, val libraries: Libraries)
+private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val library: Boolean, val pack: String?, val cluster: ClusterOptions, val libraries: Libraries)
 
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check", "why") } ?: return null
@@ -151,6 +153,8 @@ private fun options(args: Array<String>): Options? {
     var interpret = isNative
     var out: String? = null
     var native = false
+    var library = false
+    var pack: String? = null
     var seed: Long? = null
     val cluster = ClusterOptions()
     val classPath = ArrayList<String>()
@@ -165,6 +169,8 @@ private fun options(args: Array<String>): Options? {
             args[i] == "-o" && command == "build" -> out = args.getOrNull(++i) ?: return null
             args[i] == "--class-path" -> classPath += args.getOrNull(++i) ?: return null
             args[i] == "--native" && command == "build" -> native = true
+            args[i] == "--library" && command == "build" -> library = true
+            args[i] == "--package" && command == "build" -> pack = args.getOrNull(++i) ?: return null
             args[i] == "--seed" && command == "test" -> seed = args.getOrNull(++i)?.toLongOrNull() ?: return null
             command == "run" && cluster.take(args[i], args.getOrNull(i + 1)) -> i++
             args[i].startsWith("-") -> return null
@@ -172,9 +178,10 @@ private fun options(args: Array<String>): Options? {
         }
         i++
     }
+    if (library && native || pack != null && !library) return null
     val why = if (command == "why") files.removeFirstOrNull()?.ifEmpty { return null } else null
     if (from != null && why?.first()?.isUpperCase() == false) return null
-    return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, cluster, Libraries.of(classPath)) }
+    return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath)) }
 }
 
 private fun printErrors(errors: List<KorvaiError>) {
@@ -218,7 +225,7 @@ internal fun unwritable(sources: List<File>, out: File): String? = when {
 }
 
 private fun build(module: Module, options: Options, sources: List<File>): Boolean {
-    if ("main" !in module.values) {
+    if (!options.library && "main" !in module.values) {
         System.err.println("korvai: ${options.file} has no 'main' function to run")
         return false
     }
@@ -230,6 +237,7 @@ private fun build(module: Module, options: Options, sources: List<File>): Boolea
         return false
     }
     return try {
+        if (options.library) return library(module, options, name, out)
         val problem = if (options.native) buildNative(module, Korvai.prelude, out, name) else null.also { buildJar(module, Korvai.prelude, out, name) }
         if (problem == null) println("built $out" + if (options.native || options.libraries.jars.isEmpty()) "" else " and ${librariesFolder(out)}, which it needs next to it") else System.err.println("korvai: $problem")
         problem == null
@@ -237,6 +245,24 @@ private fun build(module: Module, options: Options, sources: List<File>): Boolea
         System.err.println("korvai: cannot write $out: ${e.message}")
         false
     }
+}
+
+private fun library(module: Module, options: Options, name: String, out: File): Boolean {
+    val api = try {
+        JavaApi(module, Korvai.prelude, name, options.pack)
+    } catch (e: NoLibrary) {
+        System.err.println("korvai: ${e.message}")
+        return false
+    }
+    for ((d, why) in api.missing) System.err.println("korvai: ${d.pos}: Java cannot call '${d.name}': $why")
+    if (api.names.isEmpty()) {
+        System.err.println("korvai: ${options.file} has no pub function that Java can call")
+        return false
+    }
+    buildLibrary(module, Korvai.prelude, out, api)
+    println("built $out" + if (options.libraries.jars.isEmpty()) "" else " and ${librariesFolder(out)}, which it needs next to it")
+    for ((c, methods) in api.names) println("  $c: ${methods.joinToString(", ")}")
+    return true
 }
 
 /** Lays out files, or with `--check` only lists those that would change. Gives the exit code. */

@@ -47,7 +47,11 @@ class Libraries(val jars: List<File>) {
  * Loads the classes of [jars], which see the JDK and each other but nothing of Korvai: a library may need another version
  * of Kotlin's own library than the one that is here.
  */
-class LibraryLoader(jars: List<File>) : URLClassLoader(jars.map { it.toURI().toURL() }.toTypedArray(), getPlatformClassLoader()) {
+class LibraryLoader(
+    jars: List<File>,
+    /** Where a Java program has them already, if it is one that calls Korvai. */
+    parent: ClassLoader = getPlatformClassLoader(),
+) : URLClassLoader(jars.map { it.toURI().toURL() }.toTypedArray(), parent) {
     /**
      * Looks up methods as a class of the libraries would. Some methods of the JDK ask who calls them, such as
      * `DriverManager.getConnection`, which only offers the drivers that its caller can see.

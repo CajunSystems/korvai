@@ -1343,8 +1343,8 @@ class Checker {
 
         const val SAY_SO = "write the type that it goes to with / {Mutation}"
         const val GEN_HELP = "generate inputs in the body of forAllSeeds, as in property \"...\" { forAllSeeds(100) { _ -> ... } }"
-
-        /** Only a cluster has handlers for the first two, and only `forAllSeeds` for the last. */
-        val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
     }
 }
+
+/** Only a cluster has handlers for the first two, and only `forAllSeeds` for the last. */
+internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
