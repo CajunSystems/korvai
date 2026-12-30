@@ -232,7 +232,18 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     }
 
     /** Makes the value that [json] stands for, but does not know yet whether that is good if there are types with rules in it. */
-    fun read(json: DataV, shape: String): Reading = Reading().also { it.start(read(json, shape(shape), null, 0, it)) }
+    fun read(json: DataV, shape: String): Reading = Reading().also {
+        try {
+            it.start(read(json, shape(shape), null, 0, it))
+        } catch (e: Enough) {
+            // What comes after this many problems does not matter, but the rules before them do.
+        }
+    }
+
+    /** There are [MAX_PROBLEMS] already. */
+    private object Enough : RuntimeException(null, null, false, false) {
+        private fun readResolve(): Any = Enough
+    }
 
     /** Finds out what is wrong with a value. Problems are in the order of the JSON, so they wait until the rules before them have been asked. */
     class Reading {
@@ -261,7 +272,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
         internal fun wrong(at: Place?, message: String) {
             steps += at?.toString().orEmpty() to message
-            if (++found == MAX_PROBLEMS) throw JsonProblems(steps.filterIsInstance<Pair<String, String>>())
+            if (++found == MAX_PROBLEMS) throw Enough
         }
 
         internal fun ask(check: Int, record: DataV, at: Place?, from: Int) {

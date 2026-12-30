@@ -216,6 +216,9 @@ class RuleTest : KorvaiTest() {
         )
         assertEquals("19", problems("5", "where n != 3"))
         assertEquals("20", problems("4", "where n != 3 where n != 4 where n != 4 || n > 9 where n < 4 || n > 4"))
+        // What stops the reading does not hide the rules before it.
+        val many = "3, 1" + ", true".repeat(25)
+        assertEquals("[0] [2] [20] 20", main("println(recover({ \"[$many]\".parseJson[List[N]]; \"\" }) { e -> [0, 1, 19].map({ i -> match e.problems.get(i) { Some(p) -> p.at; None -> \"\" } }).join(\" \") + \" ${'$'}{e.problems.size}\" })", "value N(n: Int) where n != 3"))
         // The rule would panic for the last one.
         assertEquals("20", problems("3, 7", "where 6 / (n - 7) > 0"))
     }
