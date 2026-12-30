@@ -59,6 +59,11 @@ class MutationTest : KorvaiTest() {
         assertEquals(3, errors("fun ap(f: () -> Unit): Unit = f()\nfun f() = { var n = 0; var m = 0; ap { n = n + m }; ap { n = 2 } }").size)
         fun fix(source: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", source) }.errors.single().fix
         assertEquals("write the type that it goes to with / {Mutation}", fix("record Box(f: () -> Unit)\nfun f() = { var n = 0; Box({ n = 1 }) }"))
+        // Its own var is no Mutation that it allows.
+        assertContains(
+            wrong("record Box(run: () -> Int / {Mutation})\nfun f(): Int = { var n = 0; val b = Box({ n = n + 1; n }); (b.run)() }"),
+            "performs Mutation, but 'f' must be pure",
+        )
         assertEquals("add Mutation to the row of 'f'", fix("fun f(g: () -> Int / {Mutation}): Int = g()"))
     }
 

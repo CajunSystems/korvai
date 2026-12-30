@@ -823,7 +823,8 @@ class Checker {
     }
 
     private fun perform(row: Ty, at: Allowed, pos: Pos, what: String) {
-        val declared = TypePrinter().row(at.row)
+        // Its own `var`s are allowed too, but say nothing about its row.
+        val declared = labels(at.row).let { (ls, tail) -> TypePrinter().row(extend(ls.filter { it.key !is VarLabel }, tail)) }
         fun deny(effect: EffectDecl) {
             performed += at.owner to effect
             error(pos, "$what performs ${effect.name}, which --deny rules out", if (effect === mutation) "do without the var, or keep it in the function that uses it" else "handle ${effect.name} here, or do without it")
