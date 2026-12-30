@@ -1,6 +1,7 @@
 package korvai
 
 import java.io.IOException
+import java.io.UncheckedIOException
 import java.net.ConnectException
 import java.net.URI
 import java.net.http.HttpClient
@@ -27,12 +28,16 @@ class Web(private val library: Library) {
         }
         return try {
             library.data("HttpOk", response(client.send(made, BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_BODY))))
+        } catch (e: IllegalArgumentException) {
+            // What the program asked for is checked by now, so this is from the server.
+            failed("OtherHttpProblem", "$NONSENSE: ${e.message}")
         } catch (e: IOException) {
             val all = generateSequence(e as Throwable) { it.cause }.take(10).toList()
             when {
                 all.any { it is ConnectException || it is HttpConnectTimeoutException } -> library.data("HttpFailed", library.data("NoConnection"))
                 all.any { it is javax.net.ssl.SSLException } -> failed("OtherHttpProblem", all.last().let { it.message ?: it.toString() })
                 all.any { it.message == TOO_LONG } -> failed("OtherHttpProblem", "the body is longer than 100 MB")
+                all.any { it is RuntimeException && it !is UncheckedIOException || it.message == NO_ADDRESS } -> failed("OtherHttpProblem", "$NONSENSE: ${all.last().message}")
                 else -> failed("Interrupted", all.firstNotNullOfOrNull { it.message } ?: e.toString())
             }
         }
@@ -42,6 +47,7 @@ class Web(private val library: Library) {
 
     private fun make(request: DataV): HttpRequest {
         val uri = URI.create(request[1] as String)
+        require(uri.port <= 65535) { "there is no port ${uri.port}" }
         val body = request[3] as BytesV
         val b = HttpRequest.newBuilder(uri)
         val method = request[0] as String
@@ -67,5 +73,7 @@ class Web(private val library: Library) {
     private companion object {
         const val MAX_BODY = 100_000_000L
         const val TOO_LONG = "body exceeds capacity: $MAX_BODY"
+        const val NO_ADDRESS = "Invalid redirection"
+        const val NONSENSE = "the server's answer makes no sense"
     }
 }

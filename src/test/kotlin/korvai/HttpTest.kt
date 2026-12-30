@@ -15,6 +15,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+private val BAD_ADDRESSES = listOf("http://localhost:99999/", "http://a b/", "http://", "::", "//", "%zz", "http:x")
+
 /** A server with sockets, as the one of the JDK cannot do what is wrong. Each path is a way to answer. */
 internal class TestServer : AutoCloseable {
     private val socket = ServerSocket(0, 2000, InetAddress.getLoopbackAddress())
@@ -95,6 +97,8 @@ internal class TestServer : AutoCloseable {
             "/moved" -> reply("", "302 Found", "Location: /hello\r\n")
             "/to" -> reply("", "307 Temporary Redirect", "Location: ${path.substringAfter('?')}\r\n")
             "/around" -> reply("", "302 Found", "Location: /around\r\n")
+            "/bad" -> reply("", "302 Found", "Location: ${BAD_ADDRESSES[path.substringAfter('?').toInt()]}\r\n")
+            "/nowhere" -> reply("", "302 Found")
             "/no" -> reply("nothing here", "404 Not Found")
             "/order" -> reply("""{"id": 7, "item": "tea"}""")
             "/wrong" -> reply("""{"id": "7", "item": [{}]}""")
@@ -102,6 +106,7 @@ internal class TestServer : AutoCloseable {
             "/latin" -> reply("caf\u00e9", headers = "Content-Type: text/plain; charset=\"iso-8859-1\"\r\n")
             "/no-text" -> reply("caf\u00e9")
             "/odd" -> reply("a", headers = "Content-Type: text/plain; charset=klingon\r\n")
+            "/long" -> send("HTTP/1.1 200 OK\r\nContent-Length: long\r\n\r\nabc")
             "/huge" -> {
                 send("HTTP/1.1 200 OK\r\nContent-Length: 100000001\r\n\r\n")
                 val part = ByteArray(1_000_001)
@@ -171,8 +176,9 @@ class HttpTest : KorvaiTest() {
         assertEquals("NoConnection", problem("\"http://no.such.host.invalid/\""))
         assertEquals("Interrupted", problem("at(\"/hangs-up\")"))
         assertEquals("Interrupted", problem("at(\"/short\")"))
-        for (url in listOf("", "nonsense", "ftp://localhost/", "http://a b/", "http://", "/path")) assertEquals("BadRequest", problem("\"$url\""), url)
+        for (url in listOf("", "nonsense", "ftp://localhost/", "http://a b/", "http://", "/path", "http://localhost:99999/", "https://localhost:65536/")) assertEquals("BadRequest", problem("\"$url\""), url)
         assertContains(problem("at(\"/huge\")"), "Other the body is longer than 100 MB")
+        assertContains(problem("at(\"/long\")"), "Other the server's answer makes no sense")
         assertTrue(problem("at(\"/nonsense\")") in listOf("Interrupted", "none"))
         assertEquals("NoConnection", live("recover({ httpGet(\"$gone\").text }) { e -> { assert(e.url == \"$gone\"); e.problem.toString } }"))
         // Nobody can add a header with the text of another one.
@@ -207,6 +213,9 @@ class HttpTest : KorvaiTest() {
         // The response has the URL that the program knows.
         assertEquals("/moved", live("told { httpGet(at(\"/moved\")).url.replace(at(\"\"), \"\") }"))
         assertContains(live("told { httpGet(at(\"/around\")).status }"), "302")
+        for (n in BAD_ADDRESSES.indices)
+            assertContains(live("recover({ httpGet(at(\"/bad?$n\")).status.toString }) { e -> e.problem.toString }"), "OtherHttpProblem(\"the server's answer makes no sense", message = BAD_ADDRESSES[n])
+        assertContains(live("recover({ httpGet(at(\"/nowhere\")).status.toString }) { e -> e.problem.toString }"), "OtherHttpProblem(\"the server's answer makes no sense")
     }
 
     /** The client of the JDK does that, since a version before the oldest one that Korvai takes. */
