@@ -77,9 +77,81 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 
 - An `Option` as the field of a `value` has no JSON: whether `null` is the value or none would be anybody's guess
 - Rules that the compiler proves for values that are no constants, see [below](#later-rules-that-the-compiler-proves)
-- Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see `read` below
+- Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see [`formats.md`](formats.md#not-in-this-round)
 - Rules on types with several constructors
+- Errors of your own instead of a text, see [the next part](#next-errors-of-your-own)
 - Making random good values in `forAllSeeds`
+
+## Next: errors of your own
+
+A design. **Nothing of it is built yet.**
+
+A text is good for people, but a program that has to react to a broken rule would have to compare texts. So `else` can also give a value of a type of the program:
+
+```korvai
+type EmailError = NotAnEmail(text: String) | Blocked(domain: String)
+
+value Email(text: String)
+  where text.isEmail else NotAnEmail(text)
+  where !text.endsWith("@spam.com") else Blocked("spam.com")
+
+recover({ register(body.parseJson[Signup]) }) { e ->
+  e.errors[EmailError].forEach { x -> match x {
+    NotAnEmail(text) -> suggest(text)
+    Blocked(domain) -> report(domain)
+  } }
+}
+```
+
+### What there is
+
+| | |
+| --- | --- |
+| `else "a text"` | As now, and right for most rules |
+| `else NotAnEmail(text)` | Any `type`, `record` or `value` of the program without type parameters. Not an `Int`, a list or a tuple: nobody could tell whose it is |
+| `e.errors[EmailError]` | All errors of this type, in the order of the problems, as a `List[EmailError]` |
+| `problem.error[EmailError]` | The one of a single problem, as an `Option`. `problem.at` has its place |
+| `e.describe { x: EmailError -> ... }` | The same `Invalid`, with texts of the program for these errors. The others keep theirs |
+
+### Rules
+
+- **The row still says `Fail[Invalid]`,** whatever is inside. So an `Email`, a `Stay` and a `Date` go into one record, and `parseJson` puts what is missing into the same list.
+- **Without `describe`, the message is the value as it is printed:** `email: NotAnEmail("ann")`. That is fit for a log. For people:
+
+```korvai
+e.describe { x: EmailError -> match x {
+  NotAnEmail(text) -> "${text} is not an email address"
+  Blocked(domain) -> "we take no addresses of ${domain}"
+} }.message
+```
+
+- **The type has to be known at the call,** as for `parseJson`.
+- **Asking for a type that no rule gives does not compile.** `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
+- **What the compiler does not say** is that somebody forgot to ask for `StayError`. Its problems are still in `e.problems` and in `e.message`, so they are not lost.
+- **The value after `else` is as pure as the rule,** and only made if the rule is broken.
+- **Constants stay errors when compiling:** `this Email is not valid: NotAnEmail("ann")`.
+
+### Why not `Invalid[EmailError]`
+
+It says more, but only for a single type. A record with an `Email` and a `Stay` has errors of two types, and Korvai has no type for "one or the other". Each `Date` in it would add
+a third, and `parseJson` has problems of its own. So all rules of a program would end up with one large error type.
+
+### How it works
+
+- **`Problem` gets a third field,** `error: Option[AnyError] = None`. `AnyError` is an `extern` type like `AnyRef`: programs can only ask it for a type. **Breaking** for a pattern
+  `Problem(at, message)`, which needs a third part. Making one with two still works.
+- **The functions that the parser makes** give a problem for each broken rule and not a text.
+- **At run time** a value knows its type already, with its module, so `errors` compares that. Two types of the same name in different modules are different.
+- **Between nodes** the error goes along. Where the other node does not have its type, only the text arrives.
+
+### Steps
+
+1. `else` with a value, `errors` and `error`, with the message as it is printed.
+2. `describe`.
+3. The check that some rule gives the type that is asked for.
+
+Tests: errors of several types in one record, at several places and in lists; a text and a value on the same type; types of the same name in two modules; `copy`; constants; between nodes with and without
+the type; and all of it in the compiler and the interpreter.
 
 ## Later: rules that the compiler proves
 
