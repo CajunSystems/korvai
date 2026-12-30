@@ -162,7 +162,7 @@ pub effect Actor[M] {
 // How many messages an actor lets wait. What the runtime itself sends, such as watch events, never counts or is dropped.
 pub type Mailbox = Unbounded | Bounded(capacity: Int, onFull: OnFull = Block)
 pub type OnFull =
-  | Block        // `send` waits for room, which slows the sender down; in a `finally` block it does not wait
+  | Block        // `send` waits for room, which slows the sender down; in a `finally` block neither that nor `sendWithin` waits
   | DropNewest   // the message being sent is lost
   | DropOldest   // the message that has waited longest is lost
 

@@ -397,7 +397,6 @@ public final class Regions {
         private final Exploration by;
         private final Body body;
         private Env outer;
-        private boolean cancelled;
 
         Deterministic(Sim sim, Exploration by, Body body) {
             this.sim = sim;
@@ -423,13 +422,8 @@ public final class Regions {
             }
             while (x == null) {
                 sim.driver = cx.fiber;
-                // Only between two tasks, as nothing outside may change anything while one runs.
-                if (outer.region().cancelled && !cancelled) {
-                    cancelled = true;
-                    sim.cancel();
-                }
                 try {
-                    if (sim.drive(SLICE)) break;
+                    if (sim.drive(SLICE, outer.region())) break;
                 } catch (Throwable t) {
                     x = Exits.of(t);
                     break;

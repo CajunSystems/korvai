@@ -530,8 +530,9 @@ public final class Handler extends Frame {
         return new Frame() {
             @Override public Object resume(Ctx cx, Object none) {
                 if (q.kind == Request.Kind.PERFORM) {
-                    if (!givenUp || q.masked) return clause(cx, q.op, q.args, q.masked, r);
-                    // It was sent before the body was cancelled.
+                    if (!region.cancelled || q.masked) return clause(cx, q.op, q.args, q.masked, r);
+                    // It was sent before the body was cancelled, and whoever has sent it is in there. No clause may run any more
+                    // after one that has failed.
                     q.answer(null, new Unwind(), cx.worker);
                     cx.env = outer;
                     return r.result(cx, null);

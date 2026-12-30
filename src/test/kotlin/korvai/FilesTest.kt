@@ -1,17 +1,21 @@
 package korvai
 
 import java.io.File
-import java.nio.file.Path
+import java.nio.file.Files
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import org.junit.jupiter.api.io.TempDir
 
 /** The effect `Files`, on the disk and in memory. */
 class FilesTest : KorvaiTest() {
-    @TempDir
-    lateinit var dir: Path
+    private val dir = Files.createTempDirectory("korvai-files")
+
+    @AfterTest
+    fun delete() {
+        dir.toFile().deleteRecursively()
+    }
 
     private val base get() = dir.toFile().invariantSeparatorsPath
     private fun file(name: String) = File(dir.toFile(), name)

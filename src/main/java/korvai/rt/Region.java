@@ -44,6 +44,12 @@ public final class Region extends Member {
         if (parent != null) parent.children.remove(this);
     }
 
+    /** Whether it is cancelled or somebody is about to do that, who has started with one around it. */
+    boolean isBeingCancelled() {
+        for (Region r = this; r != null; r = r.parent) if (r.cancelled) return true;
+        return false;
+    }
+
     boolean isOf(Fiber f) { return fiber == f; }
 
     /** {@code from} is the worker that the caller runs on, or null. */
