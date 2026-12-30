@@ -107,9 +107,43 @@ fun shout(): Unit / {Ask, Console} =
   println(introduce() + "!")
 ```
 
-- No row means pure: no effects. A function value that uses a `var` from outside itself has [`Mutation` in its row](semantics.md#what-a-row-leaves-out). Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
+- No row means pure: no effects. Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
 - An operation is called by its name, `question(...)`, or with its effect, `Ask.question(...)`. The second is needed when two effects share a name.
 - A row holds each effect once. For two kinds of errors, make one type of them and wrap with `mapFail`. [Layering errors](errors.md) shows how.
+
+## Changing a `var`
+
+A `var` that never leaves its function is nobody else's business, so the row says nothing. A function value that takes a `var` along is different: it remembers something between calls. Its row says so, with the effect `Mutation`:
+
+```korvai run
+fun sum(xs: List[Int]): Int = {
+  var total = 0
+  xs.forEach { x -> total = total + x }
+  total
+}
+
+fun counter(): ((Int) -> Int / {Mutation}) = {
+  var n = 0
+  { x -> { n = n + x; n } }
+}
+
+fun main() = {
+  println("${sum([1, 2, 3])}")
+  val add = counter()
+  println("${add(1)} ${add(1)}")
+}
+```
+
+```output
+6
+1 2
+```
+
+- `sum` is pure: the same list always gives the same number.
+- `add(1)` gives another number each time, and the type of `add` tells you. `counter` itself is pure, as each call makes a new `var`.
+- The parentheses around `(Int) -> Int / {Mutation}` are needed. Without them, the row would belong to `counter`.
+- Only reading such a `var` counts too, since somebody else may have changed it.
+- Nothing handles `Mutation`, and `main` and tests may have it. [What a row leaves out](semantics.md#what-a-row-leaves-out) has the exact rule.
 
 ## Handlers
 

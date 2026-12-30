@@ -53,6 +53,30 @@ ok    an empty shelf has no tea
 1 passed, 0 failed
 ```
 
+## Even a `var` cannot hide
+
+`main` changes `left`, and no row mentions it. That is fine, because `left` never gets out of `main`.
+
+A function that takes a `var` along is another matter: it remembers something, so each call can give another result. That is an effect too, called `Mutation`, and the type has to say so. If a function has no row, the same arguments always give the same result.
+
+[The tour](tour.md#changing-a-var) has more on it.
+
+```korvai run
+fun counter(): ((Int) -> Int / {Mutation}) = {
+  var n = 0
+  { x -> { n = n + x; n } }
+}
+
+fun main() = {
+  val add = counter()
+  println("${add(1)} ${add(1)} ${add(1)}")
+}
+```
+
+```output
+1 2 3
+```
+
 That is the core of Korvai. The rest of the page is about many things at once, and uses the same idea.
 
 ## When customers help themselves, a race
