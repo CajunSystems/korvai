@@ -28,6 +28,8 @@ final class LiveWorker extends Worker implements Runnable {
     private Task slot;
     private int slotPolls, tick;
     private boolean searching;
+    /** It is time to see whether there are too many workers. */
+    private boolean asks;
     volatile boolean notified;
     /** It waits in {@link Driver} instead of parking, or is about to. */
     volatile boolean driving;
@@ -53,6 +55,10 @@ final class LiveWorker extends Worker implements Runnable {
 
     @Override public void run() {
         while (!live.shutdown) {
+            if (asks) {
+                asks = false;
+                if (live.areTooMany() && leave()) continue;
+            }
             Task t = next();
             if (t == null && startSearching()) t = steal();
             if (t == null) {
@@ -69,6 +75,7 @@ final class LiveWorker extends Worker implements Runnable {
 
     private Task next() {
         if (++tick % INJECTOR_INTERVAL == 0) {
+            asks = true;
             if (!timers.isEmpty()) timers.advance();
             Driver d = live.driver;
             if (d != null) look(d, this);
@@ -172,15 +179,34 @@ final class LiveWorker extends Worker implements Runnable {
             searching = false;
             live.stopSearching();
         }
-        boolean timed = false;
-        long deadline = 0;
-        if (!timers.isEmpty()) {
-            if (timers.advance()) return;   // that has woken something
-            timed = !timers.isEmpty();
-            if (timed) deadline = timers.nextDeadline();
-        }
+        if (!timers.isEmpty() && timers.advance()) return;   // that has woken something
         live.addIdle(this);
-        if (live.hasWork() && live.removeIdle(this)) return;
+        if (live.hasWork() && live.goesOnFor(this)) return;
+        sleep();
+    }
+
+    /** Leaves what it has to the others and sleeps, if there are too many. */
+    private boolean leave() {
+        if (!timers.isEmpty()) timers.advance();
+        if (!live.leave(this)) return false;
+        if (searching) {
+            searching = false;
+            live.stopSearching();
+        }
+        Task t = slot;
+        SLOT.setOpaque(this, null);
+        if (t != null) live.injector.add(t);
+        while ((t = local.pop()) != null) live.injector.add(t);
+        live.notifyParked();
+        sleep();
+        return true;
+    }
+
+    /** Until somebody wakes it, or one of its timers or a socket does. It is idle already. */
+    private void sleep() {
+        asks = true;
+        boolean timed = !timers.isEmpty();
+        long deadline = timed ? timers.nextDeadline() : 0;
         Driver d = live.driver;
         if (d != null && d.take()) {
             try {

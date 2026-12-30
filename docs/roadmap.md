@@ -63,7 +63,7 @@ The design of Java interop (v0.5) was written during this version, because it co
 
 ## The runtime rewrite
 
-**All steps are written.** What is left is to measure on the machine that the [targets](runtime-rewrite.md#3-goals-non-goals-targets) are for.
+**Done.** On the machine that the [targets](runtime-rewrite.md#3-goals-non-goals-targets) are for, [all times are within them](runtime-rewrite.md#22-on-the-machine-of-the-targets).
 [`runtime-rewrite.md`](runtime-rewrite.md) has the design, what each step must pass, and when to stop.
 
 Before, a fiber was a virtual thread, handlers that pause needed the JDK's internal continuations, and all state was behind one lock.
