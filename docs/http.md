@@ -53,7 +53,8 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 - **Headers are a list of pairs,** as one name may come several times. `httpPostJson` sets `Content-Type`, unless the program gives one.
 - **Whole bodies**, up to a limit of 100 MB. Streams come later, for files and HTTP together.
 - **No limit on the time by itself.** `timeout(10.seconds) { httpGet(url) }` is there already, and really ends the request. Only connecting has a limit, 10 seconds.
-- **Redirects are followed**, but not from https to http.
+- **Redirects are followed**, but not from https to http. Another server, or another port of the same one, gets neither `Authorization` nor `Cookie`. It does get
+  all other headers, so a key in a header such as `X-Api-Key` goes along.
 - **Nothing is tried again.** Only the program knows whether a POST may be sent twice.
 - **One client per process**, made at the first request, which keeps connections open.
 

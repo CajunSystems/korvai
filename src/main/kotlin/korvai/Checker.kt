@@ -1482,7 +1482,7 @@ class Checker {
 }
 
 /** Only a cluster has handlers for the first two, and only `forAllSeeds` for the last. */
+internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
+
 /** The effects with a default handler that a test does not have, so that it cannot delete a file or call a server by accident. */
 private val HAS_TO_ASK = setOf("Files", "Http")
-
-internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen")

@@ -93,6 +93,7 @@ internal class TestServer : AutoCloseable {
                 s.close()
             }
             "/moved" -> reply("", "302 Found", "Location: /hello\r\n")
+            "/to" -> reply("", "307 Temporary Redirect", "Location: ${path.substringAfter('?')}\r\n")
             "/around" -> reply("", "302 Found", "Location: /around\r\n")
             "/no" -> reply("nothing here", "404 Not Found")
             "/order" -> reply("""{"id": 7, "item": "tea"}""")
@@ -206,6 +207,20 @@ class HttpTest : KorvaiTest() {
         // The response has the URL that the program knows.
         assertEquals("/moved", live("told { httpGet(at(\"/moved\")).url.replace(at(\"\"), \"\") }"))
         assertContains(live("told { httpGet(at(\"/around\")).status }"), "302")
+    }
+
+    /** The client of the JDK does that, since a version before the oldest one that Korvai takes. */
+    @Test
+    fun `a redirect to another server does not tell it who asks`() = TestServer().use { other ->
+        val headers = "[(\"Authorization\", \"secret\"), (\"Cookie\", \"c\"), (\"X-Key\", \"k\")]"
+        for (request in listOf("httpGet(at(\"/to?%s/a\"), $headers)", "httpPost(at(\"/to?%s/a\"), \"b\".toBytes, $headers)")) {
+            assertEquals("hello", live("told { ${request.format(other.base)}.text }"))
+            assertContains(other.last.get(), "|X-Key: k|")
+            assertTrue("Authorization" !in other.last.get() && "Cookie" !in other.last.get(), other.last.get())
+            assertEquals("hello", live("told { ${request.format(server.base)}.text }"))
+            assertContains(server.last.get(), "|Authorization: secret|")
+            assertContains(server.last.get(), "|Cookie: c|")
+        }
     }
 
     @Test
