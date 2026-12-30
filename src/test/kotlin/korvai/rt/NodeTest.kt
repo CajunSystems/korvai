@@ -132,6 +132,16 @@ class CodecTest {
     }
 
     @Test
+    fun `a node with other rules does not take the data`() {
+        fun mail(rule: String) = node("value Email(text: String) $rule\nfun main() = ()")
+        val n = mail("where text.size > 3")
+        val v = encode(DataN(n.constructor("Email", "Email")!!, arrayOf("abcd")), n)
+        assertEquals("Email(\"abcd\")", show(Decoder(v, mail("where text.size > 3")).value()))
+        for (rule in listOf("", "where text.size > 4", "where text.size > 3 where text.size > 4"))
+            assertContains(assertFailsWith<Undecodable> { Decoder(v, mail(rule)).value() }.message!!, "of type Email is declared differently")
+    }
+
+    @Test
     fun `what cannot be sent is refused`() {
         val n = node(shapes)
         assertContains(assertFailsWith<Panic> { encode(persistentListOf<Any?>(Fn { _, _, _ -> null }), n) }.msg, "a function cannot be sent")

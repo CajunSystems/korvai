@@ -57,7 +57,7 @@ class Trace {
 class Why(private val trace: Trace, private val main: Module, private val prelude: Module, private val effect: EffectDecl) {
     /** One call on the way. [passes] is what performs the effect if it is something passed to the call. */
     private class Hop(val owner: String, val step: Trace.Step, val passes: String?, val end: End?)
-    private enum class End { VAR, OPERATION, PRELUDE, JAVA, TYPE }
+    private enum class End { VAR, OPERATION, PRELUDE, JAVA, RULE, TYPE }
 
     /** Where a call may lead: into a [place], or to an [end]. */
     private class Way(val place: Trace.Place?, val end: End?, val passes: String?)
@@ -68,7 +68,7 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
             val d = main.decls.firstOrNull { it is FunDecl && it.name == from } ?: throw Panic("the file has no function '$from'", null)
             return listOf(explain(d) ?: "'$from' does not perform ${effect.name}")
         }
-        val funs = main.decls.filterIsInstance<FunDecl>()
+        val funs = main.decls.filterIsInstance<FunDecl>().filter { it.ruled == null }
         val roots = funs.filter { it.name == "main" }.ifEmpty { funs } + main.tests + inOrder(main, prelude).filter { it !== prelude }.flatMap { m -> m.decls.filter(::isEntry) }
         return (roots.mapNotNull(::explain) + trace.runs.mapNotNull(::explainRun)).ifEmpty { listOf("nothing performs ${effect.name}, or the program handles it") }
     }
@@ -99,6 +99,7 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
         call + when (h.end) {
             End.PRELUDE -> ", which performs it in the prelude"
             End.JAVA -> ", which is ${(h.step.target as? FunDecl)?.java?.call?.name ?: "a function of Java"}"
+            End.RULE -> ", which fails if a rule of ${(h.step.target as? FunDecl)?.ruled?.name ?: "it"} is broken"
             End.TYPE -> if (h.step.target == null) ", which performs it by its type" else ", which performs it through a function that it is given"
             else -> ""
         }
@@ -145,6 +146,7 @@ class Why(private val trace: Trace, private val main: Module, private val prelud
         target is VarLabel -> Way(null, End.VAR, passes).takeIf { effect.isMutation }
         target is OpDecl -> Way(null, End.OPERATION, passes).takeIf { target.effect === effect || target.row?.effects.orEmpty().any { it.name == effect.name } }
         target !is FunDecl || !has(target) -> null
+        target.ruled != null -> Way(null, End.RULE, passes)
         else -> trace.places[target]?.let { Way(it, null, passes) } ?: Way(null, if (target.java == null) End.PRELUDE else End.JAVA, passes)
     }
 

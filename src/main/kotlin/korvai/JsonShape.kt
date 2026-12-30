@@ -2,7 +2,8 @@ package korvai
 
 /**
  * What JSON a type of the program stands for. The checker knows the types, and at run time values are read by the text of this:
- * a [code] for the type itself, and after each `;` one of the [records] that codes refer to by number.
+ * a [code] for the type itself, and after each `;` one of the [records] that codes refer to by number: its type and constructor, whether it is a value or a record and which of
+ * the [checks] it has, and its fields.
  */
 class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> List<Ty>, private val vars: (CtorDecl) -> List<Rigid>) {
     /** Why a type has no JSON, and what to do about it. */
@@ -10,6 +11,9 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
 
     private val numbers = HashMap<String, Int>()
     private val records = ArrayList<String>()
+
+    /** What checks the types with rules in there. */
+    val checks = ArrayList<FunDecl>()
 
     /** With how many different arguments each type is used. */
     private val kinds = HashMap<TypeDecl, Int>()
@@ -53,12 +57,14 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
         numbers[key] = number
         records += ""   // its own fields may have it
         val map = vars(c).zip(t.args).toMap()
-        records[number] = (listOf(t.decl.id, c.name) + c.params.zip(fields(c)) { p, ft ->
+        val check = c.check?.let { f -> checks.indexOf(f).let { if (it >= 0) it else checks.size.also { checks += f } } }
+        records[number] = (listOf(t.decl.id, c.name, (if (c.isValue) "v" else "r") + (check ?: "")) + c.params.zip(fields(c)) { p, ft ->
             val inside = try {
                 code(subst(ft, map))
             } catch (e: Problem) {
                 throw if (" (in " in e.what) e else Problem("${e.what} (in ${c.name}.${p.name})", e.fix)
             }
+            if (c.isValue && inside[0] == 'o') throw Problem("${c.name}, a value that is an Option", "use a record, or an Option of a value")
             "${key(p.name)}:$inside"
         }).joinToString(",")
         return "r$number."

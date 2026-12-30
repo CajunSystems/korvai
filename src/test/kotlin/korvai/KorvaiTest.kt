@@ -1767,6 +1767,16 @@ class CheckerTest : KorvaiTest() {
     }
 
     @Test
+    fun `why says that a rule can fail`() {
+        val source = "value E(s: String) where s.size > 1\nfun a(s: String): E / {Fail[Invalid]} = E(s)\nfun b(e: E): E / {Fail[Invalid]} = e.copy(s = \"abc\")\nfun c(ss: List[String]): List[E] / {Fail[Invalid]} = ss.map(E)\nfun d(): E = E(\"ab\")"
+        assertEquals("'a' performs Fail:\n  test.krv:2:41: 'a' calls E, which fails if a rule of E is broken", why(source, "Fail", "a"))
+        assertEquals("'b' performs Fail:\n  test.krv:3:38: 'b' calls copy, which fails if a rule of E is broken", why(source, "Fail", "b"))
+        assertEquals("'c' performs Fail:\n  test.krv:4:57: 'c' calls map with 'E', which fails if a rule of it is broken", why(source, "Fail", "c"))
+        assertEquals("'d' does not perform Fail", why(source, "Fail", "d"))
+        assertEquals(3, why(source, "Fail").split("' performs Fail").size - 1)
+    }
+
+    @Test
     fun `why says so if it cannot follow an effect further`() {
         assertEquals("'f' performs Clock:\n  test.krv:1:50: 'f' calls g, which performs it by its type", why("fun f(g: () -> Unit / {Clock}): Unit / {Clock} = g()", "Clock"))
         assertEquals("'f' has Clock in its row, but nothing in it performs it", why("fun f(): Unit / {Clock} = ()", "Clock"))

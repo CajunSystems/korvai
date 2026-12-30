@@ -47,13 +47,23 @@ private fun matchAll(ps: List<Pattern>, vs: Array<Any?>, env: Env?): Any? {
     return e
 }
 
+/** For a program that is not to run but only to say what some of it comes to: its [vals] that this needs, and how many steps it can take. */
+class Budget(private val steps: Long, val vals: Set<Decl>) {
+    private val left = java.util.concurrent.atomic.AtomicLong(steps)
+
+    fun start() = left.set(steps)
+    fun step() {
+        if (left.decrementAndGet() < 0) throw Panic("this takes too many steps", null)
+    }
+}
+
 /**
  * Evaluates syntax trees directly. It is slower than compiled code but simpler, so it is what the compiler is tested against, and what
  * runs programs where no bytecode can be loaded. A fiber has no thread to block, so a call of a function cannot keep what it still has
  * to do on the JVM's stack. It is in a [Run], which is also the frame that the runtime needs when something in there pauses. Unlike the
  * compiler this never asks what can pause, as everything may.
  */
-class Interpreter(private val main: Module, prelude: Module, host: Host) : Program {
+class Interpreter(private val main: Module, prelude: Module, host: Host, private val budget: Budget? = null) : Program {
     private val natives = Natives(prelude.ctors.values.map { it.tag }, inOrder(main, prelude).flatMap { m -> m.ctors.values.map { it.tag } }, host, main.libraries.loader)
     private val globals = ConcurrentHashMap<Decl, Any>()
 
@@ -63,7 +73,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
     init {
         val modules = inOrder(main, prelude)
         natives.running {
-            for (m in modules) for (d in m.decls) if (d is ValDecl) {
+            for (m in modules) for (d in m.decls) if (d is ValDecl && (budget == null || d in budget.vals)) {
                 globals[d] = (if (d.value == null) natives.externVal(d.name) else natives.root(Closure(emptyList(), d.value, null), d.pos))!!
             }
         }
@@ -76,6 +86,16 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
 
     override fun runTest(t: TestDecl) {
         natives.running { natives.root(Closure(emptyList(), t.body, null), t.pos) }
+    }
+
+    /** The messages of the rules that what [call] makes breaks. [check] is that of its constructor. */
+    fun broken(call: Call, check: FunDecl): List<Any?> {
+        budget!!.start()
+        return natives.running {
+            val v = natives.root(Closure(emptyList(), call, null), call.pos) as DataV
+            val fields = v.fields
+            (natives.root({ cx, _, pos -> function(check).enter(cx, fields, pos) }, call.pos) as List<*>).flatMap { it as List<*> }
+        }
     }
 
     // ---- Functions ----
@@ -186,6 +206,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
         fun go(cx: Ctx): Any? {
             this.cx = cx
             while (true) {
+                budget?.step()
                 val e = expr
                 if (e != null) {
                     val v = if (calls) CALLS else plain(e, env)
@@ -308,13 +329,16 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
                     is CopyMember -> all(e.args, { it.value }, env, arrayOfNulls(e.args.size)) { new ->
                         val fields = (self as DataV).fields.copyOf()
                         new.forEachIndexed { i, v -> fields[m.fields[i]] = v }
-                        value = DataV(self.ctor, fields)
+                        val make = m.ctor.make
+                        if (make != null) call(function(make), fields, e.pos) else value = DataV(self.ctor, fields)
                     }
                 }
             } else then(f, env) { fn -> go(fn, (f as? Name)?.target ?: (f as? Select)?.resolved, arrayOfNulls(e.args.size), false) }
         }
 
-        private fun shaped(args: Array<Any?>, f: Select) = f.shape?.let { arrayOf(*args, it) } ?: args
+        private fun shaped(args: Array<Any?>, f: Select) = f.shape?.let {
+            if (f.checks.isEmpty()) arrayOf(*args, it) else arrayOf(*args, it, f.checks.map(::function))
+        } ?: args
 
         /** Puts arguments where the parameters are and adds the defaults of those not given. */
         private fun arrange(params: List<Param>?, given: Array<Any?>, slots: IntArray?, hasSelf: Boolean, k: (Array<Any?>) -> Unit) {

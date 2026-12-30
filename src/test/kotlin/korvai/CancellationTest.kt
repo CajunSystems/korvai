@@ -67,6 +67,7 @@ class CancellationTest : KorvaiTest() {
         "a fiber of the scope fails" to "recover({ scope { fork { begun(); failIn(\"s\") }; body(); () } }) { _: String -> () }",
         "the scope fails" to "recover({ scope { fork { body() }; begun(); failIn(\"s\") } }) { _: String -> () }",
         "reading JSON fails" to "recover({ scope { fork { body() }; begun(); mapFail({ \"[1]\".parseJson[Json].to[Int] }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
+        "a rule is broken" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(3 * begins()) }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
         "a clause gives up" to "handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> () }",
         "a clause that takes turns gives up" to "{ var n = 0; handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> { n = n + 1; Clock.sleep(1.millis); () } } }",
         "a clause fails" to "recover({ handle scope { fork { begun(); stop() }; fork { body() }; () } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
@@ -108,6 +109,7 @@ class CancellationTest : KorvaiTest() {
         "a runtime in a function that cannot pause" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
         "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
+        "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
         "fail" to "failIn(\"cleanup\")",
     )
 
@@ -169,6 +171,9 @@ class CancellationTest : KorvaiTest() {
             effect Quit { quit(): Int }
             effect Op { op(): Int }
             effect Stop { stop(): Int }
+            value Even(n: Int) where n % 2 == 0
+            // Not a constant, so that the program asks the rule.
+            fun begins(): Int = [1].fold(0, { a, b -> a + b })
             fun long(): Int / {Clock} = { Clock.sleep(60.minutes); 1 }
             // Nothing interrupts a clause that takes turns, and only virtual time is quick.
             fun turn(): Unit / {Clock} = Clock.sleep(${if (live) "5.millis" else "60.minutes"})

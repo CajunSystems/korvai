@@ -70,7 +70,7 @@ ok    runs out of coffee
 | `if xs.map { x -> x }.isEmpty { }` | `if (xs.map { x -> x }).isEmpty { }` | No trailing function in the head of `if` or `match` |
 | `(x) => x + 1`, `fn`, `lambda` | `{ x -> x + 1 }` | One syntax for function values |
 | `val f: () -> Int = { 1 }`, or `{ 1 }` as a result | `({ 1 })` | After `=` or `->` and as a statement, braces are a block. Parentheses make them a function without arguments |
-| `class`, `interface`, `object` | `record`, `type`, `effect` | There are no classes |
+| `class`, `interface`, `object` | `record`, `value`, `type`, `effect` | There are no classes |
 | `/* ... */` | `// ...` | One kind of comment |
 | `1 + 2.0` | `1.toDouble + 2.0` | No conversion of numbers |
 | `2 * 5.seconds`, `d1 / d2` | `5.seconds * 2`, `d1.toMillis / d2.toMillis` | A duration comes first, and is multiplied or divided by an `Int` |
@@ -134,8 +134,15 @@ ok    every message counts
 ## JSON
 
 - `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
-- It works for `Int`, `Double`, `String`, `Boolean`, `List`, `Map[String, A]`, `Option`, records of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
+- It works for `Int`, `Double`, `String`, `Boolean`, `List`, `Map[String, A]`, `Option`, records and values of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
 - The type has to be known at the call, so a function with a type parameter can't do it for its `A`. `type_` is the field `type` of the JSON.
+
+## Rules
+
+- Say what a good value is where its type is declared, and don't write functions such as `validate`: `value Email(text: String) where text.contains("@") else "not an email address"`. A record can have several `where`.
+- `Email(input)`, `e.copy(...)` and `parseJson` then perform `Fail[Invalid]`. `Email("a@b.c")` with only constants does not, as the compiler checks it.
+- A `value` has exactly one field and is just that field in JSON. Use one for each kind of id: `value UserId(id: Int)`.
+- All rules are asked, so one that counts on another says so itself: `where n != 0 && 10 / n > 2`. Rules are pure and only look at the fields.
 
 ## Calling Java
 

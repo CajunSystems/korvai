@@ -4,6 +4,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import korvai.rt.Actor
 import korvai.rt.Code
+import korvai.rt.Ctx
 import korvai.rt.Fn
 import korvai.rt.Foreign
 import korvai.rt.Lists
@@ -13,6 +14,7 @@ import korvai.rt.Nodes
 import korvai.rt.Operations
 import korvai.rt.Properties
 import korvai.rt.Regions
+import korvai.rt.Rules
 import kotlinx.collections.immutable.toPersistentList
 
 /**
@@ -31,8 +33,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
         "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
         *FILES.map { op -> "disk${op.replaceFirstChar(Char::uppercase)}" to Native { cx, a, pos -> Operations.disk(cx, op, pos, *a) } }.toTypedArray(),
-        "String.parseJson" to json { a, pos -> jsons.read(jsons.parse(string(a[0], pos)), a[1] as String) },
-        "Json.to" to json { a, _ -> jsons.read(a[0] as DataV, a[1] as String) },
+        "String.parseJson" to json { a, pos -> jsons.parse(string(a[0], pos)) },
+        "Json.to" to json { a, _ -> a[0] as DataV },
         "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
         "Invalid.message" to Native { _, a, _ ->
             list((a[0] as DataV)[0]).joinToString("\n") { p -> (p as DataV).let { if (it[0] == "") it[1] as String else "${it[0]}: ${it[1]}" } }
@@ -44,13 +46,30 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         },
     )
 
-    private fun json(read: (Array<Any?>, Pos) -> Any?) = Native { cx, a, pos ->
+    /** Reads the JSON that [of] gives. The arguments after the first are its [JsonShape] and what checks the types with rules in it. */
+    private fun json(of: (Array<Any?>, Pos) -> DataV) = Native { cx, a, pos ->
         try {
-            read(a, pos)
+            val reading = jsons.read(of(a, pos), a[1] as String)
+            if (reading.isDone) reading.value() else Rules.ask(cx, questions(reading, a[2] as List<*>, pos), pos)
         } catch (e: JsonProblems) {
-            Operations.fail(cx, library.data("Invalid", e.problems.map { (at, message) -> library.data("Problem", at, message) }.toPersistentList()), pos)
+            invalid(cx, e, pos)
         }
     }
+
+    private fun questions(reading: Jsons.Reading, checks: List<*>, pos: Pos) = object : Rules.Questions {
+        override fun next() = reading.next()
+        override fun check() = checks[reading.check] as Fn
+        override fun fields() = reading.record.fields
+        override fun answer(broken: List<*>) = broken.forEach { ms -> (ms as List<*>).forEach { reading.problem(it as String) } }
+        override fun end(cx: Ctx) = try {
+            reading.value()
+        } catch (e: JsonProblems) {
+            invalid(cx, e, pos)
+        }
+    }
+
+    private fun invalid(cx: Ctx, e: JsonProblems, pos: Pos) =
+        Operations.fail(cx, library.data("Invalid", e.problems.map { (at, message) -> library.data("Problem", at, message) }.toPersistentList()), pos)
 
     /** While something runs. */
     private var live: Live? = null

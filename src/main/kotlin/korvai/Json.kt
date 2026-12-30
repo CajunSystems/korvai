@@ -201,7 +201,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     private class ListOf(val item: Shape) : Shape
     private class MapOf(val value: Shape) : Shape
     private class OptionOf(val value: Shape) : Shape
-    private class Record(val ctor: Ctor) : Shape {
+    private class Record(val ctor: Ctor, val isValue: Boolean, val check: Int?) : Shape {
         lateinit var names: List<String>
         lateinit var fields: List<Shape>
     }
@@ -211,7 +211,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     /** Makes sense of what [JsonShape.of] gives. */
     private fun shape(text: String): Shape = shapes[text] ?: run {
         val parts = text.split(';').map { it.split(',') }
-        val records = parts.drop(1).map { (type, name) -> Record(constructor(type, name)!!) }
+        val records = parts.drop(1).map { (type, name, kind) -> Record(constructor(type, name)!!, kind[0] == 'v', kind.drop(1).toIntOrNull()) }
         fun shape(code: String): Shape = when (code[0]) {
             'i' -> Plain.INT
             'd' -> Plain.DOUBLE
@@ -224,23 +224,80 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             else -> records[code.substring(1, code.length - 1).toInt()]
         }
         for ((r, p) in records.zip(parts.drop(1))) {
-            val fields = p.drop(2).map { it.split(':') }
+            val fields = p.drop(3).map { it.split(':') }
             r.names = fields.map { it[0] }
             r.fields = fields.map { shape(it[1]) }
         }
         shape(parts[0][0]).also { shapes[text] = it }
     }
 
-    /** The value that [json] stands for. Throws [JsonProblems] if it stands for none. */
-    fun read(json: DataV, shape: String): Any? {
-        val problems = ArrayList<Pair<String, String>>()
-        val v = read(json, shape(shape), null, 0, problems)
-        if (problems.isNotEmpty()) throw JsonProblems(problems)
-        return v
+    /** Makes the value that [json] stands for, but does not know yet whether that is good if there are types with rules in it. */
+    fun read(json: DataV, shape: String): Reading = Reading().also { it.start(read(json, shape(shape), null, 0, it)) }
+
+    /** Finds out what is wrong with a value. Problems are in the order of the JSON, so they wait until the rules before them have been asked. */
+    class Reading {
+        /** A record whose rules are still to be asked. [from] is the first of the [steps] that are about something in it. */
+        private class Ask(val check: Int, val record: DataV, val at: Place?, val from: Int)
+
+        /** Of type [Ask], or a problem. */
+        private val steps = ArrayList<Any>()
+
+        /** How many problems there were before each step. */
+        private val before = ArrayList<Int>()
+        private val problems = ArrayList<Pair<String, String>>()
+        internal var found = 0
+            private set
+        private var value: Any? = null
+        private var ask: Ask? = null
+
+        val step get() = steps.size
+        val check get() = ask!!.check
+        val record get() = ask!!.record
+        val isDone get() = steps.none { it is Ask }
+
+        internal fun start(v: Any?) {
+            value = v
+        }
+
+        internal fun wrong(at: Place?, message: String) {
+            steps += at?.toString().orEmpty() to message
+            if (++found == MAX_PROBLEMS) throw JsonProblems(steps.filterIsInstance<Pair<String, String>>())
+        }
+
+        internal fun ask(check: Int, record: DataV, at: Place?, from: Int) {
+            steps += Ask(check, record, at, from)
+        }
+
+        /** Goes on to the next record to ask about. One with a problem inside is not asked, as its rules count on what is in there. */
+        fun next(): Boolean {
+            while (before.size < steps.size && problems.size < MAX_PROBLEMS) {
+                before += problems.size
+                when (val s = steps[before.size - 1]) {
+                    is Ask -> if (before[s.from] == problems.size) {
+                        ask = s
+                        return true
+                    }
+                    else -> @Suppress("UNCHECKED_CAST") problems.add(s as Pair<String, String>)
+                }
+            }
+            return false
+        }
+
+        /** The record that was asked last breaks a rule. */
+        fun problem(message: String) {
+            if (problems.size < MAX_PROBLEMS) problems += ask!!.at?.toString().orEmpty() to message
+        }
+
+        /** Throws [JsonProblems] if there are any. */
+        fun value(): Any? {
+            while (next()) error("there are rules that nobody has asked")
+            if (problems.isNotEmpty()) throw JsonProblems(problems)
+            return value
+        }
     }
 
     /** Where a value is, innermost first. */
-    private class Place(val around: Place?, val step: Any) {
+    internal class Place(val around: Place?, val step: Any) {
         override fun toString() = generateSequence(this) { it.around }.toList().asReversed().joinToString("") {
             val s = it.step
             if (s is Int) "[$s]" else if (NAME.matches(s as String)) ".$s" else "[${json(s)}]"
@@ -248,11 +305,11 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     }
 
     /** Goes on after a problem, to find the others too. What it gives then is of no use. */
-    private fun read(json: DataV, shape: Shape, at: Place?, depth: Int, problems: MutableList<Pair<String, String>>): Any? {
+    private fun read(json: DataV, shape: Shape, at: Place?, depth: Int, to: Reading): Any? {
         val kind = json.ctor.name
+        val from = to.step
         fun problem(message: String, where: Place? = at): Any? {
-            problems += where?.toString().orEmpty() to message
-            if (problems.size == MAX_PROBLEMS) throw JsonProblems(problems)
+            to.wrong(where, message)
             return null
         }
         fun wrong(expected: String) = problem("expected $expected, found ${found(json)}")
@@ -264,28 +321,33 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             Plain.STRING -> if (kind == "JsonText") json[0] else wrong("String")
             Plain.BOOLEAN -> if (kind == "JsonBool") json[0] else wrong("Boolean")
             is ListOf -> if (kind != "JsonList") wrong("a list")
-            else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1, problems) }.toPersistentList()
+            else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1, to) }.toPersistentList()
             is MapOf -> if (kind != "JsonObject") wrong("an object") else {
                 val all = persistentMapOf<Any?, Any?>().builder()
-                for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, Place(at, k as String), depth + 1, problems)
+                for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, Place(at, k as String), depth + 1, to)
                 all.build()
             }
-            is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, at, depth, problems))
-            is Record -> if (kind != "JsonObject") wrong("an object for ${shape.ctor.name}") else {
+            is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, at, depth, to))
+            is Record -> if (shape.isValue) made(shape, to) { arrayOf(read(json, shape.fields[0], at, depth + 1, to)) }?.also { shape.check?.let { c -> to.ask(c, it, at, from) } }
+            else if (kind != "JsonObject") wrong("an object for ${shape.ctor.name}") else {
                 val fields: PersistentMap<Any?, Any?> = map(json[0])
-                val before = problems.size
-                val values = Array(shape.names.size) { i ->
+                made(shape, to) { Array(shape.names.size) { i ->
                     val name = shape.names[i]
                     val s = shape.fields[i]
                     val x = fields[name] as DataV?
-                    if (x != null) read(x, s, Place(at, name), depth + 1, problems)
+                    if (x != null) read(x, s, Place(at, name), depth + 1, to)
                     else if (s is OptionOf) library.none
                     else problem("this is missing", Place(at, name))
-                }
-                // A record that has an Int cannot be made without it.
-                if (problems.size == before) DataV(shape.ctor, values) else null
+                } }?.also { shape.check?.let { c -> to.ask(c, it, at, from) } }
             }
         }
+    }
+
+    /** Null if there is a problem in its [fields], as one that has an `Int` cannot be made without it. */
+    private inline fun made(shape: Record, to: Reading, fields: () -> Array<Any?>): DataV? {
+        val before = to.found
+        val values = fields()
+        return if (to.found == before) DataV(shape.ctor, values) else null
     }
 
     private fun found(json: DataV) = when (json.ctor.name) {
@@ -310,7 +372,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             is ListOf -> library.data("JsonList", list(v).map { json(it, shape.item, depth + 1, pos) }.toPersistentList())
             is MapOf -> obj(map(v).entries.map { (k, x) -> k to json(x, shape.value, depth + 1, pos) })
             is OptionOf -> (v as DataV).let { if (it.size == 0) nothing else json(it[0], shape.value, depth, pos) }
-            is Record -> obj(shape.names.indices.mapNotNull { i ->
+            is Record -> if (shape.isValue) json((v as DataV)[0], shape.fields[0], depth + 1, pos) else obj(shape.names.indices.mapNotNull { i ->
                 val x = (v as DataV)[i]
                 val s = shape.fields[i]
                 if (s is OptionOf && (x as DataV).size == 0) null else shape.names[i] to json(x, s, depth + 1, pos)

@@ -48,7 +48,7 @@ record Invalid(problems: List[Problem])
 A form with three wrong fields gives all three, so nobody has to send it three times. After 20 it stops. `e.message` is a text with one line for each. A text that is
 no JSON has one problem, as what comes after it means little.
 
-The name does not say JSON, as [rules on records](rules.md) will fail with the same type. A row can have only one `Fail`, so with two types every function that does both would have to
+The name does not say JSON, as [rules on records](rules.md) fail with the same type. A row can have only one `Fail`, so with two types every function that does both would have to
 turn one into the other.
 
 ## Which types have JSON
@@ -58,6 +58,7 @@ turn one into the other.
 | `Int`, `Double`, `String`, `Boolean` | The same. A `Double` can be read from `2`, but an `Int` not from `2.0` |
 | `List[A]`, `Map[String, A]` | An array, an object |
 | A record | An object with the names of its fields. Others that are in there are left out |
+| A `value` | Its one field: `value UserId(id: Int)` is `7`. See [rules](rules.md) |
 | `Option[A]` | `null` is `None`, and so is a field that is missing. A field that is `None` is not written |
 | `Json` | Whatever is there |
 
