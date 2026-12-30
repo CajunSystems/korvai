@@ -109,7 +109,7 @@ build/install/korvai/bin/korvai run examples/shop.krv
 | `korvai fmt <file>` | Puts a file in the standard layout |
 
 **Status: phases 1 to 5 of the draft spec.** The language, both engines, native executables, clusters and deterministic tests work.
-Programs can call the JDK and Java libraries, but Java cannot call Korvai yet. [`docs/roadmap.md`](docs/roadmap.md) says what comes next.
+Programs can call the JDK and Java libraries ([guide](https://cajunsystems.github.io/korvai/calling-java/)), but Java cannot call Korvai yet. [`docs/roadmap.md`](docs/roadmap.md) says what comes next.
 
 ## Fast without `async`
 

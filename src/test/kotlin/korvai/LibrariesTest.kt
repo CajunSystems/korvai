@@ -99,6 +99,19 @@ class LibrariesTest {
     fun `a program calls a library`() = assertEquals(printed, run(program, shapes()))
 
     @Test
+    fun `the stock example, with a database`() {
+        val source = File("examples/stock.krv").readText()
+        val served = run(source, File(System.getProperty("korvai.h2"))).lines()
+        assertEquals(listOf("ann", "bob", "cem"), served.map { Regex("ann|bob|cem").find(it)!!.value })
+        assertEquals(2, served.count { it.endsWith(" gets tea") })
+        assertEquals(1, served.count { it.endsWith(", no tea left") })
+        // The tests do without.
+        val m = load(source)
+        m.tests.forEach(program(m)::runTest)
+        assertContains(brief(assertFailsWith<Failure> { run(source) }.error), "No suitable driver")
+    }
+
+    @Test
     fun `a built program finds its libraries next to it`() {
         val shapes = shapes()
         val other = jar("other/shapes.jar", mapOf("other/A.java" to "package other; public class A { public static int a() { return 1; } }"))

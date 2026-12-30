@@ -42,6 +42,22 @@ Customers race for seats while payments fail, people give up and the seat keeper
 {{examples/booking.krv}}
 ```
 
+## links.krv
+
+Reads a file of links and says which do not work, with files and HTTP from the JDK. The tests run without either. [Files, HTTP and databases](calling-java.md) takes it apart.
+
+```korvai
+{{examples/links.krv}}
+```
+
+## stock.krv
+
+Keeps stock in a database through JDBC. To run it, give it the jar of one: `--class-path h2.jar`.
+
+```korvai
+{{examples/stock.krv}}
+```
+
 ## race.krv
 
 A planted race. Its property fails on purpose.

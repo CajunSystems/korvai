@@ -126,7 +126,7 @@ ok    every message counts
 
 ## Calling Java
 
-Declare what you call, with Korvai types; [the tour](tour.md#java) shows how. `korvai check` compares it with the class.
+Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for files, HTTP and JDBC to copy. `korvai check` compares it with the class.
 
 - Every such function has `Blocking` in its row, or `Java` if it never waits for anything: `korvai check` allows that for classes like `Math`, `String`, `StringBuilder`, collections and `java.time`. It also has `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.
@@ -142,6 +142,7 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 
 - [tour.md]({{site}}/tour.md): the whole language, with examples that compile
 - [errors.md]({{site}}/errors.md): one type of error for each part of a program
+- [calling-java.md]({{site}}/calling-java.md): files, HTTP and databases
 - [library.md]({{site}}/library.md): every built-in signature
 - [examples.md]({{site}}/examples.md): complete programs
 - [cli.md]({{site}}/cli.md): commands, options, exit codes

@@ -7,9 +7,13 @@ plugins {
 
 repositories { mavenCentral() }
 
+// A library that examples/stock.krv uses. Not on the class path of the tests, as programs load their libraries themselves.
+val h2 by configurations.creating
+
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
     testImplementation(kotlin("test"))
+    h2("com.h2database:h2:2.4.240")
 }
 
 kotlin {
@@ -33,6 +37,9 @@ tasks.withType<Test>().configureEach {
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
     // Resolve example files from the project root.
     workingDir = projectDir
+    val jar: FileCollection = h2
+    inputs.files(jar).withPropertyName("h2")
+    jvmArgumentProviders.add { listOf("-Dkorvai.h2=${jar.singleFile}") }
 }
 
 fun testVariant(name: String, about: String, configure: Test.() -> Unit) = tasks.register<Test>(name) {
