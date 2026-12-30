@@ -1231,9 +1231,25 @@ class Checker {
         e.member = FunMember(target)
         val (type, c) = callee(target, e.name, e.typeArgs, env, at, e.pos)
         e.vars = c?.vars
+        if (c != null && JSON.any { prelude.methods[it] === c.decl }) later += { shape(e, c.vars!!.values.single()) }
         if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)
         return (prune(type!!) as? TFun)?.let { Callee(e.name, it, null, null, self) }
             ?: null.also { error(e.pos, "'${e.name}' is not a function") }
+    }
+
+    /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. */
+    private fun shape(e: Select, t: Ty) {
+        try {
+            e.shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }.of(t)
+        } catch (p: JsonShape.Problem) {
+            val type = prune(t)
+            val message = when (type) {
+                is Var -> "${e.name} needs a type that is known here"
+                is Rigid -> "${e.name} needs a type that is known here, but it has ${p.what}"
+                else -> "${TypePrinter().show(t)} has no JSON: it is or contains ${p.what}"
+            }
+            error(e.pos, message, p.fix)
+        }
     }
 
     /** Views a value of type [t] as a function, giving it a function type if nothing is known about it. */
@@ -1405,6 +1421,9 @@ class Checker {
     }
 
     private companion object {
+        /** The methods that read or make JSON. Each has one type parameter, which says for what. */
+        val JSON = listOf("String.parseJson", "Json.to", "Any.toJson")
+
         val SORTING = mapOf("sort" to 0, "sortBy" to 1)
         val MATCHING = mapOf("contains" to 0, "distinct" to 0, "groupBy" to 1)
 

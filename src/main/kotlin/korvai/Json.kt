@@ -1,12 +1,334 @@
 package korvai
 
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.collections.immutable.PersistentMap
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toPersistentList
+
 /** [s] as a JSON string. */
-internal fun json(s: String) = buildString {
+internal fun json(s: String) = buildString { quote(s) }
+
+private fun StringBuilder.quote(s: String) {
     append('"')
-    for (c in s) when {
+    for ((i, c) in s.withIndex()) when {
         c == '"' || c == '\\' -> append('\\').append(c)
-        c < ' ' -> append("\\u%04x".format(c.code))
+        c == '\n' -> append("\\n")
+        // Half of a character would be lost on the way to bytes.
+        c < ' ' || c.isHighSurrogate() && !(i + 1 < s.length && s[i + 1].isLowSurrogate()) || c.isLowSurrogate() && !(i > 0 && s[i - 1].isHighSurrogate()) ->
+            append("\\u%04x".format(c.code))
         else -> append(c)
     }
     append('"')
+}
+
+/** A text that is not JSON, or not the JSON that was expected. Each of [problems] is where it is and what. */
+class JsonProblems(val problems: List<Pair<String, String>>) : RuntimeException(null, null, false, false)
+
+/** Text, values of the prelude's type `Json`, and values of the types that a [JsonShape] describes. [constructor] finds one by its type and name. */
+class Jsons(private val library: Library, private val constructor: (String, String) -> Ctor?) {
+    private val nothing = library.data("JsonNull")
+
+    // ---- Text ----
+
+    fun parse(text: String): DataV = Reader(text).all()
+
+    fun text(json: DataV, pos: Pos): String = StringBuilder().also { write(json, it, 0, pos) }.toString()
+
+    private fun write(json: DataV, out: StringBuilder, depth: Int, pos: Pos) {
+        if (depth > MAX_DEPTH) throw tooDeep(pos)
+        when (json.ctor.name) {
+            "JsonNull" -> out.append("null")
+            "JsonText" -> out.quote(json[0] as String)
+            "JsonDouble" -> (json[0] as Double).let { if (it.isFinite()) out.append(it) else throw Panic("JSON has no number for $it", pos) }
+            "JsonList" -> {
+                out.append('[')
+                list(json[0]).forEachIndexed { i, x ->
+                    if (i > 0) out.append(',')
+                    write(x as DataV, out, depth + 1, pos)
+                }
+                out.append(']')
+            }
+            "JsonObject" -> {
+                out.append('{')
+                var first = true
+                for ((k, x) in map(json[0])) {
+                    if (!first) out.append(',')
+                    first = false
+                    out.quote(k as String)
+                    out.append(':')
+                    write(x as DataV, out, depth + 1, pos)
+                }
+                out.append('}')
+            }
+            else -> out.append(json[0])
+        }
+    }
+
+    /** By RFC 8259, and nothing more than that, but for a mark at the start that some editors leave there. */
+    private inner class Reader(private val text: String) {
+        private var i = if (text.startsWith('\uFEFF')) 1 else 0
+
+        fun all(): DataV {
+            val v = value(0)
+            blank()
+            if (i < text.length) fail("expected the end, found ${next()}")
+            return v
+        }
+
+        private fun fail(message: String, at: Int = i): Nothing {
+            val before = text.substring(0, at)
+            throw JsonProblems(listOf("line ${before.count { it == '\n' } + 1}, column ${at - before.lastIndexOf('\n')}" to message))
+        }
+
+        private fun next() = if (i == text.length) "the end of the text" else "'${text.substring(i, text.offsetByCodePoints(i, 1))}'"
+
+        private fun blank() {
+            while (i < text.length && (text[i] == ' ' || text[i] == '\n' || text[i] == '\r' || text[i] == '\t')) i++
+        }
+
+        private fun has(c: Char): Boolean {
+            blank()
+            return (i < text.length && text[i] == c).also { if (it) i++ }
+        }
+
+        private fun expect(c: Char, or: String = "") {
+            if (!has(c)) fail("expected '$c'$or, found ${next()}")
+        }
+
+        private fun value(depth: Int): DataV {
+            blank()
+            if (depth > MAX_DEPTH) fail(DEEP)
+            val c = if (i < text.length) text[i] else ' '
+            return when {
+                c == '{' -> obj(depth)
+                c == '[' -> array(depth)
+                c == '"' -> library.data("JsonText", string())
+                c == '-' || c in '0'..'9' -> number()
+                word("null") -> nothing
+                word("true") -> library.data("JsonBool", true)
+                word("false") -> library.data("JsonBool", false)
+                else -> fail("expected a value, found ${next()}")
+            }
+        }
+
+        private fun word(w: String) = text.startsWith(w, i).also { if (it) i += w.length }
+
+        private fun array(depth: Int): DataV {
+            i++
+            val items = ArrayList<Any?>()
+            if (!has(']')) {
+                do items += value(depth + 1) while (has(','))
+                expect(']', " or ','")
+            }
+            return library.data("JsonList", items.toPersistentList())
+        }
+
+        private fun obj(depth: Int): DataV {
+            i++
+            val fields = persistentMapOf<Any?, Any?>().builder()
+            if (!has('}')) {
+                do {
+                    blank()
+                    if (i == text.length || text[i] != '"') fail("expected a name in quotes, found ${next()}")
+                    val name = string()
+                    expect(':')
+                    fields[name] = value(depth + 1)
+                } while (has(','))
+                expect('}', " or ','")
+            }
+            return library.data("JsonObject", fields.build())
+        }
+
+        private fun string(): String {
+            val start = i++
+            val out = StringBuilder()
+            while (true) {
+                if (i == text.length) fail("this string has no end", start)
+                val c = text[i]
+                when {
+                    c == '"' -> return out.toString().also { i++ }
+                    c < ' ' -> fail("a string cannot have ${if (c == '\n') "a line break" else "the character \\u%04x".format(c.code)} in it; write it as an escape")
+                    c != '\\' -> { out.append(c); i++ }
+                    else -> escape(out)
+                }
+            }
+        }
+
+        private fun escape(out: StringBuilder) {
+            val c = text.getOrNull(i + 1)
+            val at = "\"\\/bfnrt".indexOf(c ?: ' ')
+            if (at >= 0) {
+                out.append("\"\\/\b\u000C\n\r\t"[at])
+                i += 2
+                return
+            }
+            val digits = if (c == 'u' && i + 6 <= text.length) text.substring(i + 2, i + 6) else ""
+            if (digits.length != 4 || digits.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) fail("this is no escape that JSON has")
+            out.append(digits.toInt(16).toChar())
+            i += 6
+        }
+
+        private fun number(): DataV {
+            val start = i
+            fun digits() {
+                val from = i
+                while (i < text.length && text[i] in '0'..'9') i++
+                if (i == from) fail("expected a digit, found ${next()}")
+            }
+            if (text[i] == '-') i++
+            val first = i
+            digits()
+            if (text[first] == '0' && i > first + 1) fail("a number cannot start with 0", first)
+            val whole = i
+            if (i < text.length && text[i] == '.') { i++; digits() }
+            if (i < text.length && text[i] in "eE") {
+                i++
+                if (i < text.length && text[i] in "+-") i++
+                digits()
+            }
+            val s = text.substring(start, i)
+            if (i == whole) s.toLongOrNull()?.let { return library.data("JsonInt", it) }
+            val d = s.toDouble()
+            if (d.isInfinite()) fail("this number is too large", start)
+            return library.data("JsonDouble", oneZero(d))
+        }
+    }
+
+    // ---- Values ----
+
+    private sealed interface Shape
+    private enum class Plain(val shown: String) : Shape { INT("Int"), DOUBLE("Double"), STRING("String"), BOOLEAN("Boolean"), JSON("Json") }
+    private class ListOf(val item: Shape) : Shape
+    private class MapOf(val value: Shape) : Shape
+    private class OptionOf(val value: Shape) : Shape
+    private class Record(val ctor: Ctor) : Shape {
+        lateinit var names: List<String>
+        lateinit var fields: List<Shape>
+    }
+
+    private val shapes = ConcurrentHashMap<String, Shape>()
+
+    /** Makes sense of what [JsonShape.of] gives. */
+    private fun shape(text: String): Shape = shapes[text] ?: run {
+        val parts = text.split(';').map { it.split(',') }
+        val records = parts.drop(1).map { (type, name) -> Record(constructor(type, name)!!) }
+        fun shape(code: String): Shape = when (code[0]) {
+            'i' -> Plain.INT
+            'd' -> Plain.DOUBLE
+            's' -> Plain.STRING
+            'b' -> Plain.BOOLEAN
+            'j' -> Plain.JSON
+            'l' -> ListOf(shape(code.drop(1)))
+            'm' -> MapOf(shape(code.drop(1)))
+            'o' -> OptionOf(shape(code.drop(1)))
+            else -> records[code.substring(1, code.length - 1).toInt()]
+        }
+        for ((r, p) in records.zip(parts.drop(1))) {
+            val fields = p.drop(2).map { it.split(':') }
+            r.names = fields.map { it[0] }
+            r.fields = fields.map { shape(it[1]) }
+        }
+        shape(parts[0][0]).also { shapes[text] = it }
+    }
+
+    /** The value that [json] stands for. Throws [JsonProblems] if it stands for none. */
+    fun read(json: DataV, shape: String): Any? {
+        val problems = ArrayList<Pair<String, String>>()
+        val v = read(json, shape(shape), null, 0, problems)
+        if (problems.isNotEmpty()) throw JsonProblems(problems)
+        return v
+    }
+
+    /** Where a value is, innermost first. */
+    private class Place(val around: Place?, val step: Any) {
+        override fun toString() = generateSequence(this) { it.around }.toList().asReversed().joinToString("") {
+            val s = it.step
+            if (s is Int) "[$s]" else if (NAME.matches(s as String)) ".$s" else "[${json(s)}]"
+        }.removePrefix(".")
+    }
+
+    /** Goes on after a problem, to find the others too. What it gives then is of no use. */
+    private fun read(json: DataV, shape: Shape, at: Place?, depth: Int, problems: MutableList<Pair<String, String>>): Any? {
+        val kind = json.ctor.name
+        fun problem(message: String, where: Place? = at): Any? {
+            problems += where?.toString().orEmpty() to message
+            if (problems.size == MAX_PROBLEMS) throw JsonProblems(problems)
+            return null
+        }
+        fun wrong(expected: String) = problem("expected $expected, found ${found(json)}")
+        if (depth > MAX_DEPTH) return problem(DEEP)
+        return when (shape) {
+            Plain.JSON -> json
+            Plain.INT -> if (kind == "JsonInt") json[0] else wrong("Int")
+            Plain.DOUBLE -> if (kind == "JsonInt") (json[0] as Long).toDouble() else if (kind == "JsonDouble") json[0] else wrong("Double")
+            Plain.STRING -> if (kind == "JsonText") json[0] else wrong("String")
+            Plain.BOOLEAN -> if (kind == "JsonBool") json[0] else wrong("Boolean")
+            is ListOf -> if (kind != "JsonList") wrong("a list")
+            else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1, problems) }.toPersistentList()
+            is MapOf -> if (kind != "JsonObject") wrong("an object") else {
+                val all = persistentMapOf<Any?, Any?>().builder()
+                for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, Place(at, k as String), depth + 1, problems)
+                all.build()
+            }
+            is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, at, depth, problems))
+            is Record -> if (kind != "JsonObject") wrong("an object for ${shape.ctor.name}") else {
+                val fields: PersistentMap<Any?, Any?> = map(json[0])
+                val before = problems.size
+                val values = Array(shape.names.size) { i ->
+                    val name = shape.names[i]
+                    val s = shape.fields[i]
+                    val x = fields[name] as DataV?
+                    if (x != null) read(x, s, Place(at, name), depth + 1, problems)
+                    else if (s is OptionOf) library.none
+                    else problem("this is missing", Place(at, name))
+                }
+                // A record that has an Int cannot be made without it.
+                if (problems.size == before) DataV(shape.ctor, values) else null
+            }
+        }
+    }
+
+    private fun found(json: DataV) = when (json.ctor.name) {
+        "JsonNull" -> "null"
+        "JsonList" -> "a list"
+        "JsonObject" -> "an object"
+        "JsonText" -> json(json[0] as String).let { if (it.length <= MAX_SHOWN) it else it.take(MAX_SHOWN) + "..." }
+        else -> json[0].toString()
+    }
+
+    /** The JSON for [v]. */
+    fun json(v: Any?, shape: String, pos: Pos): DataV = json(v, shape(shape), 0, pos)
+
+    private fun json(v: Any?, shape: Shape, depth: Int, pos: Pos): DataV {
+        if (depth > MAX_DEPTH) throw tooDeep(pos)
+        return when (shape) {
+            Plain.JSON -> v as DataV
+            Plain.INT -> library.data("JsonInt", v)
+            Plain.DOUBLE -> library.data("JsonDouble", v)
+            Plain.STRING -> library.data("JsonText", v)
+            Plain.BOOLEAN -> library.data("JsonBool", v)
+            is ListOf -> library.data("JsonList", list(v).map { json(it, shape.item, depth + 1, pos) }.toPersistentList())
+            is MapOf -> obj(map(v).entries.map { (k, x) -> k to json(x, shape.value, depth + 1, pos) })
+            is OptionOf -> (v as DataV).let { if (it.size == 0) nothing else json(it[0], shape.value, depth, pos) }
+            is Record -> obj(shape.names.indices.mapNotNull { i ->
+                val x = (v as DataV)[i]
+                val s = shape.fields[i]
+                if (s is OptionOf && (x as DataV).size == 0) null else shape.names[i] to json(x, s, depth + 1, pos)
+            })
+        }
+    }
+
+    private fun obj(fields: List<Pair<Any?, DataV>>): DataV =
+        library.data("JsonObject", persistentMapOf<Any?, Any?>().builder().also { b -> fields.forEach { (k, x) -> b[k] = x } }.build())
+
+    private fun tooDeep(pos: Pos) = Panic("this is $DEEP", pos)
+
+    private companion object {
+        /** So that nobody can send a text that uses up the stack. */
+        const val MAX_DEPTH = 1_000
+        const val DEEP = "nested too deeply for JSON"
+        const val MAX_SHOWN = 50
+        const val MAX_PROBLEMS = 20
+        val NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
+    }
 }

@@ -200,7 +200,7 @@ class Lower(private val module: Module) {
         is Select -> when (val m = e.member) {
             null -> value(e.resolved!!, e.name, e.pos)
             is FieldMember -> IField(expr(e.target!!), m.ctor, home(m.ctor).name, m.index)
-            is FunMember -> callKnown(m.target, listOf(expr(e.target!!)), null, true, e.name, e.pos)
+            is FunMember -> callKnown(m.target, listOf(expr(e.target!!)), null, true, e.name, e.pos, shapeOf(e))
             is CopyMember -> error("unreachable")
         }
         is Lambda -> lambda(e.params.map { it.name }, e.params.map { it.ty }, e.body, mayPause = rowOf(e))
@@ -214,6 +214,8 @@ class Lower(private val module: Module) {
         is TryFinally -> ITryFinally(lambda(emptyList(), emptyList(), e.body), lambda(emptyList(), emptyList(), e.cleanup), e.pos)
         is Handle -> handle(e)
     }
+
+    private fun shapeOf(e: Select) = listOfNotNull(e.shape?.let(::IConst))
 
     private fun list(e: ListExpr): Ir {
         // Each call that pauses has code that saves all items before it.
@@ -255,7 +257,7 @@ class Lower(private val module: Module) {
         val target = if (f is Name) f.target else if (f is Select && f.target == null) f.resolved else null
         if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos, (f as? Name)?.entryName?.let { listOf(IConst(it), IConst(f.typeTag!!)) }.orEmpty(), rowOf(f))
         if (f is Select) (f.member as? CopyMember)?.let { return copy(it, expr(f.target!!), args) }
-        if (f is Select) (f.member as? FunMember)?.let { return callKnown(it.target, listOf(expr(f.target!!)) + args, e.slots, true, f.name, e.pos) }
+        if (f is Select) (f.member as? FunMember)?.let { return callKnown(it.target, listOf(expr(f.target!!)) + args, e.slots, true, f.name, e.pos, shapeOf(f)) }
         return ICallValue(expr(f), args, e.pos, rowOf(f))
     }
 
