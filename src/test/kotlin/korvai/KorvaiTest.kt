@@ -506,7 +506,7 @@ class CompilerTest : KorvaiTest() {
             "println(collect(3, []).map { f -> f() }.toString + \" \" + cells(3, []).map { f -> { f(); f() } }.toString)",
             """
             fun collect(n: Int, fs: List[() -> Int]): List[() -> Int] = if n == 0 { fs } else { collect(n - 1, fs.append({ n })) }
-            fun cells(n: Int, fs: List[() -> Int]): List[() -> Int] =
+            fun cells(n: Int, fs: List[() -> Int / {Mutation}]): List[() -> Int / {Mutation}] =
               if n == 0 { fs } else { var x = n * 5; cells(n - 1, fs.append({ x = x + n * 5 / 2 * 0; x = x; x * 2 })) }
             """,
         ),
@@ -874,10 +874,10 @@ class SharedHandlerTest : KorvaiTest() {
             """,
             """
             effect Tick { tick(): Int }
-            record Box(f: () -> Int)
+            record Box(f: () -> Int / {Mutation})
             fun count[e](n: Int, f: () -> Int / e): Unit / e = if n > 0 { f(); count(n - 1, f) }
             fun ticks(): Unit / {Tick, Fiber} = { par([1, 2, 3, 4]) { _ -> count(5000, { tick() }) }; () }
-            fun drive(next: () -> Int): Unit / {Fiber} = handle { ticks() } with Tick { tick() -> resume(next()) }
+            fun drive(next: () -> Int / {Mutation}): Unit / {Fiber, Mutation} = handle { ticks() } with Tick { tick() -> resume(next()) }
             """,
         ),
     )
@@ -1754,6 +1754,14 @@ class CheckerTest : KorvaiTest() {
             "  if n == 0 { g() } else { recover({ if n == 5 { fail([x]) }; g() + f([x], n - 1, g) }) { z -> 0 } }",
     )
 
+    /** This went on for ever: the row of `h` is that of `g` and `Log`, so the one that lacked it was put at its own end. */
+    @Test
+    fun `a function goes to where one is that handles an effect of it`() = assertTimeoutPreemptively(Duration.ofSeconds(20)) {
+        val log = "effect Log { log(): Unit }\n"
+        assertEquals("a", main("handle quiet({ log(); println(\"a\") })() with Log { log() -> resume(()) }", log + "fun quiet(h) = { val g = ({ handle h() with Log { log() -> resume(()) } }); if 1 > 0 { g } else { h } }"))
+        ok(log + "fun f(h) = { var g = ({ handle h() with Log { log() -> resume(()) } }); g = h; g }")
+    }
+
     @Test
     fun `functions that call each other are generic together`() = ok(
         "fun a[A](x: A, n) = if n == 0 { x } else { b(x, n - 1) }\nfun b(x, n) = a(x, n)\n" +
@@ -1762,13 +1770,13 @@ class CheckerTest : KorvaiTest() {
 
     private val sharing = """
         fun bg[e](f: () -> Unit / e): Unit / {Fiber | e} = { fork { f() }; () }
-        fun counter(): () -> Int = { var n = 0; ({ n = n + 1; n }) }
-        fun forker(): ((() -> Unit) -> Unit / {Fiber}) = { f -> { fork { f() }; () } }
-        fun applyTo[e](g: (() -> Unit) -> Unit / e, f: () -> Unit): Unit / e = g(f)
+        fun counter(): (() -> Int / {Mutation}) = { var n = 0; ({ n = n + 1; n }) }
+        fun forker(): ((() -> Unit / {Mutation}) -> Unit / {Fiber, Mutation}) = { f -> { fork { f() }; () } }
+        fun applyTo[e](g: (() -> Unit / {Mutation}) -> Unit / e, f: () -> Unit / {Mutation}): Unit / e = g(f)
         fun pick[A](a: A, b: A): A = a
-        record Box(f: () -> Unit)
-        effect Reg { reg(f: () -> Unit): Unit }
-        effect Src { src(): () -> Unit }
+        record Box(f: () -> Unit / {Mutation})
+        effect Reg { reg(f: () -> Unit / {Mutation}): Unit }
+        effect Src { src(): (() -> Unit / {Mutation}) }
         effect Tick { tick(): Unit }
     """
 
@@ -1859,13 +1867,13 @@ class CheckerTest : KorvaiTest() {
     }
 
     private val calls = """
-        record Box(f: () -> Unit)
+        record Box(f: () -> Unit / {Mutation})
         record Job(name: String, run: () -> Unit)
-        effect Reg { reg(f: () -> Unit): Unit }
+        effect Reg { reg(f: () -> Unit / {Mutation}): Unit }
         effect Src { src(): () -> Unit }
         fun id[A](a: A): A = a
         fun twice[A, e](f: () -> A / e): A / e = { f(); f() }
-        fun compose[A, B, C](f: (A) -> B, g: (B) -> C): (A) -> C = { a -> g(f(a)) }
+        fun compose[A, B, C, e](f: (A) -> B / e, g: (B) -> C / e): ((A) -> C / e) = { a -> g(f(a)) }
         fun counted[A, e](n: Int, f: () -> A / e): (Int, A) / e = (n, f())
         fun withLog[A, e](log: (String) -> Unit / e, f: () -> A / e): A / e = { log("start"); f() }
     """
@@ -1891,7 +1899,7 @@ class CheckerTest : KorvaiTest() {
             "twice given both" to """fun t() = { var n = 0; twice { n = n + 1 }; scope { fork { twice { () } }; () } }""",
             "own function with callback and task" to """fun each[e](on: (Int) -> Unit / e, task: () -> Unit): Unit / {Fiber | e} = { on(1); fork(task); on(2) }
                 fun t() = { var n = 0; scope { each({ k -> n = n + k }, { () }) } }""",
-            "function parameter that is given a callback" to """fun apply2(f: (() -> Unit) -> Unit, x: () -> Unit): Unit = f(x)
+            "function parameter that is given a callback" to """fun apply2[e](f: (() -> Unit / e) -> Unit / e, x: () -> Unit / e): Unit / e = f(x)
                 fun t() = { var n = 0; apply2({ g -> g() }, { n = n + 1 }); scope { apply2({ g -> g() }, { () }) } }""",
             "par over the results of a counting map" to """fun t() = { var n = 0; val ts = ["a"].map { s -> n = n + 1; (s, { () }) }; par(ts) { p -> val (_, f) = p; f() }; () }""",
             "child specs made in a counting map" to """fun w(i: Int): Unit / {Actor[String]} = { receive(); () }
@@ -2055,8 +2063,8 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `a var does not get to another fiber through a handler`() {
-        val box = "effect Slot { put(f: () -> Unit): Unit; take(): () -> Unit }\n" +
-            "fun slot[A, e](body: () -> A / {Slot | e}): A / e = {\n  var f = ({ () })\n" +
+        val box = "effect Slot { put(f: () -> Unit / {Mutation}): Unit; take(): (() -> Unit / {Mutation}) }\n" +
+            "fun slot[A, e](body: () -> A / {Slot | e}): A / e = {\n  var f: () -> Unit / {Mutation} = ({ () })\n" +
             "  handle body() with Slot { put(g) -> { f = g; resume(()) }; take() -> resume(f) }\n}\n"
         val rejected = "cannot be shared with another fiber or actor"
         fun all(body: String) = rejects(rejected, sharing + "\n" + box + "fun main() = { var x = 0; $body }")

@@ -41,7 +41,7 @@ private val NATIVE = listOf(
     CodecTest::class, NodeTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
     ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, PauseTest::class,
     RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
-    RuntimeStressTest::class, RandomHandlersTest::class, NativeBuild::class,
+    RuntimeStressTest::class, RandomHandlersTest::class, MutationTest::class, NativeBuild::class,
 )
 
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */

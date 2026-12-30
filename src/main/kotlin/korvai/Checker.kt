@@ -82,8 +82,8 @@ class Checker {
     /** The types of the fields of [c], in terms of the parameters of its type. */
     fun fields(c: CtorDecl): List<Ty> = ctors.getValue(c).type.params
 
-    private fun error(pos: Pos, msg: String, fix: String? = null) {
-        errors += KorvaiError(pos, msg, fix)
+    private fun error(pos: Pos, msg: String, fix: String? = null, mutation: Boolean = false) {
+        errors += KorvaiError(pos, msg, fix, mutation)
     }
 
     // ---- Built-in types ----
@@ -265,6 +265,9 @@ class Checker {
         }
     }
 
+    /** The parameters and results of the functions, and the vals, whose types are being inferred. */
+    private var unsettled = emptyList<Ty>()
+
     /** Infers a set of declarations that refer to each other; each sees the others with one fixed type. */
     private fun inferGroup(group: List<Decl>) {
         val own = HashMap<Decl, List<Rigid>>()
@@ -278,12 +281,14 @@ class Checker {
             funs[d] = Scheme(emptyList(), type, d.params)
         } else vals[d] = Var(false)
 
+        unsettled = group.flatMap { d -> funs[d]?.type?.let { it.params + it.result } ?: listOf(vals.getValue(d)) }
         for (d in group) if (d is FunDecl) {
             val s = funs.getValue(d)
             checkParamDefaults(d.params, s.type.params, scopes.getValue(d))
             body(d, d.body!!, s.type, scopes.getValue(d))
         } else value(d as ValDecl)
         finish(inferring = true)
+        unsettled = emptyList()
 
         for (d in group) if (d is ValDecl) {
             if (any(vals.getValue(d)) { it is Var && !it.isRow }) error(d.pos, "the type of '${d.name}' is not known; write it, as in 'val ${d.name}: Type = ...'")
@@ -576,32 +581,43 @@ class Checker {
 
     // ---- Environments ----
 
-    /** While tracing, [values] is where the expressions are that it can have the value of. */
-    private class Local(val type: Ty, val mutable: Boolean, val fiber: Int, val values: MutableList<Trace.Span>)
+    /** A `var` has a [label]. While tracing, [values] is where the expressions are that it can have the value of. */
+    private class Local(val type: Ty, val mutable: Boolean, val fiber: Int, val values: MutableList<Trace.Span>, val label: VarLabel?)
 
     /** [fiber] counts the `fork`s and `spawn`s between here and the top of the function. */
     private class Env(val parent: Env?, val types: Map<String, Ty> = parent?.types ?: emptyMap(), val fiber: Int = parent?.fiber ?: 0) {
         private val names = HashMap<String, Local>()
+
+        /** Those of the `var`s in this block. */
+        val labels = ArrayList<VarLabel>()
         fun bind(name: String, t: Ty, mutable: Boolean, value: Trace.Span? = null) {
-            names[name] = Local(t, mutable, fiber, listOfNotNull(value).toMutableList())
+            names[name] = Local(t, mutable, fiber, listOfNotNull(value).toMutableList(), if (mutable) VarLabel(name).also { labels += it } else null)
         }
         fun find(name: String): Local? = names[name] ?: parent?.find(name)
+        /** The types of what stays when a block in here ends. The row of `resume` is just that of the function that it is in. */
+        fun kept(): Sequence<Ty> = generateSequence(this) { it.parent }.flatMap { e -> e.names.entries.asSequence().flatMap { (n, v) -> (v.type as? TFun)?.takeIf { n == "resume" }?.let { it.params + it.result } ?: listOf(v.type) } }
         fun types(): Sequence<Ty> = generateSequence(this) { it.parent }.flatMap { e -> e.names.values.asSequence().map { it.type } }
     }
 
     /**
      * The row allowed at some place, and [owner], whose row it is. Those of [denied] are not in it, and may not get there.
-     * While tracing, [place] is what the row belongs to, and [handled] are the effects that do not get out of it.
+     * While tracing, [place] is what the row belongs to. [handled] are the effects that do not get out of it, and the labels of its own `var`s.
      *
      * [catches] says that there is a handler for `Fail` between here and the scope that forked fibers belong to, as far
      * as that can be seen; what cannot be is a panic at run time. [passedOn] is the same for the lambda that comes next.
+     *
+     * [said] are the `var`s that there was an error about already.
      */
     private class Allowed(
-        val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet(), val place: Trace.Place? = null, val handled: Set<EffectDecl> = emptySet(),
-        val catches: Boolean = false, val passedOn: Boolean = false,
+        val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet(), val place: Trace.Place? = null, val handled: Set<Any> = emptySet(),
+        val catches: Boolean = false, val passedOn: Boolean = false, val said: MutableSet<VarLabel> = HashSet(),
     ) {
+        /** Where [vars] are in view, which are its own. */
+        fun with(vars: List<VarLabel>) =
+            Allowed(vars.fold(row) { r, v -> RExt(v, emptyList(), r) }, owner, denied, place, handled + vars, catches, passedOn, said)
+
         /** For an argument. [catches] is what holds in it if it is a lambda. */
-        fun passing(catches: Boolean) = Allowed(row, owner, denied, place, handled, this.catches, catches)
+        fun passing(catches: Boolean) = Allowed(row, owner, denied, place, handled, this.catches, catches, said)
 
         /** For the lambda that comes next. */
         fun inner() = place?.let { p -> Trace.Place("the function").also { p.items += Trace.Inner(it) } }
@@ -647,6 +663,7 @@ class Checker {
             }
         }
         if (onlyA.isEmpty() && restB.isEmpty()) return unifyTails(ta, tb)
+        if ((onlyA + restB).all { isMutation(it.key) }) blamed = mutation
         if (ta === tb) return false
         limitAll(onlyA, restB)
         limitAll(restB, onlyA)
@@ -724,12 +741,13 @@ class Checker {
     }
 
     private fun include(row: Ty, into: Ty): Problem? {
-        val (ls, tail) = labels(row)
+        val ls = labels(row).first
         val before = labels(into).first
         for (l in ls) {
             val (have, end) = labels(into)
             val m = have.firstOrNull { it.key === l.key }
             when {
+                l.key is VarLabel && have.any { it.key === mutation } -> Unit
                 m != null -> l.args.zip(m.args).forEach { (p, q) -> if (!unify(p, q)) return Clash(l.name, p, q) }
                 end is Var -> {
                     if (l.args.any { a -> any(a) { it === end } }) return NotAllowed(l.key, l.name)
@@ -740,6 +758,8 @@ class Checker {
             }
         }
         val (have, end) = labels(into)
+        // Not before that: if it is the same as that of [into], it may have got some of [ls].
+        val tail = labels(row).second
         val others = have.filter { l -> ls.none { it.key === l.key } }
         limitAll(ls, others)
         when {
@@ -762,31 +782,68 @@ class Checker {
         return when {
             isCon(x, "Nothing") -> true
             x is TFun && y is TFun -> x.params.size == y.params.size && y.params.zip(x.params).all { (p, q) -> fits(p, q) } &&
-                fits(x.result, y.result) && include(x.row, y.row) == null
+                fits(x.result, y.result) && include(x.row, y.row).let { problem -> if (problem is NotAllowed) blamed = problem.key; problem == null }
             x is TTuple && y is TTuple -> x.items.size == y.items.size && x.items.zip(y.items).all { (p, q) -> fits(p, q) }
+            x is TCon && y is TCon && any(y) { it is RExt && it.key === mutation } -> unify(widen(x), y)
             else -> unify(x, y)
         }
+    }
+
+    private val mutation get() = prelude.effects["Mutation"]
+    private fun isMutation(key: Any?) = key is VarLabel || key === mutation
+
+    /** The effect that the last types which did not fit differ by, if that is all. */
+    private var blamed: Any? = null
+
+    /**
+     * [t] with `Mutation` in place of all labels, or of those in [ended], whose blocks have come to their end. If no function
+     * uses such a `var`, its label is just gone. It got there with all else that is allowed where something is called.
+     */
+    private fun widen(t: Ty, ended: List<VarLabel>? = null): Ty = when (val p = prune(t)) {
+        is TCon -> TCon(p.decl, p.args.map { widen(it, ended) })
+        is TTuple -> TTuple(p.items.map { widen(it, ended) })
+        is TFun -> TFun(p.params.map { widen(it, ended) }, widen(p.result, ended), widen(p.row, ended))
+        is RExt -> {
+            val (ls, tail) = labels(p)
+            val (gone, rest) = ls.partition { it.key is VarLabel && (ended == null || it.key in ended) }
+            val all = if (gone.none { ended == null || (it.key as VarLabel).usedAt != null } || rest.any { it.key === mutation }) rest else rest + RExt(mutation!!, emptyList(), REmpty)
+            extend(all.map { l -> RExt(l.key, l.args.map { widen(it, ended) }, REmpty) }, tail)
+        }
+        else -> p
     }
 
     private fun expect(found: Ty, wanted: Ty, pos: Pos) {
         val p = TypePrinter()
         val (w, f) = p.show(wanted) to p.show(found)
         val fix = "handle ${denied.map { it.name }.distinct().joinToString()} inside it, which --deny rules out".takeIf { denied.isNotEmpty() && (prune(wanted) as? TFun)?.row === entryRow }
-        reporting = { error(pos, "expected ${TypePrinter().show(wanted)} but found ${TypePrinter().show(found)}", fix) }
-        if (!fits(found, wanted)) error(pos, "expected $w but found $f", fix)
+        fun wrong(message: String, mutation: Boolean) = error(pos, message, fix ?: SAY_SO.takeIf { mutation }, mutation)
+        reporting = { wrong("expected ${TypePrinter().show(wanted)} but found ${TypePrinter().show(found)}", isMutation((it as? NotAllowed)?.key)) }
+        blamed = null
+        if (!fits(found, wanted)) wrong("expected $w but found $f", isMutation(blamed))
     }
 
     private fun perform(row: Ty, at: Allowed, pos: Pos, what: String) {
-        val declared = TypePrinter().row(at.row)
+        // Its own `var`s are allowed too, but say nothing about its row.
+        val declared = labels(at.row).let { (ls, tail) -> TypePrinter().row(extend(ls.filter { it.key !is VarLabel }, tail)) }
         fun deny(effect: EffectDecl) {
             performed += at.owner to effect
-            error(pos, "$what performs ${effect.name}, which --deny rules out", "handle ${effect.name} here, or do without it")
+            error(pos, "$what performs ${effect.name}, which --deny rules out", if (effect === mutation) "do without the var, or keep it in the function that uses it" else "handle ${effect.name} here, or do without it")
         }
         fun report(problem: Problem) = when (problem) {
-            is NotAllowed -> if (problem.key in at.denied) deny(problem.key as EffectDecl) else error(
-                pos, "$what performs ${problem.effect}, but ${at.owner} ${if (declared == "{}") "must be pure" else "allows only $declared"}",
-                if (at.owner == "a test" && problem.key === prelude.effects["Gen"]) GEN_HELP else "add ${problem.effect} to the row of ${at.owner}, or handle it here",
-            )
+            is NotAllowed -> when {
+                problem.key in at.denied -> deny(problem.key as EffectDecl)
+                // Each use of a `var` in a function says the same.
+                problem.key is VarLabel && !at.said.add(problem.key) -> Unit
+                else -> error(
+                    pos, "$what performs ${problem.effect}, but ${at.owner} ${if (declared == "{}") "must be pure" else "allows only $declared"}",
+                    when {
+                        isMutation(problem.key) -> if (at.owner[0] == '\'') "add Mutation to the row of ${at.owner}" else SAY_SO.takeIf { "function" in at.owner }
+                        at.owner == "a test" && problem.key === prelude.effects["Gen"] -> GEN_HELP
+                        else -> "add ${problem.effect} to the row of ${at.owner}, or handle it here"
+                    },
+                    isMutation(problem.key),
+                )
+            }
             is Clash -> {
                 val p = TypePrinter()
                 error(
@@ -835,11 +892,11 @@ class Checker {
 
     private fun typeOf(e: Expr, env: Env, at: Allowed): Ty = when (e) {
         is Lit -> literal(e.value)
-        is Name -> callee(e, env).let { it.first ?: it.second!!.type }.let(::reopen).also { used(e, e.target, env, at); mailbox(e.target, it, e.pos) }
-        is Select -> if (e.target == null) reopen(callee(e, env).second!!.type).also { used(e, e.resolved, env, at); mailbox(e.resolved, it, e.pos) } else {
+        is Name -> callee(e, env, at).let { it.first ?: it.second!!.type }.let(::reopen).also { used(e, e.target, env, at); mailbox(e.target, it, e.pos) }
+        is Select -> if (e.target == null) reopen(callee(e, env, at).second!!.type).also { used(e, e.resolved, env, at); mailbox(e.resolved, it, e.pos) } else {
             val start = at.traced
             val self = infer(e.target!!, env, at)
-            field(e, self) ?: method(e, self, env, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start) } ?: Var(false)
+            field(e, self) ?: method(e, self, env, at, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start) } ?: Var(false)
         }
         is Call -> call(e, env, at)
         is Lambda -> {
@@ -954,8 +1011,11 @@ class Checker {
         }
     }
 
-    private fun block(b: Block, wanted: Ty, outer: Env, at: Allowed) {
+    private fun block(b: Block, asked: Ty, outer: Env, around: Allowed) {
         val env = Env(outer)
+        var at = around
+        // What the block gives still has the labels of its own `var`s here, which are not for others to see.
+        val wanted = if (b.stmts.any { it is Let && it.mutable } && any(asked) { it is Var }) fresh(asked, HashMap()) else asked
         b.stmts.forEachIndexed { i, s ->
             val last = i == b.stmts.size - 1
             when (s) {
@@ -967,10 +1027,11 @@ class Checker {
                     // A later assignment can add effects to a function in a var, so its row is not settled yet.
                     if (s.mutable) any(t) { v -> if (v is Var) v.open = false; false }
                     pattern(s.pattern, t, env, s.mutable, at.place?.since(start))
+                    if (s.mutable) at = around.with(env.labels)
                     if (s.pattern !is VarPat) Exhaustive.missing(listOf(s.pattern))?.let { error(s.pattern.pos, "this pattern does not match $it; use match") }
                 }
                 is Assign -> env.find(s.name)!!.let { v ->
-                    captured(v, s.name, env, s.pos)
+                    captured(v, s.name, env, at, s.pos)
                     val start = at.traced
                     check(s.value, v.type, env, at)
                     at.place?.let { v.values += it.since(start) }
@@ -979,10 +1040,30 @@ class Checker {
             if (last && s !is ExprStmt) expect(unit, wanted, s.pos)
         }
         if (b.stmts.isEmpty()) expect(unit, wanted, b.pos)
+        if (env.labels.isEmpty()) return
+        if (wanted !== asked) expect(widen(wanted, env.labels), asked, b.stmts.last().let { (it as? ExprStmt)?.expr?.pos ?: it.pos })
+        later += { env.labels.forEach { stays(it, asked, outer, around) } }
     }
 
-    private fun captured(v: Local, name: String, env: Env, pos: Pos) {
-        if (v.mutable && v.fiber < env.fiber) error(pos, "var '$name' cannot be shared with another fiber or actor", "copy it to a val first")
+    /** Makes sure that no function that uses the `var` of [label] is left after its block without `Mutation` in its type. */
+    private fun stays(label: VarLabel, result: Ty, outer: Env, around: Allowed) {
+        // What the row itself has is only what this function does while the `var` is in view.
+        val left = sequenceOf(result) + outer.kept() + labels(around.row).first.flatMap { it.args } + unsettled
+        if (label.usedAt != null && left.any { t -> any(t) { it is RExt && it.key === label } }) error(
+            label.usedAt!!, "a function that uses the var '${label.name}' gets out of the block of '${label.name}', to where its type does not have Mutation",
+            "write the type first, as in val f: () -> Unit / {Mutation} = ...", mutation = true,
+        )
+        label.over = true
+    }
+
+    private fun captured(v: Local, name: String, env: Env, at: Allowed, pos: Pos) {
+        if (v.label == null) return
+        if (v.fiber < env.fiber) return error(pos, "var '$name' cannot be shared with another fiber or actor", "copy it to a val first")
+        if (v.label in at.handled) return
+        if (v.label.usedAt == null) v.label.usedAt = pos
+        val row = RExt(v.label, emptyList(), REmpty)
+        at.place?.let { it.items += Trace.Step("the var '$name' from outside", pos, v.label, row, at.handled, it.since(at.traced)) }
+        perform(row, at, pos, "using the var '$name' from outside")
     }
 
     private fun operands(t: Ty, allowed: Set<String>, op: String, pos: Pos) {
@@ -1025,7 +1106,7 @@ class Checker {
     /** Something callable. [params] is null when only its type is known, so names and defaults do not apply. */
     private class Callee(val name: String, val type: TFun, val params: List<Param>?, val decl: Any?, val selfType: Ty? = null, val vars: Map<Rigid, Ty>? = null)
 
-    private fun callee(target: Target, name: String, typeArgs: List<TypeExpr>?, env: Env, pos: Pos): Pair<Ty?, Callee?> {
+    private fun callee(target: Target, name: String, typeArgs: List<TypeExpr>?, env: Env, at: Allowed, pos: Pos): Pair<Ty?, Callee?> {
         fun known(vars: List<Rigid>, type: TFun, params: List<Param>?, decl: Any): Callee {
             val (t, map) = instantiate(vars, type)
             if (vars.isNotEmpty()) uses += Use(name, map, pos)
@@ -1037,7 +1118,7 @@ class Checker {
             return Callee(name, t, params, decl, vars = map)
         }
         return when (target) {
-            LocalTarget -> env.find(name)!!.let { captured(it, name, env, pos); it.type } to null
+            LocalTarget -> env.find(name)!!.let { captured(it, name, env, at, pos); it.type } to null
             is OpTarget -> ops.getValue(target.op).let { null to known(it.effectVars + it.vars, it.type, target.op.params, target.op) }
             is DeclTarget -> when (val d = target.decl) {
                 is CtorDecl -> ctors.getValue(d).let { s ->
@@ -1050,8 +1131,8 @@ class Checker {
         }
     }
 
-    private fun callee(e: Name, env: Env) = callee(e.target!!, e.name, e.typeArgs, env, e.pos).also { e.vars = it.second?.vars }
-    private fun callee(e: Select, env: Env) = callee(e.resolved!!, e.name, e.typeArgs, env, e.pos).also { e.vars = it.second?.vars }
+    private fun callee(e: Name, env: Env, at: Allowed) = callee(e.target!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
+    private fun callee(e: Select, env: Env, at: Allowed) = callee(e.resolved!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
 
     /** The type of `value.name` if it is a record's field. */
     private fun field(e: Select, self: Ty): Ty? {
@@ -1065,7 +1146,7 @@ class Checker {
     }
 
     /** What `value.name` calls: a built-in method, or a function that takes the value first. */
-    private fun method(e: Select, self: Ty, env: Env, isCall: Boolean): Callee? {
+    private fun method(e: Select, self: Ty, env: Env, at: Allowed, isCall: Boolean): Callee? {
         val t = prune(self)
         val method = (t as? TCon)?.takeIf { prelude.types[it.decl.name] === it.decl }?.let { module.method(it.decl.name, e.name) }
         val target = method?.let { DeclTarget(it) } ?: e.resolved?.takeIf { isCall } ?: module.method("Any", e.name)?.let { DeclTarget(it) }
@@ -1077,7 +1158,7 @@ class Checker {
         }
         if (target === e.resolved) e.ambiguity?.let { error(e.pos, it) }
         e.member = FunMember(target)
-        val (type, c) = callee(target, e.name, e.typeArgs, env, e.pos)
+        val (type, c) = callee(target, e.name, e.typeArgs, env, at, e.pos)
         e.vars = c?.vars
         if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)
         return (prune(type!!) as? TFun)?.let { Callee(e.name, it, null, null, self) }
@@ -1098,10 +1179,10 @@ class Checker {
         var c = when {
             f is Select && f.target != null -> infer(f.target!!, env, at).let { self ->
                 val field = field(f, self)
-                if (field != null) calleeOf(field, f.name, e.args, f.pos, null) else method(f, self, env, isCall = true)
+                if (field != null) calleeOf(field, f.name, e.args, f.pos, null) else method(f, self, env, at, isCall = true)
             }
             f is Name || f is Select -> {
-                val (type, known) = if (f is Name) callee(f, env) else callee(f as Select, env)
+                val (type, known) = if (f is Name) callee(f, env, at) else callee(f as Select, env, at)
                 known ?: calleeOf(type!!, (f as? Name)?.name ?: "this function", e.args, e.pos, null)
             }
             else -> calleeOf(infer(f, env, at), "this function", e.args, e.pos, null)
@@ -1225,7 +1306,7 @@ class Checker {
     private fun handle(e: Handle, env: Env, at: Allowed): Ty {
         val d = e.decl
         val effectArgs = if (e.effectArgs.isEmpty()) d.typeParams.map { Var(isRowName(it)) } else args(d.name, d.typeParams, e.effectArgs, env.types, e.pos, true)
-        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d, at.catches || d === fail))
+        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d, at.catches || d === fail, said = at.said))
         val result: Ty = if (e.returnClause == null) bodyType else Var(false)
         for (c in e.clauses) {
             val sig = ops.getValue(d.op(c.op)!!)
@@ -1256,6 +1337,7 @@ class Checker {
         const val MAX_LIMITS = 100
         const val MAX_SIZE = 1_000
 
+        const val SAY_SO = "write the type that it goes to with / {Mutation}"
         const val GEN_HELP = "generate inputs in the body of forAllSeeds, as in property \"...\" { forAllSeeds(100) { _ -> ... } }"
 
         /** Only a cluster has handlers for the first two, and only `forAllSeeds` for the last. */

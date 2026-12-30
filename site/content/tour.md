@@ -107,7 +107,7 @@ fun shout(): Unit / {Ask, Console} =
   println(introduce() + "!")
 ```
 
-- No row means pure: no effects. A function value can still change a `var` that it has captured, and [no row says so](semantics.md#what-a-row-leaves-out). Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
+- No row means pure: no effects. A function value that uses a `var` from outside itself has [`Mutation` in its row](semantics.md#what-a-row-leaves-out). Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
 - An operation is called by its name, `question(...)`, or with its effect, `Ask.question(...)`. The second is needed when two effects share a name.
 - A row holds each effect once. For two kinds of errors, make one type of them and wrap with `mapFail`. [Layering errors](errors.md) shows how.
 

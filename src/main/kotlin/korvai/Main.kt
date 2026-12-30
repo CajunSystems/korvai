@@ -30,7 +30,9 @@ object Korvai {
         if (errors.isNotEmpty()) throw CompileErrors(errors)
         val typeErrors = checker.check(module, deny)
         if (name.isEmpty()) checker.trace?.main = module
-        if (typeErrors.isNotEmpty()) throw CompileErrors(typeErrors)
+        // If a `var` gets to another fiber too, that is the better error.
+        if (name.isEmpty() && typeErrors.all { it.mutation }) module.unsaid = typeErrors
+        else if (typeErrors.isNotEmpty()) throw CompileErrors(typeErrors)
         return module
     }
 
@@ -42,14 +44,16 @@ object Korvai {
     /** Parses and checks [source] and what it imports, or throws [CompileErrors]. For [deny], see [Checker.check]. */
     fun load(file: String, source: String, deny: Set<String> = emptySet(), libraries: Libraries = Libraries.NONE, sources: Sources = { null }): Module =
         loadTyped(file, source, deny, libraries, sources).also {
-            val errors = (sharing(it).check() + Lifetimes(inOrder(it, prelude)).check())
+            val shared = sharing(it).check()
+            if (it.unsaid.isNotEmpty()) throw CompileErrors(shared.ifEmpty { it.unsaid })
+            val errors = (shared + Lifetimes(inOrder(it, prelude)).check())
                 .sortedWith(compareBy({ e -> e.pos.file }, { e -> e.pos.line }, { e -> e.pos.col }))
             if (errors.isNotEmpty()) throw CompileErrors(errors)
         }
 
     private fun sharing(main: Module) = Sharing(inOrder(main, prelude), checker::fields)
 
-    /** Does not look at who shares a `var` yet. */
+    /** Does not look at who shares a `var` yet, and leaves the errors in [Module.unsaid]. */
     private fun loadTyped(file: String, source: String, deny: Set<String>, libraries: Libraries, sources: Sources): Module {
         val loaded = HashMap<List<String>, Module>()
         val loading = ArrayList<List<String>>()

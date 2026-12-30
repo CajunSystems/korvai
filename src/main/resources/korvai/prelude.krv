@@ -136,6 +136,12 @@ pub type Reason =
   | NodeLost                   // its node cannot be reached; it may still be running
 pub type WatchEvent = Down(reason: Reason) | Restarted
 
+// ---- Mutation ----
+
+// What a function has in its row if it uses a `var` from outside of itself, which that row's reader cannot see. So it may
+// remember things from one call to the next. It has no operations, and nothing can handle it.
+pub effect Mutation { }
+
 // ---- Runtimes ----
 
 pub extern type Runtimes
@@ -176,7 +182,7 @@ pub extern fun actorName[M](name: String): ActorName[M]
 // top-level val, so that every node with the same program has it too. Only the effects with default handlers are there.
 pub extern type Entry[A, M]
 pub extern fun entry[A, M, T, E](
-  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Java, Blocking},
+  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Java, Blocking, Mutation},
   mailbox: Mailbox = Unbounded
 ): Entry[A, M]
 
