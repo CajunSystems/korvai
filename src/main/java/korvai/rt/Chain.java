@@ -53,7 +53,7 @@ final class Chain {
         return body;
     }
 
-    private boolean has(Handler h) {
+    boolean has(Handler h) {
         Frame before = null;
         for (Frame f = head; f != null; f = f.next) {
             if (f == h) return h.before == before;

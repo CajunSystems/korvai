@@ -258,7 +258,7 @@ public final class Sim extends Scheduler {
 
         /** Runs the others here, on top of the fiber that waits. */
         @Override void await(Fiber f, Wait w) {
-            while (!w.ready()) {
+            while (!f.canStopWaiting(w)) {
                 step();
                 // Then it only has to leave the stack.
                 if (over || f.dropped) throw new Killed();

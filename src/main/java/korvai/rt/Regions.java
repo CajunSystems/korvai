@@ -406,6 +406,7 @@ public final class Regions {
         }
 
         private final Wait answer = new Wait() {
+            { hidden = true; }
             @Override boolean ready() { return !sim.isStuck(); }
             @Override Object take(Ctx cx) { return null; }
         };

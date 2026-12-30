@@ -87,11 +87,15 @@ final class Resumption implements Fn {
             if (cx.env == clause) cx.push(new Restore(cx.env)); else h.outer(cx.env);
         }
         cx.env = env;
-        // Others may have asked for something that could not be done while the body was not there.
-        for (Handler i = env.within(); i != null; i = i == h ? null : i.enclosing()) if (i.isAsked()) cx.fiber.wanted = true;
+        servesAgain(cx.fiber);
         if (request == null) return cx.goOn(v, null);
         request.answer(v, null, cx.worker);
         return wait == null ? cx.goOn(null, null) : cx.waitAgain(wait);
+    }
+
+    /** The body is there again. Others may have asked for something that could not be done meanwhile. */
+    void servesAgain(Fiber f) {
+        for (Handler i = env.within(); i != null; i = i == handler ? null : i.enclosing()) if (i.isAsked()) f.wanted = true;
     }
 
     /** Sets back where the code after a call is. */

@@ -739,6 +739,85 @@ class SharedHandlerTest : KorvaiTest() {
     """
 
     @Test
+    fun `a clause fails while other fibers wait for the handler`() {
+        val log = """
+            effect Log { put(s: String): Unit; no(): Int; clean(): Unit }
+            fun upTo(n: Int): List[Int] = if n == 0 { [] } else { upTo(n - 1).append(n) }
+            // How often put() has run after no() has failed, and whether the `finally` blocks were still served.
+            fun one(k: Int): String / {Fiber, Clock} = {
+              var failed = false
+              var late = 0
+              var cleaned = 0
+              val r = recover({
+                sleep(0.millis)
+                handle par(upTo(k)) { n -> try { if n == 2 { no() } else { put("a"); 1 } } finally { clean() } } with Log {
+                  put(s) -> { if failed { late = late + 1 }; resume(()) }
+                  no() -> { failed = true; fail("no") }
+                  clean() -> { cleaned = cleaned + 1; resume(()) }
+                }
+                "ended"
+              }) { e -> e }
+              "${'$'}{r} ${'$'}{late} ${'$'}{cleaned > 0}"
+            }
+        """
+        assertEquals("0", main("println(upTo(200).filter { _ -> one(5) != \"no 0 true\" }.size.toString)", log))
+        assertEquals("no 0 true", main("println(one(300))", log))
+        assertEquals("0", main("println(upTo(300).filter { seed -> Runtime.deterministic(seed).run { one(4) } != \"no 0 true\" }.size.toString)", log))
+    }
+
+    /** `recover` cannot pause here by its type, so the fiber that has the handler blocks its thread until the run is over. */
+    @Test
+    fun `a run inside a handler inside a function that cannot pause`() {
+        val log = """
+            effect Log { put(s: String): Unit; all(): List[String]; twice(): Int; no(): Int }
+            fun keep[A, e](body: () -> A / {Log | e}): A / {Fail[String] | e} = {
+              var xs = []
+              handle body() with Log {
+                put(s) -> { xs = xs.append(s); resume(()) }
+                all() -> resume(xs)
+                twice() -> { val a = resume(2); xs = []; a }
+                no() -> fail("no")
+              }
+            }
+            effect Out { out(): Int }
+            fun upTo(n: Int): List[Int] = if n == 0 { [] } else { upTo(n - 1).append(n) }
+        """
+        for (rt in listOf("Runtime.live", "Runtime.deterministic(1)")) {
+            fun inside(body: String) = "recover({ keep { $rt.run { $body } } }) { e -> \"failed: ${'$'}{e}\" }"
+            assertEquals(
+                "[\"a\"]\n300\nfailed: no\nfailed: no\nfailed: x\n2",
+                main(
+                    """
+                    println(${inside("put(\"a\"); all().toString")})
+                    println(${inside("par(upTo(300)) { n -> put(\"a\") }; all().size.toString")})
+                    println(${inside("put(\"a\"); no().toString")})
+                    println(${inside("par(upTo(300)) { n -> if n == 7 { no() } else { put(\"a\"); 1 } }; \"\"")})
+                    println(${inside("put(\"a\"); if all().size == 1 { fail(\"x\") } else { \"\" }")})
+                    println(${inside("twice().toString")})
+                    """,
+                    log,
+                ),
+            )
+            // Others need a handler that is further out, whose frames are still on the stack.
+            assertEquals(
+                "100 100",
+                main(
+                    """
+                    val r = handle scope {
+                      val others = fork { upTo(100).map { i -> out() }.size }
+                      val n = upTo(100).map { i -> ${inside("put(\"a\"); all().size.toString")} }.filter { x -> x == "1" }.size
+                      "${'$'}{n} ${'$'}{others.join()}"
+                    } with Out { out() -> resume(1) }
+                    println(r)
+                    """,
+                    log,
+                ),
+            )
+        }
+        assertEquals("[\"a\"]", main("println(Runtime.deterministic(1).run { recover({ keep { Runtime.live().run { put(\"a\"); all().toString } } }) { e -> e } })", log))
+    }
+
+    @Test
     fun `a fiber is asked for two of its handlers at once`() = assertEquals(
         "0",
         main(

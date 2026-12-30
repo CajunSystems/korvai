@@ -54,7 +54,33 @@ abstract class Fiber extends Task {
     private void serve() {
         wanted = false;
         Handler h = asked();
-        if (h == null) return;
+        if (h != null) serve(h);
+    }
+
+    /** {@link #asked}, if the frames up to that handler are on the heap. Those of a caller that cannot pause are not. */
+    private Handler askedHere() {
+        Handler h = wanted ? asked() : null;
+        return h != null && cx.chain.has(h) ? h : null;
+    }
+
+    /** Whether {@link Worker#await} is over: {@code w} is ready, or {@link #serveHere} has something to do first. */
+    final boolean canStopWaiting(Wait w) { return w.ready() || askedHere() != null; }
+
+    /** For {@link Ctx#finish}: deals with a request, if there is one that can be dealt with there. */
+    final boolean serveHere() {
+        if (!wanted) return false;
+        wanted = false;
+        Handler h = asked();
+        if (h == null) return false;
+        if (cx.chain.has(h)) {
+            serve(h);
+            return true;
+        }
+        wanted = true;   // for whoever is further out
+        return false;
+    }
+
+    private void serve(Handler h) {
         // The clause runs inside of these, which may have been asked too. Those inside of h have their turn when it resumes.
         for (Handler i = h.enclosing(); i != null; i = i.enclosing()) if (i.isPending()) wanted = true;
         Wait w = cx.wait;

@@ -429,6 +429,7 @@ public final class Handler extends Frame {
                     cx.push(Handler.this);
                     cx.push(new Outcome(around, v, x));
                     cx.env = r.env;
+                    r.servesAgain(cx.fiber);
                     // Something in a `finally` block goes on waiting. It gets no result from this handler any more, though.
                     if (r.wait != null) return cx.waitAgain(r.wait);
                     return cx.goOn(null, r.request == null ? new Unwind() : null);
@@ -528,7 +529,13 @@ public final class Handler extends Frame {
         Resumption r = new Resumption(this, frames, e, w, q);
         return new Frame() {
             @Override public Object resume(Ctx cx, Object none) {
-                if (q.kind == Request.Kind.PERFORM) return clause(cx, q.op, q.args, q.masked, r);
+                if (q.kind == Request.Kind.PERFORM) {
+                    if (!givenUp || q.masked) return clause(cx, q.op, q.args, q.masked, r);
+                    // It was sent before the body was cancelled.
+                    q.answer(null, new Unwind(), cx.worker);
+                    cx.env = outer;
+                    return r.result(cx, null);
+                }
                 Env o = cx.env = outer;
                 Exit x = q.raised;
                 if (x == null) {
