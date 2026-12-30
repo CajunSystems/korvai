@@ -1279,6 +1279,68 @@ class RuntimeSimTest : RuntimeTest() {
         assertTrue(outs.toSet().size > 40)
     }
 
+    /** Or else saved schedules would mean others. */
+    @Test
+    fun `a seed makes the choices that it always has`() {
+        val digests = (0L until 3).map { seed ->
+            val d = Decisions()
+            val r = Run(TestHost())
+            Sim(r.host, seed, MAX_STEPS, d).run(body {
+                val me = self()
+                repeat(3) { round ->
+                    scope {
+                        repeat(100) { i ->
+                            fork {
+                                sleep((i % 7).toLong())
+                                timeout(i % 5L) { ensuring({ sleep(2) }) { sleep(3) } }
+                                r.say(round * 100 + i)
+                                send(me, i)
+                            }
+                        }
+                    }
+                    repeat(100) { r.say(receive()) }
+                }
+            })
+            listOf(r.out.toList().hashCode(), d.list.contentHashCode(), d.list.size)
+        }
+        assertEquals("[[-1326140947, -2026387527, 3397], [-463302023, 2116074401, 3406], [413429423, 1759845283, 3401]]", digests.toString())
+    }
+
+    @Test
+    fun `those that can go on are found by their order`() {
+        val sim = Sim(TestHost(), 1, MAX_STEPS, Decisions())
+        val random = java.util.SplittableRandom(1)
+        val ready = Ready()
+        val live = ArrayList<Fiber>()
+        val expected = HashSet<Fiber>()
+        var count = 0
+        repeat(20_000) {
+            if (random.nextInt(4) == 0) {
+                if (count == ready.room()) {
+                    ready.renumber(live)
+                    count = live.size
+                }
+                live += Actor(sim, "a", null, null, null, null).also { it.order = count++ }
+            }
+            if (live.isEmpty()) return@repeat
+            val f = live[random.nextInt(live.size)]
+            when (random.nextInt(4)) {
+                0 -> { ready.remove(f); expected -= f; if (live.size > 100) live -= f }
+                1 -> { ready.remove(f); expected -= f }
+                else -> { ready.add(f); expected += f }
+            }
+            assertEquals(expected.size, ready.size())
+            if (it % 50 == 0) assertEquals(live.filter { f -> f in expected }, (0 until ready.size()).map(ready::get))
+        }
+    }
+
+    @Test
+    fun `many fibers that can go on at once cost little`() {
+        val start = System.nanoTime()
+        simulated(1) { scope { repeat(50_000) { fork { sleep(1) } } } }
+        assertTrue(System.nanoTime() - start < 10_000_000_000)
+    }
+
     @Test
     fun `any message can come first`() = assertEquals(setOf("aab", "aba", "baa"), (0L until 100).map { seed ->
         simulated(seed) { r ->
