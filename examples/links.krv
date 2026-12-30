@@ -1,7 +1,7 @@
 // Says which of the links in links.txt do not work.
-// Java asks the servers. The tests need neither those nor the file.
+// The tests need neither the servers nor the file.
 
-fun main() = recover({ withHttp { report("links.txt") } }) { e -> println("cannot read ${e.path}") }
+fun main() = recover({ report("links.txt") }) { e -> println("cannot read ${e.path}") }
 
 fun report(path: String): Unit / {Files, Fail[FileError], Http, Fiber, Clock, Console} = {
   val links = links(path)
@@ -18,98 +18,38 @@ fun listed(found: List[String], problem: Option[String]): List[String] = match p
   None -> found
 }
 
+type Answer = Status(code: Int) | NoAnswer(why: String)
+
+fun ask(url: String): Answer / {Http} =
+  recover({ Status(httpGet(url, timeLimit = 10.seconds).status) }) { e -> NoAnswer(e.message) }
+
 // What is wrong with a link, if anything. A server in trouble gets another chance.
 fun problem(url: String, tries: Int): Option[String]
-    / {Http, Fiber, Clock} =
-  match (timeout(10.seconds) { get(url) }) {
-    Some(Status(code)) if code < 400 -> None
-    Some(Status(code)) if code < 500 -> Some("${url}: ${code}")
+    / {Http, Clock} =
+  match ask(url) {
+    Status(code) if code < 400 -> None
+    Status(code) if code < 500 -> Some("${url}: ${code}")
     _ if tries > 1 -> {
       Clock.sleep(1.second)
       problem(url, tries - 1)
     }
-    Some(Status(code)) -> Some("${url}: ${code}")
-    Some(NoAnswer(why)) -> Some("${url}: ${why}")
-    None -> Some("${url}: takes too long")
+    Status(code) -> Some("${url}: ${code}")
+    NoAnswer(why) -> Some(why)
   }
 
-// ---- What the program needs from outside ----
+// ---- Tests ----
 
-type Answer = Status(code: Int) | NoAnswer(why: String)
-
-effect Http {
-  get(url: String): Answer
-}
-
-// ---- HTTP, with Java ----
-
-extern type HttpClient = "java.net.http.HttpClient"
-extern type Request = "java.net.http.HttpRequest"
-extern type RequestBuilder = "java.net.http.HttpRequest.Builder"
-extern type Response = "java.net.http.HttpResponse"
-extern type BodyHandler = "java.net.http.HttpResponse.BodyHandler"
-extern type Uri = "java.net.URI"
-
-extern "java.net.URI" {
-  fun uri(s: String): Uri / {Java, Fail[JavaError]} = "create"
-}
-
-extern "java.net.http.HttpRequest" {
-  fun newBuilder(u: Uri): RequestBuilder / {Java, Fail[JavaError]}
-}
-
-extern "java.net.http.HttpRequest.Builder" {
-  fun build(b: RequestBuilder): Request / {Java}
-}
-
-extern "java.net.http.HttpResponse.BodyHandlers" {
-  fun discarding(): BodyHandler / {Java}
-}
-
-extern "java.net.http.HttpResponse" {
-  fun statusCode(r: Response): Int / {Java}
-}
-
-extern "java.net.http.HttpClient" {
-  fun newHttpClient(): HttpClient / {Blocking}
-  fun close(c: HttpClient): Unit / {Blocking}
-  fun request(c: HttpClient, r: Request, h: BodyHandler): Response
-    / {Blocking, Fail[JavaError]} = "send"
-}
-
-fun fetch(c: HttpClient, url: String): Answer
-    / {Java, Blocking, Fail[JavaError]} =
-  Status(c.request(newBuilder(uri(url)).build(), discarding()).statusCode())
-
-fun withHttp[A, e](body: () -> A / {Http | e}): A / {Java, Blocking | e} = {
-  val client = newHttpClient()
-  try {
-    handle body() with Http {
-      get(url) -> resume(recover({ fetch(client, url) }) { e -> NoAnswer(reason(e)) })
-    }
-  } finally { client.close() }
-}
-
-// Some exceptions have no message, such as that of a refused connection.
-fun reason(e: JavaError): String =
-  match e.kinds.first {
-    Some(kind) if e.message == "" -> kind
-    _ -> e.message
-  }
-
-// ---- Tests, without Java ----
-
-// Servers for the tests: one is always slow, and one is down for the first two seconds.
+// Servers for the tests: one is too slow, and one is down for the first two seconds.
 fun pretend[A, e](body: () -> A / {Http, Clock | e}): A / {Clock | e} = {
   val start = Clock.now()
   handle body() with Http {
-    get(url) -> {
-      if url == "slow" { Clock.sleep(30.minutes) }
-      resume(match url {
-        "gone" -> Status(404)
-        "down" -> NoAnswer("no connection")
-        "restarts" if Clock.now() < start + 2.seconds -> Status(503)
-        _ -> Status(200)
+    httpSend(request) -> {
+      resume(match request.url {
+        "gone" -> HttpOk(HttpResponse(404))
+        "slow" -> HttpFailed(TookTooLong)
+        "down" -> HttpFailed(NoConnection)
+        "restarts" if Clock.now() < start + 2.seconds -> HttpOk(HttpResponse(503))
+        _ -> HttpOk(HttpResponse(200))
       })
     }
   }
@@ -127,7 +67,7 @@ test "tells broken links from good ones" {
       assert(problem("good", 3) == None)
       assert(problem("gone", 3) == Some("gone: 404"))
       assert(problem("down", 3) == Some("down: no connection"))
-      assert(problem("slow", 3) == Some("slow: takes too long"))
+      assert(problem("slow", 3) == Some("slow: it took longer than its timeLimit"))
     }
   }
 }

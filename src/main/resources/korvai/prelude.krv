@@ -264,7 +264,7 @@ pub extern fun actorName[M](name: String): ActorName[M]
 // top-level val, so that every node with the same program has it too. Only the effects with default handlers are there.
 pub extern type Entry[A, M]
 pub extern fun entry[A, M, T, E](
-  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Files, Java, Blocking, Mutation},
+  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Files, Http, Java, Blocking, Mutation},
   mailbox: Mailbox = Unbounded
 ): Entry[A, M]
 
@@ -324,6 +324,81 @@ pub fun recover[E, A, e](body: () -> A / {Fail[E] | e}, onErr: (E) -> A / e): A 
 
 pub fun mapFail[E, F, A, e](body: () -> A / {Fail[E] | e}, f: (E) -> F): A / {Fail[F] | e} =
   handle body() with Fail[E] { fail(err) -> fail(f(err)) }
+
+// ---- HTTP ----
+
+// `timeLimit` is for all of it, from connecting to the end of the answer.
+pub record HttpRequest(
+  method: String,
+  url: String,
+  headers: List[(String, String)] = [],
+  body: Bytes = "".toBytes,
+  timeLimit: Duration = 30.seconds,
+)
+// `url` is the one that was asked for, also if the server sent the request on to another.
+pub record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
+pub record HttpError(url: String, problem: HttpProblem)
+pub type HttpProblem =
+  | BadRequest(message: String)    // it cannot be sent: the URL makes no sense, or a header is not allowed
+  | NoConnection                   // the server is not there
+  | Interrupted(message: String)   // it was, but its answer did not come, or only a part of it
+  | TookTooLong                    // it was, but took longer than the timeLimit
+  | BadStatus(status: Int)         // from orBadStatus
+  | BadBody(invalid: Invalid)      // from text and json
+  | OtherHttpProblem(message: String)
+
+extern fun HttpError.message(e: HttpError): String   // for people to read
+
+// The header's name in any case. If it comes several times, this is the first.
+extern fun HttpResponse.header(r: HttpResponse, name: String): Option[String]
+extern fun HttpResponse.text(r: HttpResponse): String / {Fail[HttpError]}
+extern fun HttpResponse.json[A](r: HttpResponse): A / {Fail[HttpError]}                  // as parseJson: response.json[Order]()
+extern fun HttpResponse.orBadStatus(r: HttpResponse): HttpResponse / {Fail[HttpError]}   // itself if the status is from 200 to 299
+
+// As with files, only a handler has to do with the operation, and programs call the functions below.
+pub type HttpResult = HttpOk(response: HttpResponse) | HttpFailed(problem: HttpProblem)
+pub effect Http {
+  httpSend(request: HttpRequest): HttpResult
+}
+
+// Whatever the server answers is a response, also a 404. A redirect is followed, but not from https to http. Nothing is tried again.
+pub fun httpRequest(request: HttpRequest): HttpResponse / {Http, Fail[HttpError]} = match httpSend(request) {
+  HttpOk(response) -> response.copy(url = request.url)
+  HttpFailed(problem) -> fail(HttpError(request.url, problem))
+}
+pub fun httpGet(url: String, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("GET", url, headers, timeLimit = timeLimit))
+pub fun httpDelete(url: String, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("DELETE", url, headers, timeLimit = timeLimit))
+pub fun httpPost(url: String, body: Bytes, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("POST", url, headers, body, timeLimit))
+pub fun httpPut(url: String, body: Bytes, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpRequest(HttpRequest("PUT", url, headers, body, timeLimit))
+
+// These take any `value` that has JSON: the compiler adds its `toJson` where they are called.
+pub fun httpPostJson(url: String, value: Json, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpPost(url, value.toText.toBytes, sayJson(headers), timeLimit)
+pub fun httpPutJson(url: String, value: Json, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpPut(url, value.toText.toBytes, sayJson(headers), timeLimit)
+pub fun jsonResponse(status: Int, value: Json, headers: List[(String, String)] = []): HttpResponse =
+  HttpResponse(status, sayJson(headers), value.toText.toBytes)
+
+fun sayJson(headers: List[(String, String)]): List[(String, String)] =
+  match HttpResponse(0, headers).header("Content-Type") {
+    Some(_) -> headers
+    None -> headers.append(("Content-Type", "application/json"))
+  }
+
+// Runs the body with the network. `main` has it anyway, but a test has to ask for it.
+pub fun withHttpOnNetwork[A, e](body: () -> A / {Http | e}): A / {Blocking | e} = handle body() with Http {
+  httpSend(request) -> resume(networkHttpSend(request))
+}
+extern fun networkHttpSend(request: HttpRequest): HttpResult / {Blocking}
+
+// Runs the body with a server that is a function. For one that is not there, handle Http yourself: resume(HttpFailed(NoConnection)).
+pub fun withHttpAnswers[A, e](answer: (HttpRequest) -> HttpResponse / e, body: () -> A / {Http | e}): A / e = handle body() with Http {
+  httpSend(request) -> resume(HttpOk(answer(request)))
+}
 
 // ---- Files ----
 

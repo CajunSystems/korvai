@@ -130,7 +130,7 @@ reach its goal: a tool that parses text still needed helper functions.
 | 6 | `Bytes`, and an effect for files with a default handler | L | Done, see [`files.md`](files.md). A second handler keeps the files in memory, so that tests and deterministic runs touch no disk |
 | 7 | JSON | M | Done, see [`json.md`](json.md). `text.parseJson[Order]` and `order.toJson.toText`: the checker passes the type along, so no program maps fields by hand |
 | 8 | Rules on records | L | Done, see [`rules.md`](rules.md). `pub value Email(text: String) where text.contains("@")`: whoever has one has a good one, as making it, `copy` and JSON check the rule. Before 9, so that what comes from a server has them |
-| 9 | An effect for HTTP requests | L | The same as 6 for a client, over the one of the JDK. [The design](http.md) is there. Needs 6 for `Bytes` and 7. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
+| 9 | An effect for HTTP requests | L | Done, see [`http.md`](http.md). `httpGet(url).json[Order]()`, over the client of the JDK. Tests answer themselves with `withHttpAnswers`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
 
 Before 7 to 9, the runtime got simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changed for programs:
 
@@ -138,7 +138,7 @@ Before 7 to 9, the runtime got simpler inside, as the bugs that `CancellationTes
   the same, and only blocks its thread where others leave it.
 - **Only a `Region` knows what is cancelled.** Deterministic runs kept a note of their own.
 
-9 comes next. After it come checks such as `isEmail`, types for dates, and [formats of its own](rules.md#later-formats) for a type.
+Next come checks such as `isEmail`, types for dates, and [formats of its own](rules.md#later-formats) for a type.
 
 ### Mixed workloads
 
@@ -157,6 +157,12 @@ are not settled.
 | 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | The first tests "the older claim wins"; the last tests that an old `Ref` never reaches a new node |
 | 2 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
 | 3 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
+
+## After that
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
 
 ## At any time
 

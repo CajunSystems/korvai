@@ -465,6 +465,52 @@ ok    a copy is checked too
 - **Constants cannot:** `Stay(1, 5)` is checked by the compiler and needs nothing in the row. `Stay(5, 1)` does not compile.
 - **A `value` is a record with one field,** and in JSON it is just that: `"ann@example.com"`. It is useful without rules as well, as nobody mixes up a `value UserId(id: Int)` with a `value OrderId(id: Int)`.
 
+## HTTP
+
+`httpGet`, `httpPost`, `httpPut` and `httpDelete` have the effects `Http` and `Fail[HttpError]`, and `main` needs nothing else to use them:
+
+```korvai test
+record Order(id: Int, item: String)
+
+fun order(id: Int): Order / {Http, Fail[HttpError]} =
+  httpGet("https://shop.example/orders/${id}", headers = [("Accept", "application/json")]).orBadStatus.json[Order]()
+
+fun buy(order: Order): Boolean / {Http, Fail[HttpError]} =
+  httpPostJson("https://shop.example/orders", order).status == 201
+
+fun main() = recover({ println(order(7).item) }) { e -> println(e.message) }
+
+test "reads an order" {
+  withHttpAnswers({ request -> {
+    assert(request.url == "https://shop.example/orders/7")
+    jsonResponse(200, Order(7, "tea"))
+  } }) {
+    assert(recover({ order(7).item }) { _ -> "" } == "tea")
+  }
+}
+
+test "a shop that is full" {
+  withHttpAnswers({ _ -> HttpResponse(503) }) {
+    assert(recover({ buy(Order(1, "tea")).toString }) { e -> e.message } == "false")
+    assert(recover({ order(7).item }) { e -> e.message } == "https://shop.example/orders/7: the server answered 503")
+  }
+}
+```
+
+```output
+ok    reads an order
+ok    a shop that is full
+2 passed, 0 failed
+```
+
+- **Any answer is a response,** also a 404. `response.orBadStatus` makes a failure of those that are not from 200 to 299.
+- **`response.text`, `response.json[Order]()` and `response.header("Location")`** read it, and `response.body` has the `Bytes`.
+- **`httpPostJson` and `httpPutJson`** take any value that has [JSON](#json). `httpPost` and `httpPut` take `Bytes`, and `httpRequest(HttpRequest("PATCH", url, headers, body))` is for everything else.
+- **`e.problem` says what went wrong,** such as `NoConnection` or `BadStatus(503)`. `e.message` is for people.
+- **After 30 seconds a request fails** with `TookTooLong`. That is for all of it, with the body, and `httpGet(url, timeLimit = 5.minutes)` sets another limit. Nothing is tried again by itself.
+- **Redirects are followed,** but not from https to http. Another server gets neither `Authorization` nor `Cookie`, but all other headers.
+- **A test has to say what the server answers,** with `withHttpAnswers`. `withHttpOnNetwork { ... }` asks a real one.
+
 ## Java
 
 A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Blocking` in its row, or `Java` if it never waits for anything, which only a [list of classes](java.md) can have:

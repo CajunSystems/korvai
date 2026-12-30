@@ -76,7 +76,7 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 ## Not there yet
 
 - An `Option` as the field of a `value` has no JSON: whether `null` is the value or none would be anybody's guess
-- Rules that the compiler proves for values that are no constants
+- Rules that the compiler proves for values that are no constants, see [below](#later-rules-that-the-compiler-proves)
 - Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see `read` below
 - Rules on types with several constructors
 - Making random good values in `forAllSeeds`
@@ -104,4 +104,37 @@ seconds since 1970. It is pure, as rules are.
 
 To settle then: whether `Email("  A@B.C ")` in a program uses `read` too, and how to be sure that `read` understands what `write` gives.
 
-[HTTP](http.md) comes before formats, and its `response.json[A]()` has the rules.
+[HTTP](http.md) came before formats, and its `response.json[A]()` has the rules.
+
+## Later: rules that the compiler proves
+
+A plan, and nothing is decided. Today only constants are good without a check at run time. Refinement types would let the compiler see that other values are good too:
+
+```korvai
+fun average(total: Int, count: Int): Int where count > 0 = total / count
+
+fun report(total: Int, count: Int): String =
+  if count > 0 { average(total, count).toString } else { "none" }
+```
+
+In `report` nothing can fail, so nothing is in its row. Without the `if`, `average` would perform `Fail[Invalid]`, as `Email(input)` does. In this order, each useful alone:
+
+1. **Rules on parameters.** `where` after the types, checked at the call as for a record, and by the compiler for constants. No proofs yet.
+2. **What the program has asked already.** After `if n > 0`, a `match` or a rule of the value's own type, the compiler knows it, and a call that needs just that has no `Fail`.
+3. **Arithmetic.** From `n > 0` follows `n + 1 > 0`: sums, differences and comparisons of `Int`, multiplied by constants only, and the `size` of texts and lists. It has to know
+   that an `Int` can overflow.
+4. **Rules on results,** such as `fun clamp(n: Int): Int where result >= 0`, for callers to build on. Proven, or else checked when the function returns.
+
+What holds for all of them:
+
+- **What cannot be proven is checked at run time.** The proof only takes `Fail[Invalid]` out of the row, and nobody has to write one. So a program that checks today does not
+  stop to do so because it became more complicated.
+- **The compiler always says the same, and quickly.** Steps 2 and 3 have a method that ends. A general solver, as others use, can take long, give up, and change its mind with
+  the next version, and then a row would change with it. It would also have to be in the native `korvai`.
+- **`korvai check` says what is missing:** "needs count > 0, and nothing before this says so".
+
+Not planned: types that depend on values in general, such as `Vector[n]`, proofs that people write, rules about all items of a list, and proofs that a program ends. They make a
+language for proofs, and most of what programs get wrong at their edges is in the four steps.
+
+To settle then: a row that depends on a proof is new, as an edit in one function can put `Fail[Invalid]` into its row. Perhaps whoever wants no check has to say so at the call, and
+gets an error if the proof fails.

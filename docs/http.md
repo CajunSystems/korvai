@@ -1,6 +1,6 @@
 # HTTP
 
-The design of item 9 of [Everyday data](roadmap.md#everyday-data). **Nothing of it is built yet.** [JSON](json.md), which it needs, is.
+Item 9 of [Everyday data](roadmap.md#everyday-data), built over [JSON](json.md). The [tour](../site/content/tour.md#http) shows how to use it.
 
 ## What a program looks like
 
@@ -10,7 +10,7 @@ record Order(id: Int, item: String, note: Option[String])
 fun order(id: Int): Order / {Http, Fail[HttpError]} =
   httpGet("https://shop.example/orders/${id}").json[Order]()
 
-fun main() = recover({ println(order(7).item) }) { e -> println("${e.url}: ${e.problem}") }
+fun main() = recover({ println(order(7).item) }) { e -> println(e.message) }
 
 test "reads an order" {
   withHttpAnswers({ r -> jsonResponse(200, Order(7, "tea", None)) }) {
@@ -24,10 +24,10 @@ No Java is declared, and the test touches no network.
 ## Functions
 
 ```korvai
-record HttpRequest(method: String, url: String, headers: List[(String, String)] = [], body: Bytes = "".toBytes)
-record HttpResponse(status: Int, headers: List[(String, String)], body: Bytes)
+record HttpRequest(method: String, url: String, headers: List[(String, String)] = [], body: Bytes = "".toBytes, timeLimit: Duration = 30.seconds)
+record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
 record HttpError(url: String, problem: HttpProblem)
-type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | NotText | NotJson(message: String) | BadStatus(status: Int) | OtherHttpProblem(message: String)
+type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | TookTooLong | BadStatus(status: Int) | BadBody(invalid: Invalid) | OtherHttpProblem(message: String)
 
 effect Http { httpSend(request: HttpRequest): HttpResult }
 ```
@@ -35,19 +35,28 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 | | |
 | --- | --- |
 | `httpGet(url)`, `httpDelete(url)` | Give an `HttpResponse`. All of these take `headers = [("Accept", "text/csv")]` too |
-| `httpPost(url, body)`, `httpPut(url, body)` | `body` is `Bytes`. For JSON: `httpPostJson(url, value)` |
+| `httpPost(url, body)`, `httpPut(url, body)` | `body` is `Bytes`. For JSON: `httpPostJson(url, value)`, `httpPutJson(url, value)` |
 | `httpRequest(HttpRequest(...))` | Everything else, such as another method. The others are short for this |
-| `response.text`, `response.json[A]()`, `response.header(name)` | A header's name in any case |
+| `response.text`, `response.json[A]()`, `response.header(name)` | A header's name in any case. Text is in the encoding that `Content-Type` says, or else UTF-8. What does not fit is `BadBody`, with all that is wrong as in `parseJson` |
 | `response.orBadStatus` | Fails with `BadStatus` if it is not from 200 to 299 |
+| `jsonResponse(status, value)`, `withHttpAnswers(answer) { ... }` | For tests |
+| `e.message` | One line for people, with the URL |
 
 - **A 404 is a response, not a failure.** The server has answered, and many programs want to look at it. `orBadStatus` is one word for the others.
 - **Operations give a result, and functions fail**, for the reason in [`files.md`](files.md#the-effect): a failure in a clause ends the whole `handle`.
 - **`main` has a default handler, tests do not.** A test that forgets one does not compile. `withHttpOnNetwork { ... }` asks for the real one.
+- **A response knows the URL** that was asked for, as `response.json[A]()` needs it for its `HttpError`.
+- **`httpPostJson(url, value)` takes a `Json`.** Only the caller knows the type of the value, so the compiler adds `.toJson` to it there.
+- **A server that is not there** needs a handler of the test's own, `httpSend(_) -> resume(HttpFailed(NoConnection))`. `withHttpAnswers` could not say it by failing, as
+  a row has one `Fail`, and that is the one of the test.
 - **A deterministic run** panics without a handler, as with files.
 - **Headers are a list of pairs,** as one name may come several times. `httpPostJson` sets `Content-Type`, unless the program gives one.
 - **Whole bodies**, up to a limit of 100 MB. Streams come later, for files and HTTP together.
-- **No limit on the time by itself.** `timeout(10.seconds) { httpGet(url) }` is there already, and really ends the request. Only connecting has a limit, 10 seconds.
-- **Redirects are followed**, but not from https to http.
+- **30 seconds for a request**, from connecting to the last byte, and then `TookTooLong`. `timeLimit = 5.minutes` sets another one. The first design had no limit, but a
+  program that forgets one would wait for ever for a server that does not answer. Connecting has 10 seconds of it, and then it is `NoConnection`. `timeout` around
+  several requests works too. A handler of a test gets the `timeLimit` with the request, but nobody measures it there: it can answer `HttpFailed(TookTooLong)`.
+- **Redirects are followed**, but not from https to http. Another server, or another port of the same one, gets neither `Authorization` nor `Cookie`. It does get
+  all other headers, so a key in a header such as `X-Api-Key` goes along.
 - **Nothing is tried again.** Only the program knows whether a POST may be sent twice.
 - **One client per process**, made at the first request, which keeps connections open.
 
@@ -62,18 +71,22 @@ With the client of the JDK, against a local server:
 | A body that is cut short | An error, not a shorter body |
 | A line break in a header | Refused, so nobody can smuggle in a header |
 | A refused connection, an unknown host | Both `ConnectException` without a message, and only the cause tells them apart |
-| A native binary with and without the client | 25.6 MB and 5.2 MB |
+| A native Korvai program with and without the client | 29.4 MB and 26.8 MB |
 
-So **a native binary gets the client only if the program uses `Http`**, as every small tool would grow by 20 MB otherwise. In a jar it costs nothing, as the JDK has it.
+So every native program has the client. A Java program that does nothing else grows from 5 to 26 MB with it, but a Korvai program has most of that already. Leaving it out
+of programs that do not use `Http` was built and taken out again, as 2.5 MB are not worth a second way to load a class. In a jar it costs nothing, as the JDK has it.
+
+HTTP/2 is only used with https. Without encryption, the client would ask in each request whether to go on with it, which some servers cannot make sense of. An empty body
+is not sent with GET, HEAD and DELETE: the client would say `Content-Length: 0`, which some servers refuse.
 
 ## Tests
 
-- In `CancellationTest`: `httpGet` in `waits` and in `cleanups`.
-- A local server for the real handler: slow, cut short, redirects, wrong JSON, very many at once.
-- The native binary makes a request, over https too.
+- `CancellationTest`: a request that waits, one in the middle of the body and one in a `finally` block, over the network and with answers of a test.
+- `HttpTest` has a server that is slow, cuts answers short, sends redirects in circles, wrong JSON and too much, and gets very many requests at once.
+- Both run in the native binary too. Over https, it shakes hands with a server and refuses its certificate, which nobody has signed. No test asks a server on
+  the internet.
 
-## Steps
+## Later
 
-1. `Http`, the default handler, and handlers for tests
-2. JSON for HTTP, the guide, and `links.krv` without its 60 lines of Java
-3. Measure a program with HTTP, files and computation, for `limit` and `compute`
+Streams for large bodies, multipart forms, cookies, a server. And measuring a program with HTTP, files and computation, for
+[`limit` and `compute`](roadmap.md#mixed-workloads).
