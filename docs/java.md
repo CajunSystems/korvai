@@ -1,7 +1,7 @@
 # Java interop
 
 **Partly built.** A program can call the classes of the JDK and of libraries, as described under *Declarations*, *Types*, *`null` and exceptions*, *The
-effects `Java` and `Blocking`* and *Blocking and cancellation*. A native `korvai` that checks such programs, and Korvai from Java, are still a design, see
+effects `Java` and `Blocking`* and *Blocking and cancellation*. Korvai from Java is still a design, see
 [the steps](#in-which-steps). "Measured" marks what was tried on JDK 25 while writing the design.
 
 To write such a program, start with the guide [Files, HTTP and databases](https://cajunsystems.github.io/korvai/calling-java/). This page has the rules and the
@@ -190,14 +190,17 @@ is interrupted in. Reading from `System.in` or a plain file does not notice inte
 
 ## Running and building
 
-**Built so far:** `run`, `test`, `check`, `why` and `build` with a `korvai` that runs on a JVM, for the JDK's classes and for libraries. The programs
-can be built to native executables. A native `korvai` says that it cannot look at Java classes yet. A constant that a class gets from an
-interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native executable.
+`run`, `test`, `check`, `why` and `build` work for the JDK's classes and for libraries, and the programs can be built to native executables. A
+constant that a class gets from an interface that is not public, such as `JarEntry.LOCSIG`, is a panic in a native executable.
 
-- **Checking reads class files and runs nothing.** For the JDK's classes a native `korvai` uses `lib/ct.sym` of the JDK in `JAVA_HOME`,
-  the file that `javac --release` uses. Measured: Java can read it as a zip file of class files, with types, generics and `throws`.
-- **A native `korvai` cannot run such programs**, because it cannot load classes. `run` and `test` say so. `check` and
-  `build` work.
+- **Checking reads class files and runs nothing.** On a JVM these are the ones of its own JDK. A native `korvai` has none, so it uses the file
+  `lib/ct.sym` of a JDK 25 or later, which is there for `javac --release`. It takes the JDK in `JAVA_HOME`, or else in `GRAALVM_HOME`, or that of the
+  `java` on the `PATH`. Only programs that name classes of Java need one. `JdkSymbolsTest` compares the file with the JDK, for all public classes.
+- **From a newer JDK a native `korvai` still takes the classes of Java 25**, which `ct.sym` has as well. So a program cannot use what would be
+  missing where it runs.
+- **A native `korvai` cannot call Java**, because it cannot load classes. `run` says so before the program starts. `test` does run the tests, and
+  only those that call Java fail: many handle the effects that need it. `check`, `why` and `build` are the same as on a JVM, and so is
+  the jar, to the byte.
 - **Libraries** will come from the manifest of v0.5. Until then `--class-path` names jars: all of them, as nothing looks for what a library needs
   itself.
 - **A built program with libraries** is `app.jar` and a folder `app-libs/` next to it, which holds copies of the jars.
@@ -251,6 +254,6 @@ Each is a PR of its own:
 1. **Done.** `extern type` and `extern "..." { }` for the JDK's classes: checking, conversions, `null`, exceptions; compiler and interpreter
 2. **Done.** Cancellation, and blocking inside handlers
 3. **Done.** `--class-path`, and `korvai build` with libraries
-4. A native `korvai`: `check` and `build`
+4. **Done.** A native `korvai`: `check`, `why` and `build`, and tests that need no Java
 5. **Done.** [A guide](https://cajunsystems.github.io/korvai/calling-java/) with files, HTTP and JDBC, and two examples with tests that need no Java
 6. `korvai build --library`

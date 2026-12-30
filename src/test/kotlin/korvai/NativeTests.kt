@@ -47,8 +47,9 @@ private val NATIVE = listOf(
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */
 private val NOT_NATIVE = mapOf(
     NativeListTest::class to "looks for class files, which an executable does not have",
-    JavaTest::class to "checks declarations against the class files of the JDK, which a native korvai cannot read yet",
-    LibrariesTest::class to "the same, and an executable cannot load the classes of libraries",
+    JavaTest::class to "runs programs that call Java, whose classes an executable cannot load; NativeBuild checks and builds some",
+    LibrariesTest::class to "the same",
+    JdkSymbolsTest::class to "compares with the classes of the JVM that it runs on",
 )
 
 /** How many seconds a test can take. Building an executable takes longest. */
@@ -59,7 +60,8 @@ class NativeBuild {
     private fun execute(vararg command: String, input: String = ""): String {
         val p = ProcessBuilder(*command).redirectErrorStream(true).start()
         p.outputStream.use { it.write(input.toByteArray()) }
-        return p.inputStream.readBytes().decodeToString().trimEnd() + " " + p.waitFor()
+        // Java says so if it takes options from the environment.
+        return p.inputStream.readBytes().decodeToString().lines().filter { !it.startsWith("Picked up") }.joinToString("\n").trimEnd() + " " + p.waitFor()
     }
 
     @Test
@@ -108,6 +110,81 @@ class NativeBuild {
         // The two engines agree here as well, schedules included.
         assertEquals(out.substringBefore("korvai:"), execute(NATIVE_KORVAI, "run", source.path, input = "\u20ac\n").substringBefore("korvai:"))
         assertEquals("korvai: unknown option --nonsense 1", execute(app, "--nonsense"))
+    }
+
+    private val java = listOf("JAVA_HOME", "GRAALVM_HOME").firstNotNullOf(System::getenv) + "/bin/java"
+
+    @Test
+    fun `a program that calls Java is checked, tested and built, but not run`(dir: File) {
+        val source = File(dir, "app.krv")
+        source.writeText(
+            """
+            extern type URI = "java.net.URI"
+            extern "java.net.URI" {
+              fun uri(s: String): URI / {Java, Fail[JavaError]} = "new"
+              fun host(u: URI): Option[String] / {Java} = "getHost"
+            }
+            extern "java.lang.String" { fun join(by: String, parts: List[String]): String / {Java} }
+            extern "java.lang.StringBuilder" {
+              fun builder(s: String): Builder / {Java} = "new"
+              fun reverse(b: Builder): Builder / {Java}
+              fun text(b: Builder): String / {Java} = "toString"
+            }
+            extern type Builder = "java.lang.StringBuilder"
+            fun main() = {
+              println(recover({ host(uri("http://korvai.example/x")).toString }) { e -> e.message })
+              println(recover({ host(uri("a b")).toString }) { e -> e.kinds.first().toString })
+              println(join("+", ["a", "b"]) + " " + builder("abc").reverse().text())
+            }
+            test "without Java" { assert(1 + 1 == 2) }
+            test "with Java" { assert(join("+", ["a", "b"]) == "a+b") }
+            """.trimIndent(),
+        )
+        val unable = "'join' calls Java, and a native korvai cannot load classes"
+        val tested = execute(NATIVE_KORVAI, "test", source.path)
+        assertEquals(true, "ok    without Java\nFAIL  with Java" in tested && unable in tested && tested.endsWith("1 passed, 1 failed 1"), tested)
+        val run = execute(NATIVE_KORVAI, "run", source.path)
+        assertEquals("korvai: 'uri' calls Java, and a native korvai cannot load classes; build the program with korvai build, or run it with a korvai that runs on a JVM 1", run)
+        val app = File(dir, "app.jar").path
+        assertEquals("built $app 0", execute(NATIVE_KORVAI, "build", "-o", app, source.path))
+        assertEquals("Some(\"korvai.example\")\nSome(\"java.net.URISyntaxException\")\na+b cba 0", execute(java, "-jar", app))
+
+        source.writeText("extern type U = \"java.net.Uri\"\nextern type V = \"java.net.URI\"\nfun main() = ()")
+        val wrong = execute(NATIVE_KORVAI, "check", source.path)
+        assertEquals(true, "the JDK has no class java.net.Uri" in wrong && "java.net.URI" !in wrong.lines().first() && wrong.endsWith(" 1"), wrong)
+    }
+
+    @Test
+    fun `without a JDK there is one error, for all that calls Java`(dir: File) {
+        val source = File(dir, "app.krv")
+        source.writeText(
+            """
+            extern "java.lang.Math" { fun max(a: Int, b: Int): Int / {Java} }
+            extern "java.nio.file.Path" { fun of(s: String, more: List[String]): String / {Java} }
+            fun f(): String / {Java} = of("a")
+            """.trimIndent(),
+        )
+        // Without anything in the environment.
+        val out = execute("/usr/bin/env", "-i", NATIVE_KORVAI, "check", source.path)
+        assertEquals(listOf("${source.path}:1:27: error: a native korvai looks up the classes of Java in a JDK 25 or later, and there is none"), out.lines().filter { " error: " in it }, out)
+    }
+
+    @Test
+    fun `a program with a library is checked and built`(dir: File) {
+        val h2 = System.getProperty("korvai.h2")
+        val stock = "examples/stock.krv"
+        assertEquals(" 0", execute(NATIVE_KORVAI, "check", "--class-path", h2, stock))
+        assertEquals("ok    says when there is none left\n1 passed, 0 failed 0", execute(NATIVE_KORVAI, "test", stock))
+        assertEquals(true, "connect" in execute(NATIVE_KORVAI, "why", "--class-path", h2, "Blocking", stock))
+        val app = File(dir, "app").path
+        val jar = File(dir, "app.jar").path
+        assertEquals("built $jar and ${dir.path}/app-libs, which it needs next to it 0", execute(NATIVE_KORVAI, "build", "--class-path", h2, "-o", jar, stock))
+        val built = execute(NATIVE_KORVAI, "build", "--class-path", h2, "--native", "-o", app, stock)
+        assertEquals("built $app 0", built.lines().last(), built)
+        for (command in listOf(listOf(java, "-jar", jar), listOf(app))) {
+            val out = execute(*command.toTypedArray())
+            assertEquals(listOf(2, 1), listOf(" gets tea", ", no tea left").map { end -> out.removeSuffix(" 0").lines().count { it.endsWith(end) } }, out)
+        }
     }
 }
 

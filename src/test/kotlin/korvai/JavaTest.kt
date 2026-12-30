@@ -591,6 +591,10 @@ class JavaTest : KorvaiTest() {
         assertEquals(listOf("1:17 the JDK has no class korvai.Natives"), type("korvai.Natives"))
         assertEquals(listOf("1:17 the JDK has no class "), type(""))
         assertEquals("the JDK has no class java.net.Url", error("java.net.Url", "fun f(): Int / {Java}"))
+        // A list that may stand for varargs is not missed as well.
+        val calls = "extern \"java.nio.file.Pathh\" { fun of(s: String, more: List[String]): String / {Java} }\nfun f(): String / {Java} = of(\"a\")"
+        assertEquals(listOf("1:32 the JDK has no class java.nio.file.Pathh"), errors(calls))
+        assertEquals(listOf("1:17 the JDK has no class java.net.Url"), errors("extern type T = \"java.net.Url\"\n${calls.replace("Pathh", "Path")}"))
     }
 
     @Test

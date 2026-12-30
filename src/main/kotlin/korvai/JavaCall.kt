@@ -102,6 +102,9 @@ class JavaCall(val encoded: String) {
 
     val refusal get() = "a deterministic run cannot call Java, as '$function' does; put it behind an effect of your own, and handle that"
 
+    /** Why a native `korvai` does not call it. */
+    val unloaded get() = "'$function' calls Java, and a native korvai cannot load classes"
+
     /** What Java gets for [args]. [libraries] has the classes that are not the JDK's, and [option] makes an `Option` of what can be null. */
     fun given(args: Array<Any?>, libraries: LibraryLoader?, option: (Any?) -> Any?, pos: Pos): Array<Any?> {
         val r = try {

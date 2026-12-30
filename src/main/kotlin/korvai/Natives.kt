@@ -81,10 +81,12 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     fun externVal(name: String): Any? = if (name == "Runtime") RuntimesV else error("extern val $name is not implemented")
     fun extern(name: String): Native = natives[name] ?: error("extern fun $name is not implemented")
 
-    fun java(call: JavaCall): Native {
+    /** Calls Java. Without [canLoad] it only says so: a native `korvai` does not have the classes that a program names. */
+    fun java(call: JavaCall, canLoad: Boolean = true): Native {
         val option = library::option
         return Native { cx, args, pos ->
             Operations.java(cx, call.name, call.refusal, {
+                if (!canLoad) throw Panic("${call.unloaded}; put it behind an effect of your own to test without it, or use a korvai that runs on a JVM", pos)
                 val given = call.given(args, libraries, option, pos)
                 object : Foreign {
                     private val blocks = call.blocks || !QuickJava.isQuickOn(call.kind, args) || libraries != null && !QuickJava.isQuickWithLibraries(call.member, args)

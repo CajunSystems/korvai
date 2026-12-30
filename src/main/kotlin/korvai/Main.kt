@@ -359,6 +359,10 @@ fun main(args: Array<String>) {
         val module = Korvai.load(options.file, source, options.deny, options.libraries, sources)
         when (options.command) {
             "run" -> reportingExit {
+                // Before it has done half of its work. In tests the calls may well be handled, so there each says it for itself.
+                if (isNative) inOrder(module, Korvai.prelude).firstNotNullOfOrNull { m -> m.decls.firstNotNullOfOrNull { (it as? FunDecl)?.java?.call } }?.let {
+                    throw Panic("${it.unloaded}; build the program with korvai build, or run it with a korvai that runs on a JVM", null)
+                }
                 val host = Host(cluster = options.cluster.config(file.nameWithoutExtension))
                 Korvai.program(module, host, options.interpret).runMain()
             }
