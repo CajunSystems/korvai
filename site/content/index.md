@@ -108,7 +108,7 @@ FAIL  never sells a cup that is not there
 0 passed, 1 failed
 ```
 
-## One clerk, one customer at a time
+## An actor takes one message at a time
 
 So the shop hires a clerk, who is an actor: something that runs by itself and handles its messages one by one. Nobody else can take a cup between the look at the shelf and the sale.
 
