@@ -158,6 +158,13 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .scene figcaption p { font-size: var(--text-sm); color: var(--color-muted); line-height: 1.5; padding-top: 0.35rem; }
 .scene button { font-size: var(--text-sm); min-height: 2.25rem; padding: 0; width: 5.25rem; }
 
+/* The cloth goes from edge to edge, and what is said about it stays in line with the page. */
+.whole { padding-bottom: var(--space-xl); }
+.whole .scene { margin-top: 0; margin-inline: calc(50% - 50vw); }
+.whole .stage { height: clamp(16rem, 68svh, 40rem); border: 0; border-radius: 0; }
+.whole canvas, .whole img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 55% 50%; }
+.whole figcaption { width: min(100%, var(--page)); margin-inline: auto; padding-inline: var(--gutter); min-height: 4rem; }
+
 /* The section for agents: the loom turned over. */
 .part:nth-last-child(2) {
   background: var(--color-maroon); color: var(--color-on-maroon); border: 0; border-radius: var(--radius);

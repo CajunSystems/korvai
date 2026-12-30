@@ -1,5 +1,7 @@
 // The scenes on the front page. Without this file, or with reduced motion, each shows how it ends, with the whole
 // story below it. A scene plays once when it comes into view, and can be paused and replayed.
+import { cloth, LENGTH } from "./cloth.js";
+
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 
 class Stage {
@@ -43,6 +45,26 @@ class Stage {
 }
 
 const scenes = {
+  // The clock is an animation as well, so that the button pauses the cloth with everything else.
+  async cloth(s) {
+    const says = [
+      [0, "Threads are stretched on the loom: maroon for the body, gold for the border."],
+      [1.6, "Each is woven by itself, from its own side."],
+      [4.3, "Now they meet. The border's gold goes into the body's threads."],
+      [6.2, "Neither lies on the other. They are locked together, row by row."],
+      [9.4, "One cloth. A pull on either side is held by both."],
+    ];
+    const clock = s.el.animate([{}, {}], { duration: LENGTH * 1000 });
+    let said = -1;
+    s.cloth.play(() => {
+      const t = Math.min(LENGTH, (clock.currentTime ?? LENGTH * 1000) / 1000), n = says.findLastIndex(([from]) => from <= t);
+      if (n !== said) s.say(says[said = n][1]);
+      // With reduced motion there is a picture for each sentence, and nothing moves in between.
+      return still.matches ? [1, 3.6, 5.2, 7.4, LENGTH][n] : t;
+    });
+    await clock.finished;
+  },
+
   async race(s) {
     s.on("shelf", "bad", false);
     s.set("shelf", "1 cup"); s.set("ann", "wants tea"); s.set("bob", "wants tea");
@@ -113,8 +135,48 @@ const scenes = {
   },
 };
 
+/** Puts the cloth where its picture is, and draws when something has changed. Returns false where that cannot be done. */
+function weaveCloth(s) {
+  const canvas = document.createElement("canvas"), silk = cloth(canvas);
+  if (!silk) return false;
+  const picture = s.el.querySelector("img");
+  let time = () => (still.matches ? LENGTH : 0), frame = 0, last = 0, extra = 0, shown = "", slow = 0;
+  const hand = [0, 0, 0];   // where the pointer is, and how lively it was
+  const draw = now => {
+    const dt = Math.min(0.05, (now - last) / 1000), t = time();
+    if (dt > 0.026) { if (++slow > 12) { silk.coarser(); slow = 0; } } else slow = Math.max(0, slow - 1);
+    last = now;
+    hand[2] *= Math.exp(-1.6 * dt);
+    if (hand[2] < 0.004) hand[2] = 0;
+    extra += dt * hand[2];
+    const key = [t, extra, ...hand, canvas.clientWidth, canvas.clientHeight].join();
+    if (key !== shown) silk.draw(t, hand, extra);
+    shown = key;
+    const busy = hand[2] || s.el.getAnimations().some(a => a.playState === "running");
+    frame = busy ? requestAnimationFrame(draw) : 0;
+  };
+  const wake = () => { if (!frame) { last = performance.now(); frame = requestAnimationFrame(draw); } };
+  s.cloth = { play(clock) { time = clock; wake(); } };
+  picture.replaceWith(canvas);
+  new ResizeObserver(wake).observe(canvas);
+  canvas.addEventListener("webglcontextlost", () => { canvas.replaceWith(picture); s.button.hidden = true; });
+  // The cloth gives way under the pointer, and comes to rest again.
+  s.el.addEventListener("pointermove", e => {
+    if (still.matches) return;
+    const r = canvas.getBoundingClientRect();
+    hand[0] = (e.clientX - r.x - r.width / 2) / r.height;
+    hand[1] = 0.5 - (e.clientY - r.y) / r.height;
+    hand[2] = Math.min(1, hand[2] + 0.06);
+    wake();
+  });
+  s.wake = wake;
+  if (!still.matches) s.say("Threads are stretched on the loom: maroon for the body, gold for the border.");
+  return true;
+}
+
 for (const figure of document.querySelectorAll(".scene")) {
   const s = new Stage(figure), scene = scenes[figure.dataset.scene], { button } = s;
+  if (figure.dataset.scene === "cloth" && !weaveCloth(s)) continue;
   let state = "ended";
   const running = () => s.el.getAnimations({ subtree: true });
   const label = { ended: "Replay", playing: "Pause", paused: "Play" };
@@ -127,10 +189,10 @@ for (const figure of document.querySelectorAll(".scene")) {
   button.addEventListener("click", () => {
     if (state === "ended") play();
     else if (state === "playing") { running().forEach(a => a.pause()); become("paused"); }
-    else { running().forEach(a => a.play()); become("playing"); }
+    else { running().forEach(a => a.play()); become("playing"); s.wake?.(); }
   });
-  if (still.matches) button.textContent = "Play";
-  else {
+  if (still.matches || s.cloth) button.textContent = "Play";
+  if (!still.matches) {
     const seen = new IntersectionObserver(([e]) => {
       if (e.isIntersecting) { seen.disconnect(); play(); }
     }, { threshold: 0.7 });

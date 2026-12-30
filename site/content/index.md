@@ -15,6 +15,14 @@ tea for bob
 sorry cem, no tea left
 ```
 
+## Woven apart, held as one
+
+Korvai is how the silk weavers of Kanchipuram join a sari's border to its body. Each is woven by itself, and then their threads are locked together.
+
+Here the body is your functions, and the border is the handlers that decide what effects do. You write them apart, and the types say where they have to meet.
+
+{{motion cloth}}
+
 ## A type that tells all
 
 `serve` takes a name and gives back a sentence. What stands after the `/` is its row, the list of its effects. This one uses the `Shelf`, and nothing else: it cannot print, wait or start a thread.
