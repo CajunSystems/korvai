@@ -138,6 +138,16 @@ Before 7, the runtime gets simpler inside, as the bugs that `CancellationTest` a
 
 Then 7.
 
+### Mixed workloads
+
+After 7, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The names
+are not settled.
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 8 | `limit(20) { ... }`: at most so many at a time | S | Each `Blocking` call has a virtual thread of its own, so nothing keeps 10,000 fibers from asking one database at once. The right number depends on what is called, so it belongs into the program and not into the runtime. Whoever waits for a turn can be cancelled |
+| 9 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
+
 ## v0.6: Clusters in production
 
 | | Item | Size | Notes |
