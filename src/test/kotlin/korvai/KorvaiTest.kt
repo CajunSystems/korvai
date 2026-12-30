@@ -1754,6 +1754,18 @@ class CheckerTest : KorvaiTest() {
             "  if n == 0 { g() } else { recover({ if n == 5 { fail([x]) }; g() + f([x], n - 1, g) }) { z -> 0 } }",
     )
 
+    @Test
+    fun `a function in a var does not get the effects that are handled where it is called`() {
+        val log = "effect Log { log(): Unit }\n"
+        val handled = "handle { c(); log() } with Log { log() -> resume(()) }"
+        ok(log + "fun f(): Int = { var c = ({ 1 }); $handled; c() }")
+        ok(log + "fun f(): Int = { val g = ({ 1 }); var c = g; $handled; g() }")
+        ok(log + "fun f(): Int = { var c = ({ 1 }); handle { c = ({ log(); 2 }); c() } with Log { log() -> resume(()) } }")
+        // But it has those that it gets later.
+        rejects("2:43 c performs Log, but 'f' must be pure", log + "fun f(): Int = { var c = ({ 1 }); val a = c(); c = ({ log(); 2 }); a }")
+        rejects("c performs Log, but 'f' must be pure", log + "fun f(): Int = { var c = ({ 1 }); $handled; c = ({ log(); 2 }); c() }")
+    }
+
     /** This went on for ever: the row of `h` is that of `g` and `Log`, so the one that lacked it was put at its own end. */
     @Test
     fun `a function goes to where one is that handles an effect of it`() = assertTimeoutPreemptively(Duration.ofSeconds(20)) {

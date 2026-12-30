@@ -1024,8 +1024,6 @@ class Checker {
                     val t: Ty = s.type?.let { convert(it, env.types, s.pos, true) } ?: Var(false)
                     val start = at.traced
                     check(s.value, t, env, at)
-                    // A later assignment can add effects to a function in a var, so its row is not settled yet.
-                    if (s.mutable) any(t) { v -> if (v is Var) v.open = false; false }
                     pattern(s.pattern, t, env, s.mutable, at.place?.since(start))
                     if (s.mutable) at = around.with(env.labels)
                     if (s.pattern !is VarPat) Exhaustive.missing(listOf(s.pattern))?.let { error(s.pattern.pos, "this pattern does not match $it; use match") }
