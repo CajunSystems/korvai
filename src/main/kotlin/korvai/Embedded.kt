@@ -16,7 +16,7 @@ import kotlinx.collections.immutable.toPersistentMap
 
 /**
  * How a value of Korvai looks in Java, letter by letter as in [JavaCall]: `J` for a long, `D` for a double, `Z` for a boolean, `S` for a String,
- * `T` for a Duration, `U` for nothing, `O` for what can be null, `L` for a List, `M` for a Map, and `X`, a class and `,` for an object of it.
+ * `T` for a Duration, `Y` for Bytes, `U` for nothing, `O` for what can be null, `L` for a List, `M` for a Map, and `X`, a class and `,` for an object of it.
  * After the last three come the letters for what is in them, as after `O`.
  */
 internal class Shape(private val plan: String) {
@@ -32,6 +32,7 @@ internal class Shape(private val plan: String) {
         'Z' -> { v -> v as Boolean }
         'S' -> { v -> v as String }
         'T' -> { v -> DurationV((v as Duration).toNanos()) }
+        'Y' -> { v -> BytesV((v as ByteArray).clone()) }
         'X' -> JavaCall.shown(name()).let { type -> { v -> JavaV(v, type) } }
         'L' -> item().let { item -> { v -> (v as List<*>).map(item).toPersistentList() } }
         'M' -> item().let { key -> item().let { value -> { v -> (v as Map<*, *>).entries.associate { key(it.key) to value(it.value) }.toPersistentMap() } } }
@@ -48,6 +49,7 @@ internal class Shape(private val plan: String) {
         'J', 'D', 'Z', 'S' -> { v -> v }
         'U' -> { _ -> null }
         'T' -> { v -> Duration.ofNanos((v as DurationV).nanos) }
+        'Y' -> { v -> (v as BytesV).copy() }
         'X' -> { name(); { v -> (v as JavaV).value } }
         'O' -> toJava().let { some -> { v -> (v as DataV).let { if (it.size == 0) null else some(it[0]) } } }
         'L' -> toJava().let { item -> { v -> (v as PersistentList<*>).mapTo(ArrayList(v.size), item) } }

@@ -85,6 +85,17 @@ class Library(prelude: List<Ctor>) {
             string(a[0], pos).takeIf(DOUBLE::matches)?.let { some(oneZero(it.toDouble())) } ?: none
         },
 
+        "String.toBytes" to Simple { a, pos -> BytesV(string(a[0], pos).toByteArray()) },
+
+        "Bytes.size" to Simple { a, _ -> bytes(a[0]).size.toLong() },
+        "Bytes.isEmpty" to Simple { a, _ -> bytes(a[0]).size == 0 },
+        "Bytes.get" to Simple { a, pos -> bytes(a[0]).let { b -> int(a[1], pos).let { if (it in 0 until b.size) some(b[it.toInt()].toLong()) else none } } },
+        "Bytes.take" to Simple { a, pos -> bytes(a[0]).let { b -> b.part(0, minOf(count(a[1], pos), b.size)) } },
+        "Bytes.drop" to Simple { a, pos -> bytes(a[0]).let { b -> b.part(minOf(count(a[1], pos), b.size), b.size) } },
+        "Bytes.concat" to Simple { a, pos -> bytes(a[0]).concat(bytes(a[1]), pos) },
+        "Bytes.toText" to Simple { a, _ -> option(bytes(a[0]).text()) },
+        "Bytes.toList" to Simple { a, _ -> bytes(a[0]).let { b -> List(b.size) { b[it].toLong() } }.toPersistentList() },
+
         "List.size" to Simple { a, _ -> list(a[0]).size.toLong() },
         "List.isEmpty" to Simple { a, _ -> list(a[0]).isEmpty() },
         "List.first" to Simple { a, _ -> list(a[0]).let { if (it.isEmpty()) none else some(it[0]) } },
@@ -99,6 +110,7 @@ class Library(prelude: List<Ctor>) {
         "List.distinct" to Simple { a, _ -> list(a[0]).distinct().toPersistentList() },
         "List.zip" to Simple { a, _ -> list(a[0]).zip(list(a[1])) { x, y -> TupleV(arrayOf(x, y)) }.toPersistentList() },
         "List.join" to Simple { a, pos -> list(a[0]).joinToString(string(a[1], pos)) { string(it, pos) } },
+        "List.toBytes" to Simple { a, pos -> BytesV.of(list(a[0]), pos) },
         "List.sort" to Simple { a, _ -> list(a[0]).sortedWith(::order).toPersistentList() },
         "List.reverse" to Simple { a, _ -> list(a[0]).reversed().toPersistentList() },
         "emptyMap" to Simple { _, _ -> persistentMapOf<Any?, Any?>() },
@@ -139,6 +151,7 @@ internal fun string(v: Any?, pos: Pos) = v as? String ?: expected("String", v, p
 internal fun int(v: Any?, pos: Pos) = v as? Long ?: expected("Int", v, pos)
 internal fun bool(v: Any?, pos: Pos) = v as? Boolean ?: expected("Boolean", v, pos)
 internal fun duration(v: Any?, pos: Pos) = v as? DurationV ?: expected("Duration", v, pos)
+internal fun bytes(v: Any?) = v as BytesV
 
 @Suppress("UNCHECKED_CAST")
 internal fun list(v: Any?) = v as PersistentList<Any?>

@@ -739,6 +739,85 @@ class SharedHandlerTest : KorvaiTest() {
     """
 
     @Test
+    fun `a clause fails while other fibers wait for the handler`() {
+        val log = """
+            effect Log { put(s: String): Unit; no(): Int; clean(): Unit }
+            fun upTo(n: Int): List[Int] = if n == 0 { [] } else { upTo(n - 1).append(n) }
+            // How often put() has run after no() has failed, and whether the `finally` blocks were still served.
+            fun one(k: Int): String / {Fiber, Clock} = {
+              var failed = false
+              var late = 0
+              var cleaned = 0
+              val r = recover({
+                sleep(0.millis)
+                handle par(upTo(k)) { n -> try { if n == 2 { no() } else { put("a"); 1 } } finally { clean() } } with Log {
+                  put(s) -> { if failed { late = late + 1 }; resume(()) }
+                  no() -> { failed = true; fail("no") }
+                  clean() -> { cleaned = cleaned + 1; resume(()) }
+                }
+                "ended"
+              }) { e -> e }
+              "${'$'}{r} ${'$'}{late} ${'$'}{cleaned > 0}"
+            }
+        """
+        assertEquals("0", main("println(upTo(200).filter { _ -> one(5) != \"no 0 true\" }.size.toString)", log))
+        assertEquals("no 0 true", main("println(one(300))", log))
+        assertEquals("0", main("println(upTo(300).filter { seed -> Runtime.deterministic(seed).run { one(4) } != \"no 0 true\" }.size.toString)", log))
+    }
+
+    /** `recover` cannot pause here by its type, so the fiber that has the handler blocks its thread until the run is over. */
+    @Test
+    fun `a run inside a handler inside a function that cannot pause`() {
+        val log = """
+            effect Log { put(s: String): Unit; all(): List[String]; twice(): Int; no(): Int }
+            fun keep[A, e](body: () -> A / {Log | e}): A / {Fail[String] | e} = {
+              var xs = []
+              handle body() with Log {
+                put(s) -> { xs = xs.append(s); resume(()) }
+                all() -> resume(xs)
+                twice() -> { val a = resume(2); xs = []; a }
+                no() -> fail("no")
+              }
+            }
+            effect Out { out(): Int }
+            fun upTo(n: Int): List[Int] = if n == 0 { [] } else { upTo(n - 1).append(n) }
+        """
+        for (rt in listOf("Runtime.live", "Runtime.deterministic(1)")) {
+            fun inside(body: String) = "recover({ keep { $rt.run { $body } } }) { e -> \"failed: ${'$'}{e}\" }"
+            assertEquals(
+                "[\"a\"]\n300\nfailed: no\nfailed: no\nfailed: x\n2",
+                main(
+                    """
+                    println(${inside("put(\"a\"); all().toString")})
+                    println(${inside("par(upTo(300)) { n -> put(\"a\") }; all().size.toString")})
+                    println(${inside("put(\"a\"); no().toString")})
+                    println(${inside("par(upTo(300)) { n -> if n == 7 { no() } else { put(\"a\"); 1 } }; \"\"")})
+                    println(${inside("put(\"a\"); if all().size == 1 { fail(\"x\") } else { \"\" }")})
+                    println(${inside("twice().toString")})
+                    """,
+                    log,
+                ),
+            )
+            // Others need a handler that is further out, whose frames are still on the stack.
+            assertEquals(
+                "100 100",
+                main(
+                    """
+                    val r = handle scope {
+                      val others = fork { upTo(100).map { i -> out() }.size }
+                      val n = upTo(100).map { i -> ${inside("put(\"a\"); all().size.toString")} }.filter { x -> x == "1" }.size
+                      "${'$'}{n} ${'$'}{others.join()}"
+                    } with Out { out() -> resume(1) }
+                    println(r)
+                    """,
+                    log,
+                ),
+            )
+        }
+        assertEquals("[\"a\"]", main("println(Runtime.deterministic(1).run { recover({ keep { Runtime.live().run { put(\"a\"); all().toString } } }) { e -> e } })", log))
+    }
+
+    @Test
     fun `a fiber is asked for two of its handlers at once`() = assertEquals(
         "0",
         main(
@@ -2318,6 +2397,14 @@ class CheckerTest : KorvaiTest() {
         val fork = "scope { fork { (b.run)() }; () }"
         rejects("var 'x' cannot be shared with another fiber", r + "fun f() = { var x = 0; val a = R({ () }, 1); val b = a.copy(run = { x = x + 1 }); $fork }")
         rejects("var 'x' cannot be shared with another fiber", r + "fun f() = { var x = 0; val a = R({ x = x + 1 }, 1); val b = a.copy(n = 2); $fork }")
+    }
+
+    @Test
+    fun `bytes are a type of their own`() {
+        rejects("expected List[Int] but found List[String]", "fun f() = [\"a\"].toBytes")
+        rejects("Bytes", "fun f(a: Bytes, b: Bytes) = a < b")
+        // A program can still have a type of this name.
+        ok("type Bytes = Few | Many\nfun f(b: Bytes): Int = match b { Few -> 1; Many -> 2 }")
     }
 
     // ---- Matching ----
@@ -4230,6 +4317,40 @@ class DataTest : KorvaiTest() {
             decls + "\nfun for1(r: R): Unit / {Console} = println(match r { R(0, _, _, _, _) -> \"zero\"; R(_, d, false, _, None) -> \"false ${'$'}{d}\"; _ -> \"other\" })",
         ),
     )
+
+    @Test
+    fun `bytes`() {
+        assertEquals(
+            """
+            Bytes(68 c3 a9) 3 false true Some(195) None None
+            Bytes(68) Bytes(c3 a9) Bytes(68 c3 a9) Bytes() Bytes(68 c3 a9) Bytes()
+            Some("h${'\u00e9'}") Some("${'\u00e9'}") None None Some("")
+            [0, 255] Bytes(00 ff) Bytes(68 c3 a9 01) Some("x")
+            true false true 7
+            Bytes(61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 ... 100 in all)
+            200000
+            """.trimIndent(),
+            main(
+                """
+                val b = "h${'\u00e9'}".toBytes
+                println("@{b} @{b.size} @{b.isEmpty} @{"".toBytes.isEmpty} @{b.get(1)} @{b.get(3)} @{b.get(-1)}")
+                println("@{b.take(1)} @{b.drop(1)} @{b.take(9)} @{b.drop(9)} @{b.drop(-1)} @{b.take(-1)}")
+                println("@{b.toText} @{b.drop(1).toText} @{b.take(2).toText} @{b.drop(2).toText} @{b.take(0).toText}")
+                println("@{[0, 255].toBytes.toList} @{[0, 255].toBytes} @{b.concat([1].toBytes)} @{b.take(0).concat("xy".toBytes.take(1)).toText}")
+                println("@{b.drop(1).take(1) == [195].toBytes} @{b == b.drop(1)} @{b.drop(3) == "".toBytes} @{emptyMap().put(b.take(1), 7).get("h".toBytes).orZero()}")
+                val long = many("a", 100).toBytes
+                println("@{long}")
+                println("@{count(many("abcdefghij", 20000).toBytes, 0)}")
+                """.replace("@{", "${'$'}{"),
+                """
+                fun orZero(o: Option[Int]): Int = match o { Some(n) -> n; None -> 0 }
+                fun many(s: String, n: Int): String = if n == 0 { "" } else { if n % 2 == 1 { s + many(s, n - 1) } else { val h = many(s, n / 2); h + h } }
+                fun count(b: Bytes, n: Int): Int = if b.isEmpty { n } else { count(b.drop(1), n + 1) }
+                """,
+            ),
+        )
+        assertContains(assertFailsWith<Panic> { main("println([1, 256].toBytes.toString)") }.msg, "a byte is from 0 to 255, but item 1 is 256")
+    }
 
     @Test
     fun `a record can be copied with other values in some fields`() = assertEquals(

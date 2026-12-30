@@ -83,7 +83,8 @@ class ShrinkTest {
         val names = JarFile(jar).use { j -> j.entries().asSequence().map { it.name }.toSet() }
         for (c in listOf("Main", "Korvai", "Checker", "Parser", "Interpreter", "Emit", "Format")) assertTrue("korvai/$c.class" !in names, c)
         assertTrue("korvai/MainKt.class" !in names && "korvai/prelude.krv" !in names)
-        // It would be 3 MB with all in it. If this fails, something in the runtime has begun to use much more.
-        assertTrue(jar.length() < 1_550_000, "${jar.length()} bytes")
+        // It would be 3 MB with all in it. If this fails, something in the runtime has begun to use much more. The prelude is always there
+        // as a whole: files in memory have added 40 kB.
+        assertTrue(jar.length() < 1_600_000, "${jar.length()} bytes")
     }
 }

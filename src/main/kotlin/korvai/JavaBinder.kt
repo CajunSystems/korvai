@@ -340,6 +340,7 @@ internal class JavaBinder(private val prelude: Module, private val classes: Java
             isCon(p, "Boolean") -> "=".takeIf { j.name == "boolean" || takes("java.lang.Boolean") }
             isCon(p, "String") -> "=".takeIf { takes("java.lang.String") }
             isCon(p, "Duration") -> "T".takeIf { takes("java.time.Duration") }
+            isCon(p, "Bytes") -> "Y".takeIf { takes("[B") }
             isCon(p, "Option") -> if (j is JType.Prim) null else toJava(p.args[0], j)?.takeIf { it[0] != 'O' }?.let { "O$it" }
             isCon(p, "List") -> when {
                 j is JType.Arr -> if (j.item is JType.Prim) null else toJava(p.args[0], j.item)?.let { "A${j.item.name},$it" }
@@ -366,6 +367,7 @@ internal class JavaBinder(private val prelude: Module, private val classes: Java
             isCon(p, "Boolean") -> "Z".takeIf { gives("boolean", "java.lang.Boolean") }
             isCon(p, "String") -> "S".takeIf { gives("java.lang.String") }
             isCon(p, "Duration") -> "T".takeIf { gives("java.time.Duration") }
+            isCon(p, "Bytes") -> "Y".takeIf { gives("[B") }
             isCon(p, "Option") -> if (j is JType.Prim) null else fromJava(p.args[0], j)?.takeIf { it[0] != 'O' }?.let { "O$it" }
             isCon(p, "List") -> when {
                 j is JType.Arr -> if (j.item is JType.Prim) null else fromJava(p.args[0], j.item)

@@ -199,7 +199,14 @@ public final class Ctx {
             }
             Wait w = wait;
             // An operation that is handled in here gives nobody a turn.
-            yields = unwinding = again = false;
+            yields = again = false;
+            // Whoever runs in there may need a handler that is in there too.
+            if (fiber.serveHere()) {
+                unwinding = false;
+                x = overflow();
+                continue;
+            }
+            unwinding = false;
             wait = null;
             if (w != null) {
                 if (!w.hidden) {
@@ -207,9 +214,17 @@ public final class Ctx {
                     throw new AssertionError("something paused that cannot do so by its type");
                 }
                 try {
+                    wait = w;
                     worker.await(fiber, w);
+                    if (!w.ready()) {
+                        fiber.serveHere();
+                        x = overflow();
+                        continue;
+                    }
+                    wait = null;
                     w.take(this);
                 } catch (Exit e) {
+                    wait = null;
                     x = e;
                     continue;
                 }

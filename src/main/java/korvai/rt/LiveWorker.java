@@ -105,14 +105,14 @@ final class LiveWorker extends Worker implements Runnable {
     }
 
     @Override void await(Fiber f, Wait w) {
-        if (w.ready()) return;
+        if (f.canStopWaiting(w)) return;
         // Others steal what is in the queue, and Monitor sees to the timers.
         Task t = slot;
         SLOT.setOpaque(this, null);
         if (t != null) live.inject(t);
         live.blocks();
         try {
-            if (f.block(w, live)) return;
+            if (f.block(f, w, live)) return;
             // Nobody waits for this program any more. The next operation gives up the turn, for good.
             f.cx.budget = 0;
             throw new Unwind();

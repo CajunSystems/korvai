@@ -118,6 +118,8 @@ public final class Forked extends Fiber implements Opaque {
             boolean cancelled = exit instanceof Unwind;
             // The scope is being cancelled, and raises the failure itself. A `finally` block goes on without a value.
             if (!cancelled) cx.check();
+            // The task may have been cancelled together with this fiber, and have heard of it first.
+            else if (cx.env.region().isBeingCancelled()) throw new Unwind();
             if (option) return NONE;
             throw Exits.panic("joined a task that " + (cancelled ? "was cancelled" : "has failed") + "; use joinOption");
         }

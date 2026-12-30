@@ -102,6 +102,7 @@ The cost is typing. A `korvai bind <class>` that prints declarations to start fr
 | `Boolean`, `Unit` | `boolean`, `void` | |
 | `String` | `String`; `CharSequence` as a parameter | |
 | `Duration` | `java.time.Duration` | |
+| `Bytes` | `byte[]` | Copied both ways, as Java can change an array |
 | `Option[T]` | A reference that can be `null` | Not `java.util.Optional`, which is opaque |
 | `List[T]`, `Map[K, V]` | `List`, `Collection`, `Iterable`, `Map`, arrays of objects | Results are copied, as Java may change them later |
 | An `extern type` | That class, or one that it extends for a parameter | |
@@ -109,7 +110,7 @@ The cost is typing. A `korvai bind <class>` that prints declarations to start fr
 - **Varargs** are a last parameter of type `List[T]`, which can be left out.
 - **A generic result** such as `T body()` can be declared as any of these types. The value is checked at the call.
 - **A parameter of type `Object`**, or of a type parameter of Java, takes any of these: an `Int` as a `Long`.
-- **Arrays of numbers** are opaque: `extern type Bytes = "byte[]"`.
+- **Arrays of other numbers** are opaque: `extern type Ints = "int[]"`. So is a `byte[]` that Java should fill: `extern type Buffer = "byte[]"`.
 - **Data types, tuples, functions and refs** cannot be passed.
 - **`==`** on opaque values asks whether they are the same object, and `toString` prints the class that was declared. Java's own `equals` and
   `toString` can run anything, so they have to be declared like other methods.
@@ -282,7 +283,7 @@ try {
 | v0.4, actors that outlive a handler | Done. Callbacks need the same rule |
 | v0.5, the manifest | Has to name jars as well as Korvai packages, also pinned by hash |
 | Smaller jars (done) | Libraries stay whole, and so does Kotlin's library if one of them needs it |
-| New: `Bytes` in the prelude | Files and sockets need it. An opaque `byte[]` can only be passed on |
+| `Bytes` in the prelude | Done. Files and sockets need it. An opaque `byte[]` can only be passed on |
 | `sqrt`, `pow` and the like in the prelude | Done, so that arithmetic does not need `Java` |
 | The runtime rewrite, step 7 | Done. `Java` was one effect for all calls before, so a declaration of one that may wait has to say `Blocking` now |
 

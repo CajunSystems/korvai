@@ -37,20 +37,20 @@ abstract class Task {
     /** The thread that is in {@link #block}. */
     private volatile Thread blocked;
 
-    /** Blocks the thread that runs this until {@code w} is ready, or {@code live} is shut down. Gives whether it is ready. */
-    final boolean block(Wait w, Live live) {
+    /** Blocks the thread that runs this until this, which is {@code f}, can stop waiting for {@code w}, or {@code live} is shut down. Gives whether it can. */
+    final boolean block(Fiber f, Wait w, Live live) {
         blocked = Thread.currentThread();
         for (;;) {
             // Whoever wakes this from now on finds it running, and then wakes the thread.
             STATE.compareAndSet(this, NOTIFIED, RUNNING);
-            if (w.ready() || live.shutdown) break;
+            if (f.canStopWaiting(w) || live.shutdown) break;
             Thread.interrupted();   // or parking would end at once, again and again
             LockSupport.park(w);
         }
         blocked = null;
         // It may have been woken for something else too.
         STATE.compareAndSet(this, RUNNING, NOTIFIED);
-        return w.ready();
+        return f.canStopWaiting(w);
     }
 
     /** Who else to wake, as they have taken over something from this one. Almost always null. */

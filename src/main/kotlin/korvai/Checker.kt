@@ -104,8 +104,8 @@ class Checker {
         },
     )
 
-    /** The effects that tests have default handlers for. For `main` there is also Cluster, since a program can be a node. */
-    private fun defaults(): Ty = prelude.effects.values.filter { it.name !in NO_DEFAULT }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
+    /** The effects that tests have default handlers for. For `main` there is also Cluster, since a program can be a node, and Files, which a test has to ask for. */
+    private fun defaults(): Ty = prelude.effects.values.filter { it.name !in NO_DEFAULT && it.name != "Files" }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
 
     // ---- Types as written ----
 
@@ -845,6 +845,7 @@ class Checker {
                     when {
                         isMutation(problem.key) -> if (at.owner[0] == '\'') "add Mutation to the row of ${at.owner}" else SAY_SO.takeIf { "function" in at.owner }
                         at.owner == "a test" && problem.key === prelude.effects["Gen"] -> GEN_HELP
+                        at.owner == "a test" && problem.key === prelude.effects["Files"] -> "put it in withFilesInMemory(emptyMap()) { ... }, or in withFilesOnDisk { ... } if it is about real files"
                         else -> "add ${problem.effect} to the row of ${at.owner}, or handle it here"
                     },
                     isMutation(problem.key),

@@ -27,6 +27,7 @@ enum class JavaKind { STATIC, METHOD, NEW, FIELD }
  * | `F` | A Double as a float | `D` | A double or float |
  * | `=` | The same object | `Z`, `S`, `U` | A boolean, a String, nothing |
  * | `T` | A Duration | `T` | The same |
+ * | `Y` | Bytes, as a copy | `Y` | The same |
  * | `O` | An Option | `O` | The same |
  * | `L`, `M` | A List or Map | `L`, `M` | The same, where an array is a List too |
  * | `A`, a class and `,` | A List as an array of that class | | |
@@ -163,6 +164,7 @@ class JavaCall(val encoded: String) {
         'B' -> number(param, "byte", Byte.MIN_VALUE.toInt(), Byte.MAX_VALUE.toInt()) { it.toByte() }
         'F' -> Conversion { v, _, _ -> (v as Double).toFloat() }
         'T' -> Conversion { v, _, _ -> Duration.ofNanos((v as DurationV).nanos) }
+        'Y' -> Conversion { v, _, _ -> (v as BytesV).copy() }
         'X' -> Conversion { v, _, _ -> (v as JavaV).value }
         'O' -> toJava(plan, param).let { some -> Conversion { v, option, at -> (v as DataV).let { if (it.size == 0) null else some.convert(it[0], option, at) } } }
         'L' -> toJava(plan, param).let { item -> Conversion { v, option, at -> (v as PersistentList<*>).mapTo(ArrayList(v.size)) { item.convert(it, option, at) } } }
@@ -203,6 +205,7 @@ class JavaCall(val encoded: String) {
                 throw Panic("'$function' got a Duration of $v from $name, which is too long", at)
             }
         }
+        'Y' -> result("Bytes") { v, _, _ -> (v as? ByteArray)?.let { BytesV(it.clone()) } }
         'X' -> {
             val type = plan.name()
             val c = load(type)

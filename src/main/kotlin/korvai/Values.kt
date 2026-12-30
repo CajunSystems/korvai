@@ -195,6 +195,7 @@ fun typeName(v: Any?): String = when (v) {
     Unit -> "Unit"
     is TupleV -> "a tuple"
     is DurationV -> "Duration"
+    is BytesV -> "Bytes"
     is DataV -> v.ctor.name
     is PersistentList<*> -> "List"
     is PersistentMap<*, *> -> "Map"

@@ -127,10 +127,26 @@ reach its goal: a tool that parses text still needed helper functions.
 | 3 | List patterns: `[]`, `[a, b]`, `[first, ..rest]` | M | Done. For `match` on lists, such as the fields of a line of CSV. The check that a `match` is complete knows about lengths. A rest, and what `drop` gives, shares the items of the list, as recursion would take quadratic time otherwise |
 | 4 | A copy of a record with some fields changed | M | Done: `seat.copy(taken = true, price = 40)`. It replaces helpers such as `withSeat`, which have to list every field and change whenever one is added. **Breaking** for a program that calls a function `copy` of its own as a method of a record |
 | 5 | Say clearly that functions work as methods | S | Done, in the guide for agents and the tour. To look at: two types in a file cannot both have a function of the same name |
-| 6 | `Bytes`, and an effect for files with a default handler | L | Read, write, list and delete, with failures in the row. A second handler keeps the files in memory, so that tests and deterministic runs touch no disk. Until then [the guide](https://cajunsystems.github.io/korvai/calling-java/) shows how to declare `java.nio.file` |
+| 6 | `Bytes`, and an effect for files with a default handler | L | Done, see [`files.md`](files.md). A second handler keeps the files in memory, so that tests and deterministic runs touch no disk |
 | 7 | An effect for HTTP requests | L | The same for a client, over the one of the JDK. Needs 6 for `Bytes`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
 
-6 comes next. It needs a short design, as its handler for tests decides what the operations can promise.
+Before 7, the runtime gets simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changes for programs:
+
+- **One loop for waiting.** A run inside a function whose type does not say that it waits has a second one (`Ctx.finish`), which forgot what the first
+  (`Fiber.poll`) does.
+- **One answer to whether something is cancelled.** Handlers, regions and deterministic runs each keep their own, and can disagree for a moment.
+
+Then 7.
+
+### Mixed workloads
+
+After 7, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The names
+are not settled.
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 8 | `limit(20) { ... }`: at most so many at a time | S | Each `Blocking` call has a virtual thread of its own, so nothing keeps 10,000 fibers from asking one database at once. The right number depends on what is called, so it belongs into the program and not into the runtime. Whoever waits for a turn can be cancelled |
+| 9 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
 
 ## v0.6: Clusters in production
 

@@ -52,7 +52,7 @@ Customers race for seats while payments fail, people give up and the seat keeper
 
 ## links.krv
 
-Reads a file of links and says which do not work, with files and HTTP from the JDK. The tests run without either. [Files, HTTP and databases](calling-java.md) takes it apart.
+Reads a file of links and says which do not work, with HTTP from the JDK. The tests need neither the network nor a file. [Files, HTTP and databases](calling-java.md) takes it apart.
 
 ```korvai
 {{examples/links.krv}}

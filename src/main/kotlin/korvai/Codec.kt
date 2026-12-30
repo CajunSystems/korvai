@@ -33,7 +33,7 @@ interface Directory {
     fun entry(name: String): EntryV?
 }
 
-private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY }
+private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY, BYTES }
 
 /** Collects bytes. */
 open class Output {
@@ -120,6 +120,7 @@ class Encoder(private val node: Directory) : Output() {
             is Double -> { tag(Tag.DOUBLE); fixed(v.toRawBits()) }
             is String -> { tag(Tag.STRING); string(v) }
             is DurationV -> { tag(Tag.DURATION); long(v.nanos) }
+            is BytesV -> { tag(Tag.BYTES); blob(v.copy()) }
             is PersistentList<*> -> { tag(Tag.LIST); count(v.size); v.forEach { value(it, depth + 1) } }
             is PersistentMap<*, *> -> {
                 tag(Tag.MAP)
@@ -259,6 +260,7 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
         Tag.REF -> node.actorAt(ref())
         Tag.ACTOR_NAME -> name()
         Tag.ENTRY -> entry()
+        Tag.BYTES -> BytesV(blob())
     }
 
     /** Grows as items arrive, since the count is only a claim. */

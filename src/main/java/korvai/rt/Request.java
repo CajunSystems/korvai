@@ -46,6 +46,7 @@ final class Request extends Wait {
         exit = x;
         done = true;
         by.wake(from);
+        if (by.rt instanceof Sim s) s.answered(from);
     }
 
     @Override boolean ready() { return done; }

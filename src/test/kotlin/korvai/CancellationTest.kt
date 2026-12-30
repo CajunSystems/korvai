@@ -1,0 +1,260 @@
+package korvai
+
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.time.Duration
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+
+/**
+ * Ends a computation in every way, while it waits for everything that a fiber can wait for, with everything in its `finally` block
+ * that takes time or could be cancelled itself. Whichever three come together, the blocks run once, from the inside out, to their
+ * end, and before anything after them.
+ */
+class CancellationTest : KorvaiTest() {
+    /** Ways to wait for longer than any test. Or to leave: these end in the same way, without help from outside. */
+    private val waits = mapOf(
+        "sleep" to "long()",
+        "yield" to "loop { yield(); Clock.sleep(1.millis) }",
+        "join" to "scope { val t = fork { long() }; join(t) }",
+        "joinOption" to "scope { val t = fork { long() }; num(joinOption(t)) }",
+        "the end of a scope" to "scope { fork { long() }; 1 }",
+        "par" to "par([1, 2, 3]) { _ -> long() }.size",
+        "race" to "race([{ long() }, { long() + 1 }])",
+        "timeout" to "num(timeout(120.minutes) { long() })",
+        "a call" to "{ val n = long(); n + 1 }",
+        "a deep call" to "deep(3000)",
+        "recover" to "recover({ long(); fail(1) }) { n: Int -> n }",
+        "try" to "try { long() } finally { Clock.sleep(1.millis) }",
+        "ask" to "scope { val a = idle(); recover({ ask(a, { r -> r }, 60.minutes) }) { _ -> 0 } }",
+        // In a `finally` block it does not wait for room, but the body goes on to do so.
+        "send" to "scope { val a = full(); send(a, me()); long() }",
+        "sendWithin" to "scope { val a = full(); recover({ sendWithin(a, me(), 60.minutes); long() }) { _ -> 0 } }",
+        "receive" to "alone { val m: Int = receive(); m }",
+        "receiveWithin" to "alone { val m: Option[Int] = receiveWithin(60.minutes); num(m) }",
+        "watch" to "alone { val a: Ref[Int] = spawn(\"a\") { long() }; watch(a, { _ -> 1 }); receive() }",
+        "a supervisor" to "Runtime.live.run { recover({ supervise(OneForOne(3, 10.seconds), [child(childKey(\"c\"), { alone { receive() } })]); 1 }) { _: SupervisorGaveUp -> 0 } }",
+        "a clause" to "handle op() with Op { op() -> resume(long()) }",
+        "a clause that takes turns" to "{ var n = 0; handle { op(); long() } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
+        "a clause for another fiber" to "{ var n = 0; handle { par([1, 2, 3]) { _ -> op() }; long() } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
+        "a turn in a clause" to "{ var n = 0; handle scope { fork { op() }; fork { op() }; long() } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
+        "a resumed body" to "handle { op(); long() } with Op { op() -> { val r = resume(1); r + 1 } }",
+        "a body in another fiber" to "handle { op(); long() } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
+        "a body in another fiber that others use" to "handle { op(); par([1, 2]) { _ -> op() + long() }.size } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
+        "a runtime" to "Runtime.live.run { long() }",
+        "a runtime that uses a handler around it" to "handle Runtime.live.run { op() } with Op { op() -> { long(); resume(1) } }",
+        "a finally block" to "{ try { () } finally { Clock.sleep(20.millis) }; long() }",
+        "a clause that gives up" to "handle { op(); 1 } with Op { op() -> long() }",
+        "nothing, and gives up" to "quit()",
+        "nothing, and fails" to "fail(\"own\")",
+        "nothing, and gives up in a fiber" to "scope { fork { quit() }; long() }",
+        "nothing, and fails in a fiber" to "scope { fork { fail(\"own\") }; long() }",
+        "nothing, and fails in a clause" to "{ var n = 0; handle scope { fork { op() }; long() } with Op { op() -> { n = n + 1; fail(\"own\") } } }",
+    )
+
+    /** Ways to end `body`. */
+    private val ends = mapOf(
+        "timeout" to "{ timeout(5.millis) { body() }; () }",
+        "race" to "{ race([body, { begun(); 1 }]); () }",
+        "cancel" to "scope { val t = fork { body() }; begun(); cancel(t); joinOption(t); () }",
+        "cancel, and no join" to "scope { val t = fork { body() }; begun(); cancel(t) }",
+        "cancel twice" to "{ timeout(6.millis) { scope { val t = fork { body() }; begun(); cancel(t); Clock.sleep(1.millis); cancel(t) } }; () }",
+        "a sibling fails" to "recover({ scope { fork { body() }; fork { begun(); failIn(\"s\") }; () } }) { _: String -> () }",
+        "a fiber of the scope fails" to "recover({ scope { fork { begun(); failIn(\"s\") }; body(); () } }) { _: String -> () }",
+        "the scope fails" to "recover({ scope { fork { body() }; begun(); failIn(\"s\") } }) { _: String -> () }",
+        "a clause gives up" to "handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> () }",
+        "a clause that takes turns gives up" to "{ var n = 0; handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> { n = n + 1; Clock.sleep(1.millis); () } } }",
+        "a clause fails" to "recover({ handle scope { fork { begun(); stop() }; fork { body() }; () } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
+        "a clause gives up after resuming in a fiber" to "handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> scope { val t = fork { begun(); 1 }; join(t); () } }",
+        "a clause gives up that others wait for" to "{ var n = 0; handle scope { fork { askers() }; body(); () } with Stop { stop() -> { n = n + 1; Clock.sleep(1.millis); if n > 1 { () } else { resume(1) } } } }",
+        "a clause fails that others wait for" to "recover({ var n = 0; handle scope { fork { askers() }; body(); () } with Stop { stop() -> { n = n + 1; Clock.sleep(1.millis); if n > 1 { failIn(\"s\") } else { resume(1) } } } }) { _: String -> () }",
+        "a handler around a runtime gives up" to "handle Runtime.live.run { scope { fork { askers() }; body(); () } } with Stop { stop() -> () }",
+        "a handler around a runtime fails" to "recover({ handle Runtime.live.run { scope { fork { askers() }; body(); () } } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
+        "its actor is stopped" to "scope { val a: Ref[Int] = spawn(\"a\") { body() }; begun() }",
+        "the actor that its scope is in is stopped" to "scope { val a: Ref[Int] = spawn(\"a\") { scope { fork { body() }; () } }; begun() }",
+        "its supervisor is stopped" to
+            "scope { spawn(\"s\") { supervise(OneForOne(3, 10.seconds), [child(childKey(\"c\"), { val _: Option[Int] = receiveWithin(1.millis); body() }, decide = { _: String -> Stop })]) }; begun() }",
+        "the runtime is cancelled" to "{ race([{ Runtime.live.run { body() } }, { begun(); 1 }]); () }",
+        "in a finally block" to "try { () } finally { timeout(5.millis) { body() }; () }",
+        "in a finally block of something cancelled" to "{ timeout(1.millis) { try { long() } finally { timeout(5.millis) { body() }; () } }; () }",
+        "both at once" to "{ timeout(5.millis) { race([body, { Clock.sleep(5.millis); 1 }]) }; () }",
+    )
+
+    /** What takes time in a `finally` block. */
+    private val cleanups = mapOf(
+        "nothing" to "()",
+        "sleep" to "Clock.sleep(3.millis)",
+        "yield" to "{ yield(); yield() }",
+        "note" to "{ note(\"x\"); drop(\"x\") }",
+        "scope" to "scope { fork { Clock.sleep(2.millis) }; fork { yield() }; () }",
+        "join" to "scope { val t = fork { Clock.sleep(2.millis); 1 }; join(t); () }",
+        "cancel" to "scope { val t = fork { long() }; Clock.sleep(1.millis); cancel(t); joinOption(t); () }",
+        "timeout" to "{ timeout(2.millis) { long() }; () }",
+        "race" to "{ race([{ long() }, { Clock.sleep(1.millis); 1 }]); () }",
+        "try" to "try { Clock.sleep(1.millis) } finally { note(\"x\"); Clock.sleep(1.millis); drop(\"x\") }",
+        "recover" to "recover({ Clock.sleep(1.millis); fail(1) }) { _: Int -> Clock.sleep(1.millis) }",
+        "ask" to "scope { val a = echo(); recover({ ask(a, { r -> r }, 1.minute); () }) { _ -> note(\"wrong\") } }",
+        "receive" to "{ alone { val m: Option[Int] = receiveWithin(2.millis); num(m) }; () }",
+        "a handler" to "{ var n = 0; handle { par([1, 2]) { _ -> op() }; () } with Op { op() -> { n = n + 1; Clock.sleep(1.millis); resume(n) } } }",
+        "a clause that gives up" to "handle scope { fork { op() }; long(); () } with Op { op() -> () }",
+        "a clause that fails" to "recover({ handle scope { fork { op() }; long(); () } with Op { op() -> failIn(\"s\") } }) { _: String -> () }",
+        "a body in another fiber" to "handle { op(); Clock.sleep(1.millis) } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
+        "a runtime" to "Runtime.live.run { Clock.sleep(1.millis) }",
+        "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
+        "fail" to "failIn(\"cleanup\")",
+    )
+
+    /** These cannot be in a deterministic run. They are not combined with each other, as none of them can be in another one. */
+    private val liveWaits = mapOf(
+        "a deterministic run that uses a handler around it" to "handle Runtime.deterministic(1).run { op() } with Op { op() -> { long(); resume(1) } }",
+        "fibers of a deterministic run that use a handler around it" to
+            "{ var n = 0; handle Runtime.deterministic(1).run { par([1, 2, 3]) { _ -> loop { op() } }.size } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
+        "a search" to "{ forAllSeeds(1_000_000_000) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) } } }; 1 }",
+    )
+    private val liveEnds = mapOf(
+        "a handler around a deterministic run gives up" to "handle Runtime.deterministic(1).run { scope { fork { askers() }; body(); () } } with Stop { stop() -> () }",
+        "a handler around a deterministic run fails" to
+            "recover({ handle Runtime.deterministic(1).run { scope { fork { askers() }; body(); () } } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
+    )
+    private val liveCleanups = mapOf(
+        "a deterministic run" to "Runtime.deterministic(1).run { par([1, 2]) { _ -> Clock.sleep(1.second) }; () }",
+        "a file" to "withFilesOnDisk { recover({ listFolder(\"\"); () }) { _: FileError -> note(\"wrong\") } }",
+    )
+
+    /**
+     * What the prelude has that is in none of these, and why. Whatever can wait, or runs something that can, belongs into the maps
+     * above. If it cannot be there, a test of its own has to show what happens if it is cancelled, and is named here.
+     */
+    private val elsewhere = mapOf(
+        "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation",
+        "only for searches, as `a search` is there" to "replay int bool string oneOf list",
+        "waits for a person: `a cancelled readLine leaves the line to the next one`" to "readLine",
+        "a cluster: `a cancelled cluster cleans up on every node that is there`, and LiveClusterTest" to
+            "DeterministicRuntime.cluster entry spawnOn partition heal crash",
+        "calls that block: `a file that nobody writes to can be cancelled, and holds up nobody` and `files in a finally block`" to
+            "fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove",
+        "ends in one of the operations of Files" to "readBytes writeBytes appendText createFolder fileInfo deleteFile moveFile",
+        "what `supervise` performs" to "startChild restartChild haltChild releaseChild",
+        "only asks: `ask` is there" to "findChild",
+        "`fail` with another error" to "mapFail",
+    )
+
+    @Test
+    fun `everything that can wait is in here`() {
+        val decls = Korvai.prelude.decls
+        val pure = setOf("Fail", "Mutation")
+        fun Row?.waits() = this != null && effects.any { it.name !in pure }
+        val names = decls.filterIsInstance<EffectDecl>().flatMap { e -> e.ops.map { it.name } } + decls.filterIsInstance<FunDecl>()
+            .filter { f -> (f.isPub || f.receiver != null) && (f.row.waits() || f.row?.effects?.isNotEmpty() == true || f.params.any { p -> (p.type as? FunType)?.row.waits() }) }.map { it.fullName }
+        val said = elsewhere.values.flatMap { it.split(' ') }
+        val code = listOf(waits, ends, cleanups, liveWaits, liveEnds, liveCleanups).flatMap { it.values }.joinToString("\n")
+        val used = names.filter { Regex("(?<![A-Za-z])${it.substringAfter('.')}(?![A-Za-z])").containsMatchIn(code) }
+        assertEquals("", (names - used.toSet() - said.toSet()).distinct().joinToString(), "a new way to wait has to be in `waits`, `ends` and `cleanups`, see .claude/skills/scenarios")
+        assertEquals("", (said - names.toSet()).joinToString(), "the prelude does not have these any more")
+        assertEquals("", said.filter { it in used && '.' !in it }.joinToString(), "these are in the scenarios, so they need no reason")
+    }
+
+    private fun table(cases: Map<String, String>, param: String) = "[\n" + cases.entries.joinToString(",\n") { (name, code) -> "(\"$name\", { $param$code })" } + ",\n]"
+
+    private fun source(live: Boolean, main: String): String {
+        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]${if (live) ", Blocking" else ""}}"
+        return """
+            effect Log { note(s: String): Unit; drop(s: String): Unit; seen(s: String): Boolean }
+            effect Quit { quit(): Int }
+            effect Op { op(): Int }
+            effect Stop { stop(): Int }
+            fun long(): Int / {Clock} = { Clock.sleep(60.minutes); 1 }
+            // Nothing interrupts a clause that takes turns, and only virtual time is quick.
+            fun turn(): Unit / {Clock} = Clock.sleep(${if (live) "5.millis" else "60.minutes"})
+            fun deep(n: Int): Int / {Clock} = if n == 0 { long() } else { deep(n - 1) + 1 }
+            fun num(x: Option[Int]): Int = match x { Some(n) -> n; None -> 0 }
+            fun failIn[A](s: String): A / {Fail[String]} = fail(s)
+            // The body has begun, and has had some time to wait.
+            fun begun(): Unit / {Clock, Log} = if seen("in") { Clock.sleep(2.millis) } else { Clock.sleep(1.millis); begun() }
+            fun askers(): Unit / {Fiber, Clock, Log, Stop} = { par([1, 2, 3, 4]) { _ -> begun(); stop() }; () }
+            fun idle(): Ref[Ref[Int]] / {Actors, Clock} = spawn("idle") { long() }
+            fun echo(): Ref[Ref[Int]] / {Actors, Clock} = spawn("echo") { val r = receive(); Clock.sleep(1.millis); send(r, 1) }
+            fun me(): Ref[Int] / {Actors, Clock} = spawn("me") { long() }
+            fun full(): Ref[Ref[Int]] / {Actors, Clock} = { val a = spawn("full", mailbox = Bounded(1)) { long() }; send(a, me()); a }
+            // In an actor, as only they can receive.
+            fun alone[e](body: () -> Int / {Actor[Int], Actors, Clock | e}): Int / {Fiber, Actors, Clock | e} = Runtime.live.run { body() }
+            fun waits(): List[(String, () -> Int / $row)] = ${table(if (live) waits + liveWaits else waits, "")}
+            fun ends(): List[(String, (() -> Int / $row) -> Unit / $row)] = ${table(if (live) ends + liveEnds else ends, "body -> ")}
+            fun cleanups(): List[(String, () -> Unit / $row)] = ${table(if (live) cleanups + liveCleanups else cleanups, "")}
+            fun work(wait: () -> Int / $row, cleanup: () -> Unit / $row): Int / $row =
+              try {
+                try { note("in"); wait(); note("late"); 1 } finally { note("a"); cleanup(); note("b") }
+              } finally { note("c") }
+            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock${if (live) ", Blocking" else ""}} = {
+              var log = []
+              handle {
+                handle (recover({ end({ work(wait, cleanup) }); 0 }) { _ -> 0 }) with Quit { quit() -> 0 }
+                note("end")
+                Clock.sleep(30.millis)
+              } with Log {
+                note(s) -> { log = log.append(s); resume(()) }
+                drop(s) -> { log = log.filter { x -> x != s }; resume(()) }
+                seen(s) -> resume(log.any { x -> x == s })
+              }
+              log
+            }
+            fun check(end: String, wait: String, cleanup: String, log: List[String]): Unit / {Console} = {
+              val done = if cleanup == "fail" { ["a", "c", "end"] } else { ["a", "b", "c", "end"] }
+              val ok = ["in"].concat(done)
+              val begun = log.any { x -> x == "in" }
+              if log != ok${if (live) " && begun" else ""} { println("${'$'}{end} / ${'$'}{wait} / ${'$'}{cleanup}: ${'$'}{log}") }
+            }
+            $main
+        """
+    }
+
+    private fun run(source: String, seconds: Long) {
+        val bytes = ByteArrayOutputStream()
+        val out = PrintStream(bytes, true)
+        val module = Korvai.load("test.krv", source)
+        val e = try {
+            // What a `finally` block fails with that nobody waits for goes to the other stream.
+            assertTimeoutPreemptively(Duration.ofSeconds(seconds)) { program(module, Host(out, PrintStream(ByteArrayOutputStream()))).runMain() }
+            ""
+        } catch (e: Throwable) {
+            if (e is Exit) Natives.describe(e) else e.toString()
+        }
+        assertEquals("done\n", bytes.toString().lines().let { l -> if (l.size > 60) l.take(60) + "and ${l.size - 60} more" else l }.joinToString("\n") + e)
+    }
+
+    @Test
+    fun `every end of every wait runs every finally block`() = run(
+        source(
+            false,
+            """
+            fun main() = {
+              ends().forEach { x -> val (end, by) = x; waits().forEach { y -> val (wait, w) = y; cleanups().forEach { z ->
+                val (cleanup, c) = z
+                [1, 2, 3, 4, 5, 6].forEach { seed -> check(end, wait, cleanup, Runtime.deterministic(seed).run { cell(by, w, c) }) }
+              } } }
+              println("done")
+            }
+            """,
+        ),
+        110,
+    )
+
+    /** Many at once, so that threads get into each other's way. A body whose time was up before it began does not count. */
+    @Test
+    fun `every end of every wait runs every finally block on the live runtime`() = run(
+        source(
+            true,
+            """
+            fun main() = {
+              val alone = ${(liveWaits + liveEnds + liveCleanups).keys.joinToString(", ", "[", "]") { "\"$it\"" }}
+              waits().forEach { y -> val (wait, w) = y
+                par(ends()) { x -> val (end, by) = x; par(cleanups()) { z -> val (cleanup, c) = z; val apart = [end, wait, cleanup].filter { s -> alone.contains(s) }.size < 2; if apart { check(end, wait, cleanup, cell(by, w, c)) } } }
+              }
+              println("done")
+            }
+            """,
+        ),
+        110,
+    )
+}

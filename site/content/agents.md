@@ -133,11 +133,11 @@ ok    every message counts
 
 ## Calling Java
 
-Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for files, HTTP and JDBC to copy. `korvai check` compares it with the class.
+Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for HTTP and JDBC to copy. Files need none. `korvai check` compares it with the class.
 
 - Every such function has `Blocking` in its row, or `Java` if it never waits for anything: `korvai check` allows that for classes like `Math`, `String`, `StringBuilder`, collections and `java.time`. It also has `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.
-- Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
+- Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Bytes`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
 - For a library, give every command `--class-path` with its jar and those of what it needs: `korvai check --class-path 'lib/*' app.krv`.
 - `Java` and `Blocking` cannot be handled, and a deterministic run cannot call Java. Put it behind an effect of your own, which tests handle.
 

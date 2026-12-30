@@ -64,7 +64,7 @@ public final class Sim extends Scheduler {
     private Root root;
     /** If this run is one. */
     Nodes.Simulated cluster;
-    private boolean over;
+    private boolean over, cancelled;
     private final long maxSteps;
     private long steps;
     /** Who goes next, if the last one has chosen already. */
@@ -87,7 +87,7 @@ public final class Sim extends Scheduler {
         Thread t = new Thread(null, () -> {
             try {
                 start(null, body);
-                while (!drive(Integer.MAX_VALUE)) { }
+                while (!drive(Integer.MAX_VALUE, null)) { }
             } catch (Throwable e) {
                 failed[0] = e;
             }
@@ -123,10 +123,16 @@ public final class Sim extends Scheduler {
         root.start(worker, null, handlers, body);
     }
 
-    /** Runs up to that many tasks. False if it is not over yet, either because of that or because it is {@link #isStuck stuck}. */
-    boolean drive(int tasks) {
+    /** Runs up to that many tasks. False if it is not over yet, either because of that or because it is {@link #isStuck stuck}. {@code around} is the region that this is part of, or null. */
+    boolean drive(int tasks, Region around) {
         while (!over) {
             if (isStuck() || tasks-- == 0) return false;
+            // Only between two tasks, as nothing outside may change anything while one runs. After an answer has come, as a handler
+            // that has ended cancels this first: a task that is told so must not end before the others are cancelled too.
+            if (around != null && around.cancelled && !cancelled) {
+                cancelled = true;
+                root.region().cancel(worker);
+            }
             if (!outside.isEmpty()) chosen = outside.poll();
             step();
         }
@@ -134,7 +140,17 @@ public final class Sim extends Scheduler {
     }
 
     /** Whether a handler around the run has to do something first. */
-    boolean isStuck() { return !outside.isEmpty() && !outside.peek().isScheduled(); }
+    boolean isStuck() {
+        Fiber f = outside.peek();
+        // It is woken after the answer, but also if it is cancelled, and then it goes on waiting.
+        return f != null && !(f.cx.wait.ready() && f.isScheduled());
+    }
+
+    /** A fiber in here has an answer from outside. That does not wake it if it has been cancelled before. */
+    void answered(Worker from) {
+        Fiber d = driver;
+        if (d != null && (from == null || from.rt != this)) d.wake(from);
+    }
 
     private void step() {
         Fiber f = chosen != null ? chosen : choose(null);
@@ -150,9 +166,6 @@ public final class Sim extends Scheduler {
 
     /** {@code f}, which runs now, is about to wait for a handler around the run. */
     void leaves(Fiber f) { outside.add(f); }
-
-    /** Cancels all of it, which is then driven to its end. */
-    void cancel() { root.region().cancel(worker); }
 
     /** Somebody who can go on, among them the one that is {@code running}, if any. */
     private Fiber choose(Fiber running) {
@@ -258,7 +271,7 @@ public final class Sim extends Scheduler {
 
         /** Runs the others here, on top of the fiber that waits. */
         @Override void await(Fiber f, Wait w) {
-            while (!w.ready()) {
+            while (!f.canStopWaiting(w)) {
                 step();
                 // Then it only has to leave the stack.
                 if (over || f.dropped) throw new Killed();

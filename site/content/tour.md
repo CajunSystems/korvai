@@ -30,6 +30,7 @@ hi, 9 m; hi, 16 km
 - `"n = ${n + 1}"` puts the value of any expression in a string, the way `toString` prints it. The expression ends on the same line. A `$` without a brace is just that, and `\${` stands for `${`.
 - Nothing else is converted for you: `"n = " + 1` is an error.
 - Strings have methods such as `split`, `trim` and `contains`. Text becomes a number as an `Option`: `"42".toInt` is `Some(42)`, and `"4x".toInt` is `None`.
+- `Bytes` is for data that is no text. `"hi".toBytes` and `[104, 105].toBytes` make them, and `b.toText` is an `Option`, as not all bytes are text.
 - `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`. `Double` has the usual maths, such as `2.0.sqrt`, `x.pow(3.0)` and `x.round`.
 - Lists have `map`, `filter`, `fold`, `sortBy`, `groupBy`, `take`, `zip`, `join` and more, and `xs.get(0)` is an `Option`. All are in the [standard library](library.md).
 - What has an order can be sorted: numbers, strings, durations, and tuples of these. `trips.sortBy { t -> (t.day, -t.length) }` sorts by day, and the longest first within one.
@@ -352,6 +353,41 @@ ok    counter survives a crash
 ```
 
 The strategy says who is started again when one child fails: only that one with `OneForOne`, all of them with `OneForAll`, and with `RestForOne` that one and those after it in the list. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
+
+## Files
+
+`readText`, `writeText`, `appendText`, `listFolder` and the like need no import and no Java. They have the effects `Files` and `Fail[FileError]`:
+
+```korvai test
+fun convert(from: String, to: String): Unit / {Files, Fail[FileError]} = {
+  val lines = readText(from).trim.split("\n")
+  writeText(to, lines.map { l -> l.split(",").join(" ") }.join("\n"))
+}
+
+fun main() = recover({ convert("orders.csv", "report.txt") }) { e -> println("cannot use ${e.path}: ${e.problem}") }
+
+test "writes a report" {
+  withFilesInMemory(emptyMap().put("orders.csv", "tea,2\nmilk,1".toBytes)) {
+    convert("orders.csv", "report.txt")
+    assert(readText("report.txt") == "tea 2\nmilk 1")
+  }
+}
+
+test "says what is missing" {
+  val problem = withFilesInMemory(emptyMap()) { recover({ convert("orders.csv", "report.txt"); "" }) { e -> e.toString } }
+  assert(problem == "FileError(\"orders.csv\", Missing)")
+}
+```
+
+```output
+ok    writes a report
+ok    says what is missing
+2 passed, 0 failed
+```
+
+- **A test has to say which files it means.** `withFilesInMemory(files) { ... }` starts with those files and touches no disk, also in a deterministic run. `withFilesOnDisk { ... }` uses the real ones.
+- **A write can stop half way**, as when the disk is full. If others read the file, write a new one next to it and use `moveFile`, which replaces the old one in one step.
+- `readBytes` and `writeBytes` are for data that is no text. A file is read as a whole, up to 2 GB.
 
 ## Java
 

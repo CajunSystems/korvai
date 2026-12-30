@@ -124,6 +124,27 @@ class RuntimeFiberTest : RuntimeTest() {
         }
     }
 
+    /** On other threads this lasts for a moment only: random programs come to it once in half a million. */
+    @Test
+    fun `joining a fiber that has heard first that both are cancelled is no panic`() = gives(true) {
+        scope {
+            val outer = cx.env.region()
+            scope {
+                val t = fork { forever() }
+                cancel(t)
+                joinOption(t)
+                outer.cancelled = true
+                try {
+                    join(t)
+                } catch (e: Exit) {
+                    e is Unwind
+                } finally {
+                    outer.cancelled = false
+                }
+            }
+        }
+    }
+
     @Test
     fun `joining a cancelled fiber is a panic`() = gives(Crashed("joined a task that was cancelled; use joinOption")) {
         scope { val a = fork { forever() }; cancel(a); join(a) }

@@ -113,6 +113,7 @@ internal class JavaApi(main: Module, private val prelude: Module, name: String, 
             isCon(p, "Boolean") -> of("java.lang.Boolean", "Z")
             isCon(p, "String") -> of("java.lang.String", "S")
             isCon(p, "Duration") -> of("java.time.Duration", "T")
+            isCon(p, "Bytes") -> Type(ConstantDescs.CD_byte.arrayType(), "[B", "Y")
             isCon(p, "Option") -> item(p.args[0])?.takeIf { it.shape[0] != 'O' }?.let { Type(it.descriptor, it.signature, "O" + it.shape) }
             isCon(p, "List") -> item(p.args[0])?.let { of("java.util.List", "L", listOf(it)) }
             isCon(p, "Map") -> item(p.args[0])?.let { k -> item(p.args[1])?.let { v -> of("java.util.Map", "M", listOf(k, v)) } }

@@ -11,6 +11,7 @@ pub extern type Unit
 pub extern type Nothing   // no values: the result of something that never returns
 pub extern type Any       // some value of unknown type: match on it or print it
 pub extern type Duration
+pub extern type Bytes   // any number of them, each from 0 to 255
 pub extern type List[A]
 pub extern type Map[K, V]
 pub extern type Ref[M]
@@ -58,6 +59,17 @@ extern fun String.split(s: String, separator: String): List[String]      // keep
 extern fun String.toInt(s: String): Option[Int]                          // digits, with a sign or without
 extern fun String.toDouble(s: String): Option[Double]                    // also what `toString` makes of any Double
 
+extern fun String.toBytes(s: String): Bytes   // in UTF-8
+
+extern fun Bytes.size(b: Bytes): Int
+extern fun Bytes.isEmpty(b: Bytes): Boolean
+extern fun Bytes.get(b: Bytes, i: Int): Option[Int]   // from 0; None if there is none
+extern fun Bytes.take(b: Bytes, n: Int): Bytes        // the first n
+extern fun Bytes.drop(b: Bytes, n: Int): Bytes        // all but the first n
+extern fun Bytes.concat(b: Bytes, other: Bytes): Bytes
+extern fun Bytes.toText(b: Bytes): Option[String]   // None if they are no text in UTF-8
+extern fun Bytes.toList(b: Bytes): List[Int]
+
 extern fun List.size[A](xs: List[A]): Int
 extern fun List.isEmpty[A](xs: List[A]): Boolean
 extern fun List.first[A](xs: List[A]): Option[A]
@@ -73,6 +85,7 @@ extern fun List.reverse[A](xs: List[A]): List[A]
 extern fun List.distinct[A](xs: List[A]): List[A]                   // keeps the first of those that are equal
 extern fun List.zip[A, B](xs: List[A], ys: List[B]): List[(A, B)]   // as long as the shorter one
 extern fun List.join(xs: List[String], separator: String = ""): String
+extern fun List.toBytes(xs: List[Int]): Bytes   // a panic if one is not from 0 to 255
 
 // What has an order: Int, Double, String, Duration, and tuples of these, whose first items count first. Items that are equal
 // stay in their order. For the reverse of a number, sort by -n.
@@ -149,7 +162,7 @@ pub effect Actor[M] {
 // How many messages an actor lets wait. What the runtime itself sends, such as watch events, never counts or is dropped.
 pub type Mailbox = Unbounded | Bounded(capacity: Int, onFull: OnFull = Block)
 pub type OnFull =
-  | Block        // `send` waits for room, which slows the sender down; in a `finally` block it does not wait
+  | Block        // `send` waits for room, which slows the sender down; in a `finally` block neither that nor `sendWithin` waits
   | DropNewest   // the message being sent is lost
   | DropOldest   // the message that has waited longest is lost
 
@@ -218,7 +231,7 @@ pub extern fun actorName[M](name: String): ActorName[M]
 // top-level val, so that every node with the same program has it too. Only the effects with default handlers are there.
 pub extern type Entry[A, M]
 pub extern fun entry[A, M, T, E](
-  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Java, Blocking, Mutation},
+  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Files, Java, Blocking, Mutation},
   mailbox: Mailbox = Unbounded
 ): Entry[A, M]
 
@@ -278,6 +291,189 @@ pub fun recover[E, A, e](body: () -> A / {Fail[E] | e}, onErr: (E) -> A / e): A 
 
 pub fun mapFail[E, F, A, e](body: () -> A / {Fail[E] | e}, f: (E) -> F): A / {Fail[F] | e} =
   handle body() with Fail[E] { fail(err) -> fail(f(err)) }
+
+// ---- Files ----
+
+pub record FileError(path: String, problem: FileProblem)
+pub type FileProblem =
+  | Missing
+  | NoAccess
+  | NotText
+  | WrongKind   // a folder where a file is needed, or the other way round
+  | NotEmpty    // a folder that has something in it cannot be deleted
+  | OtherProblem(message: String)
+pub record FileInfo(size: Int, isFolder: Boolean)   // the size of a folder is 0
+
+// Programs call the functions below. Only a handler has to do with the operations: a failure in one of its clauses would end
+// the whole `handle`, so they give a result, which the functions turn into a failure where they are called.
+pub type FileResult[A] = FileOk(value: A) | FileFailed(error: FileError)
+pub effect Files {
+  fileRead(path: String): FileResult[Bytes]
+  fileWrite(path: String, data: Bytes, append: Boolean): FileResult[Unit]
+  fileList(path: String): FileResult[List[String]]
+  fileStat(path: String): FileResult[Option[FileInfo]]
+  folderCreate(path: String): FileResult[Unit]
+  fileDelete(path: String): FileResult[Unit]
+  fileMove(from: String, to: String): FileResult[Unit]
+}
+
+fun orFail[A](r: FileResult[A]): A / {Fail[FileError]} = match r {
+  FileOk(a) -> a
+  FileFailed(e) -> fail(e)
+}
+
+// The whole file, of 2 GB at most. Paths have / between names, and start from the folder that the program runs in.
+pub fun readBytes(path: String): Bytes / {Files, Fail[FileError]} = orFail(fileRead(path))
+pub fun readText(path: String): String / {Files, Fail[FileError]} = match readBytes(path).toText {
+  Some(text) -> text
+  None -> fail(FileError(path, NotText))
+}
+
+// These two make the file, or replace what is in it. If they fail or are cancelled, a part may have been written.
+pub fun writeBytes(path: String, data: Bytes): Unit / {Files, Fail[FileError]} = orFail(fileWrite(path, data, false))
+pub fun writeText(path: String, text: String): Unit / {Files, Fail[FileError]} = writeBytes(path, text.toBytes)
+pub fun appendText(path: String, text: String): Unit / {Files, Fail[FileError]} = orFail(fileWrite(path, text.toBytes, true))
+
+// The names of what is in it, without the path, sorted.
+pub fun listFolder(path: String): List[String] / {Files, Fail[FileError]} = orFail(fileList(path))
+pub fun createFolder(path: String): Unit / {Files, Fail[FileError]} = orFail(folderCreate(path))       // also those above it
+pub fun fileInfo(path: String): Option[FileInfo] / {Files, Fail[FileError]} = orFail(fileStat(path))   // None if nothing is there
+pub fun deleteFile(path: String): Unit / {Files, Fail[FileError]} = orFail(fileDelete(path))           // or an empty folder
+
+// Replaces a file at `to`, in one step: others see the old one or the new one. Both have to be on the same disk.
+pub fun moveFile(from: String, to: String): Unit / {Files, Fail[FileError]} = orFail(fileMove(from, to))
+
+// Runs the body with the files of the computer. `main` has these anyway, but a test has to ask for them.
+pub fun withFilesOnDisk[A, e](body: () -> A / {Files | e}): A / {Blocking | e} = handle body() with Files {
+  fileRead(p) -> resume(diskFileRead(p))
+  fileWrite(p, data, append) -> resume(diskFileWrite(p, data, append))
+  fileList(p) -> resume(diskFileList(p))
+  fileStat(p) -> resume(diskFileStat(p))
+  folderCreate(p) -> resume(diskFolderCreate(p))
+  fileDelete(p) -> resume(diskFileDelete(p))
+  fileMove(from, to) -> resume(diskFileMove(from, to))
+}
+
+extern fun diskFileRead(path: String): FileResult[Bytes] / {Blocking}
+extern fun diskFileWrite(path: String, data: Bytes, append: Boolean): FileResult[Unit] / {Blocking}
+extern fun diskFileList(path: String): FileResult[List[String]] / {Blocking}
+extern fun diskFileStat(path: String): FileResult[Option[FileInfo]] / {Blocking}
+extern fun diskFolderCreate(path: String): FileResult[Unit] / {Blocking}
+extern fun diskFileDelete(path: String): FileResult[Unit] / {Blocking}
+extern fun diskFileMove(from: String, to: String): FileResult[Unit] / {Blocking}
+
+// Runs the body with files of its own, which touch no disk and are gone at the end. `files` are there at the start, with
+// their folders. It fails where a disk does.
+pub fun withFilesInMemory[A, e](files: Map[String, Bytes], body: () -> A / {Files | e}): A / e = {
+  var all = files.keys.fold(emptyMap(), { m, path -> addFile(m, path, files.get(path)) })
+  handle body() with Files {
+    fileRead(path) -> resume(match find(all, path) {
+      FileOk((_, There(data))) -> FileOk(data)
+      FileOk((_, Folder)) -> failed(path, WrongKind)
+      FileOk((_, Nowhere)) -> failed(path, Missing)
+      FileFailed(e) -> FileFailed(e)
+    })
+    fileWrite(path, data, append) -> resume(match find(all, path) {
+      FileOk((_, Folder)) -> failed(path, WrongKind)
+      FileOk((key, old)) -> {
+        all = all.put(key, Some(match old { There(before) if append -> before.concat(data); _ -> data }))
+        FileOk(())
+      }
+      FileFailed(e) -> FileFailed(e)
+    })
+    fileList(path) -> resume(match find(all, path) {
+      FileOk((key, Folder)) -> FileOk(all.keys.filter { k -> above(k) == key }.map { k -> k.substring(key.size + 1, k.size) }.sort)
+      FileOk((_, There(_))) -> failed(path, WrongKind)
+      FileOk((_, Nowhere)) -> failed(path, Missing)
+      FileFailed(e) -> FileFailed(e)
+    })
+    fileStat(path) -> resume(FileOk(match find(all, path) {
+      FileOk((_, There(data))) -> Some(FileInfo(data.size, false))
+      FileOk((_, Folder)) -> Some(FileInfo(0, true))
+      _ -> None
+    }))
+    folderCreate(path) -> {
+      val (now, result) = makeFolder(all, path)
+      all = now
+      resume(match result { FileOk(_) -> FileOk(()); FileFailed(e) -> FileFailed(e) })
+    }
+    fileDelete(path) -> resume(match find(all, path) {
+      FileOk((_, Nowhere)) -> failed(path, Missing)
+      FileOk((key, _)) if key == "" || all.keys.any({ k -> above(k) == key }) -> failed(path, NotEmpty)
+      FileOk((key, _)) -> { all = all.remove(key); FileOk(()) }
+      FileFailed(e) -> FileFailed(e)
+    })
+    fileMove(from, to) -> resume(match (find(all, from), find(all, to)) {
+      (FileFailed(e), _) -> FileFailed(e)
+      (FileOk((_, Nowhere)), _) -> failed(from, Missing)
+      (_, FileFailed(e)) -> FileFailed(e)
+      (FileOk((a, _)), FileOk((b, _))) if a == b -> FileOk(())
+      (_, FileOk((_, Folder))) -> failed(to, WrongKind)
+      (FileOk((_, Folder)), FileOk((_, There(_)))) -> failed(to, WrongKind)
+      (FileOk((a, _)), FileOk((b, _))) if b.startsWith(a + "/") -> failed(to, OtherProblem("a folder cannot be moved into itself"))
+      (FileOk((a, _)), FileOk((b, _))) -> {
+        all = all.keys.fold(all, { m, k -> if k == a || k.startsWith(a + "/") { moveKey(m, k, b + k.substring(a.size, k.size)) } else { m } })
+        FileOk(())
+      }
+    })
+  }
+}
+
+// The files in memory have keys such as "/a/b.txt", and folders have None. The program runs in the topmost folder, whose key is "".
+type AtPath = Nowhere | Folder | There(data: Bytes)
+
+fun failed[A](path: String, problem: FileProblem): FileResult[A] = FileFailed(FileError(path, problem))
+
+fun above(key: String): String = {
+  val names = key.split("/")
+  names.take(names.size - 1).join("/")
+}
+
+fun atKey(all: Map[String, Option[Bytes]], key: String): AtPath = match all.get(key) {
+  _ if key == "" -> Folder
+  None -> Nowhere
+  Some(None) -> Folder
+  Some(Some(data)) -> There(data)
+}
+
+// The key of a path, and what is there. Everything before the last name has to be a folder, also before a `..`.
+fun find(all: Map[String, Option[Bytes]], path: String): FileResult[(String, AtPath)] =
+  steps(path).fold(FileOk(("", Folder)), { r, name -> match r {
+    FileOk((key, Folder)) -> { val next = step(key, name); FileOk((next, atKey(all, next))) }
+    FileOk((_, Nowhere)) -> failed(path, Missing)
+    FileOk(_) -> failed(path, WrongKind)
+    FileFailed(e) -> FileFailed(e)
+  } })
+
+fun steps(path: String): List[String] = path.split("/").filter { s -> s != "" }
+fun step(key: String, name: String): String = if name == "." { key } else { if name == ".." { above(key) } else { key + "/" + name } }
+
+// Those before the one that goes wrong stay, as on a disk.
+fun makeFolder(all: Map[String, Option[Bytes]], path: String): (Map[String, Option[Bytes]], FileResult[String]) =
+  steps(path).fold((all, FileOk("")), { made, name -> match made {
+    (m, FileOk(key)) -> {
+      val next = step(key, name)
+      match atKey(m, next) {
+        There(_) -> (m, failed(path, WrongKind))
+        Folder -> (m, FileOk(next))
+        Nowhere -> (m.put(next, None), FileOk(next))
+      }
+    }
+    _ -> made
+  } })
+
+fun addFile(all: Map[String, Option[Bytes]], path: String, data: Option[Bytes]): Map[String, Option[Bytes]] = {
+  val key = steps(path).fold("", step)
+  match (makeFolder(all, above(key)), atKey(all, key)) {
+    ((m, FileOk(_)), Nowhere) if key != "" -> m.put(key, data)
+    _ -> { assert(false, "there cannot be a file '${path}' together with the others"); all }
+  }
+}
+
+fun moveKey(all: Map[String, Option[Bytes]], from: String, to: String): Map[String, Option[Bytes]] = match all.get(from) {
+  Some(there) -> all.remove(from).put(to, there)
+  None -> all
+}
 
 // ---- Concurrency ----
 
