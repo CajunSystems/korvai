@@ -100,7 +100,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     private fun header(response: DataV, name: String): String? =
         list(response[1]).firstNotNullOfOrNull { h -> (h as TupleV).items.let { (n, value) -> (value as String).takeIf { name.equals(n as String, ignoreCase = true) } } }
 
-    /** The body as text, in the encoding that the server says or else in UTF-8. */
+    /** The body as text, in the encoding that the server says or else in UTF-8, and without a byte order mark. */
     private fun text(response: DataV): String {
         val encoding = header(response, "Content-Type")?.split(';')?.drop(1)?.map { it.trim() }?.firstOrNull { it.startsWith("charset=", ignoreCase = true) }
             ?.substring("charset=".length)?.trim('"', ' ') ?: "UTF-8"
@@ -110,7 +110,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             throw JsonProblems(listOf("" to "the body has the unknown encoding $encoding"))
         }
         return try {
-            charset.newDecoder().decode((response[2] as BytesV).buffer()).toString()
+            charset.newDecoder().decode((response[2] as BytesV).buffer()).toString().removePrefix("\uFEFF")
         } catch (_: CharacterCodingException) {
             throw JsonProblems(listOf("" to "the body is no text in $encoding"))
         }

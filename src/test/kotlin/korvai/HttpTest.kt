@@ -232,6 +232,10 @@ class HttpTest : KorvaiTest() {
         assertEquals("/no-text: the body is no text in UTF-8", live("told { httpGet(at(\"/no-text\")).text }"))
         assertEquals("/no-text: the body is no text in UTF-8", live("told { httpGet(at(\"/no-text\")).json[Order]() }"))
         assertEquals("/odd: the body has the unknown encoding klingon", live("told { httpGet(at(\"/odd\")).text }"))
+        // Some servers begin with a byte order mark, which is no part of the text. Later on it is a character like any other.
+        fun marked(read: String) = live("withHttpAnswers({ _ -> HttpResponse(200, body = [239, 187, 191, 91, 34, 239, 187, 191, 34, 93].toBytes) }) { told { httpGet(\"u\").$read } }")
+        assertEquals("[1]", marked("json[List[String]]().flatMap { s -> [s.size] }"))
+        assertEquals("[\"\uFEFF\"]", marked("text"))
         fun answers(body: String) = live("withHttpAnswers({ _ -> HttpResponse(200, body = \"$body\".toBytes) }) { told { httpGet(\"u\").json[List[Even]]() } }")
         assertEquals("[Even(2), Even(4)]", answers("[2, 4]"))
         assertContains(answers("[2, 3]"), "u: [1]: ")
