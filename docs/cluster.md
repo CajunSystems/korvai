@@ -1,5 +1,9 @@
 # Clustering as easy as on the BEAM
 
+A node is one running copy of a program, with a name. A cluster is several nodes that know each other, on one machine or on many. An actor
+on one node can then send messages to an actor on another in the same way as to its own. The BEAM is the virtual machine of Erlang and Elixir, where this
+has long been easy, and the model for what follows.
+
 **Built:** real nodes (`korvai run --node a`, see `examples/cluster-chat.krv`) and simulated ones
 (`Runtime.deterministic(seed).cluster(...)`, see `examples/leader.krv`), with names, groups, `send`, `ask` and
 `watch` between nodes, `spawnOn` to start actors on others, discovery by DNS, and `korvai cluster status`.
@@ -186,7 +190,7 @@ send(w, Pause)
   not protected by either: if its actor is slower than the network, it grows as it would on one node.
 - **What nodes say among themselves does not wait**: names, groups, watches and the messages of `finally` blocks. If 64 MB of
   it are queued, the connection is given up.
-- **`NodeLost` is a suspicion.** The node may be alive behind a partition, and its actors may still be running.
+- **`NodeLost` is a suspicion.** The node may be alive behind a partition, a network that is cut between the two, and its actors may still be running.
 - **Names are eventually consistent.** After a partition two nodes may hold the same name; on healing one registration
   wins and the other actor gets a message. A guaranteed singleton needs consensus, which is out of scope.
 - **Closures do not travel.** `spawnOn` takes an entry and a sendable argument, because nodes may run different
