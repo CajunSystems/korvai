@@ -104,7 +104,7 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 
 ## v0.5: Part of the JVM
 
-Of 1, a program can call the JDK; [`java.md`](java.md#in-which-steps) has the steps.
+Of 1, a program can call the JDK and libraries; [`java.md`](java.md#in-which-steps) has the steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |

@@ -655,10 +655,10 @@ class CompilerTest : KorvaiTest() {
     fun `a build does not replace the program's source`(@org.junit.jupiter.api.io.TempDir dir: File) {
         val source = File(dir, "server").also { it.writeText("fun main() = ()") }
         File(dir, "lib").mkdir()
-        assertEquals("it is the program's source", unwritable(listOf(source), source))
-        assertEquals("it is the program's source", unwritable(listOf(source), File(dir, "lib/../server")))
+        assertEquals("it is one of the files that the program is made from", unwritable(listOf(source), source))
+        assertEquals("it is one of the files that the program is made from", unwritable(listOf(source), File(dir, "lib/../server")))
         val module = File(dir, "lib/module.krv").also { it.writeText("") }
-        assertEquals("it is the program's source", unwritable(listOf(source, module), module))
+        assertEquals("it is one of the files that the program is made from", unwritable(listOf(source, module), module))
         assertEquals("it is a folder", unwritable(listOf(source), File(dir, "lib")))
         assertEquals(null, unwritable(listOf(source), File(dir, "server.jar")))
         File(dir, "old").writeText("")

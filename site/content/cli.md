@@ -40,6 +40,22 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 - A file that is not in UTF-8 or cannot be written stays as it was. The others are still formatted, and the exit code is 1.
 - A changed file is replaced, not written over, so its folder has to be writable. A hard link to it keeps the old text, and the file belongs to whoever ran the command.
 
+## Java libraries
+
+`--class-path` names the jars whose classes a program [declares](java.md), with all that they need themselves. Every command that reads the program needs it:
+
+```console skip
+$ korvai run --class-path 'lib/*' orders.krv
+$ korvai build --class-path 'lib/*' orders.krv
+built orders.jar and orders-libs, which it needs next to it
+$ java -jar orders.jar
+```
+
+- Functions of a library have the effect `Blocking`, not `Java`.
+- Several jars are separated by `:`, or by `;` on Windows. `lib/*` means all jars in the folder `lib`; put it in quotes, so that the shell leaves it alone. The option can be given several times.
+- `korvai build` copies the jars to a folder next to the program's own, and `--native` puts them into the executable.
+- The exit code is 2 if one of them is not there or not a jar.
+
 ## Denying effects
 
 `korvai check --deny <Effect> <file>` also rejects a program that has that effect where nothing in the program handles it. Give `--deny` several times for several effects.

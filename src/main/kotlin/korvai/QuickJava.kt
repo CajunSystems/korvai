@@ -25,7 +25,7 @@ object QuickJava {
 
     /**
      * These hold objects of any class, and may call [OF_CONTENTS] for them. Others of their methods only compare what they hold with what they
-     * are given, or sort it. No class of the JDK waits in that. One of a library could, so this has to change before a program can use any.
+     * are given, or sort it. No class of the JDK waits in that. One of a library could, see [isQuickWithLibraries].
      */
     private val HOLDERS = named(
         "java.util.",
@@ -70,6 +70,25 @@ object QuickJava {
         for (i in args.indices) if (!(if (i == 0 && kind == JavaKind.METHOD) isQuickReceiver(args[i]) else holdsValues(args[i]))) return false
         return true
     }
+
+    /**
+     * Whether what [isQuickOn] allows also holds if a program has libraries. A collection can then hold objects whose `compareTo` waits, or have
+     * a comparator that does. The other methods here only ever ask what they are given, such as `x.equals(held)`, and that is no such object.
+     */
+    fun isQuickWithLibraries(member: String, args: Array<Any?>): Boolean {
+        val c = ((args.firstOrNull() as? JavaV)?.value ?: return true).javaClass
+        return when {
+            CLASSES.get(c) != Sort.HOLDER -> true
+            c.name in SORTED -> false
+            // Where many keys have the same hash, adding one compares those that are there.
+            c.name in HASHED -> member in OF_HASHED
+            else -> member != "sort"
+        }
+    }
+
+    private val SORTED = named("java.util.", "PriorityQueue TreeMap TreeSet")
+    private val HASHED = named("java.util.", "HashMap HashSet LinkedHashMap LinkedHashSet")
+    private val OF_HASHED = setOf("contains", "containsKey", "containsValue", "get", "getOrDefault", "isEmpty", "size")
 
     private fun isQuickReceiver(v: Any?) = if (v is JavaV) CLASSES.get(v.value.javaClass) != Sort.OTHER else holdsValues(v)
 

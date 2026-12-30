@@ -1097,8 +1097,9 @@ The two slow ones put threads to sleep and wake them for each call. As soon as t
   sleeps, but not on a single processor. In a test of the hand-off alone that took 3 µs instead of 23. Threads that are used again and look for work too took 0.2 µs, but
   then an interrupt that comes late could reach the next call.
 - **v0.5, `korvai build --library`:** its methods can call `Live.start`, and need a way to keep a `Live` between calls.
-- **v0.5, libraries on the class path:** none of their classes is on the list, so all their calls are `Blocking`, also cheap ones.
-  And `contains`, `sort` and the like of a collection must not be `Java` any more if it can hold their objects, as those can wait in `equals` or `compareTo`.
+- **v0.5, libraries on the class path** (done): none of their classes is on the list, so all their calls are `Blocking`, also cheap ones. If a program has
+  libraries, what sorts or compares the contents of a collection runs like `Blocking` too, as an object of a library can wait in `compareTo`. A call that blocks
+  sets the context class loader of its thread, and puts back what was there, as it can be the thread of a worker.
 
 ## 20. What step 8 did
 

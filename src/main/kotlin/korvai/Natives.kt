@@ -19,7 +19,7 @@ import kotlinx.collections.immutable.toPersistentList
  * What a program has besides its own code: the functions of the prelude that are not written in Korvai, and the world outside. [all]
  * are the constructors of the whole program, those of the [prelude] included.
  */
-class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host) : korvai.rt.Host {
+class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, private val libraries: LibraryLoader? = null) : korvai.rt.Host {
     private val library = Library(prelude)
     private val byType = all.associateBy { it.type to it.name }
 
@@ -85,10 +85,11 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host) : ko
         val option = library::option
         return Native { cx, args, pos ->
             Operations.java(cx, call.name, call.refusal, {
-                val given = call.given(args, option, pos)
+                val given = call.given(args, libraries, option, pos)
                 object : Foreign {
-                    override fun blocks() = call.blocks || !QuickJava.isQuickOn(call.kind, args)
-                    override fun call() = call.call(given, option, pos)
+                    private val blocks = call.blocks || !QuickJava.isQuickOn(call.kind, args) || libraries != null && !QuickJava.isQuickWithLibraries(call.member, args)
+                    override fun blocks() = blocks
+                    override fun call() = if (blocks) call.callBlocking(given, option, pos) else call.call(given, option, pos)
                     override fun failure(e: Throwable): Any {
                         val (kinds, message) = call.failure(e, pos)
                         return library.data("JavaError", kinds.toPersistentList(), message)

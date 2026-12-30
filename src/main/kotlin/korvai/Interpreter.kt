@@ -49,7 +49,7 @@ private fun matchAll(ps: List<Pattern>, vs: Array<Any?>, env: Env?): Any? {
  * compiler this never asks what can pause, as everything may.
  */
 class Interpreter(private val main: Module, prelude: Module, host: Host) : Program {
-    private val natives = Natives(prelude.ctors.values.map { it.tag }, inOrder(main, prelude).flatMap { m -> m.ctors.values.map { it.tag } }, host)
+    private val natives = Natives(prelude.ctors.values.map { it.tag }, inOrder(main, prelude).flatMap { m -> m.ctors.values.map { it.tag } }, host, main.libraries.loader)
     private val globals = ConcurrentHashMap<Decl, Any>()
 
     /** Functions and operations as values, which are always the same. */
