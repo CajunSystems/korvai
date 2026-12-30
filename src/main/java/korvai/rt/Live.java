@@ -57,7 +57,7 @@ public final class Live extends Scheduler {
 
     /** The same on a node of a cluster, which may be null. */
     public Object run(Body body, ClusterNode node) {
-        CompletableFuture<Object> program = start(body, node);
+        CompletableFuture<Object> program = start(body, node, true);
         boolean interrupted = false;
         try {
             for (;;) try {
@@ -73,15 +73,18 @@ public final class Live extends Scheduler {
         }
     }
 
+    /** Whether this thread is one of a runtime, which can call Java but must not wait for a program. */
+    public static boolean isWorker() { return LiveWorker.isCurrent(); }
+
     /**
      * For code of Java that calls the program: starts {@code body} as {@link #run} does, without waiting for it. To cancel what this gives is
      * to cancel the program, and it is done only once that has ended.
      */
-    public CompletableFuture<Object> start(Body body) { return start(body, null); }
+    public CompletableFuture<Object> start(Body body) { return start(body, null, false); }
 
-    private CompletableFuture<Object> start(Body body, ClusterNode node) {
+    private CompletableFuture<Object> start(Body body, ClusterNode node, boolean isWaitedFor) {
         if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
-        Started program = new Started(this, node);
+        Started program = new Started(this, node, isWaitedFor);
         synchronized (programs) {
             if (shutdown) throw new IllegalStateException("the runtime has been shut down");
             programs.add(program);

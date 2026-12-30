@@ -181,6 +181,11 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 b.invokevirtual(NATIVES, "main", method(VOID, FN, POS)).return_()
             }
         }
+        if (module.exports.isNotEmpty()) cb.withMethodBody("\$exports", method(FN.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->
+            val body = Body(b, null)
+            body.array(FN, module.exports.size) { i -> body.lambda(lower.value(module.exports[i])) }
+            b.areturn()
+        }
         cb.withMethodBody("\$constructors", method(CTOR.arrayType()), ACC_PUBLIC or ACC_STATIC) { b ->
             val ctors = module.ctors.values.toList()
             Body(b, null).array(CTOR, ctors.size) { b.getstatic(self, field(ctors[it]), CTOR) }

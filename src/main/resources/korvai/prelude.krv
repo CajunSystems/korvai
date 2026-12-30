@@ -30,6 +30,18 @@ extern fun Int.minute(n: Int): Duration
 extern fun Int.minutes(n: Int): Duration
 extern fun Double.toInt(x: Double): Int
 
+extern fun Double.abs(x: Double): Double
+extern fun Double.floor(x: Double): Double   // the next whole number that is not above it
+extern fun Double.ceil(x: Double): Double    // and not below it
+extern fun Double.round(x: Double): Double   // the nearest one, and of two the higher
+extern fun Double.sqrt(x: Double): Double    // NaN below 0
+extern fun Double.pow(x: Double, y: Double): Double
+extern fun Double.exp(x: Double): Double
+extern fun Double.log(x: Double): Double   // the natural logarithm: of 0 it is -Infinity, below NaN
+extern fun Double.sin(x: Double): Double   // of an angle in radians, as for the next two
+extern fun Double.cos(x: Double): Double
+extern fun Double.tan(x: Double): Double
+
 extern fun String.size(s: String): Int
 extern fun String.isEmpty(s: String): Boolean
 extern fun String.contains(s: String, part: String): Boolean

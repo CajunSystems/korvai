@@ -3830,6 +3830,27 @@ class DataTest : KorvaiTest() {
     )
 
     @Test
+    fun `there is some maths`() = assertEquals(
+        """
+        [-2.0, -1.0, 0.0, 0.0, 0.0, 1.0, 3.0]
+        [-1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 3.0]
+        [-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0]
+        1.5 NaN Infinity 9007199254740993
+        3.0 NaN 1024.0 0.0 1.0 -Infinity 0.0 1.0 0.0
+        """.trimIndent(),
+        main(
+            """
+            val xs = [-1.5, -0.5, -0.0, 0.0, 0.49999999999999994, 1.0, 3.0]
+            println(xs.map({ x -> x.floor }).toString)
+            println(xs.map({ x -> x.ceil }).toString)
+            println(xs.map({ x -> x.round }).toString)
+            println("${'$'}{(-1.5).abs} ${'$'}{(-1.0).sqrt.round} ${'$'}{(1.0 / 0.0).round} ${'$'}{4503599627370497.0.pow(1.0).round.toInt * 2 - 1}")
+            println("${'$'}{9.0.sqrt} ${'$'}{(-1.0).log} ${'$'}{2.0.pow(10.0)} ${'$'}{1.0.log} ${'$'}{0.0.exp} ${'$'}{0.0.log} ${'$'}{0.0.sin} ${'$'}{0.0.cos} ${'$'}{0.0.tan}")
+            """,
+        ),
+    )
+
+    @Test
     fun `patterns look into fields of every kind`() = assertEquals(
         "zero\nfalse 2.5\nleft 3\nleaf",
         main(

@@ -37,10 +37,12 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     /** While something runs. */
     private var live: Live? = null
 
+    /** Starts the threads, which stay until whoever calls this shuts them down. */
+    fun open(): Live = Live(Runtime.getRuntime().availableProcessors(), this).also { live = it }
+
     /** Has the threads for what [block] runs. */
     fun <A> running(block: () -> A): A {
-        val threads = Live(Runtime.getRuntime().availableProcessors(), this)
-        live = threads
+        val threads = open()
         try {
             return block()
         } finally {
@@ -78,6 +80,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             }
         }
     }
+    /** [v] as an `Option`, where null is `None`. */
+    fun option(v: Any?) = library.option(v)
+
     fun externVal(name: String): Any? = if (name == "Runtime") RuntimesV else error("extern val $name is not implemented")
     fun extern(name: String): Native = natives[name] ?: error("extern fun $name is not implemented")
 

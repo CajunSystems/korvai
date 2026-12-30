@@ -49,6 +49,7 @@ private val NOT_NATIVE = mapOf(
     NativeListTest::class to "looks for class files, which an executable does not have",
     JavaTest::class to "runs programs that call Java, whose classes an executable cannot load; NativeBuild checks and builds some",
     LibrariesTest::class to "the same",
+    JavaApiTest::class to "compiles programs of Java; NativeBuild makes a library too",
     JdkSymbolsTest::class to "compares with the classes of the JVM that it runs on",
 )
 
@@ -152,6 +153,15 @@ class NativeBuild {
         source.writeText("extern type U = \"java.net.Uri\"\nextern type V = \"java.net.URI\"\nfun main() = ()")
         val wrong = execute(NATIVE_KORVAI, "check", source.path)
         assertEquals(true, "the JDK has no class java.net.Uri" in wrong && "java.net.URI" !in wrong.lines().first() && wrong.endsWith(" 1"), wrong)
+    }
+
+    @Test
+    fun `a library for Java is built`(dir: File) {
+        val source = File(dir, "shop.krv").also { it.writeText("pub fun total(ns: List[Int]): Int = ns.fold(0, { a, b -> a + b })") }
+        val jar = File(dir, "shop.jar").path
+        assertEquals("built $jar\n  com.acme.Shop: total 0", execute(NATIVE_KORVAI, "build", "--library", "--package", "com.acme", "-o", jar, source.path))
+        val main = File(dir, "Main.java").also { it.writeText("void main() { System.out.println(com.acme.Shop.total(java.util.List.of(1L, 2L))); }") }
+        assertEquals("3 0", execute(java, "-cp", jar, main.path))
     }
 
     @Test

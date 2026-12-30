@@ -179,7 +179,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | `src/main/kotlin/korvai/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
 | [`docs/spec-review.md`](docs/spec-review.md) | Problems found in the draft spec, and what the interpreter does about each |
 | [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
-| [`docs/java.md`](docs/java.md) | Calling Java: how it is declared, what is checked, and what is not built yet |
+| [`docs/java.md`](docs/java.md) | Calling Java, and Korvai from Java: how it is declared, what is checked, and what is not built yet |
 | [`docs/semantics.md`](docs/semantics.md) | What is guaranteed when things fail, are cancelled or are restarted |
 | [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |
 | [`docs/roadmap.md`](docs/roadmap.md) | What comes next, and what does not |

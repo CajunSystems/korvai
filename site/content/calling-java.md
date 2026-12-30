@@ -136,6 +136,18 @@ built stock.jar and stock-libs, which it needs next to it
 
 `--native` makes one executable of it all, if the library supports that. H2 does.
 
+## The other way round
+
+A Java program can call Korvai too. `korvai build --library` makes a jar with a class for each file, and a static method for each `pub` function whose types Java has:
+
+```console skip
+$ korvai build --library --package com.example.shop shop.krv
+built shop.jar
+  com.example.shop.Shop: total, buy
+```
+
+Put `shop.jar` on the class path like any other. Failures and panics become exceptions, and an `Option` an object that may be `null`. [Korvai from Java](java.md#korvai-from-java) has an example and the rules.
+
 ## When it does not work
 
 | What you see | What to do |

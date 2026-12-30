@@ -29,6 +29,9 @@ class Library(prelude: List<Ctor>) {
         }
     }
 
+    /** Those of `StrictMath` give the same on every computer, so a deterministic run does too. The ones of `Math` that are used here do as well. */
+    private fun maths(f: (Double) -> Double) = Simple { a, _ -> oneZero(f(a[0] as Double)) }
+
     /** An empty [separator] splits [s] into its characters, and leaves those whole that take two places. */
     private fun split(s: String, separator: String): List<String> =
         if (separator.isEmpty()) s.codePoints().toArray().map(Character::toString) else s.split(separator)
@@ -44,6 +47,17 @@ class Library(prelude: List<Ctor>) {
         "Int.minute" to duration(60_000_000_000),
         "Int.minutes" to duration(60_000_000_000),
         "Double.toInt" to Simple { a, _ -> (a[0] as Double).toLong() },
+        "Double.abs" to maths(Math::abs),
+        "Double.floor" to maths(Math::floor),
+        "Double.ceil" to maths(Math::ceil),
+        "Double.round" to maths { x -> Math.floor(x).let { if (x - it >= 0.5) it + 1 else it } },
+        "Double.sqrt" to maths(Math::sqrt),
+        "Double.pow" to Simple { a, _ -> oneZero(StrictMath.pow(a[0] as Double, a[1] as Double)) },
+        "Double.exp" to maths(StrictMath::exp),
+        "Double.log" to maths(StrictMath::log),
+        "Double.sin" to maths(StrictMath::sin),
+        "Double.cos" to maths(StrictMath::cos),
+        "Double.tan" to maths(StrictMath::tan),
         "String.size" to Simple { a, pos -> string(a[0], pos).length.toLong() },
         "String.isEmpty" to Simple { a, pos -> string(a[0], pos).isEmpty() },
         "String.contains" to Simple { a, pos -> string(a[1], pos) in string(a[0], pos) },

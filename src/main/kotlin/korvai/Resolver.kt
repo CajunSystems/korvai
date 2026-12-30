@@ -16,8 +16,18 @@ class Module(
     /** What is wrong with its types if that is only that `Mutation` is missing: who shares a `var` comes first. */
     var unsaid = emptyList<KorvaiError>()
 
+    private val compiling = lazy { CompiledModule(this) }
+
     /** This module as JVM bytecode. */
-    val compiled by lazy { CompiledModule(this) }
+    val compiled by compiling
+
+    /** The functions that Java can call in a library, which have to be known before it is compiled. */
+    var exports = emptyList<FunDecl>()
+        set(fs) {
+            check(!compiling.isInitialized())
+            field = fs
+        }
+
     val lowered by lazy { Lower(this).also { it.lower() } }
 
     /** Built-in methods by receiver type and name. */

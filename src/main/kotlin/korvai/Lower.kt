@@ -180,6 +180,8 @@ class Lower(private val module: Module) {
     /** A top-level function as a value, also for tail calls between functions that call each other. */
     fun value(f: IrFun) = bridge(f, f.name, f.params.size, f.pos) { ICall(f, it, f.pos) }
 
+    fun value(d: FunDecl) = value(irFun(d))
+
     private fun extern(d: FunDecl, args: List<Ir>, pos: Pos): Ir {
         return if (d.java == null) ICallNative(d.fullName, args, pos, pauses(d.signature.row) || d.fullName in RUNS) else ICallJava(d.java.call, args, pos)
     }

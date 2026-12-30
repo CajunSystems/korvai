@@ -91,11 +91,8 @@ private fun copy(jars: List<File>, dir: File): List<String> {
     return names
 }
 
-/**
- * Writes [main] to [out] as a jar that `java -jar` runs, with the runtime in it. The same program makes the same jar. Its
- * libraries go to the [librariesFolder].
- */
-fun buildJar(main: Module, prelude: Module, out: File, name: String) {
+/** Takes the files that a program needs to run, by their paths: this runtime and its libraries. */
+private fun runtime(): TreeMap<String, ByteArray> {
     val entries = TreeMap<String, ByteArray>()
     val embedded = Korvai::class.java.getResourceAsStream(RUNTIME)
     if (embedded != null) JarInputStream(embedded).use { jar ->
@@ -111,7 +108,31 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
         n == JarFile.MANIFEST_NAME || n.endsWith("module-info.class") || n.startsWith("META-INF/maven/") ||
             n.endsWith(".kotlin_module") || n.endsWith(".kotlin_builtins") || n == "korvai/prelude.krv"
     }
+    return entries
+}
 
+/** Writes a jar with these files. The same ones make the same jar. */
+private fun writeJar(out: File, manifest: Manifest, entries: Map<String, ByteArray>) = JarOutputStream(out.outputStream().buffered()).use { jar ->
+    fun put(name: String, write: () -> Unit) {
+        jar.putNextEntry(ZipEntry(name).also { it.time = 0 })
+        write()
+        jar.closeEntry()
+    }
+    put(JarFile.MANIFEST_NAME) { manifest.write(jar) }
+    for ((name, bytes) in entries) put(name) { jar.write(bytes) }
+}
+
+/** For native-image, and for a Java program that calls Korvai. */
+private fun Manifest.classPath(libraries: List<String>) {
+    mainAttributes[Attributes.Name.CLASS_PATH] = libraries.joinToString(" ") { URI(null, null, it, null).rawPath }
+}
+
+/**
+ * Writes [main] to [out] as a jar that `java -jar` runs, with the runtime in it. The same program makes the same jar. Its
+ * libraries go to the [librariesFolder].
+ */
+fun buildJar(main: Module, prelude: Module, out: File, name: String) {
+    val entries = runtime()
     val sources = inOrder(main, prelude)
     val modules = sources.map { it.compiled }
     val program = modules.map { it.className.replace('.', '/') }
@@ -132,18 +153,26 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
         this[Attributes.Name.MANIFEST_VERSION] = "1.0"
         this[Attributes.Name.MAIN_CLASS] = Standalone::class.java.name
         if (libraries.isNotEmpty()) {
-            // For native-image.
-            this[Attributes.Name.CLASS_PATH] = libraries.joinToString(" ") { URI(null, null, it, null).rawPath }
+            manifest.classPath(libraries)
             this[Attributes.Name("Enable-Native-Access")] = "ALL-UNNAMED"
         }
     }
-    JarOutputStream(out.outputStream().buffered()).use { jar ->
-        fun put(name: String, write: () -> Unit) {
-            jar.putNextEntry(ZipEntry(name).also { it.time = 0 })
-            write()
-            jar.closeEntry()
-        }
-        put(JarFile.MANIFEST_NAME) { manifest.write(jar) }
-        for ((name, bytes) in entries) put(name) { jar.write(bytes) }
-    }
+    writeJar(out, manifest, entries)
+}
+
+/** Writes [main] to [out] as a jar whose classes Java programs can call, see [JavaApi]. Its libraries go to the [librariesFolder]. */
+internal fun buildLibrary(main: Module, prelude: Module, out: File, api: JavaApi) {
+    val entries = runtime()
+    val (shared, inside) = entries.entries.partition { it.key.startsWith("korvai/library/") }.let { (a, b) -> a.associate { it.toPair() } to b.associate { it.toPair() }.toMutableMap() }
+    val modules = inOrder(main, prelude).map { it.compiled }
+    for (m in modules) for ((name, bytes) in m.classes) inside[name.replace('.', '/') + ".class"] = bytes
+    shrink(inside, modules.map { it.className.replace('.', '/') } + Embedded::class.java.name.replace('.', '/'))
+    inside[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
+    inside[Embedded.EXPORTS] = api.exports().toByteArray()
+    val dir = librariesFolder(out)
+    val libraries = copy(main.libraries.jars, dir).map { "${dir.name}/$it" }
+    val manifest = Manifest()
+    manifest.mainAttributes[Attributes.Name.MANIFEST_VERSION] = "1.0"
+    if (libraries.isNotEmpty()) manifest.classPath(libraries)
+    writeJar(out, manifest, TreeMap(shared + api.files() + inside.mapKeys { api.folder + it.key }))
 }

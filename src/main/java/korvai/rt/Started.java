@@ -4,20 +4,23 @@ import java.util.concurrent.CompletableFuture;
 
 /**
  * A program that runs. It is done once the program and all that it has started have ended, with its value or the {@link korvai.Exit}
- * that ended it. What is to happen after that never runs on a thread of the runtime, so it may block.
+ * that ended it. What is to happen after that never runs on a thread of the runtime, so it may block. Only if all there is to do is to
+ * wake the one that waits, {@code isWaitedFor}, no other thread is needed for that.
  */
 final class Started extends CompletableFuture<Object> {
     private final Live rt;
     private final Root root;
 
-    Started(Live rt, ClusterNode node) {
+    Started(Live rt, ClusterNode node, boolean isWaitedFor) {
         this.rt = rt;
         this.root = new Root(rt, node) {
             @Override void over(Worker w) {
                 Started.this.rt.ended(Started.this);
-                Thread.startVirtualThread(() -> {
-                    if (exit() == null) complete(value()); else completeExceptionally(exit());
-                });
+                if (isWaitedFor) complete(); else Thread.startVirtualThread(this::complete);
+            }
+
+            private void complete() {
+                if (exit() == null) Started.this.complete(value()); else completeExceptionally(exit());
             }
         };
     }

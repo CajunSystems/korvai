@@ -14,6 +14,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | Runtime | Pausing decided when compiling | Fibers, actors and handlers need no threads, no JDK-internal API and no global lock, and the [targets](runtime-rewrite.md#3-goals-non-goals-targets) are met |
 | Mutation | A row that tells the whole truth | A function value that changes a captured `var` says so in its type, and "no row" means pure for function values too |
 | v0.5 | Part of the JVM | A program uses an ordinary Java library, and a Java program calls Korvai |
+| Everyday data | What a first real program had to write itself | That program needs no helpers of its own for lists, durations, records and files, and its tests still touch no disk |
 | v0.6 | Clusters in production | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
 
 ## v0.2: Trust the core
@@ -104,14 +105,32 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 
 ## v0.5: Part of the JVM
 
-Of 1, a program can call the JDK and libraries; [`java.md`](java.md#in-which-steps) has the steps.
+1 and 2 are done; [`java.md`](java.md#in-which-steps) has the steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Call Java through the effects `Java` and `Blocking` | L | In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
-| 2 | Call Korvai from Java | M | Only `pub` functions whose effects have default handlers |
+| 1 | Call Java through the effects `Java` and `Blocking` | L | Done. In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
+| 2 | Call Korvai from Java | M | Done: `korvai build --library`. Only `pub` functions whose effects have default handlers, see [java.md](java.md#korvai-from-java) |
 | 3 | A manifest: dependencies pinned by hash, and build options | L | Starts with folders and git, no registry. Names jars too |
 | 4 | A version policy for the language and the JDK | S | |
+
+## Everyday data
+
+**Next,** before the manifest and the version policy of v0.5: every program meets these gaps, and most of them are small. They come from the
+first program for a real use case, which reads CSV and writes a report. It also shows that v0.3 did not quite
+reach its goal: a tool that parses text still needed helper functions.
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | More `List` methods: `concat`, `prepend`, `distinct`, `sort`, `sortBy`, and what is found missing next to them, such as `get`, `take`, `last`, `any`, `all`, `zip`, `groupBy` and `join` | M | Sorting is stable. To settle first: what has an order, as there are no type classes. `Int`, `Double`, `String` and `Duration` do; for the rest `sortBy` takes a key, or a function that compares |
+| 2 | Numbers from a `Duration`: `toMillis` and `toSeconds`, and `*` and `/` by a number. `+`, `-` and `<` work already | S | There are only ways to make one from a number, so the program asked `java.time.Duration`, which a deterministic run cannot |
+| 3 | List patterns: `[]`, `[a, b]`, `[first, ..rest]` | M | For `match` on lists, such as the fields of a line of CSV. The check that a `match` is complete has to know about lengths |
+| 4 | A copy of a record with some fields changed | M | Only syntax to choose: `seat.copy(taken = true)` or `{ seat with taken = true }`. It replaces helpers such as `withSeat`, which have to list every field and change whenever one is added |
+| 5 | Say clearly that functions work as methods | S | They do already: with `fun up(p: P): P`, `p.up()` is a call of it. The guide for agents and the tour should show it for a type of one's own. To look at: two types in a file cannot both have a function of the same name |
+| 6 | `Bytes`, and an effect for files with a default handler | L | Read, write, list and delete, with failures in the row. A second handler keeps the files in memory, so that tests and deterministic runs touch no disk. Until then [the guide](https://cajunsystems.github.io/korvai/calling-java/) shows how to declare `java.nio.file` |
+| 7 | An effect for HTTP requests | L | The same for a client, over the one of the JDK. Needs 6 for `Bytes`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
+
+1 to 5 come first, in any order. 6 needs a short design, as its handler for tests decides what the operations can promise.
 
 ## v0.6: Clusters in production
 

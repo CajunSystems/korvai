@@ -58,6 +58,14 @@ $ java -jar orders.jar
 - `korvai build` copies the jars to a folder next to the program's own, and `--native` puts them into the executable.
 - The exit code is 2 if one of them is not there or not a jar.
 
+## Libraries for Java
+
+`korvai build --library` makes a jar that Java programs [call](java.md#korvai-from-java). The file needs no `main`.
+
+- It lists the methods that Java gets, and on the error stream the `pub` functions that it leaves out, with the reason. If none is left, the exit code is 1.
+- `--package com.example.shop` names the package of the classes. Without it, the package is called after the file.
+- `--native` cannot be given as well.
+
 ## Denying effects
 
 `korvai check --deny <Effect> <file>` also rejects a program that has that effect where nothing in the program handles it. Give `--deny` several times for several effects.
