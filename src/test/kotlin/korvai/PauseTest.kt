@@ -30,6 +30,21 @@ class PauseTest : KorvaiTest() {
         for (call in listOf("f(0)", "g({ 1 })", "g({ Clock.sleep(1.millis); 1 })", "pure(0)")) assertContains(panic("println($call.toString)", decls), "stack overflow")
     }
 
+    /** The fiber blocks its thread for the run, and runs the clause meanwhile for the one that asks. */
+    @Test
+    fun `recursion without an end in a clause for somebody else`() {
+        val decls = """
+            effect Op { op(): Int }
+            fun hide(f: () -> Int): Int = f()
+            fun f(n: Int): Int / {Clock} = { Clock.sleep(0.millis); 1 + f(n + 1) }
+            fun pure(n: Int): Int = 1 + pure(n + 1)
+        """
+        for (rt in listOf("Runtime.live", "Runtime.deterministic(1)")) for (call in listOf("pure(0)", "Runtime.live().run { f(0) }")) {
+            val run = "hide({ var n = 0; handle $rt.run { par([1, 2]) { _ -> op() }.size } with Op { op() -> { n = n + 1; resume($call) } } })"
+            assertContains(panic("println($run.toString)", decls), "stack overflow", message = "$rt $call")
+        }
+    }
+
     @Test
     fun `variables of every kind survive`() = assertEquals(
         "7 2.5 true text 3 [1, 2] 9223372036854775807 0.1 false 10",
