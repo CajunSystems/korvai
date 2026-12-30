@@ -2296,6 +2296,23 @@ class CheckerTest : KorvaiTest() {
     }
 
     @Test
+    fun `copy says how to call it, and wins over a function of the program`() {
+        val r = "record R(i: Int, s: String)\n"
+        val own = "fun copy(r: R, n: Int): R = R(r.i + n, r.s)\n"
+        fun fix(call: String, decls: String = r) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", decls + "fun f(r: R) = $call") }.errors.single().fix
+        val named = "call it with named values for the fields to change, as in copy(i = ...)"
+        val other = "; to call the function 'copy' of this program, write copy(value, ...)"
+        for (call in listOf("r.copy(1)", "r.copy()")) {
+            assertEquals(named, fix(call))
+            assertEquals(named + other, fix(call, r + own))
+        }
+        assertEquals(named, fix("r.copy"))
+        assertEquals("its fields are i, s", fix("r.copy(n = 1)"))
+        assertEquals("its fields are i, s$other", fix("r.copy(n = 1)", r + own))
+        assertEquals("R(3, \"a\") R(5, \"a\")", main("val r = R(1, \"a\")\nprintln(\"${'$'}{copy(r, 2)} ${'$'}{r.copy(i = 5)}\")", r + own))
+    }
+
+    @Test
     fun `a copy holds what its fields do`() {
         val r = "record R(run: () -> Unit / {Mutation}, n: Int)\n"
         val fork = "scope { fork { (b.run)() }; () }"
