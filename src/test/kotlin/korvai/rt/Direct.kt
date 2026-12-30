@@ -46,6 +46,7 @@ class TestHost : Host {
     override fun entry(name: String) = null
     override fun println(line: String) = kotlin.io.println(line)
     override fun readLine() = ""
+    override fun disk(operation: String, args: Array<Any?>) = error("no disk")
     override fun report(actor: String, exit: Exit) = report("$actor: ${describe(exit)}")
     override fun report(problem: String) { reports += problem }
     override fun describe(exit: Exit) = when (exit) {

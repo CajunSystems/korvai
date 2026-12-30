@@ -1,7 +1,6 @@
 # Files
 
-The design for item 6 of [Everyday data](roadmap.md#everyday-data). `Bytes` is built, and the rest is not yet. The shape of the
-effect was tried out as a program, with strings for `Bytes`: failures arrive where the function is called, and many fibers can use one handler.
+How item 6 of [Everyday data](roadmap.md#everyday-data) works, and why it is as it is. [The tour](https://cajunsystems.github.io/korvai/tour/#files) shows how to use it.
 
 ## What a program looks like
 
@@ -33,10 +32,10 @@ All have `{Files, Fail[FileError]}` in their row.
 | `writeText(path, text)`, `writeBytes(path, bytes)` | Makes the file, or replaces what is in it |
 | `appendText(path, text)` | Makes the file if it is not there |
 | `listFolder(path): List[String]` | Names without the path, sorted |
-| `fileInfo(path): Option[FileInfo]` | `None` if nothing is there. Otherwise its size and whether it is a folder |
-| `createFolder(path)` | Also those above it. Fine if it is there already |
+| `fileInfo(path): Option[FileInfo]` | `None` if nothing is there. Otherwise its size, which is 0 for a folder, and whether it is one |
+| `createFolder(path)` | Also those above it, which stay if a later one fails. Fine if it is there already |
 | `deleteFile(path)` | A file or an empty folder. A failure if nothing is there |
-| `moveFile(from, to)` | Replaces a file at `to` |
+| `moveFile(from, to)` | Replaces a file at `to`, but not a folder |
 
 ```korvai
 record FileError(path: String, problem: FileProblem)
@@ -59,7 +58,7 @@ around it would work with the default handler and not with one written in Korvai
 `FileOk(value)` or `FileFailed(error)`, and the functions above call `fail`, where the program can handle it. Only those who write a handler
 see the results.
 
-- **`main` and entries have a default handler**, like `Console`. `korvai check --deny Files` rules it out.
+- **`main` and entries have a default handler**, like `Console`, and so have functions that Java calls. `korvai check --deny Files` rules it out.
 - **A deterministic run** panics without a handler inside or around it, as with `readLine`: how long a disk takes is not up to the seed.
 - **No `Blocking` in the row.** The effect is `Files`, whoever handles it. The default handler uses the threads for blocking calls, so
   other fibers go on.
@@ -77,7 +76,9 @@ The handler in memory must not promise more than a disk does, or tests pass and 
   watching a folder.
 
 `withFilesInMemory(files) { ... }` is written in Korvai, with a `Map`. Its folders are those of its files and those that the program creates. It fails
-as a disk does: a folder that is missing, one that is not empty, a file that is not there. To test a full disk, handle `Files` yourself.
+as a disk does: a folder that is missing, one that is not empty, a file that is not there. A test makes thousands of random operations on the disk and
+in memory and compares all that they give. What only a real disk has is not there: links, permissions, names that differ only in case, and an end of the
+space. To test a full disk, handle `Files` yourself.
 
 ## What breaks
 
@@ -86,12 +87,14 @@ method and has one of the new names of `Bytes` does not, for a value of type `By
 
 ## Steps
 
-1. **Done.** `Bytes`, with Java and the codec for clusters
+All are done.
+
+1. `Bytes`, with Java and the codec for clusters
 2. The effect, its functions and the default handler, in the compiler, the interpreter and the native binary
 3. `withFilesInMemory`, and the same tests run against it and a real folder, so that the two agree
 4. The guide and `links.krv` use it
 
 ## Tests ask for the disk
 
-`test` has no default handler for `Files`, so a test that forgets one does not compile. Tests of real files say so: `withFilesOnDisk { ... }`. A
-test can then never delete something by accident. `Console`, `Clock` and `Java` do have default handlers in tests; that would have been one rule less to know.
+`test` has no default handler for `Files`, so a test that forgets one does not compile. Tests of real files say so: `withFilesOnDisk { ... }`,
+which has `Blocking` in its row, so `--deny Blocking` finds it. A test can then never delete something by accident. `Console`, `Clock` and `Java` do have default handlers in tests; that would have been one rule less to know.

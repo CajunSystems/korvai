@@ -35,6 +35,9 @@ public interface Host {
     /** Waits until there is one. Stops if it is interrupted. */
     String readLine() throws InterruptedException;
 
+    /** Does what an operation of {@code Files} means, and gives its result. It may block, and stops if it is interrupted. */
+    Object disk(String operation, Object[] args);
+
     /** An actor crashed or failed and nobody else hears of it. */
     void report(String actor, Exit exit);
     void report(String problem);

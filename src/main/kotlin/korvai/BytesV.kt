@@ -19,9 +19,12 @@ class BytesV private constructor(private val array: ByteArray, private val from:
 
     fun copy(): ByteArray = array.copyOfRange(from, from + size)
 
+    /** Cannot be written to. */
+    fun buffer(): ByteBuffer = ByteBuffer.wrap(array, from, size).asReadOnlyBuffer()
+
     /** The text that these are in UTF-8, or null if they are none. */
     fun text(): String? = try {
-        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(array, from, size)).toString()
+        Charsets.UTF_8.newDecoder().decode(buffer()).toString()
     } catch (_: CharacterCodingException) {
         null
     }

@@ -1,6 +1,6 @@
 # Files, HTTP and databases
 
-Korvai has no library for files or the network yet. The JDK has, and so do thousands of Java libraries. This page takes two programs apart that use them: one checks links, the other keeps stock in a database.
+Korvai can read and write files itself. For the network and databases it has no library yet, but the JDK has, and so do thousands of Java libraries. This page takes two programs apart that use them: one checks links, the other keeps stock in a database.
 
 Both are built in the same way:
 
@@ -12,9 +12,7 @@ The rest of the program never sees Java, and neither do its tests.
 
 ## Say what you need
 
-`links.krv` reads a file of links, and says which do not work. This is all that it wants to know from outside:
-
-{{show links.krv | effect Files}}
+`links.krv` reads a file of links, and says which do not work. Files are [built in](tour.md#files). This is all that it wants to know of the network:
 
 {{show links.krv | type Answer | effect Http}}
 
@@ -26,29 +24,18 @@ With that, the part that matters is ordinary Korvai. Each link gets three tries 
 
 `report` runs it for all links at once, with `par`.
 
-## Read a file
-
-First the declarations. `korvai check` compares them with the class files, so a wrong name or type is an error before anything runs:
-
-{{show links.krv | extern type Path | extern "java.nio.file.Files"}}
-
-- **`Java` or `Blocking`:** `Path.of` only makes an object, so `Java` will do. Reading a file waits for the disk, so it has to be `Blocking`. If you get it wrong, the checker says so.
-- **`Fail[JavaError]`** turns exceptions into failures. The checker asks for it where Java declares one.
-- **`more`** is there because the method is `of(String, String...)`. A last parameter of type `List` can be left out in calls.
-
-Then the handler. This program does not care why a file cannot be read, so every failure becomes `None`:
-
-{{show links.krv | fun withFiles}}
-
-Look at the type: `Files` goes in, and `Java` and `Blocking` come out. Nothing can handle those two, so `main` shows that this program calls Java, and `korvai check --deny Blocking` would refuse it.
-
 ## Ask a server
 
-The JDK's HTTP client needs a few more declarations, one block for each class:
+The JDK has an HTTP client. First the declarations, one block for each class. `korvai check` compares them with the class files, so a wrong name or type is an error before anything runs:
 
 {{show links.krv | extern type HttpClient | extern "java.net.http.HttpClient"}}
 
+- **`Java` or `Blocking`:** `URI.create` only makes an object, so `Java` will do. Sending a request waits for the network, so it has to be `Blocking`. If you get it wrong, the checker says so.
+- **`Fail[JavaError]`** turns exceptions into failures. The checker asks for it where Java declares one.
+
 `request` stands for Java's `send`, since `send` in Korvai is for actors.
+
+Then the handler. `Http` goes in, and `Java` and `Blocking` come out. Nothing can handle those two, so `main` shows that this program calls Java, and `korvai check --deny Blocking` would refuse it.
 
 {{show links.krv | fun fetch | fun reason}}
 
@@ -57,7 +44,7 @@ The JDK's HTTP client needs a few more declarations, one block for each class:
 - **`timeout` reaches into Java.** When the ten seconds are over, the thread in `send` is interrupted, and the client gives up the request.
 - **A failure becomes a value.** If it left the clause as a failure, it would end the whole `handle`, and one bad link would end the program.
 
-`main` puts the handlers around the program:
+`main` puts the handler around the program:
 
 {{show links.krv | fun main}}
 
@@ -76,12 +63,13 @@ A test handles `Http` with servers that it makes up. One takes half an hour to a
 
 ```console
 $ korvai test examples/links.krv
+ok    a file has a link in each line
 ok    tells broken links from good ones
 ok    a server may restart
-2 passed, 0 failed
+3 passed, 0 failed
 ```
 
-There is no network, no port and no mock library, and no waiting either: in a [deterministic run](testing.md) time is virtual. Such a run cannot call Java at all, so a test that forgets a handler does not compile or stops at once, and never asks a real server by accident.
+There is no file, no network, no port and no mock library, and no waiting either: in a [deterministic run](testing.md) time is virtual. Such a run cannot call Java at all, so a test that forgets a handler does not compile or stops at once, and never asks a real server by accident.
 
 ## Use a database
 

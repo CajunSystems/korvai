@@ -21,6 +21,7 @@ import kotlinx.collections.immutable.toPersistentList
  */
 class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, private val libraries: LibraryLoader? = null) : korvai.rt.Host {
     private val library = Library(prelude)
+    private val disk = Disk(library)
     private val byType = all.associateBy { it.type to it.name }
 
     /** Complete once the program's top-level vals have their values. */
@@ -28,6 +29,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     private val natives = library.functions.mapValues { (_, f) -> Native { _, a, pos -> f(a, pos) } } + waiting + mapOf(
         "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
         "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
+        *FILES.map { op -> "disk${op.replaceFirstChar(Char::uppercase)}" to Native { cx, a, pos -> Operations.disk(cx, op, pos, *a) } }.toTypedArray(),
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
             EntryV(a[2] as String, a[3] as String, a[0], Operations.limit(a[1]), pos).also { entries[it.name] = it }
@@ -125,6 +127,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     override fun entry(name: String) = entries[name]
 
     override fun println(line: String) = host.out.println(line)
+    override fun disk(operation: String, args: Array<Any?>) = disk.perform(operation, args)
     override fun readLine(): String {
         val line = ArrayBlockingQueue<List<String?>>(1)
         return host.readLine({ line.add(listOf(it)) }) { line.take().single() } ?: ""
@@ -136,6 +139,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
 
     companion object {
         const val PRELUDE = "prelude.krv"
+
+        /** The operations of the effect `Files`. */
+        private val FILES = listOf("fileRead", "fileWrite", "fileList", "fileStat", "folderCreate", "fileDelete", "fileMove")
 
         fun describe(exit: Exit) = when (exit) {
             is Failure -> "uncaught failure: ${brief(exit.error, true, 10_000)}"

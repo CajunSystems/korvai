@@ -114,6 +114,35 @@ public final class Operations {
         });
     }
 
+    // ---- Files ----
+
+    private static Object file(Ctx cx, String what, Pos pos, Object... args) {
+        Handler h = handler(cx, "Files");
+        return h != null ? h.perform(cx, what, pos, args) : disk(cx, what, pos, args);
+    }
+
+    /** Does it on the disk, whoever handles {@code Files}. */
+    public static Object disk(Ctx cx, String what, Pos pos, Object... args) {
+        Host h = host(cx);
+        return perform(cx, what, pos, c -> {
+            if (c.fiber.rt instanceof Sim) throw Exits.panic("a deterministic run cannot use the disk; handle Files, as withFilesInMemory does");
+            c.check();
+            return Blocking.callNow(c, new Foreign() {
+                @Override public boolean blocks() { return true; }
+                @Override public Object call() { return h.disk(what, args); }
+                @Override public Object failure(Throwable t) { throw Ctx.sneaky(t); }
+            }, pos);
+        });
+    }
+
+    public static Object fileRead(Ctx cx, Object path, Pos pos) { return file(cx, "fileRead", pos, path); }
+    public static Object fileWrite(Ctx cx, Object path, Object data, Object append, Pos pos) { return file(cx, "fileWrite", pos, path, data, append); }
+    public static Object fileList(Ctx cx, Object path, Pos pos) { return file(cx, "fileList", pos, path); }
+    public static Object fileStat(Ctx cx, Object path, Pos pos) { return file(cx, "fileStat", pos, path); }
+    public static Object folderCreate(Ctx cx, Object path, Pos pos) { return file(cx, "folderCreate", pos, path); }
+    public static Object fileDelete(Ctx cx, Object path, Pos pos) { return file(cx, "fileDelete", pos, path); }
+    public static Object fileMove(Ctx cx, Object from, Object to, Pos pos) { return file(cx, "fileMove", pos, from, to); }
+
     // ---- Java ----
 
     /** Calls Java, on this thread if that does not block. A deterministic run cannot do it, and says so with {@code refusal}. */

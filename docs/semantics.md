@@ -261,7 +261,7 @@ shows what that is good for.
   says so, and a faster machine may report a simpler one.
 - **A seed does not survive changes to the program.** `replay` keeps a schedule and its inputs for as long as the program comes to the same
   decisions, and a note says when it does not any more.
-- **Not covered:** handlers around the run that reach the outside world. `readLine` and calls of Java in the run itself are refused.
+- **Not covered:** handlers around the run that reach the outside world. `readLine`, files on the disk and calls of Java in the run itself are refused.
 - **Two kinds of failure end the whole run** where on the live runtime only a fiber or actor would end: a stack that is too full to
   suspend a fiber, and a run of over a million steps. `Runtime.deterministic(seed, maxSteps = 50_000_000)` allows more. A step is an
   effect operation. The limit has no part in the schedule, so a run that ends within both of two limits is the same with either.

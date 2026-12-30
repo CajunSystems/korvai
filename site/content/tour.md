@@ -354,6 +354,41 @@ ok    counter survives a crash
 
 The strategy says who is started again when one child fails: only that one with `OneForOne`, all of them with `OneForAll`, and with `RestForOne` that one and those after it in the list. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
 
+## Files
+
+`readText`, `writeText`, `appendText`, `listFolder` and the like need no import and no Java. They have the effects `Files` and `Fail[FileError]`:
+
+```korvai test
+fun convert(from: String, to: String): Unit / {Files, Fail[FileError]} = {
+  val lines = readText(from).trim.split("\n")
+  writeText(to, lines.map { l -> l.split(",").join(" ") }.join("\n"))
+}
+
+fun main() = recover({ convert("orders.csv", "report.txt") }) { e -> println("cannot use ${e.path}: ${e.problem}") }
+
+test "writes a report" {
+  withFilesInMemory(emptyMap().put("orders.csv", "tea,2\nmilk,1".toBytes)) {
+    convert("orders.csv", "report.txt")
+    assert(readText("report.txt") == "tea 2\nmilk 1")
+  }
+}
+
+test "says what is missing" {
+  val problem = withFilesInMemory(emptyMap()) { recover({ convert("orders.csv", "report.txt"); "" }) { e -> e.toString } }
+  assert(problem == "FileError(\"orders.csv\", Missing)")
+}
+```
+
+```output
+ok    writes a report
+ok    says what is missing
+2 passed, 0 failed
+```
+
+- **A test has to say which files it means.** `withFilesInMemory(files) { ... }` starts with those files and touches no disk, also in a deterministic run. `withFilesOnDisk { ... }` uses the real ones.
+- **A write can stop half way**, as when the disk is full. If others read the file, write a new one next to it and use `moveFile`, which replaces the old one in one step.
+- `readBytes` and `writeBytes` are for data that is no text. A file is read as a whole, up to 2 GB.
+
 ## Java
 
 A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Blocking` in its row, or `Java` if it never waits for anything, which only a [list of classes](java.md) can have:

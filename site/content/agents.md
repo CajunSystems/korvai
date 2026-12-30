@@ -133,7 +133,7 @@ ok    every message counts
 
 ## Calling Java
 
-Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for files, HTTP and JDBC to copy. `korvai check` compares it with the class.
+Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for HTTP and JDBC to copy. Files need none. `korvai check` compares it with the class.
 
 - Every such function has `Blocking` in its row, or `Java` if it never waits for anything: `korvai check` allows that for classes like `Math`, `String`, `StringBuilder`, collections and `java.time`. It also has `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.

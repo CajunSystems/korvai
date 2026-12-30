@@ -1,18 +1,17 @@
 // Says which of the links in links.txt do not work.
-// Java reads the file and asks the servers. The tests need neither.
+// Java asks the servers. The tests need neither those nor the file.
 
-fun main() = withFiles { withHttp { report("links.txt") } }
+fun main() = recover({ withHttp { report("links.txt") } }) { e -> println("cannot read ${e.path}") }
 
-fun report(path: String): Unit / {Files, Http, Fiber, Clock, Console} =
-  match read(path) {
-    None -> println("cannot read ${path}")
-    Some(text) -> {
-      val links = text.split("\n").map { l -> l.trim }.filter { l -> l != "" }
-      val broken = par(links) { l -> problem(l, 3) }.fold([], listed)
-      broken.forEach { b -> println(b) }
-      println("${broken.size} of ${links.size} links do not work")
-    }
-  }
+fun report(path: String): Unit / {Files, Fail[FileError], Http, Fiber, Clock, Console} = {
+  val links = links(path)
+  val broken = par(links) { l -> problem(l, 3) }.fold([], listed)
+  broken.forEach { b -> println(b) }
+  println("${broken.size} of ${links.size} links do not work")
+}
+
+fun links(path: String): List[String] / {Files, Fail[FileError]} =
+  readText(path).split("\n").map { l -> l.trim }.filter { l -> l != "" }
 
 fun listed(found: List[String], problem: Option[String]): List[String] = match problem {
   Some(p) -> found.append(p)
@@ -36,32 +35,11 @@ fun problem(url: String, tries: Int): Option[String]
 
 // ---- What the program needs from outside ----
 
-effect Files {
-  read(path: String): Option[String]
-}
-
 type Answer = Status(code: Int) | NoAnswer(why: String)
 
 effect Http {
   get(url: String): Answer
 }
-
-// ---- Files, with Java ----
-
-extern type Path = "java.nio.file.Path"
-
-extern "java.nio.file.Path" {
-  fun path(first: String, more: List[String]): Path / {Java, Fail[JavaError]} = "of"
-}
-
-extern "java.nio.file.Files" {
-  fun readString(p: Path): String / {Blocking, Fail[JavaError]}
-}
-
-fun withFiles[A, e](body: () -> A / {Files | e}): A / {Java, Blocking | e} =
-  handle body() with Files {
-    read(p) -> resume(recover({ Some(path(p).readString()) }) { _ -> None })
-  }
 
 // ---- HTTP, with Java ----
 
@@ -134,6 +112,12 @@ fun pretend[A, e](body: () -> A / {Http, Clock | e}): A / {Clock | e} = {
         _ -> Status(200)
       })
     }
+  }
+}
+
+test "a file has a link in each line" {
+  withFilesInMemory(emptyMap().put("some.txt", "a.org\n\n b.org\n".toBytes)) {
+    assert(links("some.txt") == ["a.org", "b.org"])
   }
 }
 
