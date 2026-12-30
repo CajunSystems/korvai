@@ -121,7 +121,8 @@ So native is close to the jar for handlers and actors, and behind it for plain c
 and nodes that come and go.
 
 A native `korvai` cannot load the classes that it compiles, so its `run` and `test` use the interpreter. `check` and
-`build` are the same, and a jar that it builds is the same to the byte. `./gradlew nativeTest` runs the tests inside
+`build` are the same, and a jar that it builds is the same to the byte. For programs that call Java it needs a JDK to
+look up the classes in, and it cannot run those calls: see [Java interop](java.md#running-and-building). `./gradlew nativeTest` runs the tests inside
 an executable.
 
 ## Limits

@@ -139,5 +139,8 @@ tasks.register<Exec>("nativeTest") {
     description = "Runs the tests in a native executable. Needs GraalVM for JDK 25.0.3 or later in GRAALVM_HOME."
     group = "verification"
     dependsOn(nativeKorvai, nativeTests)
-    commandLine(layout.buildDirectory.file("native/tests").get().asFile.path)
+    inputs.files(h2)
+    executable = layout.buildDirectory.file("native/tests").get().asFile.path
+    val jar: FileCollection = h2
+    argumentProviders.add { listOf("-Dkorvai.h2=${jar.singleFile}") }
 }

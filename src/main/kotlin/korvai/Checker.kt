@@ -202,7 +202,11 @@ class Checker {
         val before = errors.size
         val type = TFun(paramTypes(d.params, vars), convert(d.result, vars, d.pos, false), row(d.row, vars, d.pos, false))
         funs[d] = Scheme(rs, type, d.params)
-        if (d.java != null && errors.size == before && knowsClasses) java(d.pos) { d.java.call = it.bind(d, type) }
+        if (d.java != null) {
+            if (errors.size == before && knowsClasses) java(d.pos) { d.java.call = it.bind(d, type) }
+            // The binder says which lists stand for varargs. After an error this could be one, so calls without it are no other error.
+            if (errors.size > before || !knowsClasses) d.params.lastOrNull()?.let { p -> if (p.default == null && isCon(type.params.last(), "List")) p.default = ListExpr(emptyList(), p.pos) }
+        }
         return true
     }
 
@@ -210,10 +214,12 @@ class Checker {
     private var knowsClasses = true
 
     /** Looks something up in Java for the declaration at [pos]. */
-    private fun java(pos: Pos, find: (JavaBinder) -> Unit) = try {
-        find(JavaBinder(prelude, module.libraries.classes))
-    } catch (e: JavaMismatch) {
-        error(pos, e.msg, e.fix)
+    private fun java(pos: Pos, find: (JavaBinder) -> Unit) {
+        try {
+            find(JavaBinder(prelude, module.libraries.classes))
+        } catch (e: JavaMismatch) {
+            if (e !is NoJdk || errors.none { it.msg == e.msg }) error(pos, e.msg, e.fix)
+        }
     }
 
     private fun checkKnown(d: Decl) {

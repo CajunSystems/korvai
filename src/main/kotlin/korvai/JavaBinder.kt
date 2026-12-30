@@ -38,7 +38,7 @@ private sealed class JType {
 private const val OBJECT = "java.lang.Object"
 
 /** The classes of the JDK and of [jars], read from their class files. None of their code runs. */
-internal class JavaClasses(jars: List<File>) {
+internal class JavaClasses(jars: List<File>, jdk: Jdk? = null) {
     class Info(val name: String, val model: ClassModel, /** Whether other modules can use its package. */ val isExported: Boolean) {
         val isInterface = model.flags().has(AccessFlag.INTERFACE)
         val isAbstract = model.flags().has(AccessFlag.ABSTRACT)
@@ -48,6 +48,8 @@ internal class JavaClasses(jars: List<File>) {
 
     // As the JVM reads them, which can hold other classes for newer versions of it.
     private val jars by lazy { jars.map { JarFile(it, false, ZipFile.OPEN_READ, java.lang.Runtime.version()) } }
+    // Only programs that use Java need one.
+    private val jdk by lazy { jdk ?: Jdk.find() }
     private val known = HashMap<String, Info?>()
     val isJdkOnly = jars.isEmpty()
 
@@ -55,8 +57,7 @@ internal class JavaClasses(jars: List<File>) {
     fun get(name: String): Info? = known.getOrPut(name) {
         val path = name.replace('.', '/') + ".class"
         val pack = name.substringBeforeLast('.', "")
-        val m = MODULES[pack]
-        m?.getResourceAsStream(path)?.use { return@getOrPut Info(name, ClassFile.of().parse(it.readBytes()), m.isExported(pack)) }
+        jdk.read(pack, path)?.let { return@getOrPut Info(name, ClassFile.of().parse(it), jdk.isExported(pack)) }
         jars.firstNotNullOfOrNull { jar -> jar.getJarEntry(path)?.let { e -> Info(name, ClassFile.of().parse(jar.getInputStream(e).use { it.readBytes() }), true) } }
     }
 
@@ -79,14 +80,13 @@ internal class JavaClasses(jars: List<File>) {
 
     /** What is in arrays of the class [a], unless that is `int` or the like. */
     private fun item(a: String) = a.substring(1).let { if (it.startsWith("[")) it else if (it.startsWith("L")) it.substring(1, it.length - 1) else null }
-
-    private companion object {
-        val MODULES = ModuleLayer.boot().modules().flatMap { m -> m.packages.map { it to m } }.toMap()
-    }
 }
 
 /** Why a declaration does not fit the class that it is about. */
-internal class JavaMismatch(val msg: String, val fix: String? = null) : Exception(msg)
+internal open class JavaMismatch(val msg: String, val fix: String? = null) : Exception(msg)
+
+/** The same for all declarations, as there is nothing to look classes up in. */
+internal class NoJdk(msg: String, fix: String) : JavaMismatch(msg, fix)
 
 /** Finds what the declarations of `extern` types and functions mean in Java. Works for the module that has the [prelude]. */
 internal class JavaBinder(private val prelude: Module, private val classes: JavaClasses) {
@@ -136,7 +136,6 @@ internal class JavaBinder(private val prelude: Module, private val classes: Java
     }
 
     private fun find(written: String): JavaClasses.Info {
-        if (isNative) throw JavaMismatch("this korvai is a native executable, which cannot look at the classes of Java yet", "use a korvai that runs on a JVM")
         // The last names can be those of nested classes.
         val parts = written.split('.')
         val c = (parts.size downTo 1).firstNotNullOfOrNull { n -> classes.get(parts.take(n).joinToString(".") + parts.drop(n).joinToString("") { "$$it" }) }
@@ -267,14 +266,14 @@ internal class JavaBinder(private val prelude: Module, private val classes: Java
         return out.values.toList()
     }
 
-    /** [c], and all above it that have the member, with commas between them. */
+    /** [c], and all above it where the member is public, with commas between them. */
     private fun holders(c: JavaClasses.Info, kind: JavaKind, member: String, descriptor: String): String {
         val out = linkedSetOf(c.name)
         val seen = HashSet<String>()
         fun visit(k: JavaClasses.Info) {
             if (!seen.add(k.name)) return
             val has = if (kind == JavaKind.FIELD) k.model.fields().any { it.fieldName().equalsString(member) && it.fieldType().equalsString(descriptor) }
-            else k.model.methods().any { it.methodName().equalsString(member) && it.methodType().equalsString(descriptor) }
+            else k.model.methods().any { it.methodName().equalsString(member) && it.methodType().equalsString(descriptor) && isPublic(it) }
             if (has) out += k.name
             (k.supers + k.interfaces).forEach { n -> classes.get(n)?.let(::visit) }
         }

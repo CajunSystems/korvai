@@ -1237,7 +1237,7 @@ numbers are provisional. The machine was 30 to 40% slower that day than in earli
 | Virtual threads by hand | 1,696 (3.3) | 83 | 1,487 | 3,235 (3.4) | 61 |
 | Cajun | 1,935 (3.0) | 307 | 9,000 | 5,318 (4.4) | 107 |
 
-**All times are within the targets**, `fan_in` only just. `ask` keeps 1.9 cores busy and not about one. Why is open: on the cloud machine of section 21 the same program mostly keeps 1.0 to 1.2 busy.
+**All times are within the targets**, `fan_in` only just. `ask` kept 1.9 cores busy and not about one, but only 1.0 after the fix below.
 
 ### One blocking call made two workers of one
 
@@ -1263,3 +1263,15 @@ The benchmark program on the cloud machine with one worker, two runs each:
 | ask | 226 to 236 (1.1) | 245 to 253 (1.1) |
 
 With all four it made no difference beyond the noise, which is some 15%.
+
+And on the M4 Pro, at commit `db6783c`. Tokio, spindle and the virtual threads by hand were within 5% of the run before:
+
+| Nanoseconds (cores busy) | ping_pong | fan_in | spawn | ask | pairs |
+|---|---|---|---|---|---|
+| One processor, before | 34 | 64 (2.0) | 281 (2.0) | 125 | 31 (2.1) |
+| One processor, now | 34 | 22 (1.0) | 138 (1.1) | 125 | 44 (1.1) |
+| Default mode, before | 32 (1.0) | 80 | 304 | 130 (1.9) | 9 |
+| Default mode, now | 35 (1.0) | 78 | 300 | 129 (1.0) | 8 |
+
+- **On one processor `pairs` is slower**, since two workers did run it side by side before. Tokio takes 51 ns there.
+- **`ping_pong` and `ask` do not pay for the fix**, as it had seemed on the cloud machine.

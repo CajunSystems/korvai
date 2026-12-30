@@ -95,7 +95,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
     }
 
     private fun function(d: FunDecl): Fn = functions.getOrPut(d) {
-        if (d.java != null) NativeFn(natives.java(d.java.call))
+        if (d.java != null) NativeFn(natives.java(d.java.call, canLoad = !isNative))
         else if (d.body == null) NativeFn(natives.extern(d.fullName))
         else Closure(d.params.map { it.name }, d.body, null)
     }
