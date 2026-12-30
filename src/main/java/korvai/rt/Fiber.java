@@ -50,37 +50,25 @@ abstract class Fiber extends Task {
         return null;
     }
 
-    /** Before what is there to go on with: deals with a request, if there is one. All frames are on the heap now. */
-    private void serve() {
-        wanted = false;
-        Handler h = asked();
-        if (h != null) serve(h);
-    }
-
-    /** {@link #asked}, if the frames up to that handler are on the heap. Those of a caller that cannot pause are not. */
-    private Handler askedHere() {
+    /** Whether {@link Worker#await} is over: {@code w} is ready, or {@link #serve} has something to do first. */
+    final boolean canStopWaiting(Wait w) {
+        if (w.ready()) return true;
         Handler h = wanted ? asked() : null;
-        return h != null && cx.chain.has(h) ? h : null;
+        return h != null && cx.chain.has(h);
     }
 
-    /** Whether {@link Worker#await} is over: {@code w} is ready, or {@link #serveHere} has something to do first. */
-    final boolean canStopWaiting(Wait w) { return w.ready() || askedHere() != null; }
-
-    /** For {@link Ctx#finish}: deals with a request, if there is one that can be dealt with there. */
-    final boolean serveHere() {
-        if (!wanted) return false;
+    /**
+     * Before what is there to go on with: deals with a request, if there is one. If this {@code stays} on the stack, only the frames of
+     * what it has called are on the heap, and a handler further out has to wait until the caller has left it.
+     */
+    private void serve(boolean stays) {
         wanted = false;
         Handler h = asked();
-        if (h == null) return false;
-        if (cx.chain.has(h)) {
-            serve(h);
-            return true;
+        if (h == null) return;
+        if (stays && !cx.chain.has(h)) {
+            wanted = true;
+            return;
         }
-        wanted = true;   // for whoever is further out
-        return false;
-    }
-
-    private void serve(Handler h) {
         // The clause runs inside of these, which may have been asked too. Those inside of h have their turn when it resumes.
         for (Handler i = h.enclosing(); i != null; i = i.enclosing()) if (i.isPending()) wanted = true;
         Wait w = cx.wait;
@@ -89,49 +77,90 @@ abstract class Fiber extends Task {
     }
 
     @Override final Poll poll(Worker worker) {
-        Ctx cx = this.cx;
         cx.worker = worker;
         cx.budget = worker.budget();
-        Object value = null;
-        Throwable thrown = null;
-        boolean left = !active;
-        if (left) {
-            Body b = begin();
+        Body b = null;
+        if (!active) {
+            b = begin();
             if (b == null) return resting();
             active = true;
             cx.depth = 0;
-            try {
-                value = b.run(cx);
-                if (cx.unwinding) value = cx.run(null, null);
-            } catch (Throwable t) {
-                thrown = t;
-            }
+        }
+        Object value = null;
+        Exit exit = null;
+        try {
+            value = goOn(b, false);
+            if (value instanceof Poll p) return p;
+        } catch (Throwable t) {
+            if (dropped || t instanceof Killed) return Poll.PENDING;   // for good
+            exit = Exits.of(t);
+        }
+        active = false;
+        ended(value, exit);
+        return resting();
+    }
+
+    /**
+     * For a caller that cannot pause, of something that has left the stack all the same, because it was too deep or for a handler: goes
+     * on with that here. All frames there are belong to it, as those of whoever has paused before are with {@link Ctx#run}.
+     */
+    final Object finish() { return goOn(null, true); }
+
+    /**
+     * Starts {@code b}, or goes on with the frames if that is null, up to the end. Gives what they come to, or throws it. This is the only
+     * place where a fiber waits. It gives a {@link Poll} if it has to leave its thread for that. If it {@code stays}, as its caller
+     * cannot pause, it blocks the thread instead.
+     */
+    private Object goOn(Body b, boolean stays) {
+        Ctx cx = this.cx;
+        Object value = null;
+        Throwable thrown = null;
+        boolean left = b != null || stays;
+        if (left) try {
+            if (b != null) value = b.run(cx);
+            if (cx.unwinding) value = cx.run(null, null);
+        } catch (Throwable t) {
+            thrown = t;
         }
         for (;; left = true) {
             if (left) {
-                if (dropped || thrown instanceof Killed) return Poll.PENDING;   // for good
-                if (!cx.unwinding) break;
+                if (dropped && !stays) return Poll.PENDING;   // for good
+                if (!cx.unwinding) {
+                    if (thrown != null) throw Ctx.sneaky(thrown);
+                    return value;
+                }
                 Exit x = cx.overflow();
                 if (x != null) doom = x;
+                else if (stays) { }
                 else if (cx.yields) {
-                    cx.yields = false;
-                    if (!wanted) return Poll.YIELD;
+                    if (!wanted) {
+                        cx.yields = false;
+                        return Poll.YIELD;
+                    }
                 } else if (cx.wait != null && !wanted && !cx.again) return Poll.PENDING;
                 // Otherwise the stack was too deep. Nobody else has to notice, least of all a deterministic schedule.
                 cx.yields = false;
             }
             cx.again = false;
-            if (wanted && doom == null) serve();
+            if (wanted && doom == null) serve(stays);
             value = null;
             thrown = null;
             Wait w = cx.wait;
             if (w != null) {
+                if (stays && !w.hidden) {
+                    cx.chain = new Chain();
+                    throw new AssertionError("something paused that cannot do so by its type");
+                }
                 if (doom != null || cx.env.region().cancelled) {
                     w.abandon(cx);
                     thrown = doom != null ? doom : new Unwind();
                     doom = null;
-                } else if (!w.ready()) return Poll.PENDING;
-                else try {
+                } else try {
+                    if (!w.ready()) {
+                        if (!stays) return Poll.PENDING;
+                        cx.worker.await(this, w);
+                        if (!w.ready()) continue;   // somebody needs a handler first
+                    }
                     value = w.take(cx);
                 } catch (Throwable t) {
                     thrown = t;
@@ -149,8 +178,5 @@ abstract class Fiber extends Task {
                 thrown = t;
             }
         }
-        active = false;
-        ended(value, thrown == null ? null : Exits.of(thrown));
-        return resting();
     }
 }

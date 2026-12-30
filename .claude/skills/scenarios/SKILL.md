@@ -36,6 +36,8 @@ name is there. Look yourself whether:
 - several fibers do it at once, and one of them ends the others
 - it is tried with nothing, one and very many, twice, and inside itself
 - what it does when it fails is tested, not only that it works
+- a test gets to the case that it is about. A handler whose clause only computes is called directly, for example, and no other fiber ever has to ask for
+  it. For that the clause has to change a `var` or wait
 
 ## 3. What was removed or renamed
 

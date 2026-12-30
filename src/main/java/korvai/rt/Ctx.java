@@ -186,51 +186,11 @@ public final class Ctx {
         return chain.isLongerThan(MAX_FRAMES) ? Exits.panic("stack overflow") : null;
     }
 
-    /**
-     * For a caller that cannot pause, of something that has left the stack all the same, because it was too deep or for a handler:
-     * goes on with that here. All frames there are belong to it, as those of whoever has paused before are with {@link #run}.
-     */
+    /** For a caller that cannot pause, see {@link Fiber#finish}. */
     public Object finish() {
-        for (Exit x = null;; ) {
-            Object v = run(null, x);
-            if (!unwinding) {
-                depth = MAX_DEPTH / 2;   // nobody knows any more
-                return v;
-            }
-            Wait w = wait;
-            // An operation that is handled in here gives nobody a turn.
-            yields = again = false;
-            // Whoever runs in there may need a handler that is in there too.
-            if (fiber.serveHere()) {
-                unwinding = false;
-                x = overflow();
-                continue;
-            }
-            unwinding = false;
-            wait = null;
-            if (w != null) {
-                if (!w.hidden) {
-                    chain = new Chain();
-                    throw new AssertionError("something paused that cannot do so by its type");
-                }
-                try {
-                    wait = w;
-                    worker.await(fiber, w);
-                    if (!w.ready()) {
-                        fiber.serveHere();
-                        x = overflow();
-                        continue;
-                    }
-                    wait = null;
-                    w.take(this);
-                } catch (Exit e) {
-                    wait = null;
-                    x = e;
-                    continue;
-                }
-            }
-            x = overflow();
-        }
+        Object v = fiber.finish();
+        depth = MAX_DEPTH / 2;   // nobody knows any more
+        return v;
     }
 
     /**

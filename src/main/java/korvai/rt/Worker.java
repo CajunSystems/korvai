@@ -21,8 +21,8 @@ abstract class Worker {
     abstract boolean letOthers(Ctx cx, Object what, Pos pos);
 
     /**
-     * Returns once {@code w} is ready or {@link Fiber#canStopWaiting} for another reason, for a fiber that has to keep its stack: a runtime inside a function whose type does not say
-     * that it waits. Others go on meanwhile.
+     * Returns once {@code w} is ready or {@link Fiber#canStopWaiting} for another reason, for a fiber that has to keep its stack: a
+     * runtime inside a function whose type does not say that it waits. Others go on meanwhile.
      */
     abstract void await(Fiber f, Wait w);
 

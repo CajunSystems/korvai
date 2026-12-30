@@ -7,6 +7,10 @@ import java.util.ArrayDeque;
 /**
  * What can be cancelled as one: the whole of a fiber, or the part of it in a scope or under a time limit, with everything that
  * was started in there. The fiber sees it at its next effect operation, or at once if it waits.
+ *
+ * <p>This is the only place that knows what is cancelled. {@link #cancelled} is for the fiber itself, about what it is in. It is set from the
+ * outside in, so whoever learns from somebody else that something was cancelled may still find it false for a moment, and asks
+ * {@link #isBeingCancelled}. A deterministic run has a region of its own, as it may see only between two tasks what happens around it.
  */
 public final class Region extends Member {
     private final Region parent;
@@ -44,7 +48,7 @@ public final class Region extends Member {
         if (parent != null) parent.children.remove(this);
     }
 
-    /** Whether it is cancelled or somebody is about to do that, who has started with one around it. */
+    /** The same as {@link #cancelled}, but true from the moment that one around it is. */
     boolean isBeingCancelled() {
         for (Region r = this; r != null; r = r.parent) if (r.cancelled) return true;
         return false;

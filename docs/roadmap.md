@@ -130,13 +130,13 @@ reach its goal: a tool that parses text still needed helper functions.
 | 6 | `Bytes`, and an effect for files with a default handler | L | Done, see [`files.md`](files.md). A second handler keeps the files in memory, so that tests and deterministic runs touch no disk |
 | 7 | An effect for HTTP requests | L | The same for a client, over the one of the JDK. Needs 6 for `Bytes`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
 
-Before 7, the runtime gets simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changes for programs:
+Before 7, the runtime got simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changed for programs:
 
-- **One loop for waiting.** A run inside a function whose type does not say that it waits has a second one (`Ctx.finish`), which forgot what the first
-  (`Fiber.poll`) does.
-- **One answer to whether something is cancelled.** Handlers, regions and deterministic runs each keep their own, and can disagree for a moment.
+- **One loop for waiting**, `Fiber.goOn`. A run inside a function whose type does not say that it waits had a second one, which forgot what the first does. Now it is
+  the same, and only blocks its thread where others leave it.
+- **Only a `Region` knows what is cancelled.** Deterministic runs kept a note of their own.
 
-Then 7.
+7 comes next.
 
 ### Mixed workloads
 

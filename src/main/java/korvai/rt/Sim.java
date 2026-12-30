@@ -64,7 +64,7 @@ public final class Sim extends Scheduler {
     private Root root;
     /** If this run is one. */
     Nodes.Simulated cluster;
-    private boolean over, cancelled;
+    private boolean over;
     private final long maxSteps;
     private long steps;
     /** Who goes next, if the last one has chosen already. */
@@ -123,16 +123,16 @@ public final class Sim extends Scheduler {
         root.start(worker, null, handlers, body);
     }
 
-    /** Runs up to that many tasks. False if it is not over yet, either because of that or because it is {@link #isStuck stuck}. {@code around} is the region that this is part of, or null. */
+    /**
+     * Runs up to that many tasks. False if it is not over yet, either because of that or because it is {@link #isStuck stuck}.
+     * {@code around} is the region that this is part of, or null.
+     */
     boolean drive(int tasks, Region around) {
         while (!over) {
             if (isStuck() || tasks-- == 0) return false;
             // Only between two tasks, as nothing outside may change anything while one runs. After an answer has come, as a handler
             // that has ended cancels this first: a task that is told so must not end before the others are cancelled too.
-            if (around != null && around.cancelled && !cancelled) {
-                cancelled = true;
-                root.region().cancel(worker);
-            }
+            if (around != null && around.cancelled && !root.region().cancelled) root.region().cancel(worker);
             if (!outside.isEmpty()) chosen = outside.poll();
             step();
         }
