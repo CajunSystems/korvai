@@ -352,6 +352,16 @@ class RuleTest : KorvaiTest() {
     )
 
     @Test
+    fun `a rule that panics ends what reads the JSON`() {
+        val rule = "fun deep(n: Int): Int = if n == 0 { 1 / n } else { 1 + deep(n - 1) }\nvalue D(n: Int) where deep(n) > 0"
+        for (n in listOf(0, 5000)) assertEquals("division by zero", panic("println(told { \"[$n]\".parseJson[List[D]] })", "$decls\n$rule"))
+        val source = "$decls\n$rule\nfun main() = scope { fork { try { Clock.sleep(1.minutes) } finally { println(\"cleaned\") } }; try { Clock.sleep(1.millis); told { \"[5000]\".parseJson[List[D]] }; () } finally { println(\"done\") } }"
+        val out = java.io.ByteArrayOutputStream()
+        assertEquals("division by zero", kotlin.test.assertFailsWith<Panic> { program(Korvai.load("test.krv", source), Host(java.io.PrintStream(out))).runMain() }.msg)
+        assertEquals("cleaned\ndone", out.toString().trim().lines().sorted().joinToString("\n"))
+    }
+
+    @Test
     fun `nodes with other rules do not agree on the type`() {
         fun shape(rule: String) = Korvai.load("test.krv", "record In(n: Int) $rule\nrecord Out(i: In)").ctors.getValue("Out").tag.shape
         assertEquals(shape("where n > 1"), shape("where n  >  1"))
