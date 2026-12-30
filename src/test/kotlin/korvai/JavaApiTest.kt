@@ -236,6 +236,15 @@ class JavaApiTest {
         assertEquals("text1classtrue", run(main(calls), build("obj", "com.acme", mapOf("obj" to source))))
     }
 
+    /** They end soon after the exception, not before it. */
+    @Test
+    fun `a library that cannot start leaves no threads behind`() {
+        val threads = "Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().startsWith(\"korvai\")).count()"
+        val calls = "for (int i = 0; i < 5; i++) try { Bad.f(); } catch (KorvaiPanic e) { } long end = System.nanoTime() + 10_000_000_000L; " +
+            "while ($threads > 0 && System.nanoTime() < end) Thread.sleep(10); System.out.println($threads);"
+        assertEquals("0", run(main(calls), build("bad", "com.acme", mapOf("bad" to "val v: Int = 1 / 0\npub fun f(): Int = v"))))
+    }
+
     private fun api(source: String, name: String = "lib", pack: String? = null) = JavaApi(load(name, mapOf(name to source)), Korvai.prelude, name, pack)
 
     @Test
