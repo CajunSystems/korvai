@@ -153,6 +153,7 @@ function weaveCloth(s) {
   const WIND = 0.55, blows = () => s.el.getAnimations().some(a => a.playState === "running");
   if (!still.matches) phase -= WIND * LENGTH;   // so that the first weaving ends where the folds lie best
   const draw = now => {
+    if (s.lost) return;
     const dt = Math.min(0.05, (now - last) / 1000), t = time();
     if (dt > 0.026) { if (++slow > 12) { silk.coarser(); slow = 0; } } else slow = Math.max(0, slow - 1);
     last = now;
@@ -168,11 +169,19 @@ function weaveCloth(s) {
     const busy = seen && (pull || hand[2] || breeze || blows());
     frame = busy ? requestAnimationFrame(draw) : 0;
   };
-  const wake = () => { if (!frame) { last = performance.now(); frame = requestAnimationFrame(draw); } };
+  const wake = () => { if (!frame && !s.lost) { last = performance.now(); frame = requestAnimationFrame(draw); } };
   s.cloth = { play(clock) { time = clock; wake(); } };
   picture.replaceWith(canvas);
   new ResizeObserver(wake).observe(canvas);
-  canvas.addEventListener("webglcontextlost", () => { canvas.replaceWith(picture); s.button.hidden = s.again.hidden = true; });
+  const about = s.caption.textContent;
+  // Then the picture is all there is, with what it said at first.
+  canvas.addEventListener("webglcontextlost", () => {
+    s.lost = true;
+    s.el.getAnimations().forEach(a => a.cancel());
+    canvas.replaceWith(picture);
+    s.button.hidden = s.again.hidden = true;
+    s.say(about);
+  });
   // The cloth gives way under the pointer, and comes to rest again.
   const feel = e => {
     if (still.matches) return;
@@ -203,6 +212,7 @@ for (const figure of document.querySelectorAll(".scene")) {
   const label = { ended: "Replay", playing: "Pause", paused: "Play" };
   const become = next => { state = next; button.textContent = label[next]; };
   const play = () => {
+    if (s.lost) return;
     become("playing");
     scene(s).catch(() => {}).finally(() => become("ended"));
   };
