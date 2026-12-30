@@ -30,7 +30,7 @@ hi, 9 m; hi, 16 km
 - `"n = ${n + 1}"` puts the value of any expression in a string, the way `toString` prints it. The expression ends on the same line. A `$` without a brace is just that, and `\${` stands for `${`.
 - Nothing else is converted for you: `"n = " + 1` is an error.
 - Strings have methods such as `split`, `trim` and `contains`. Text becomes a number as an `Option`: `"42".toInt` is `Some(42)`, and `"4x".toInt` is `None`.
-- `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`.
+- `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`. `Double` has the usual maths, such as `2.0.sqrt`, `x.pow(3.0)` and `x.round`.
 - Comments start with `//`. There is no other kind.
 
 ## Types and matching
