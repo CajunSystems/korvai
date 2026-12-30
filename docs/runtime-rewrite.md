@@ -1247,6 +1247,8 @@ run. The worker that takes over for a blocking call stayed, and from then on bot
 - **No more than as many as there should be are woken now**, however many there are. Those whose threads are blocked do not count.
 - **If there are too many, one gives its tasks to the others and sleeps.** That is so after a blocking call, or if one wakes up for its timer or a socket. Each looks after it
   has slept, and before every 61st task.
+- **A fiber that is alone on its worker has to look too**, whenever its turn is over. It just goes on then, and its worker takes no other task. That was missing at first: with
+  such a fiber on every worker nobody looked, and in most tries one too many worked until one of them ended.
 - **It sleeps and does not end**, as the next lone call needs it again. Such a call takes as long as before.
 - **Whoever is about to block looks for work once more**, as nobody was woken for what came just before that.
 
