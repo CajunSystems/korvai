@@ -264,6 +264,39 @@ class HttpTest : KorvaiTest() {
     }
 
     @Test
+    fun `answers that wait and fail while other fibers want one`() {
+        fun program(runtime: String, third: String, turns: String) = """
+            effect Mark { mark(): Unit }
+            fun text(url: String): String / {Http} = recover({ httpGet(url).text }) { e -> e.message }
+            fun answer(r: HttpRequest): HttpResponse / {Clock, Fail[String]} = {
+              Clock.sleep(2.millis)
+              if r.url == "bad" { fail("no more") } else { HttpResponse(200, body = r.url.toBytes) }
+            }
+            fun ask(): String / {Http, Fiber, Clock, Mark} =
+              par(["a", "b", "$third", "d"]) { u -> try { text(u) } finally { Clock.sleep(1.millis); mark() } }.join(" ")
+            fun main() = {
+              var ended = 0
+              val said = handle {
+                $runtime.run { recover({ $turns }) { e: String -> e } }
+              } with Mark { mark() -> { ended = ended + 1; resume(()) } }
+              println(said + " " + ended.toString)
+            }
+        """
+        // The second handler answers one after the other, so fibers wait for their turn when it fails.
+        val handlers = listOf(
+            "withHttpAnswers({ r -> answer(r) }) { ask() }",
+            "{ var n = 0; handle ask() with Http { httpSend(r) -> { n = n + 1; resume(HttpOk(answer(r))) } } }",
+        )
+        for (runtime in listOf("Runtime.live") + (1..5).map { "Runtime.deterministic($it)" }) for (h in handlers) {
+            assertEquals("a b c d 4", run(program(runtime, "c", h)), "$runtime $h")
+            val (said, ended) = run(program(runtime, "bad", h)).let { it.substringBeforeLast(' ') to it.substringAfterLast(' ').toInt() }
+            assertEquals("no more", said, "$runtime $h")
+            // A fiber that has not begun by then has nothing to end.
+            assertTrue(ended in 1..4, "$ended")
+        }
+    }
+
+    @Test
     fun `a test asks for the network, and nothing hides that a program uses it`() {
         val error = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "test \"a\" { recover({ httpGet(\"a\"); () }) { e -> () } }") }.errors.single()
         assertEquals("recover performs Http, but a test allows only", error.msg.substringBefore(" {"))
