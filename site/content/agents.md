@@ -133,7 +133,7 @@ ok    every message counts
 
 ## JSON
 
-- `text.parseJson[Order]` gives a record, list or map, with `Fail[JsonError]` in the row. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
+- `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
 - It works for `Int`, `Double`, `String`, `Boolean`, `List`, `Map[String, A]`, `Option`, records of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
 - The type has to be known at the call, so a function with a type parameter can't do it for its `A`. `type_` is the field `type` of the JSON.
 

@@ -396,10 +396,10 @@ A record says what its JSON looks like. `parseJson` reads it, and `toJson` makes
 ```korvai test
 record Order(id: Int, item: String, price: Double, note: Option[String])
 
-fun total(text: String): Double / {Fail[JsonError]} =
+fun total(text: String): Double / {Fail[Invalid]} =
   text.parseJson[List[Order]].fold(0.0, { sum, o -> sum + o.price })
 
-fun main() = recover({ println(total(readLine()).toString) }) { e -> println("${e.at}: ${e.message}") }
+fun main() = recover({ println(total(readLine()).toString) }) { e -> println(e.message) }
 
 test "adds up the prices" {
   val orders = [Order(1, "tea", 4.5, None), Order(2, "milk", 2.0, Some("cold"))]
@@ -409,7 +409,7 @@ test "adds up the prices" {
 }
 
 test "says where it is wrong" {
-  val problem = recover({ total("[{\"id\": 1, \"item\": \"tea\", \"price\": \"4.50\"}]"); "" }) { e -> "${e.at}: ${e.message}" }
+  val problem = recover({ total("[{\"id\": 1, \"item\": \"tea\", \"price\": \"4.50\"}]"); "" }) { e -> e.message }
   assert(problem == "[0].price: expected Double, found \"4.50\"")
 }
 ```
@@ -420,6 +420,7 @@ ok    says where it is wrong
 2 passed, 0 failed
 ```
 
+- **All that is wrong is reported,** one line for each problem in `e.message`, and as a list in `e.problems`.
 - **What can be JSON:** numbers, strings, booleans, lists, maps with `String` keys and records of these. An `Option` is `None` if the JSON has `null` or nothing. Everything else is an error when checking.
 - **For JSON without a fixed form** there is the type `Json`: `text.parseJson[Json]`, and then `match`. A field can have it too, and `json.to[Order]()` goes on from there.
 - The type has to be known at the call: written there, or from where the value goes, as in `val order: Order = text.parseJson`.

@@ -34,6 +34,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "String.parseJson" to json { a, pos -> jsons.read(jsons.parse(string(a[0], pos)), a[1] as String) },
         "Json.to" to json { a, _ -> jsons.read(a[0] as DataV, a[1] as String) },
         "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
+        "Invalid.message" to Native { _, a, _ ->
+            list((a[0] as DataV)[0]).joinToString("\n") { p -> (p as DataV).let { if (it[0] == "") it[1] as String else "${it[0]}: ${it[1]}" } }
+        },
         "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
@@ -44,8 +47,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     private fun json(read: (Array<Any?>, Pos) -> Any?) = Native { cx, a, pos ->
         try {
             read(a, pos)
-        } catch (e: JsonProblem) {
-            Operations.fail(cx, library.data("JsonError", e.at, e.message), pos)
+        } catch (e: JsonProblems) {
+            Operations.fail(cx, library.data("Invalid", e.problems.map { (at, message) -> library.data("Problem", at, message) }.toPersistentList()), pos)
         }
     }
 

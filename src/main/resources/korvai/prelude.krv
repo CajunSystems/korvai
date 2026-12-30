@@ -124,13 +124,18 @@ pub type Json =
   | JsonList(items: List[Json])
   | JsonObject(fields: Map[String, Json])
 
-// `at` is a line and column of a text that is not JSON, or where in the JSON something else was expected, such as orders[2].price.
-pub record JsonError(at: String, message: String)
+// What is wrong with some input. `at` is where: a line and column of a text that is not JSON, or a place in the JSON such as
+// orders[2].price. It is empty if it is all of it.
+pub record Problem(at: String, message: String)
+pub record Invalid(problems: List[Problem])
+
+extern fun Invalid.message(e: Invalid): String   // one line for each problem, for people to read
 
 // These work for Int, Double, String, Boolean, Json, lists, maps with String keys, records and Option, where null and what is
 // missing are None. The type has to be known where they are called: text.parseJson[Order]
-extern fun String.parseJson[A](text: String): A / {Fail[JsonError]}
-extern fun Json.to[A](json: Json): A / {Fail[JsonError]}
+// All that is wrong with the JSON is reported, up to 20 problems.
+extern fun String.parseJson[A](text: String): A / {Fail[Invalid]}
+extern fun Json.to[A](json: Json): A / {Fail[Invalid]}
 extern fun Any.toJson[A](x: A): Json
 extern fun Json.toText(json: Json): String   // a panic for a Double that is not finite
 

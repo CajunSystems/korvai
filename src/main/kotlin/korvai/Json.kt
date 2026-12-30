@@ -21,8 +21,8 @@ private fun StringBuilder.quote(s: String) {
     append('"')
 }
 
-/** A text that is not JSON, or not the JSON that was expected. [at] says where. */
-class JsonProblem(val at: String, message: String) : RuntimeException(message, null, false, false)
+/** A text that is not JSON, or not the JSON that was expected. Each of [problems] is where it is and what. */
+class JsonProblems(val problems: List<Pair<String, String>>) : RuntimeException(null, null, false, false)
 
 /** Text, values of the prelude's type `Json`, and values of the types that a [JsonShape] describes. [constructor] finds one by its type and name. */
 class Jsons(private val library: Library, private val constructor: (String, String) -> Ctor?) {
@@ -77,7 +77,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
         private fun fail(message: String, at: Int = i): Nothing {
             val before = text.substring(0, at)
-            throw JsonProblem("line ${before.count { it == '\n' } + 1}, column ${at - before.lastIndexOf('\n')}", message)
+            throw JsonProblems(listOf("line ${before.count { it == '\n' } + 1}, column ${at - before.lastIndexOf('\n')}" to message))
         }
 
         private fun next() = if (i == text.length) "the end of the text" else "'${text.substring(i, text.offsetByCodePoints(i, 1))}'"
@@ -231,8 +231,13 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
         shape(parts[0][0]).also { shapes[text] = it }
     }
 
-    /** The value that [json] stands for. Throws a [JsonProblem] if it stands for none. */
-    fun read(json: DataV, shape: String): Any? = read(json, shape(shape), null, 0)
+    /** The value that [json] stands for. Throws [JsonProblems] if it stands for none. */
+    fun read(json: DataV, shape: String): Any? {
+        val problems = ArrayList<Pair<String, String>>()
+        val v = read(json, shape(shape), null, 0, problems)
+        if (problems.isNotEmpty()) throw JsonProblems(problems)
+        return v
+    }
 
     /** Where a value is, innermost first. */
     private class Place(val around: Place?, val step: Any) {
@@ -242,10 +247,16 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
         }.removePrefix(".")
     }
 
-    private fun read(json: DataV, shape: Shape, at: Place?, depth: Int): Any? {
+    /** Goes on after a problem, to find the others too. What it gives then is of no use. */
+    private fun read(json: DataV, shape: Shape, at: Place?, depth: Int, problems: MutableList<Pair<String, String>>): Any? {
         val kind = json.ctor.name
-        fun wrong(expected: String): Nothing = throw JsonProblem(place(at), "expected $expected, found ${found(json)}")
-        if (depth > MAX_DEPTH) throw JsonProblem(place(at), DEEP)
+        fun problem(message: String, where: Place? = at): Any? {
+            problems += where?.toString().orEmpty() to message
+            if (problems.size == MAX_PROBLEMS) throw JsonProblems(problems)
+            return null
+        }
+        fun wrong(expected: String) = problem("expected $expected, found ${found(json)}")
+        if (depth > MAX_DEPTH) return problem(DEEP)
         return when (shape) {
             Plain.JSON -> json
             Plain.INT -> if (kind == "JsonInt") json[0] else wrong("Int")
@@ -253,30 +264,29 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             Plain.STRING -> if (kind == "JsonText") json[0] else wrong("String")
             Plain.BOOLEAN -> if (kind == "JsonBool") json[0] else wrong("Boolean")
             is ListOf -> if (kind != "JsonList") wrong("a list")
-            else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1) }.toPersistentList()
-            is MapOf -> {
-                if (kind != "JsonObject") wrong("an object")
+            else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1, problems) }.toPersistentList()
+            is MapOf -> if (kind != "JsonObject") wrong("an object") else {
                 val all = persistentMapOf<Any?, Any?>().builder()
-                for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, Place(at, k as String), depth + 1)
+                for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, Place(at, k as String), depth + 1, problems)
                 all.build()
             }
-            is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, at, depth))
-            is Record -> {
-                if (kind != "JsonObject") wrong("an object for ${shape.ctor.name}")
+            is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, at, depth, problems))
+            is Record -> if (kind != "JsonObject") wrong("an object for ${shape.ctor.name}") else {
                 val fields: PersistentMap<Any?, Any?> = map(json[0])
-                DataV(shape.ctor, Array(shape.names.size) { i ->
+                val before = problems.size
+                val values = Array(shape.names.size) { i ->
                     val name = shape.names[i]
                     val s = shape.fields[i]
                     val x = fields[name] as DataV?
-                    if (x != null) read(x, s, Place(at, name), depth + 1)
+                    if (x != null) read(x, s, Place(at, name), depth + 1, problems)
                     else if (s is OptionOf) library.none
-                    else throw JsonProblem(place(Place(at, name)), "this is missing")
-                })
+                    else problem("this is missing", Place(at, name))
+                }
+                // A record that has an Int cannot be made without it.
+                if (problems.size == before) DataV(shape.ctor, values) else null
             }
         }
     }
-
-    private fun place(at: Place?) = at?.toString() ?: "top level"
 
     private fun found(json: DataV) = when (json.ctor.name) {
         "JsonNull" -> "null"
@@ -318,6 +328,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
         const val MAX_DEPTH = 1_000
         const val DEEP = "nested too deeply for JSON"
         const val MAX_SHOWN = 50
+        const val MAX_PROBLEMS = 20
         val NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
     }
 }

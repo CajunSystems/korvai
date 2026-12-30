@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 /** `parseJson`, `to`, `toJson` and `toText`. */
 class JsonTest : KorvaiTest() {
     private val decls = """
-        fun told[A](body: () -> A / {Fail[JsonError]}): String = recover({ body().toString }) { e -> e.at + ": " + e.message }
+        fun told[A](body: () -> A / {Fail[Invalid]}): String = recover({ body().toString }) { e -> e.message }
         record Order(id: Int, item: String, note: Option[String], price: Double)
         record Page[A](items: List[A], next: Option[Page[A]])
         record Event(type_: String, data: Json, tags: Map[String, Option[Int]])
@@ -92,13 +92,13 @@ class JsonTest : KorvaiTest() {
             listOf(
                 "Order(7, \"tea\", Some(\"x\"), 2.5)", "Order(7, \"tea\", None, 2.0)", "Order(7, \"tea\", None, 2.0)",
                 "id: this is missing", "id: expected Int, found 7.0", "id: expected Int, found \"7\"", "item: expected String, found null",
-                "note: expected String, found an object", "price: expected Double, found true", "top level: expected an object for Order, found a list",
+                "note: expected String, found an object", "price: expected Double, found true", "expected an object for Order, found a list",
             ),
             read(
                 "Order", """{"id": 7, "item": "tea", "note": "x", "price": 2.5}""", """{"price": 2, "item": "tea", "id": 7, "more": [{}]}""",
                 """{"id": 7, "item": "tea", "note": null, "price": 2}""",
-                """{"item": "tea", "price": 2}""", """{"id": 7.0}""", """{"id": "7"}""", """{"id": 7, "item": null}""",
-                """{"id": 7, "item": "", "note": {}}""", """{"id": 7, "item": "", "price": true}""", "[]",
+                """{"item": "tea", "price": 2}""", """{"id": 7.0, "item": "", "price": 1}""", """{"id": "7", "item": "", "price": 1}""", """{"id": 7, "item": null, "price": 1}""",
+                """{"id": 7, "item": "", "note": {}, "price": 1}""", """{"id": 7, "item": "", "price": true}""", "[]",
             ),
         )
         assertEquals(
@@ -114,6 +114,24 @@ class JsonTest : KorvaiTest() {
             ),
         )
         assertEquals(listOf("Empty", "Tree(\"a\", [Tree(\"b\", [])])"), read("Empty", "{}") + read("Tree", """{"name": "a", "children": [{"name": "b", "children": []}]}"""))
+    }
+
+    @Test
+    fun `all that is wrong is reported`() {
+        assertEquals(
+            listOf(
+                "[0].id: expected Int, found \"x\"", "[0].item: this is missing", "[0].price: this is missing",
+                "[1]: expected an object for Order, found 5", "[2].note: expected String, found a list",
+            ),
+            read("List[Order]", """[{"id": "x"}, 5, {"id": 1, "item": "a", "price": 1, "note": []}, {"id": 1, "item": "a", "price": 1}]"""),
+        )
+        assertEquals(
+            listOf("tags.a: expected Int, found \"\"", "tags.b: expected Int, found 1.5", "data: this is missing"),
+            read("Event", """{"type": "", "tags": {"a": "", "b": 1.5}}""").sortedByDescending { it.startsWith("tags") },
+        )
+        // Not without an end, as someone else may have written the text.
+        assertEquals(listOf("20"), run("fun main() = { val s = readLine(); println(recover({ s.parseJson[List[Int]].size }) { e -> e.problems.size }.toString) }", listOf("[true${",true".repeat(100_000)}]")).split("\n"))
+        assertEquals("Invalid([Problem(\"\", \"expected Int, found null\")])", main("println(recover({ \"null\".parseJson[Int].toString }) { e -> e.toString })"))
     }
 
     @Test
@@ -151,7 +169,7 @@ class JsonTest : KorvaiTest() {
               println("{\"x\": 1}".parseJson[Json].to[Map[String, Int]].get("x").toString)
               val m: Map[String, Int] = "{\"x\": null}".parseJson
               println("unreachable")
-            }) { e -> println("${'$'}{e.at}: ${'$'}{e.message}") }
+            }) { e -> println(e.message) }
             """,
             "fun plus(a: Int, b: Int): Int = a + b",
         ),
@@ -159,7 +177,7 @@ class JsonTest : KorvaiTest() {
 
     @Test
     fun `records of one name in two modules are not mixed up`() {
-        val other = "pub record Order(name: String)\npub fun both(s: String): String / {Fail[JsonError]} = s.parseJson[Order].name"
+        val other = "pub record Order(name: String)\npub fun both(s: String): String / {Fail[Invalid]} = s.parseJson[Order].name"
         val module = Korvai.load("test.krv", "import other.{both}\nrecord Order(id: Int)\nrecord Two(a: Order, b: Order)\ntest \"t\" { assert(recover({ both(\"{\\\"name\\\": \\\"x\\\"}\") + \"{\\\"id\\\": 1}\".parseJson[Order].toString }) { e -> e.toString } == \"xOrder(1)\") }") { path ->
             if (path == listOf("other")) "other.krv" to other else null
         }
@@ -176,8 +194,9 @@ class JsonTest : KorvaiTest() {
         val grow = "fun list(n: Int, j: Json): Json = if n == 0 { j } else { list(n - 1, JsonList([j])) }\nfun tree(n: Int, t: Tree): Tree = if n == 0 { t } else { tree(n - 1, Tree(\"\", [t])) }"
         for (body in listOf("list(100000, JsonNull).toText", "tree(100000, Tree(\"\", [])).toJson.toText", "tree(300, Tree(\"\", [])).toJson.toText.parseJson[Tree].toJson.toText + list(1100, JsonNull).toText"))
             assertEquals("this is nested too deeply for JSON", panic("println(told { $body })", decls + grow))
+        val deep = "children[0].".repeat(500)
         assertEquals(
-            "2004\nchildren[0].${"children[0].".repeat(499)}name: nested too deeply for JSON",
+            "2004\n${deep}name: nested too deeply for JSON\n${deep}children: nested too deeply for JSON",
             main(
                 """
                 println(told { list(1000, JsonNull).toText.parseJson[Json].toText.size })
@@ -227,7 +246,7 @@ class JsonTest : KorvaiTest() {
             println(told { handle read("x") with Read { read(s) -> resume(s.parseJson[Int]) } })
             println(told { handle read("1") with Read { read(s) -> resume(s.parseJson[Int]) } })
             // It goes to the handler around the one of Read, past the one around the operation.
-            println(told { handle recover({ read("x") }) { _: JsonError -> 5 } with Read { read(s) -> resume(s.parseJson[Int]) } })
+            println(told { handle recover({ read("x") }) { _: Invalid -> 5 } with Read { read(s) -> resume(s.parseJson[Int]) } })
             println((handle read("x") with Read { read(s) -> resume(orZero(s)) }).toString)
             println((Runtime.deterministic(1).run { par(["1", "x"]) { s -> orZero(s) } }).toString)
             """,
@@ -280,7 +299,7 @@ class JsonTest : KorvaiTest() {
             fun once(s: String): String = recover({
               val j = s.parseJson[Json]
               if j.toText.parseJson[Json] == j { "ok" } else { "changed" }
-            }) { e -> if e.at.startsWith("line 1, column ") { "ok" } else { e.toString } } + recover({ s.parseJson[Order]; "" }) { _ -> "" }
+            }) { e -> if e.message.startsWith("line 1, column ") { "ok" } else { e.toString } } + recover({ s.parseJson[Order]; "" }) { _ -> "" }
             fun all(n: Int): Unit / {Console} = if n > 0 { println(once(readLine())); all(n - 1) }
             fun main() = all(${texts.size})
             """,

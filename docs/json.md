@@ -7,7 +7,7 @@ How item 7 of [Everyday data](roadmap.md#everyday-data) works, and why it is as 
 ```korvai
 record Order(id: Int, item: String, note: Option[String])
 
-fun load(text: String): List[Order] / {Fail[JsonError]} = text.parseJson[List[Order]]
+fun load(text: String): List[Order] / {Fail[Invalid]} = text.parseJson[List[Order]]
 fun save(orders: List[Order]): String = orders.toJson.toText
 ```
 
@@ -17,7 +17,7 @@ No function says which field goes where. The type does.
 
 | | |
 | --- | --- |
-| `text.parseJson[A]` | Fails with a `JsonError(at, message)` if the text is not JSON, or not that of an `A` |
+| `text.parseJson[A]` | Fails with an `Invalid` if the text is not JSON, or not that of an `A` |
 | `json.to[A]` | The same for a `Json` |
 | `x.toJson` | The `Json` of any value that has one |
 | `json.toText` | On one line. A panic for `NaN` and `Infinity`, which JSON does not have |
@@ -32,11 +32,24 @@ type Json = JsonNull | JsonBool(value: Boolean) | JsonInt(value: Int) | JsonDoub
 
 record Event(type_: String, data: Json)
 
-fun handled(e: Event): String / {Fail[JsonError]} = match e.type_ {
+fun handled(e: Event): String / {Fail[Invalid]} = match e.type_ {
   "order" -> e.data.to[Order]().item
   other -> "unknown: ${other}"
 }
 ```
+
+## What it fails with
+
+```korvai
+record Problem(at: String, message: String)
+record Invalid(problems: List[Problem])
+```
+
+A form with three wrong fields gives all three, so nobody has to send it three times. After 20 it stops. `e.message` is a text with one line for each. A text that is
+no JSON has one problem, as what comes after it means little.
+
+The name does not say JSON, as [rules on records](rules.md) will fail with the same type. A row can have only one `Fail`, so with two types every function that does both would have to
+turn one into the other.
 
 ## Which types have JSON
 
@@ -60,7 +73,7 @@ Anything else is an error when checking, with the field that has it: `Order has 
 - **What is written is read again as the same value.** The one exception is `Some(JsonNull)`, which is read as `None`.
 - **Only JSON is taken,** as RFC 8259 has it: no comments, no comma at the end, no `NaN`. A mark at the start that some editors leave is ignored. If a name comes twice, the last one counts.
 - **No text crashes the program.** More than 1,000 levels are an error, as each would take some of the stack.
-- **An error says where:** `line 3, column 5` if the text is no JSON, and `orders[2].price` if something else was expected there: `expected Double, found "4.50"`. It shows up to
+- **A problem says where:** `line 3, column 5` if the text is no JSON, and `orders[2].price` if something else was expected there: `expected Double, found "4.50"`. It shows up to
   50 characters of what it found, so think before writing it to a log if that may be a secret.
 
 ## How it works
