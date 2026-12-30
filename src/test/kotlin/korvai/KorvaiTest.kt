@@ -798,16 +798,34 @@ class SharedHandlerTest : KorvaiTest() {
                     log,
                 ),
             )
-            // Others need a handler that is further out, whose frames are still on the stack.
+            // Others need a handler that is further out, whose frames are still on the stack. Its clause has to take turns, or they
+            // would run it themselves.
             assertEquals(
-                "100 100",
+                "100 100 100",
                 main(
                     """
+                    var turns = 0
                     val r = handle scope {
                       val others = fork { upTo(100).map { i -> out() }.size }
                       val n = upTo(100).map { i -> ${inside("put(\"a\"); all().size.toString")} }.filter { x -> x == "1" }.size
                       "${'$'}{n} ${'$'}{others.join()}"
-                    } with Out { out() -> resume(1) }
+                    } with Out { out() -> { turns = turns + 1; resume(1) } }
+                    println("${'$'}{r} ${'$'}{turns}")
+                    """,
+                    log,
+                ),
+            )
+            // It is asked while it is in there, and has nothing to do afterwards but to wait for who has asked.
+            assertEquals(
+                "1 7",
+                main(
+                    """
+                    var turns = 0
+                    val r = handle scope {
+                      val other = fork { Clock.sleep(5.millis); out() }
+                      val n = ${inside("Clock.sleep(20.millis); put(\"a\"); all().size.toString")}
+                      "${'$'}{n} ${'$'}{other.join()}"
+                    } with Out { out() -> { turns = turns + 1; resume(turns + 6) } }
                     println(r)
                     """,
                     log,
