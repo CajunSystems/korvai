@@ -79,7 +79,7 @@ class JavaTest : KorvaiTest() {
         server.start()
         val file = File.createTempFile("links", ".txt")
         val example = File("examples/links.krv").readText()
-        // The server never answers /slow, so this only ends if a timeout reaches the call of Java.
+        // The server never answers /slow, so this only ends if the time limit ends the request.
         val source = example.replace("links.txt", file.invariantSeparatorsPath).replace("10.seconds", "2.seconds")
         try {
             val url = "http://127.0.0.1:${server.address.port}"
@@ -87,7 +87,7 @@ class JavaTest : KorvaiTest() {
             val m = Korvai.load("links", example)
             m.tests.forEach(program(m)::runTest)
             val lines = run(source).lines()
-            assertEquals(listOf("$url/gone: 404", "$url/slow: takes too long", "3 of 5 links do not work"), lines.filter { !it.startsWith("no link: ") })
+            assertEquals(listOf("$url/gone: 404", "$url/slow: it took longer than its timeLimit", "3 of 5 links do not work"), lines.filter { !it.startsWith("no link: ") })
             assertEquals(4, lines.size)
             assertEquals(mapOf("/ok" to 1, "/gone" to 1, "/restarts" to 2), asked.toMap())
         } finally {

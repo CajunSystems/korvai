@@ -158,6 +158,12 @@ are not settled.
 | 2 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
 | 3 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
 
+## After that
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
+
 ## At any time
 
 - **New JDKs.** Try each early build.
