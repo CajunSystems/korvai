@@ -12,6 +12,9 @@ class Module(
     val effects = HashMap<String, EffectDecl>()
     val tests = decls.filterIsInstance<TestDecl>()
 
+    /** What is wrong with its types if that is only that `Mutation` is missing: who shares a `var` comes first. */
+    var unsaid = emptyList<KorvaiError>()
+
     /** This module as JVM bytecode. */
     val compiled by lazy { CompiledModule(this) }
     val lowered by lazy { Lower(this).also { it.lower() } }

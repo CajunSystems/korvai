@@ -27,7 +27,7 @@ code that the JIT handles well.
 A call that nobody has to wait for leaves nothing on the heap. How a function pauses:
 
 - **Its row says whether it can.** Then it gets a second method, which goes on after a pause, and a class for its frame: the locals that are still needed, and where it was.
-- **https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.mdhoever has to wait returns.** Each caller sees that, saves its own frame and returns too, until the fiber has left the thread. The frames are resumed one by one, the innermost first.
+- **Whoever has to wait returns.** Each caller sees that, saves its own frame and returns too, until the fiber has left the thread. The frames are resumed one by one, the innermost first.
 - **More than 2,048 calls inside each other** move to the heap in the same way, so a recursion with effects does not need a deep stack.
 
 No thread belongs to a fiber, an actor or a handler, and nothing of this is internal to the JDK.
