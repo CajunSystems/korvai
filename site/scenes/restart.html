@@ -1,5 +1,5 @@
-<!-- The counter fails on a negative increment. The supervisor restarts it from 0 on the same mailbox, so the next message, which was waiting, still arrives. The answer is 2. -->
+<!-- The clerk fails. The owner, who supervises, starts the clerk again on the same mailbox, so the customer who was waiting is served and never hears of it. -->
 <svg aria-hidden="true"><line x1="76%" y1="22%" x2="76%" y2="72%"/></svg>
-<div class="actor" data-id="app" style="--x:17;--y:72"><b>app</b><span data-v>got 2</span></div>
-<div class="actor" data-id="sup" style="--x:76;--y:20"><b>supervisor</b><span data-v>watching</span></div>
-<div class="actor big" data-id="counter" style="--x:76;--y:72"><b>counter</b><span data-v>n = 2</span></div>
+<div class="actor" data-id="ann" style="--x:17;--y:72"><b>ann</b><span data-v>Bought</span></div>
+<div class="actor" data-id="owner" style="--x:76;--y:20"><b>owner</b><span data-v>watching</span></div>
+<div class="actor big" data-id="clerk" style="--x:76;--y:72"><b>clerk</b><span data-v>serving</span></div>

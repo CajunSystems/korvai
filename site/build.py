@@ -23,7 +23,7 @@ e = html.escape
 
 # ---- Code ----
 
-ROW = r"/ ?\{[^{}\n]*\}|/ [a-z]\b(?=\s*(?:=|[,)]|$))"
+ROW = r"/ ?\{[^{}\n]*(?:,\n[^{}\n]*)*\}|/ [a-z]\b(?=\s*(?:=|[,)]|$))"
 KEYWORDS = "fun|val|var|type|record|effect|handle|with|match|return|if|else|true|false|test|property|try|finally|pub|import|resume"
 KORVAI = re.compile(
     rf'(?P<com>//[^\n]*)|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<row>{ROW})|(?P<kw>\b(?:{KEYWORDS})\b)|(?P<ty>\b[A-Z]\w*)|(?P<num>\b\d[\d_]*(?:\.\d+)?)', re.M)
@@ -37,14 +37,29 @@ def colour(code: str, pattern) -> str:
         at = m.end()
         for k, v in m.groupdict().items():
             if v is not None:
-                out.append(f'<span class="{k}">{e(v, False)}</span>')
+                # What goes on in the next line starts again there, after the spaces.
+                out.append(re.sub(r"\n( *)", rf'</span>\n\1<span class="{k}">', f'<span class="{k}">{e(v, False)}</span>'))
     return "".join(out) + e(code[at:], False)
 
 
-def code_block(info: str, code: str) -> str:
+def numbered(body: str, file: str, first: int, last: int, whole: range) -> str:
+    """Lines of an example. The first block of it on a page has the lines `whole`, and later ones lead to where they are in there."""
+    here = range(first, last + 1)
+    name = file.removesuffix(".krv")
+    lines = [f'<span class="line" data-n="{n}"{f""" id="{name}-{n}" """.rstrip() if here == whole else ""}>{l}</span>' for n, l in enumerate(body.split("\n"), first)]
+    where = e(file) + ("" if here == whole else f", line {first}" if first == last else f", lines {first} to {last}")
+    if here != whole and first in whole:
+        where = f'<a href="#{name}-{first}">{where}</a>'
+    return f'<div class="code korvai lines"><p class="where">{where}</p><pre tabindex="0"><code>' + "\n".join(lines) + "</code></pre></div>\n"
+
+
+def code_block(info: str, code: str, seen: dict[str, range]) -> str:
     lang = (info.split() or ["text"])[0]
     pattern = {"korvai": KORVAI, "console": CONSOLE}.get(lang)
     body = colour(code.rstrip("\n"), pattern) if pattern else e(code.rstrip("\n"), False)
+    if m := re.search(r"(\S+\.krv):(\d+)-(\d+)", info):
+        first, last = int(m[2]), int(m[3])
+        return numbered(body, m[1], first, last, seen.setdefault(m[1], range(first, last + 1)))
     # The scrolling box has to be reachable by keyboard.
     return f'<div class="code {lang}"><pre tabindex="0"><code>{body}</code></pre></div>\n'
 
@@ -74,7 +89,7 @@ class Page:
     def markdown(self) -> str:
         """For agents: no directives, only text and code."""
         t = re.sub(r"^```korvai[^\n]*$", "```korvai", self.text, flags=re.M)
-        t = re.sub(r"^```(?:output|prompt)$", "```text", t, flags=re.M)
+        t = re.sub(r"^```(?:output[^\n]*|prompt)$", "```text", t, flags=re.M)
         t = re.sub(r"^```console skip$", "```console", t, flags=re.M)
         t = t.replace("{{motion weave}}\n\n", "")
         t = re.sub(r"\{\{motion (\w+)\}\}", lambda m: scene(m[1])[0], t)
@@ -103,7 +118,8 @@ class Page:
             for c in t.children or []:
                 if c.type == "link_open":
                     c.attrSet("href", self.link(c.attrGet("href")))
-        md.renderer.rules["fence"] = lambda ts, i, *_: code_block(ts[i].info, ts[i].content)
+        shown = {}
+        md.renderer.rules["fence"] = lambda ts, i, *_: code_block(ts[i].info, ts[i].content, shown)
         md.add_render_rule("table_open", lambda *_: '<div class="table" tabindex="0"><table>\n')
         md.add_render_rule("table_close", lambda *_: "</table></div>\n")
         if self.home:
@@ -113,15 +129,18 @@ class Page:
         return body.replace("</h1>\n", f"</h1>\n{tools}\n", 1)
 
     def landing(self, md, tokens) -> str:
-        """Each section has what it says on one side and what it shows, code and scenes, on the other."""
+        """Each section has what it says on one side and what it shows, the code, on the other. The first shows the program."""
         render = lambda ts: md.renderer.render(ts, md.options, {})
         starts = [i for i, t in enumerate(tokens) if t.type == "heading_open" and t.tag == "h2"] + [len(tokens)]
-        out = [self.hero(render(tokens[:starts[0]]))]
-        for a, b in zip(starts, starts[1:]):
-            says, shows, i = [], [], a
+        out = []
+        for a, b in zip([0] + starts, starts):
+            says, shows, i, weave = [], [], a, False
             while i < b:
                 if tokens[i].type == "fence":
                     shows.append(tokens[i])
+                elif tokens[i].type == "paragraph_open" and tokens[i + 1].content == "{{motion weave}}":
+                    weave = True
+                    i += 2
                 elif tokens[i].type == "paragraph_open" and (m := re.fullmatch(r"\{\{motion (\w+)\}\}", tokens[i + 1].content)):
                     out_scene = scene(m[1])[1]
                     says.append(type(tokens[i])("html_block", "", 0, content=out_scene))
@@ -129,15 +148,21 @@ class Page:
                 else:
                     says.append(tokens[i])
                 i += 1
-            slug = tokens[a].attrGet("id")
             show = f'<div class="show">{render(shows)}</div>' if shows else ""
+            if a == 0:
+                intro = re.sub(r"<p>(<a [^>]*>[^<]*</a>) (<a [^>]*>[^<]*</a>)</p>", r'<p class="actions">\1\2</p>', render(says))
+                out.append(f'<div class="hero"><div class="intro">{intro}</div>{show}</div>')
+                continue
+            slug = tokens[a].attrGet("id")
+            if weave:
+                out.append(f'<section class="part" aria-labelledby="{slug}">{self.weave(render(says))}</section>')
+                continue
             out.append(f'<section class="part" aria-labelledby="{slug}"><div class="say">{render(says)}</div>{show}</section>')
         return "\n".join(out)
 
-    def hero(self, body: str) -> str:
-        intro, rest = body.split("<p>{{motion weave}}</p>")
-        intro = re.sub(r"<p>(<a [^>]*>[^<]*</a>) (<a [^>]*>[^<]*</a>)</p>", r'<p class="actions">\1\2</p>', intro)
-        table, caption = re.match(r'\s*<div class="table" tabindex="0">(<table>.*</table>)</div>\s*<p>(.*)</p>', rest, re.S).groups()
+    def weave(self, body: str) -> str:
+        """A section with a table of functions and effects, which becomes a drawing. The paragraph after the table is its caption."""
+        says, table, caption = re.match(r'(.*)<div class="table" tabindex="0">(<table>.*</table>)</div>\s*<p>(.*)</p>', body, re.S).groups()
         # Rows become grids on small screens, which would cost the table its roles, so it states them.
         table = table.replace("<table>", '<table class="weave" role="table">').replace("<tr>", '<tr role="row">')
         table = table.replace("<thead>", '<thead role="rowgroup">').replace("<tbody>", '<tbody role="rowgroup">')
@@ -152,7 +177,7 @@ class Page:
                 line.append(f'<td role="cell" class="{kind}" style="--at:{r * 1.2 + c - first:g}"><span>{what}</span></td>')
             rows[r + 2] = "\n" + "\n".join(line) + "\n</tr>\n" + ("</tbody></table>" if r == len(rows) - 3 else "")
         table = '<tr role="row">'.join(rows)
-        return f'<div class="hero"><div class="intro">{intro}</div><figure class="map">{table}<figcaption>{caption}</figcaption></figure></div>'
+        return f'<div class="say">{says}</div><figure class="map">{table}<figcaption>{caption}</figcaption></figure>'
 
 
 # ---- What stands around a page ----

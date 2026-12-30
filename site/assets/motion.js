@@ -44,53 +44,45 @@ class Stage {
 
 const scenes = {
   async race(s) {
-    s.on("cell", "bad", false);
-    s.set("cell", "0"); s.set("f1", "adds 1"); s.set("f2", "adds 1");
-    s.say("Two fibers each want to add 1 to the cell.");
+    s.on("shelf", "bad", false);
+    s.set("shelf", "1 cup"); s.set("ann", "wants tea"); s.set("bob", "wants tea");
+    s.say("One cup is left, and two customers want it.");
     await s.wait(1500);
-    s.say("Both ask for its value before either has written.");
-    await Promise.all([s.fly("f1", "cell", "Read"), s.fly("f2", "cell", "Read")]);
-    s.say("Both are told 0.");
-    await Promise.all([s.fly("cell", "f1", "0"), s.fly("cell", "f2", "0")]);
-    s.set("f1", "has 0"); s.set("f2", "has 0");
-    await s.wait(700);
-    s.say("Fiber 1 writes 0 + 1.");
-    await s.fly("f1", "cell", "Write 1");
-    s.set("cell", "1"); s.set("f1", "done");
+    s.say("Both look at the shelf before either has paid.");
+    await Promise.all([s.fly("ann", "shelf", "cups()"), s.fly("bob", "shelf", "cups()")]);
+    s.say("Both see one cup.");
+    await Promise.all([s.fly("shelf", "ann", "1"), s.fly("shelf", "bob", "1")]);
+    s.set("ann", "pays"); s.set("bob", "pays");
+    await s.wait(900);
+    s.say("Ann takes the cup.");
+    await s.fly("ann", "shelf", "takeCup()");
+    s.set("shelf", "0 cups"); s.set("ann", "paid");
     await s.wait(800);
-    s.say("Fiber 2 does the same, from the old value.");
-    await s.fly("f2", "cell", "Write 1");
-    s.set("f2", "done"); s.on("cell", "bad"); s.set("cell", "1, not 2");
-    s.say("Two increments, and the cell says 1. One was lost.");
+    s.say("Bob does too, still thinking of the one cup from before.");
+    await s.fly("bob", "shelf", "takeCup()");
+    s.set("bob", "paid"); s.on("shelf", "bad"); s.set("shelf", "-1 cups");
+    s.say("Two cups sold, and there was one.");
   },
 
   async restart(s) {
-    s.on("counter", "down", false);
-    s.set("app", "sends"); s.set("sup", "watching"); s.set("counter", "n = 0");
-    s.say("The app sends Inc(5).");
-    await s.fly("app", "counter", "Inc(5)");
-    s.set("counter", "n = 5");
+    s.on("clerk", "down", false);
+    s.set("ann", "wants tea"); s.set("owner", "watching"); s.set("clerk", "serving");
+    s.say("The clerk gets a message, and stumbles.");
+    await s.wait(1200);
+    s.set("clerk", "failed"); s.on("clerk", "down");
     await s.wait(700);
-    s.say("A negative increment makes the counter fail.");
-    await s.fly("app", "counter", "Inc(-1)");
-    s.set("counter", "failed"); s.on("counter", "down");
-    await s.wait(700);
-    s.say("The supervisor hears of it. Meanwhile Inc(2) arrives, and waits in the mailbox.");
-    await Promise.all([s.fly("counter", "sup", "Failed"), s.fly("app", "counter", "Inc(2)")]);
-    s.set("sup", "restarts"); s.set("counter", "1 waiting");
+    s.say("The owner hears of it. Meanwhile Ann asks, and the message waits in the mailbox.");
+    await Promise.all([s.fly("clerk", "owner", "Failed"), s.fly("ann", "clerk", "Buy")]);
+    s.set("owner", "restarts"); s.set("clerk", "1 waiting");
     await s.wait(900);
-    s.say("It starts the counter again from 0. The address and the mailbox are the same.");
-    await s.fly("sup", "counter", "restart");
-    s.on("counter", "down", false); s.set("counter", "n = 0"); s.set("sup", "watching");
+    s.say("The owner starts the clerk again. The address and the mailbox are the same.");
+    await s.fly("owner", "clerk", "restart");
+    s.on("clerk", "down", false); s.set("clerk", "serving"); s.set("owner", "watching");
     await s.wait(900);
-    s.set("counter", "n = 2");
     s.say("The message that waited is handled.");
-    await s.wait(900);
-    s.set("app", "asks");
-    await s.fly("app", "counter", "Get");
-    await s.fly("counter", "app", "2");
-    s.set("app", "got 2");
-    s.say("The answer is 2. The app never noticed the restart.");
+    await s.fly("clerk", "ann", "Bought");
+    s.set("ann", "Bought");
+    s.say("Ann has the tea, and never noticed the restart.");
   },
 
   async partition(s) {
