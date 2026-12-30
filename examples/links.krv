@@ -94,6 +94,7 @@ extern "java.net.http.HttpResponse" {
 
 extern "java.net.http.HttpClient" {
   fun newHttpClient(): HttpClient / {Blocking}
+  fun close(c: HttpClient): Unit / {Blocking}
   fun request(c: HttpClient, r: Request, h: BodyHandler): Response
     / {Blocking, Fail[JavaError]} = "send"
 }
@@ -104,9 +105,11 @@ fun fetch(c: HttpClient, url: String): Answer
 
 fun withHttp[A, e](body: () -> A / {Http | e}): A / {Java, Blocking | e} = {
   val client = newHttpClient()
-  handle body() with Http {
-    get(url) -> resume(recover({ fetch(client, url) }) { e -> NoAnswer(reason(e)) })
-  }
+  try {
+    handle body() with Http {
+      get(url) -> resume(recover({ fetch(client, url) }) { e -> NoAnswer(reason(e)) })
+    }
+  } finally { client.close() }
 }
 
 // Some exceptions have no message, such as that of a refused connection.

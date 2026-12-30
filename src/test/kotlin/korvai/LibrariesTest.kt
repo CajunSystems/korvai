@@ -16,6 +16,11 @@ import org.junit.jupiter.api.io.TempDir
 
 /** Programs that use jars which `--class-path` names. */
 class LibrariesTest {
+    private companion object {
+        /** One for all tests, as `DriverManager` looks for drivers only once in a JVM. */
+        val H2 by lazy { Libraries(listOf(File(System.getProperty("korvai.h2")))) }
+    }
+
     @TempDir
     lateinit var dir: File
 
@@ -93,6 +98,12 @@ class LibrariesTest {
         return p.waitFor() to out
     }
 
+    private fun runWithH2(source: String): String {
+        val out = ByteArrayOutputStream()
+        program(Korvai.load("test.krv", source, libraries = H2), Host(PrintStream(out))).runMain()
+        return out.toString().trim()
+    }
+
     private fun errors(source: String, vararg jars: File) = assertFailsWith<CompileErrors> { load(source, *jars) }.errors
 
     @Test
@@ -101,7 +112,7 @@ class LibrariesTest {
     @Test
     fun `the stock example, with a database`() {
         val source = File("examples/stock.krv").readText()
-        val served = run(source, File(System.getProperty("korvai.h2"))).lines()
+        val served = runWithH2(source).lines()
         assertEquals(listOf("ann", "bob", "cem"), served.map { Regex("ann|bob|cem").find(it)!!.value })
         assertEquals(2, served.count { it.endsWith(" gets tea") })
         assertEquals(1, served.count { it.endsWith(", no tea left") })
@@ -109,6 +120,22 @@ class LibrariesTest {
         val m = load(source)
         m.tests.forEach(program(m)::runTest)
         assertContains(brief(assertFailsWith<Failure> { run(source) }.error), "No suitable driver")
+    }
+
+    @Test
+    fun `the stock example closes its connections`() {
+        // This database is gone as soon as nobody is connected, and only then can the table be made again.
+        val source = File("examples/stock.krv").readText().replace("fun main()", "fun shop()") + """
+            extern "java.lang.Thread" { fun sleep(ms: Int): Unit / {Blocking, Fail[JavaError]} }
+            fun table(c: Connection): Int / {Blocking, Fail[JavaError]} = c.prepare("create table t (n int)").run()
+            fun main() = {
+              val url = "jdbc:h2:mem:closes"
+              println(recover({ connected(url) { c -> { table(c); fail(JavaError([], "failed")) } } }) { e -> e.message })
+              println(recover({ timeout(2.seconds) { connected(url) { c -> { table(c); sleep(60_000); "slept" } } }.toString }) { e -> e.message })
+              println(recover({ connected(url) { c -> table(c).toString } }) { e -> e.message })
+            }
+        """.trimIndent()
+        assertEquals("failed\nNone\n0", runWithH2(source))
     }
 
     @Test

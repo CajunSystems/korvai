@@ -52,7 +52,7 @@ The JDK's HTTP client needs a few more declarations, one block for each class:
 
 {{show links.krv | fun fetch | fun reason}}
 
-- **One client for all.** It is made once, in the function around `handle`, and is safe to share. Not every Java object is: keep those that are not inside one actor.
+- **One client for all.** It is made once, in the function around `handle`, and closed there in the end. Fibers can share it safely. Not every Java object is: keep those that are not inside one actor.
 - **Calls run side by side.** A fiber that waits for a server holds up nobody else, also inside a handler.
 - **`timeout` reaches into Java.** When the ten seconds are over, the thread in `send` is interrupted, and the client gives up the request.
 - **A failure becomes a value.** If it left the clause as a failure, it would end the whole `handle`, and one bad link would end the program.
