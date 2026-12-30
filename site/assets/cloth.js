@@ -181,8 +181,8 @@ export function cloth(canvas) {
   const u = Object.fromEntries(names.map(n => [n, at(n)]));
   let share = 1;
   return {
-    /** For a machine that cannot keep up: fewer pixels, down to a third of them. */
-    coarser() { share = Math.max(0.58, share * 0.85); },
+    /** The share of the resolution to draw at, for a machine that cannot keep up. */
+    set share(to) { share = to; },
     /** `touch` is where the pointer is, from -0.5 to 0.5 upwards and in heights sideways, and how lively. `phase` is where the folds are. */
     draw(t, touch = [0, 0, 0], phase = REST) {
       const dense = Math.min(Math.max(devicePixelRatio, 1.5), 2) * share;   // finer than a plain screen, which smooths the threads

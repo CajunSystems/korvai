@@ -148,14 +148,24 @@ function weaveCloth(s) {
   const canvas = document.createElement("canvas"), silk = cloth(canvas);
   if (!silk) return false;
   const picture = s.el.querySelector("img");
-  let time = () => (still.matches ? LENGTH : 0), frame = 0, last = 0, phase = REST, shown = "", slow = 0, breeze = 0, seen = true, pull = 0, held = false;
+  let time = () => (still.matches ? LENGTH : 0), frame = 0, last = 0, phase = REST, shown = "", breeze = 0, seen = true, pull = 0, held = false;
   const hand = [0, 0, 0];   // where the pointer is, and how lively it was
   const WIND = 0.55, blows = () => s.el.getAnimations().some(a => a.playState === "running");
   if (!still.matches) phase -= WIND * LENGTH;   // so that the first weaving ends where the folds lie best
+  // Slow frames can be the graphics card's fault, or the display's: a phone that saves power shows 30 a second. So fewer
+  // pixels are tried once, and kept only if that helps.
+  let times = [], before = 0, judged = false;
+  const judge = ms => {
+    if (judged || times.push(ms) < 30) return;
+    const median = times.sort((a, b) => a - b)[15];
+    times = [];
+    if (before) { judged = true; if (median > before * 0.8) silk.share = 1; }
+    else if (median > 26) { before = median; silk.share = 0.65; }
+  };
   const draw = now => {
     if (s.lost) return;
     const dt = Math.min(0.05, (now - last) / 1000), t = time();
-    if (dt > 0.026) { if (++slow > 12) { silk.coarser(); slow = 0; } } else slow = Math.max(0, slow - 1);
+    judge(now - last);
     last = now;
     pull = held ? 1.8 : pull * Math.exp(-1.6 * dt);
     if (pull < 0.004) pull = 0;
