@@ -56,7 +56,7 @@ class JavaApiTest {
             }
             fun hidden(): Int = 1
         """.trimIndent(),
-        "util/stock" to "pub fun count(n: Int): Int = n + 1",
+        "util/stock" to "pub fun count(n: Int): Int = n + 1\npub fun twice(b: Bytes, more: List[Bytes]): Option[Bytes] = Some(more.fold(b.concat(b), { a, m -> a.concat(m) }))",
     )
 
     private fun load(name: String, sources: Map<String, String> = programs, libraries: Libraries = Libraries.NONE) =
@@ -106,6 +106,7 @@ class JavaApiTest {
         9.0 Ann Dr Ann x.y null 3
         {b=[1, 40], aaa=[3, 40]} [null, true] true
         hi
+        [1, -1, 1, -1, 5]
         PT0.01S 5 10
         """.trimIndent(),
         run(
@@ -122,6 +123,8 @@ class JavaApiTest {
                 System.out.println(index + " " + values + " " + Shop.many(1, 2, true, Duration.ofSeconds(5), 3));
                 Shop.hi();
                 long n = com.acme.util.Stock.count(4);
+                byte[] twice = com.acme.util.Stock.twice(new byte[] {1, -1}, List.of(new byte[] {5}));
+                System.out.println(Arrays.toString(twice));
                 System.out.println(Shop.slow(Duration.ofMillis(10)) + " " + n + " " + Shop.actors(List.of(1L, 2L, 3L, 4L)));
                 """,
             ),

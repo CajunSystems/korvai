@@ -1,7 +1,7 @@
 # Files
 
-The design for item 6 of [Everyday data](roadmap.md#everyday-data). Nothing here is built yet. The shape of the effect was tried out as a
-program, with strings for `Bytes`: failures arrive where the function is called, and many fibers can use one handler.
+The design for item 6 of [Everyday data](roadmap.md#everyday-data). `Bytes` is built, and the rest is not yet. The shape of the
+effect was tried out as a program, with strings for `Bytes`: failures arrive where the function is called, and many fibers can use one handler.
 
 ## What a program looks like
 
@@ -47,8 +47,9 @@ type FileProblem = Missing | NoAccess | NotText | WrongKind | NotEmpty | OtherPr
 
 ## Bytes
 
-`Bytes` is a built-in type whose value never changes: `size`, `get(i)`, `take`, `drop`, `concat`, `text.toBytes` and `bytes.toText`, which is an
-`Option`. It is compared by value, can be sent to another node, and is `byte[]` for Java, copied both ways.
+`Bytes` is a built-in type whose value never changes: `size`, `isEmpty`, `get(i)`, `take`, `drop`, `concat` and `toList`. `text.toBytes` and
+`[1, 2].toBytes` make them, and `bytes.toText` is an `Option`. `take` and `drop` copy nothing, so a program can go through a file piece by
+piece. It is compared by value, can be sent to another node, and is `byte[]` for Java, copied both ways.
 
 ## The effect
 
@@ -85,15 +86,12 @@ method and has one of the new names of `Bytes` does not, for a value of type `By
 
 ## Steps
 
-1. `Bytes`, with Java and the codec for clusters
+1. **Done.** `Bytes`, with Java and the codec for clusters
 2. The effect, its functions and the default handler, in the compiler, the interpreter and the native binary
 3. `withFilesInMemory`, and the same tests run against it and a real folder, so that the two agree
 4. The guide and `links.krv` use it
 
-## To decide
+## Tests ask for the disk
 
-**Do tests get the disk without asking?**
-
-- **No (proposed):** `test` has no default handler for `Files`, so a test that forgets one does not compile. Tests of real files say so:
-  `withFilesOnDisk { ... }`. A test can then never delete something by accident.
-- **Yes:** as `Console`, `Clock` and `Java` do now. One rule less to know, and one function less.
+`test` has no default handler for `Files`, so a test that forgets one does not compile. Tests of real files say so: `withFilesOnDisk { ... }`. A
+test can then never delete something by accident. `Console`, `Clock` and `Java` do have default handlers in tests; that would have been one rule less to know.

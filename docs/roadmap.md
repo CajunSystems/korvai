@@ -130,7 +130,7 @@ reach its goal: a tool that parses text still needed helper functions.
 | 6 | `Bytes`, and an effect for files with a default handler | L | Read, write, list and delete, with failures in the row. A second handler keeps the files in memory, so that tests and deterministic runs touch no disk. Until then [the guide](https://cajunsystems.github.io/korvai/calling-java/) shows how to declare `java.nio.file` |
 | 7 | An effect for HTTP requests | L | The same for a client, over the one of the JDK. Needs 6 for `Bytes`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
 
-6 comes next. [`files.md`](files.md) is the design, with one question open.
+6 comes next. [`files.md`](files.md) is the design, and `Bytes` is built.
 
 ## v0.6: Clusters in production
 

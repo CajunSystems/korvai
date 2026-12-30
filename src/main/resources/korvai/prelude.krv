@@ -11,6 +11,7 @@ pub extern type Unit
 pub extern type Nothing   // no values: the result of something that never returns
 pub extern type Any       // some value of unknown type: match on it or print it
 pub extern type Duration
+pub extern type Bytes     // any number of them, each from 0 to 255
 pub extern type List[A]
 pub extern type Map[K, V]
 pub extern type Ref[M]
@@ -58,6 +59,17 @@ extern fun String.split(s: String, separator: String): List[String]      // keep
 extern fun String.toInt(s: String): Option[Int]                          // digits, with a sign or without
 extern fun String.toDouble(s: String): Option[Double]                    // also what `toString` makes of any Double
 
+extern fun String.toBytes(s: String): Bytes                              // in UTF-8
+
+extern fun Bytes.size(b: Bytes): Int
+extern fun Bytes.isEmpty(b: Bytes): Boolean
+extern fun Bytes.get(b: Bytes, i: Int): Option[Int]   // from 0; None if there is none
+extern fun Bytes.take(b: Bytes, n: Int): Bytes        // the first n
+extern fun Bytes.drop(b: Bytes, n: Int): Bytes        // all but the first n
+extern fun Bytes.concat(b: Bytes, other: Bytes): Bytes
+extern fun Bytes.toText(b: Bytes): Option[String]     // None if they are no text in UTF-8
+extern fun Bytes.toList(b: Bytes): List[Int]
+
 extern fun List.size[A](xs: List[A]): Int
 extern fun List.isEmpty[A](xs: List[A]): Boolean
 extern fun List.first[A](xs: List[A]): Option[A]
@@ -73,6 +85,7 @@ extern fun List.reverse[A](xs: List[A]): List[A]
 extern fun List.distinct[A](xs: List[A]): List[A]                   // keeps the first of those that are equal
 extern fun List.zip[A, B](xs: List[A], ys: List[B]): List[(A, B)]   // as long as the shorter one
 extern fun List.join(xs: List[String], separator: String = ""): String
+extern fun List.toBytes(xs: List[Int]): Bytes   // a panic if one is not from 0 to 255
 
 // What has an order: Int, Double, String, Duration, and tuples of these, whose first items count first. Items that are equal
 // stay in their order. For the reverse of a number, sort by -n.

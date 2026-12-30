@@ -2320,6 +2320,14 @@ class CheckerTest : KorvaiTest() {
         rejects("var 'x' cannot be shared with another fiber", r + "fun f() = { var x = 0; val a = R({ x = x + 1 }, 1); val b = a.copy(n = 2); $fork }")
     }
 
+    @Test
+    fun `bytes are a type of their own`() {
+        rejects("expected List[Int] but found List[String]", "fun f() = [\"a\"].toBytes")
+        rejects("Bytes", "fun f(a: Bytes, b: Bytes) = a < b")
+        // A program can still have a type of this name.
+        ok("type Bytes = Few | Many\nfun f(b: Bytes): Int = match b { Few -> 1; Many -> 2 }")
+    }
+
     // ---- Matching ----
 
     @Test
@@ -4230,6 +4238,40 @@ class DataTest : KorvaiTest() {
             decls + "\nfun for1(r: R): Unit / {Console} = println(match r { R(0, _, _, _, _) -> \"zero\"; R(_, d, false, _, None) -> \"false ${'$'}{d}\"; _ -> \"other\" })",
         ),
     )
+
+    @Test
+    fun `bytes`() {
+        assertEquals(
+            """
+            Bytes(68 c3 a9) 3 false true Some(195) None None
+            Bytes(68) Bytes(c3 a9) Bytes(68 c3 a9) Bytes() Bytes(68 c3 a9) Bytes()
+            Some("h${'\u00e9'}") Some("${'\u00e9'}") None None Some("")
+            [0, 255] Bytes(00 ff) Bytes(68 c3 a9 01) Some("x")
+            true false true 7
+            Bytes(61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 ... 100 in all)
+            200000
+            """.trimIndent(),
+            main(
+                """
+                val b = "h${'\u00e9'}".toBytes
+                println("@{b} @{b.size} @{b.isEmpty} @{"".toBytes.isEmpty} @{b.get(1)} @{b.get(3)} @{b.get(-1)}")
+                println("@{b.take(1)} @{b.drop(1)} @{b.take(9)} @{b.drop(9)} @{b.drop(-1)} @{b.take(-1)}")
+                println("@{b.toText} @{b.drop(1).toText} @{b.take(2).toText} @{b.drop(2).toText} @{b.take(0).toText}")
+                println("@{[0, 255].toBytes.toList} @{[0, 255].toBytes} @{b.concat([1].toBytes)} @{b.take(0).concat("xy".toBytes.take(1)).toText}")
+                println("@{b.drop(1).take(1) == [195].toBytes} @{b == b.drop(1)} @{b.drop(3) == "".toBytes} @{emptyMap().put(b.take(1), 7).get("h".toBytes).orZero()}")
+                val long = many("a", 100).toBytes
+                println("@{long}")
+                println("@{count(many("abcdefghij", 20000).toBytes, 0)}")
+                """.replace("@{", "${'$'}{"),
+                """
+                fun orZero(o: Option[Int]): Int = match o { Some(n) -> n; None -> 0 }
+                fun many(s: String, n: Int): String = if n == 0 { "" } else { if n % 2 == 1 { s + many(s, n - 1) } else { val h = many(s, n / 2); h + h } }
+                fun count(b: Bytes, n: Int): Int = if b.isEmpty { n } else { count(b.drop(1), n + 1) }
+                """,
+            ),
+        )
+        assertContains(assertFailsWith<Panic> { main("println([1, 256].toBytes.toString)") }.msg, "a byte is from 0 to 255, but item 1 is 256")
+    }
 
     @Test
     fun `a record can be copied with other values in some fields`() = assertEquals(

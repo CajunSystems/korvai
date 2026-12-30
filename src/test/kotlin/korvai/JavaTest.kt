@@ -37,6 +37,30 @@ class JavaTest : KorvaiTest() {
     private fun bound(owner: String, function: String, types: String = ""): String =
         ((Korvai.load("test.krv", "$types\nextern \"$owner\" {\n  $function\n}").decls.last() as FunDecl).java!!.call).run { member + descriptor }
 
+    // ---- Bytes ----
+
+    @Test
+    fun `bytes go to Java and back as copies`() {
+        val java = """
+            extern "java.util.Base64" { fun encoder(): Encoder / {Java} = "getEncoder" }
+            extern type Encoder = "java.util.Base64.Encoder"
+            extern "java.util.Base64.Encoder" { fun encode(e: Encoder, b: Bytes): String / {Java} = "encodeToString" }
+            extern "java.lang.String" { fun bytesOf(s: String): Bytes / {Java} = "getBytes" }
+            extern "java.util.Arrays" {
+              fun fill(b: Bytes, n: Int): () / {Blocking}
+              fun all(xs: List[Bytes]): List[Bytes] / {Blocking} = "asList"
+              fun hash(b: Bytes): Int / {Blocking} = "hashCode"
+            }
+        """.trimIndent()
+        assertEquals(
+            "aGk= Bytes(68 69) Bytes(68 69) [Bytes(01), Bytes()] true",
+            run("$java\nfun main() = { val b = \"hi\".toBytes; fill(b, 0); println(\"${'$'}{encoder().encode(b)} ${'$'}{bytesOf(\"hi\")} ${'$'}{b} ${'$'}{all([[1].toBytes, \"\".toBytes])} ${'$'}{hash(b) == hash(bytesOf(\"hi\"))}\") }"),
+        )
+        // Other arrays are no Bytes, and a program can still call an array its own type.
+        assertContains(error("java.lang.String", "fun chars(s: String): Bytes / {Java} = \"toCharArray\""), "gives char[], which cannot be the Bytes that 'chars' gives")
+        assertEquals("getBytes()[B", bound("java.lang.String", "fun b(s: String): Bytes / {Java} = \"getBytes\"", "extern type Bytes = \"byte[]\""))
+    }
+
     // ---- Examples ----
 
     @Test
