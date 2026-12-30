@@ -155,6 +155,21 @@ class NativeBuild {
     }
 
     @Test
+    fun `without a JDK there is one error, for all that calls Java`(dir: File) {
+        val source = File(dir, "app.krv")
+        source.writeText(
+            """
+            extern "java.lang.Math" { fun max(a: Int, b: Int): Int / {Java} }
+            extern "java.nio.file.Path" { fun of(s: String, more: List[String]): String / {Java} }
+            fun f(): String / {Java} = of("a")
+            """.trimIndent(),
+        )
+        // Without anything in the environment.
+        val out = execute("/usr/bin/env", "-i", NATIVE_KORVAI, "check", source.path)
+        assertEquals(listOf("${source.path}:1:27: error: a native korvai looks up the classes of Java in a JDK 25 or later, and there is none"), out.lines().filter { " error: " in it }, out)
+    }
+
+    @Test
     fun `a program with a library is checked and built`(dir: File) {
         val h2 = System.getProperty("korvai.h2")
         val stock = "examples/stock.krv"

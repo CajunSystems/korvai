@@ -205,7 +205,7 @@ class Checker {
         if (d.java != null) {
             if (errors.size == before && knowsClasses) java(d.pos) { d.java.call = it.bind(d, type) }
             // The binder says which lists stand for varargs. After an error this could be one, so calls without it are no other error.
-            if (errors.size > before || !knowsClasses) d.params.lastOrNull()?.let { p -> if (p.default == null && isCon(type.params.last(), "List")) p.default = ListExpr(emptyList(), p.pos) }
+            if (!d.java.isBound) d.params.lastOrNull()?.let { p -> if (p.default == null && isCon(type.params.last(), "List")) p.default = ListExpr(emptyList(), p.pos) }
         }
         return true
     }

@@ -63,6 +63,9 @@ class JavaName(val name: String, val pos: Pos)
 class JavaFun(val owner: JavaName, val member: String) {
     /** Filled in by the [Checker]. */
     lateinit var call: JavaCall
+
+    /** Whether it is, as it is not after an error. */
+    val isBound get() = ::call.isInitialized
 }
 
 /** An `extern` type has no constructors. If it stands for a class of Java, [java] says which. */
