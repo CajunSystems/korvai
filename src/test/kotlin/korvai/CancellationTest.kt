@@ -66,6 +66,7 @@ class CancellationTest : KorvaiTest() {
         "a sibling fails" to "recover({ scope { fork { body() }; fork { begun(); failIn(\"s\") }; () } }) { _: String -> () }",
         "a fiber of the scope fails" to "recover({ scope { fork { begun(); failIn(\"s\") }; body(); () } }) { _: String -> () }",
         "the scope fails" to "recover({ scope { fork { body() }; begun(); failIn(\"s\") } }) { _: String -> () }",
+        "reading JSON fails" to "recover({ scope { fork { body() }; begun(); mapFail({ \"[1]\".parseJson[Json].to[Int] }) { e: JsonError -> e.at }; () } }) { _: String -> () }",
         "a clause gives up" to "handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> () }",
         "a clause that takes turns gives up" to "{ var n = 0; handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> { n = n + 1; Clock.sleep(1.millis); () } } }",
         "a clause fails" to "recover({ handle scope { fork { begun(); stop() }; fork { body() }; () } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
@@ -106,6 +107,7 @@ class CancellationTest : KorvaiTest() {
         "a runtime" to "Runtime.live.run { Clock.sleep(1.millis) }",
         "a runtime in a function that cannot pause" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
+        "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: JsonError -> Clock.sleep(1.millis) }; () }",
         "fail" to "failIn(\"cleanup\")",
     )
 
@@ -141,7 +143,6 @@ class CancellationTest : KorvaiTest() {
         "ends in one of the operations of Files" to "readBytes writeBytes appendText createFolder fileInfo deleteFile moveFile",
         "what `supervise` performs" to "startChild restartChild haltChild releaseChild",
         "only asks: `ask` is there" to "findChild",
-        "`fail` with another error" to "mapFail",
     )
 
     @Test
