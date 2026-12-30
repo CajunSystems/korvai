@@ -272,7 +272,7 @@ internal class JavaBinder(private val prelude: Module, private val classes: Java
         val seen = HashSet<String>()
         fun visit(k: JavaClasses.Info) {
             if (!seen.add(k.name)) return
-            val has = if (kind == JavaKind.FIELD) k.model.fields().any { it.fieldName().equalsString(member) && it.fieldType().equalsString(descriptor) }
+            val has = if (kind == JavaKind.FIELD) k.model.fields().any { it.fieldName().equalsString(member) && it.fieldType().equalsString(descriptor) && it.flags().has(AccessFlag.PUBLIC) }
             else k.model.methods().any { it.methodName().equalsString(member) && it.methodType().equalsString(descriptor) && isPublic(it) }
             if (has) out += k.name
             (k.supers + k.interfaces).forEach { n -> classes.get(n)?.let(::visit) }

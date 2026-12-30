@@ -84,6 +84,11 @@ class JdkSymbolsTest {
         assertContains(problem("JAVA_HOME" to dir.path), "$none (cannot read $file: ")
         ZipOutputStream(file.outputStream()).use { it.putNextEntry(ZipEntry("NO/java.base/java/lang/Object.sig")) }
         assertEquals("$none ($dir is older)", problem("JAVA_HOME" to dir.path))
+        ZipOutputStream(file.outputStream()).use {
+            it.putNextEntry(ZipEntry("P/java.base/module-info.sig"))
+            it.write(ByteArray(40))
+        }
+        assertContains(problem("JAVA_HOME" to dir.path), "$none (cannot read $file: it is damaged: ")
         // Another one will do.
         assertTrue(installed("JAVA_HOME" to dir.path, "GRAALVM_HOME" to home).isUsable)
         assertTrue(installed("PATH" to "$dir${File.pathSeparator}$home/bin").isUsable)

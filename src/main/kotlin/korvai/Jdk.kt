@@ -35,6 +35,17 @@ internal interface Jdk {
         val isUsable get() = entries.isNotEmpty()
 
         init {
+            try {
+                read()
+            } catch (e: Exception) {
+                zip.close()
+                // Whatever the parser or the zip file throws.
+                throw IOException("it is damaged: $e", e)
+            }
+            if (!isUsable) zip.close()
+        }
+
+        private fun read() {
             for (e in zip.entries()) {
                 val (releases, module, path) = e.name.split('/', limit = 3).takeIf { it.size == 3 } ?: continue
                 // A program gets modules that are still being tried out only if it is started with an option.
