@@ -1,5 +1,6 @@
 package korvai
 
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.toPersistentList
 
@@ -12,7 +13,10 @@ internal class Suffix private constructor(private val base: PersistentList<Any?>
         return base[from + index]
     }
     override fun iterator() = base.listIterator(from)
-    override fun subList(fromIndex: Int, toIndex: Int) = base.subList(from + fromIndex, from + toIndex)
+    override fun subList(fromIndex: Int, toIndex: Int): ImmutableList<Any?> {
+        if (fromIndex < 0) throw IndexOutOfBoundsException(fromIndex)
+        return base.subList(from + fromIndex, from + toIndex)
+    }
 
     override fun adding(element: Any?): PersistentList<Any?> = Suffix(base.adding(element), from)
     override fun addingAll(elements: Collection<Any?>): PersistentList<Any?> = Suffix(base.addingAll(elements), from)

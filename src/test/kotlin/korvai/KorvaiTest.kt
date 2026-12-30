@@ -2277,6 +2277,32 @@ class CheckerTest : KorvaiTest() {
         rejects("unknown name 'superviseLoop'", "fun f() = superviseLoop")
     }
 
+    @Test
+    fun `a copy names fields of a record`() {
+        val r = "record R(i: Int, s: String)\ntype T = A(i: Int) | B\nrecord Box[A](value: A)\n"
+        rejects("R has no field 'x'", r + "fun f(r: R): R = r.copy(x = 1)")
+        rejects("expected Int but found String", r + "fun f(r: R): R = r.copy(i = \"a\")")
+        rejects("expected Int but found String", r + "fun f(b: Box[Int]): Box[Int] = b.copy(value = \"a\")")
+        rejects("'i' is given twice", r + "fun f(r: R): R = r.copy(i = 1, i = 2)")
+        rejects("copy needs the name of the field that this is for", r + "fun f(r: R): R = r.copy(1)")
+        rejects("copy needs a field to change", r + "fun f(r: R): R = r.copy()")
+        rejects("copy takes no type arguments", r + "fun f(r: R): R = r.copy[Int](i = 1)")
+        rejects("R has no field or method 'copy'", r + "fun f(r: R) = r.copy")
+        rejects("T has no field or method 'copy'", r + "fun f(t: T) = t.copy(i = 1)")
+        rejects("the type of this value is not known here, so 'copy' cannot be looked up", r + "fun f() = { x -> x.copy(i = 1) }")
+        rejects("performs Console, but 'f' must be pure", r + "fun f(r: R): R = r.copy(i = { println(\"x\"); 1 }())")
+        // For others the name is free.
+        ok(r + "fun copy(t: T, n: Int): T = match t { A(i) -> A(i + n); B -> B }\nfun f(t: T, r: R): (T, R) = (t.copy(1), r.copy(i = 1))")
+    }
+
+    @Test
+    fun `a copy holds what its fields do`() {
+        val r = "record R(run: () -> Unit / {Mutation}, n: Int)\n"
+        val fork = "scope { fork { (b.run)() }; () }"
+        rejects("var 'x' cannot be shared with another fiber", r + "fun f() = { var x = 0; val a = R({ () }, 1); val b = a.copy(run = { x = x + 1 }); $fork }")
+        rejects("var 'x' cannot be shared with another fiber", r + "fun f() = { var x = 0; val a = R({ x = x + 1 }, 1); val b = a.copy(n = 2); $fork }")
+    }
+
     // ---- Matching ----
 
     @Test
@@ -3525,6 +3551,14 @@ class ModuleTest : KorvaiTest() {
     }
 
     @Test
+    fun `a record of another module can be copied`() {
+        val out = ByteArrayOutputStream()
+        val m = load("import a.{origin}\nfun main() = println(origin.copy(y = 2).toString)", "a" to "pub record P(x: Int, y: Int)\npub val origin: P = P(0, 0)")
+        program(m, Host(PrintStream(out))).runMain()
+        assertEquals("P(0, 2)", out.toString().trim())
+    }
+
+    @Test
     fun `bad imports are rejected`() {
         rejects("'times' is private to shapes", "import shapes.{times}\nfun main() = ()", "shapes" to shapes)
         rejects("shapes has no 'volume'", "import shapes.{volume}\nfun main() = ()", "shapes" to shapes)
@@ -4055,6 +4089,7 @@ class DataTest : KorvaiTest() {
                 if (at < model.size) assertEquals(listOf(model[at], model.subList(at, model.size)), listOf(now[at], now.subList(at, now.size)))
                 assertFailsWith<IndexOutOfBoundsException> { now[model.size] }
                 assertFailsWith<IndexOutOfBoundsException> { now[-1] }
+                assertFailsWith<IndexOutOfBoundsException> { now.subList(-1, 0) }
             }
         }
         assertTrue(shared > 1000, "$shared")
@@ -4176,6 +4211,36 @@ class DataTest : KorvaiTest() {
             println(match Leaf { Node(_, _, _) -> "node"; Leaf -> "leaf" })
             """,
             decls + "\nfun for1(r: R): Unit / {Console} = println(match r { R(0, _, _, _, _) -> \"zero\"; R(_, d, false, _, None) -> \"false ${'$'}{d}\"; _ -> \"other\" })",
+        ),
+    )
+
+    @Test
+    fun `a record can be copied with other values in some fields`() = assertEquals(
+        """
+        R(1, 2.5, false, "x", Some(7)) R(2, 5.0, true, "y", None) R(1, 2.5, true, "x", Some(7))
+        s d R(9, 1.0, true, "z", Some(7))
+        Box("b", [2]) Two(R(5, 2.5, true, "x", Some(7)), 3)
+        R(3, 4.0, true, "x", Some(7)) 12 true mine
+        """.trimIndent(),
+        main(
+            """
+            val r = R(1, 2.5, true, "x", Some(7))
+            println("${'$'}{r.copy(b = false)} ${'$'}{r.copy(s = "y", i = r.i + 1, o = None, d = r.d * 2.0)} ${'$'}{r}")
+            var order = ""
+            val told = r.copy(s = { order = order + "s "; "z" }(), d = { order = order + "d"; 1.0 }(), i = 9)
+            println("${'$'}{order} ${'$'}{told}")
+            println("${'$'}{Box("a", [1]).copy(value = [2]).copy(label = "b")} ${'$'}{Two(r, 3).copy(r = r.copy(i = 5))}")
+            val add = Act(2, { n -> n }).copy(run = { n -> n + 10 })
+            println("${'$'}{r.copy(i = slow(3), d = slow(4).toDouble)} ${'$'}{(add.run)(add.n)} ${'$'}{r.copy(i = 1) == r} ${'$'}{Named({ n -> "mine" }).copy(2)}")
+            """,
+            decls + """
+
+            record Box[A](label: String, value: A)
+            record Two(r: R, n: Int)
+            record Act(n: Int, run: (Int) -> Int)
+            record Named(copy: (Int) -> String)
+            fun slow(n: Int): Int / {Clock} = { Clock.sleep(1.millis); n }
+            """,
         ),
     )
 

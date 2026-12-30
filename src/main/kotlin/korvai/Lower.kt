@@ -201,6 +201,7 @@ class Lower(private val module: Module) {
             null -> value(e.resolved!!, e.name, e.pos)
             is FieldMember -> IField(expr(e.target!!), m.ctor, home(m.ctor).name, m.index)
             is FunMember -> callKnown(m.target, listOf(expr(e.target!!)), null, true, e.name, e.pos)
+            is CopyMember -> error("unreachable")
         }
         is Lambda -> lambda(e.params.map { it.name }, e.params.map { it.ty }, e.body, mayPause = rowOf(e))
         is Block -> block(e)
@@ -253,8 +254,17 @@ class Lower(private val module: Module) {
         }
         val target = if (f is Name) f.target else if (f is Select && f.target == null) f.resolved else null
         if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos, (f as? Name)?.entryName?.let { listOf(IConst(it), IConst(f.typeTag!!)) }.orEmpty(), rowOf(f))
+        if (f is Select) (f.member as? CopyMember)?.let { return copy(it, expr(f.target!!), args) }
         if (f is Select) (f.member as? FunMember)?.let { return callKnown(it.target, listOf(expr(f.target!!)) + args, e.slots, true, f.name, e.pos) }
         return ICallValue(expr(f), args, e.pos, rowOf(f))
+    }
+
+    private fun copy(m: CopyMember, record: Ir, args: List<Ir>): Ir {
+        val self = Local("record", Kind.REF)
+        val owner = home(m.ctor).name
+        val given = args.mapIndexed { i, a -> Local(m.ctor.params[m.fields[i]].name, kindOf(a)) }
+        val fields = m.ctor.params.indices.map { i -> m.fields.indexOf(i).let { if (it < 0) IField(IGet(self), m.ctor, owner, i) else IGet(given[it]) } }
+        return IBlock(listOf(ILet(self, record)) + given.zip(args, ::ILet), INew(m.ctor, owner, fields))
     }
 
     /** Calls what a name refers to. [args] are in the order written and [slots] say which parameters they are for. [extra] go after all others. */
