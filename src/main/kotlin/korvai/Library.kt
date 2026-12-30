@@ -113,7 +113,11 @@ class Library(prelude: List<Ctor>) {
         "assert" to Simple { a, pos -> if (!bool(a[0], pos)) throw Panic(string(a[1], pos), pos) },
 
         "Runtimes.live" to Simple { _, _ -> RuntimeStackV("live") },
-        "Runtimes.deterministic" to Simple { a, pos -> SeedV(int(a[1], pos)) },
+        "Runtimes.deterministic" to Simple { a, pos ->
+            val max = int(a[2], pos)
+            if (max < 1) throw Panic("maxSteps must be at least 1, but it is $max", pos)
+            DeterministicV(int(a[1], pos), max)
+        },
         "actorName" to Simple { _, pos -> throw Panic("actorName must be called directly", pos) },
         "childKey" to Simple { a, pos -> ChildKeyV(string(a[0], pos)) },
         "ChildKey.name" to Simple { a, _ -> (a[0] as ChildKeyV).name },

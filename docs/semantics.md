@@ -258,4 +258,5 @@ So neither error says that nothing was done. Make requests safe to repeat, or un
   decisions, and a note says when it does not any more.
 - **Not covered:** handlers around the run that reach the outside world. `readLine` and calls of Java in the run itself are refused.
 - **Two kinds of failure end the whole run** where on the live runtime only a fiber or actor would end: a stack that is too full to
-  suspend a fiber, and a run of over a million steps.
+  suspend a fiber, and a run of over a million steps. `Runtime.deterministic(seed, maxSteps = 50_000_000)` allows more. A step is an
+  effect operation. The limit has no part in the schedule, so a run that ends within both of two limits is the same with either.

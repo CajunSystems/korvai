@@ -19,6 +19,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
+private const val MAX_STEPS = 1_000_000L
+
 /** What docs/semantics.md guarantees, as far as the runtime alone can. */
 abstract class RuntimeTest {
     /** One run of a program. */
@@ -40,8 +42,8 @@ abstract class RuntimeTest {
         }
     }
 
-    fun simulated(seed: Long, block: suspend Do.(Run) -> Any?) = Run(TestHost()).also { run ->
-        ending(run) { Sim(run.host, seed, Decisions()).run(body { block(run) }) }
+    fun simulated(seed: Long, maxSteps: Long = MAX_STEPS, block: suspend Do.(Run) -> Any?) = Run(TestHost()).also { run ->
+        ending(run) { Sim(run.host, seed, maxSteps, Decisions()).run(body { block(run) }) }
     }
 
     fun live(threads: Int = 3, block: suspend Do.(Run) -> Any?) = Run(TestHost()).also { run ->
@@ -55,7 +57,7 @@ abstract class RuntimeTest {
     /** Runs a program with many schedules and also live. All times in it are in milliseconds, and real ones there. */
     fun always(block: suspend Do.(Run) -> Any?, check: (Run) -> Unit) {
         for (seed in 0L until 60) try {
-            check(simulated(seed, block))
+            check(simulated(seed, block = block))
         } catch (e: Throwable) {
             throw AssertionError("seed $seed: ${e.message}", e)
         }
@@ -1242,11 +1244,11 @@ class RuntimeSimTest : RuntimeTest() {
         repeat(4) { r.say(receive()) }
     }
 
-    private fun run(seed: Long, d: Decisions) = Run(TestHost()).also { r -> Sim(r.host, seed, d).run(body { program(r) }) }
+    private fun run(seed: Long, d: Decisions) = Run(TestHost()).also { r -> Sim(r.host, seed, MAX_STEPS, d).run(body { program(r) }) }
 
     @Test
     fun `a pause before something without a name takes nothing out of the trace`() {
-        val sim = Sim(TestHost(), 1, Decisions()).apply { trace() }
+        val sim = Sim(TestHost(), 1, MAX_STEPS, Decisions()).apply { trace() }
         val pos = Pos("t.krv", 1, 1)
         sim.run { cx ->
             for (what in listOf("a", null, "b")) {
@@ -1322,8 +1324,8 @@ class RuntimeSimTest : RuntimeTest() {
 
     @Test
     fun `a run without end is stopped`() = assertEquals(
-        Crashed("still running after 1000000 steps"),
-        simulated(1) { spawn("sup") { try { while (true) yield() } catch (_: Panic) { } }; forever { yield() } }.result,
+        Crashed("still running after 1000 steps; Runtime.deterministic(seed, maxSteps = ...) allows more"),
+        simulated(1, 1000) { spawn("sup") { try { while (true) yield() } catch (_: Panic) { } }; forever { yield() } }.result,
     )
 
     @Test

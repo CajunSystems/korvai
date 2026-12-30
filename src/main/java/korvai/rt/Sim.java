@@ -29,8 +29,6 @@ import korvai.Pos;
  * so how long that takes changes nothing.
  */
 public final class Sim extends Scheduler {
-    private static final int MAX_STEPS = 1_000_000;
-
     private final RandomGenerator schedule;
     /** What the program's own {@code Random} draws from. Separate, so that changing the schedule does not change it. */
     private final RandomGenerator random;
@@ -64,14 +62,17 @@ public final class Sim extends Scheduler {
     /** If this run is one. */
     Nodes.Simulated cluster;
     private boolean over;
-    private int steps;
+    private final long maxSteps;
+    private long steps;
     /** Who goes next, if the last one has chosen already. */
     private Fiber chosen;
     /** Why the run cannot go on. */
     private Exit broken;
 
-    public Sim(Host host, long seed, Decisions decisions) {
+    /** After {@code maxSteps} operations the run has most likely no end, and fails. */
+    public Sim(Host host, long seed, long maxSteps, Decisions decisions) {
         super(host);
+        this.maxSteps = maxSteps;
         this.decisions = decisions;
         schedule = RandomGeneratorFactory.of("L64X128MixRandom").create(seed);
         random = RandomGeneratorFactory.of("L64X128MixRandom").create(~seed);
@@ -241,9 +242,9 @@ public final class Sim extends Scheduler {
         @Override int budget() { return 0; }
 
         @Override boolean letOthers(Ctx cx, Object what, Pos pos) {
-            if (++steps > MAX_STEPS) {
+            if (++steps > maxSteps) {
                 // Only the whole run can fail with this: a supervisor would go on, or the test would never look at the actor.
-                broken = Exits.panic("still running after " + MAX_STEPS + " steps");
+                broken = Exits.panic("still running after " + maxSteps + " steps; Runtime.deterministic(seed, maxSteps = ...) allows more");
                 return true;
             }
             Fiber f = choose(cx.fiber);
