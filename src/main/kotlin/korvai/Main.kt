@@ -28,7 +28,7 @@ object Korvai {
         }
         val errors = Resolver(module).resolve()
         if (errors.isNotEmpty()) throw CompileErrors(errors)
-        val typeErrors = checker.check(module, deny)
+        val typeErrors = checker.check(module, deny).ifEmpty { if (parent == null) emptyList() else Constants.check(module, parent) }
         if (name.isEmpty()) checker.trace?.main = module
         // If a `var` gets to another fiber too, that is the better error.
         if (name.isEmpty() && typeErrors.all { it.mutation }) module.unsaid = typeErrors

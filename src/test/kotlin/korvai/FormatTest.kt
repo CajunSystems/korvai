@@ -94,6 +94,36 @@ class FormatTest {
     )
 
     @Test
+    fun `rules of records`() = assertLayout(
+        """
+        pub value Email(text: String) where text.contains("@") else "no"
+        pub record Stay(from: Int, to: Int)
+          where from < to else "ends"
+          // Not for long.
+          where to - from <= 30 &&
+            from > 1
+            else "x"
+          where from != 7
+
+        record Next(where: Int)
+        fun where() = 1
+        """,
+        """
+        pub value   Email( text : String )where text.contains("@")  else "no"
+        pub record Stay(from: Int, to: Int)
+        where from<to else "ends"
+             // Not for long.
+        where to-from <= 30 &&
+        from > 1
+         else "x"
+              where from != 7
+
+          record Next(where: Int)
+          fun where() = 1
+        """,
+    )
+
+    @Test
     fun `lines that go on are further in`() = assertLayout(
         """
         fun f(a: Int)

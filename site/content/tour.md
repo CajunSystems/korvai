@@ -426,6 +426,45 @@ ok    says where it is wrong
 - The type has to be known at the call: written there, or from where the value goes, as in `val order: Order = text.parseJson`.
 - For a name that is a keyword, write `_` after it: the field `type_` is `type` in JSON.
 
+## Rules
+
+A record can say what makes it a good one. Whoever has one then has a good one, and no function has to check again:
+
+```korvai test
+value Email(text: String) where text.contains("@") else "not an email address"
+
+record Stay(from: Int, to: Int)
+  where from < to else "ends before it starts"
+  where to - from <= 30
+
+record Signup(email: Email, stay: Stay)
+
+fun signup(text: String): Signup / {Fail[Invalid]} = text.parseJson[Signup]
+
+fun longer(stay: Stay, days: Int): Stay / {Fail[Invalid]} = stay.copy(to = stay.to + days)
+
+test "says all that is wrong" {
+  val problems = recover({ signup("{\"email\": \"ann\", \"stay\": {\"from\": 5, \"to\": 2}}"); "" }) { e -> e.message }
+  assert(problems == "email: not an email address\nstay: ends before it starts")
+}
+
+test "a copy is checked too" {
+  val stay = Stay(1, 5)
+  assert(recover({ longer(stay, 60); "" }) { e -> e.message } == "does not meet to - from <= 30")
+}
+```
+
+```output
+ok    says all that is wrong
+ok    a copy is checked too
+2 passed, 0 failed
+```
+
+- **`where condition else message`** comes after the fields and can use them. Without a message it is the rule itself. A rule is pure.
+- **Making one can fail,** so `Email(input)` and `copy` have `Fail[Invalid]` in the row, as `parseJson` does.
+- **Constants cannot:** `Stay(1, 5)` is checked by the compiler and needs nothing in the row. `Stay(5, 1)` does not compile.
+- **A `value` is a record with one field,** and in JSON it is just that: `"ann@example.com"`. It is useful without rules as well, as nobody mixes up a `value UserId(id: Int)` with a `value OrderId(id: Int)`.
+
 ## Java
 
 A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Blocking` in its row, or `Java` if it never waits for anything, which only a [list of classes](java.md) can have:

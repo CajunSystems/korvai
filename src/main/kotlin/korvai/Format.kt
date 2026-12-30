@@ -17,6 +17,9 @@ object Format {
         /** Where the statement or item starts that is being laid out. What follows its `=` or `->` on a new line is further in. */
         var item = base
 
+        /** Whether this is in a rule of a record that has a line of its own. */
+        var rule = false
+
         /** What the next `{` in here is, if a word before it has said so. */
         var next: Kind? = null
 
@@ -125,17 +128,24 @@ object Format {
             val p = prev ?: return true
             if (afterParams || isOpen(p)) return true
             if (p.type == T.SYMBOL && (p.text == "," || p.text == ";")) return true
-            if (!t.newlineBefore || p.type == T.SYMBOL && !isClose(p)) return false
+            if (!t.newlineBefore || p.type == T.SYMBOL && !isClose(p) || isRule(t)) return false
             if (p.type == T.KEYWORD && !endsOperand(p)) return false
             return t.type != T.SYMBOL && t.text !in CONTINUING || t.type == T.SYMBOL && t.text in setOf("(", "[", "{", "-", "!")
         }
+
+        private fun isRule(t: Token) = t.type == T.LOWER && t.text == "where" && frames.last().kind == Kind.TOP
 
         private fun indent(row: List<Token>, starts: Boolean): Int {
             val closing = row.takeWhile(::isClose).size
             if (closing > 0) return frames[frames.size - closing].outer
             val f = frames.last()
             val t = row[0]
-            if (starts) f.item = f.base
+            if (starts) {
+                f.item = f.base
+                f.rule = false
+            } else if (isRule(t)) f.rule = true
+            if (starts) Unit
+            else if (f.rule && !isRule(t)) return f.item + 2 * STEP
             else if (prev!!.type == T.SYMBOL && prev!!.text in setOf("=", "->")) f.item += STEP
             else if (t.type == T.KEYWORD && t.text in CONTINUING || t.type == T.SYMBOL && t.text == "|") Unit
             // The result type of a function stands out from the body that follows.

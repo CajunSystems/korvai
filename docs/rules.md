@@ -1,6 +1,6 @@
 # Rules on records
 
-The design of item 8 of [Everyday data](roadmap.md#everyday-data). **Nothing of it is built yet** but the type `Invalid`, which [JSON](json.md) has.
+Item 8 of [Everyday data](roadmap.md#everyday-data). `value` and `where` are there; [formats](#later-formats) are still a plan.
 
 ## What a program looks like
 
@@ -31,6 +31,8 @@ Whoever has a `Signup` has a good one. No function that takes one checks it agai
 - **The message can be left out.** It is then the rule itself: `does not meet from < to`. It can use the fields too: `else "${to} is before ${from}"`.
 - **A rule is pure.** It cannot print, wait, fail or ask a server, and the checker says so if it tries. "This address is not taken yet" is
   no rule, as it can be true now and false in a second.
+- **All rules are asked, whatever the others say.** One that counts on another has to say so itself: `where n != 0 && 10 / n > 2`. In JSON, a record is only
+  asked if all that is inside it is good.
 - **Ready-made rules are ordinary functions:** `where text.size <= 80`, `where age.isBetween(18, 120)`.
 - **`where` and `value` are no new keywords.** A field can still have those names.
 
@@ -43,7 +45,7 @@ Whoever has a `Signup` has a good one. No function that takes one checks it agai
 | `stay.copy(to = 9)` | Performs `Fail[Invalid]` |
 | `inputs.map(Email)` | The same, as `map` performs what its function performs |
 | `parseJson`, `to` | Every record in it, with its place |
-| A message from another node | On arrival, as that node may have an older rule. A bad one is treated like any other message that makes no sense here |
+| A message from another node | Not again: the rules are part of what both nodes compare about a type. One with other rules is refused, as if it had other fields |
 | `match`, reading a field, `toJson` | Never. The value is good already |
 
 A record without a rule stays as it is, and costs nothing more.
@@ -61,14 +63,19 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 
 ## How it works
 
-- **The checker** makes a function of each rule, and adds `Fail[Invalid]` to the constructor unless all arguments are constants: literals, and
+- **The parser** makes two functions of the rules, which no program can name. One takes the fields and gives the messages of what is broken. The other calls it and then makes
+  the record, or fails. So the rest of the compiler and the runtime see ordinary functions.
+- **The checker** lets the program call the second one, and so adds `Fail[Invalid]` to the constructor unless all arguments are constants: literals, and
   lists and records of them.
-- **Constants** are run by the interpreter, which is in the compiler already, with a limit on steps. A rule that calls Java cannot be checked
-  this way, and the compiler says so.
-- **JSON** gets the rules along with the description of the type.
+- **Constants** are run by the interpreter, which is in the compiler already, with a limit on steps. A rule that divides by zero there, or does not end, is an error
+  when compiling.
+- **JSON** gets the first functions along with the description of the type. Problems are in the order of the text, and there are 20 at most.
+- **Nodes** compare the text of the rules, without spaces and comments. A function that a rule calls is not part of that: when `isShort` changes and `where isShort(text)` does not,
+  they do not notice.
 
-## Not in the first version
+## Not there yet
 
+- An `Option` as the field of a `value` has no JSON: whether `null` is the value or none would be anybody's guess
 - Rules that the compiler proves for values that are no constants
 - Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see `read` below
 - Rules on types with several constructors
@@ -97,9 +104,4 @@ seconds since 1970. It is pure, as rules are.
 
 To settle then: whether `Email("  A@B.C ")` in a program uses `read` too, and how to be sure that `read` understands what `write` gives.
 
-## Order
-
-1. `value`
-2. `where`, with constants, `copy`, JSON and messages
-3. [HTTP](http.md), whose `response.json[A]()` then has both
-4. Formats, as above
+[HTTP](http.md) comes before formats, and its `response.json[A]()` has the rules.

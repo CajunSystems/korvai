@@ -28,12 +28,15 @@ class Module(
             field = fs
         }
 
+    /** Calls of constructors with rules whose arguments are all constants. The compiler checks these, see [Constants]. */
+    val constants = LinkedHashSet<Call>()
+
     val lowered by lazy { Lower(this).also { it.lower() } }
 
     /** Built-in methods by receiver type and name. */
     val methods = HashMap<String, FunDecl>()
 
-    /** The unannotated functions and vals that each declaration of this module refers to. */
+    /** The functions and vals that each declaration of this module refers to, and the checks of constructors with rules. */
     val uses = HashMap<Decl, LinkedHashSet<Decl>>()
 
     /** Constructors that two imported types share, with both types. */
@@ -139,7 +142,7 @@ class Resolver(private val module: Module) {
             is CtorDecl -> Unit
             }
         }
-        return errors.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
+        return errors.distinctBy { it.pos to it.msg }.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
     }
 
     /** Defaults may refer to earlier parameters. */
@@ -163,13 +166,10 @@ class Resolver(private val module: Module) {
         var m: Module? = module
         while (m != null) {
             val own = m === module
-            m.values[name]?.takeIf { own || it.isPub }?.let {
-                if (own) module.uses.getValue(current) += it
-                return DeclTarget(it)
-            }
+            m.values[name]?.takeIf { own || it.isPub }?.let { return used(it) }
             var ops = m.effects.values.filter { own || it.isPub }.mapNotNull { it.op(name) }
             if (own && ops.isEmpty()) {
-                m.importedValue(name)?.let { return DeclTarget(it) }
+                m.importedValue(name)?.let { return used(it) }
                 ops = m.importedOps(name)
             }
             if (ops.size > 1) {
@@ -180,6 +180,11 @@ class Resolver(private val module: Module) {
             m = m.parent
         }
         return null
+    }
+
+    private fun used(d: Decl): Target {
+        module.uses.getValue(current) += d
+        return DeclTarget(d)
     }
 
     private fun ctor(name: String, pos: Pos): CtorDecl? {
@@ -232,10 +237,18 @@ class Resolver(private val module: Module) {
     }
 
     private fun name(e: Name, s: Scope, isCall: Boolean) {
+        // Only the parser can write these, see [CtorDecl.make].
+        if (e.name[0] == '$') {
+            e.target = module.ctors[e.name.drop(1)]?.let { DeclTarget(it) } ?: used(module.parent!!.values.getValue(e.name.drop(1)))
+            return
+        }
         fun global() = global(e.name) { error(e.pos, it) }
         e.target = when {
             s.find(e.name) != null -> LocalTarget
-            e.name[0].isUpperCase() -> ctor(e.name, e.pos)?.let { DeclTarget(it) } ?: global()
+            e.name[0].isUpperCase() -> ctor(e.name, e.pos)?.let { c ->
+                c.check?.let(::used)
+                DeclTarget(c)
+            } ?: global()
             else -> global()
         }
         if (e.name == "resume") resume(s, isCall)

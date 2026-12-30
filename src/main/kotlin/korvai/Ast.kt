@@ -43,12 +43,28 @@ class FunDecl(
 ) : Decl {
     val fullName get() = if (receiver == null) name else "$receiver.$name"
 
+    /** Set for the [CtorDecl.check] and [CtorDecl.make] of a constructor with rules. */
+    var ruled: CtorDecl? = null
+
+    /** What errors call it. */
+    val shown get() = ruled?.let { if (it.check === this) "a rule of ${it.name}" else "'${it.name}'" } ?: "'$name'"
+
     /** Filled in by the [Checker]. */
     lateinit var signature: TFun
 }
 
-class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos) : Decl {
+/** [isValue] is set for a record that is just its one field, which is how JSON has it. */
+class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos, val isValue: Boolean = false) : Decl {
     lateinit var type: TypeDecl
+
+    /** Its rules as they are written, for nodes to compare. */
+    var rules = emptyList<String>()
+
+    /** If it has [rules], takes the fields and gives a list for each rule, with a message in it if that is broken. The [Parser] makes it, as all the rest here. */
+    var check: FunDecl? = null
+
+    /** What the program calls to make one, unless the compiler has checked already that this one is good. It fails if a rule is broken. */
+    var make: FunDecl? = null
 
     /** The types of its parameters, filled in by the [Checker]. */
     lateinit var paramTypes: List<Ty>
@@ -167,6 +183,9 @@ class Select(var target: Expr?, val name: String, override val pos: Pos) : Expr(
 
     /** For a method that reads or makes JSON, the [JsonShape] of the type that it does this for. It is one more argument. */
     var shape: String? = null
+
+    /** Those that check the types with rules in there. They are one more argument, if there are any. */
+    var checks = emptyList<FunDecl>()
 }
 
 sealed interface Member
@@ -234,7 +253,8 @@ private fun isSimple(e: Expr): Boolean = when (e) {
 
 private fun isSimple(m: Member?): Boolean = when (m) {
     null -> false
-    is FieldMember, is CopyMember -> true
+    is FieldMember -> true
+    is CopyMember -> m.ctor.make == null
     // A built-in method that is not given a function and cannot fail.
     is FunMember -> ((m.target as? DeclTarget)?.decl as? FunDecl)?.let { d -> d.body == null && d.receiver != null && d.row == null && d.params.none { it.type is FunType } && d.receiver in PURE_TYPES } == true
 }

@@ -174,6 +174,9 @@ class Checker {
         ctors[c] = Scheme(rs, TFun(c.paramTypes, TCon(d, rs.map { it.asType() }), REmpty), c.params)
     }
 
+    /** The row of what fails if a rule is broken. */
+    private fun invalid() = RExt(fail!!, listOf(con("Invalid")), REmpty)
+
     private fun declareOp(op: OpDecl, d: EffectDecl) {
         val es = rigids(d.typeParams)
         val rs = rigids(op.typeParams)
@@ -193,6 +196,13 @@ class Checker {
             return true
         }
         d as FunDecl
+        d.ruled?.let { c ->
+            val s = ctors.getValue(c)
+            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("String"))), REmpty)
+            else TFun(s.type.params, s.type.result, invalid())
+            funs[d] = Scheme(s.vars, type, d.params)
+            return true
+        }
         if (d.result == null || d.params.any { it.type == null }) {
             if (d.isPub) error(d.pos, "pub fun '${d.name}' must write its parameter types, result type and effects")
             return false
@@ -248,7 +258,7 @@ class Checker {
         val env = Env(null, types = vars)
         d.params.zip(type.params) { p, t -> env.bind(p.name, t, false) }
         val denied = deniedIn(d)
-        check(body, type.result, env, Allowed(without(denied, type.row), "'${d.name}'", denied, place(d, "'${d.name}'")))
+        check(body, type.result, env, Allowed(without(denied, type.row), d.shown, denied, place(d, d.shown)))
     }
 
     private fun checkDefaults(d: TypeDecl) = d.ctors.forEach { c ->
@@ -548,6 +558,7 @@ class Checker {
                     if (first) for (c in p.decl.ctors) {
                         val s = ctors.getValue(c)
                         out.append('|').append(c.name)
+                        c.rules.forEach { out.append('!').append(it) }
                         c.params.zip(s.type.params) { f, ft -> out.append(',').append(f.name).append(':'); visit(ft) }
                     }
                 }
@@ -846,6 +857,7 @@ class Checker {
                         isMutation(problem.key) -> if (at.owner[0] == '\'') "add Mutation to the row of ${at.owner}" else SAY_SO.takeIf { "function" in at.owner }
                         at.owner == "a test" && problem.key === prelude.effects["Gen"] -> GEN_HELP
                         at.owner == "a test" && problem.key === prelude.effects["Files"] -> "put it in withFilesInMemory(emptyMap()) { ... }, or in withFilesOnDisk { ... } if it is about real files"
+                        at.owner.startsWith("a rule of ") -> "a rule can only look at the fields; what needs more belongs in a function that makes the value"
                         else -> "add ${problem.effect} to the row of ${at.owner}, or handle it here"
                     },
                     isMutation(problem.key),
@@ -899,7 +911,7 @@ class Checker {
 
     private fun typeOf(e: Expr, env: Env, at: Allowed): Ty = when (e) {
         is Lit -> literal(e.value)
-        is Name -> callee(e, env, at).let { it.first ?: it.second!!.type }.let(::reopen).also { used(e, e.target, env, at); mailbox(e.target, it, e.pos) }
+        is Name -> callee(e.also(::ruled), env, at).let { it.first ?: it.second!!.type }.let(::reopen).also { used(e, e.target, env, at); mailbox(e.target, it, e.pos) }
         is Select -> if (e.target == null) reopen(callee(e, env, at).second!!.type).also { used(e, e.resolved, env, at); mailbox(e.resolved, it, e.pos) } else {
             val start = at.traced
             val self = infer(e.target!!, env, at)
@@ -1169,6 +1181,30 @@ class Checker {
         }
     }
 
+    /** Whether the compiler can find out what [e] is. This is so simple that whoever writes it knows. */
+    private fun isConstant(e: Expr): Boolean = when (e) {
+        is Lit -> true
+        is Unary -> isConstant(e.operand)
+        is Binary -> isConstant(e.left) && isConstant(e.right)
+        is ListExpr -> e.items.all(::isConstant)
+        is TupleExpr -> e.items.all(::isConstant)
+        // Without parentheses it is a built-in method, such as 5.seconds.
+        is Select -> e.target?.let(::isConstant) == true && JSON.none { it.endsWith(".${e.name}") }
+        is Name -> ctorOf(e)?.params?.isEmpty() == true
+        is Call -> ctorOf(e.fn)?.let { c ->
+            val inOrder = e.args.count { it.name == null }
+            e.args.all { isConstant(it.value) } && c.params.drop(inOrder).all { p -> e.args.any { it.name == p.name } || p.default?.let(::isConstant) == true }
+        } == true
+        else -> false
+    }
+
+    private fun ctorOf(e: Expr) = ((e as? Name)?.target as? DeclTarget)?.decl as? CtorDecl
+
+    /** Makes [e] mean what checks the rules, if it is a constructor that has some. */
+    private fun ruled(e: Name) {
+        if (e.name[0] != '$') ctorOf(e)?.make?.let { e.target = DeclTarget(it) }
+    }
+
     private fun callee(e: Name, env: Env, at: Allowed) = callee(e.target!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
     private fun callee(e: Select, env: Env, at: Allowed) = callee(e.resolved!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
 
@@ -1187,7 +1223,7 @@ class Checker {
     private fun howToCopy(record: CtorDecl) = "call it with named values for the fields to change, as in copy(${record.params.firstOrNull()?.name ?: "name"} = ...)"
 
     /** The type of `value.copy(name = ...)` if the value is a record. */
-    private fun copy(e: Call, f: Select, self: Ty, env: Env, at: Allowed): Ty? {
+    private fun copy(e: Call, f: Select, self: Ty, env: Env, at: Allowed, start: Int): Ty? {
         if (f.name != "copy") return null
         val t = prune(self) as? TCon ?: return null
         val rec = t.decl.ctors.singleOrNull()?.takeIf { it.isRecord } ?: return null
@@ -1207,6 +1243,11 @@ class Checker {
         // As for a constructor, lambdas go last.
         for ((a, i) in e.args.zip(fields).sortedBy { it.first.value is Lambda }) {
             if (i < 0) infer(a.value, env, at) else check(a.value, subst(s.type.params[i], vars), env, if (a.value is Lambda) at.passing(at.catches) else at)
+        }
+        rec.make?.let {
+            val row = invalid()
+            perform(row, at, f.pos, "copy")
+            at.place?.let { p -> p.items += Trace.Step("copy", f.pos, it, row, at.handled, p.since(start)) }
         }
         return t
     }
@@ -1240,7 +1281,9 @@ class Checker {
     /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. */
     private fun shape(e: Select, t: Ty) {
         try {
-            e.shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }.of(t)
+            val shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }
+            e.shape = shape.of(t)
+            if (e.name != "toJson") e.checks = shape.checks
         } catch (p: JsonShape.Problem) {
             val type = prune(t)
             val message = when (type) {
@@ -1262,11 +1305,12 @@ class Checker {
     private fun call(e: Call, env: Env, at: Allowed): Ty {
         val f = e.fn
         val start = at.traced
+        if (f is Name && ctorOf(f)?.make != null) if (isConstant(e)) module.constants += e else ruled(f)
         if (f is Name && f.target == LocalTarget) used(f, f.target, env, at)
         var c = when {
             f is Select && f.target != null -> infer(f.target!!, env, at).let { self ->
                 val field = field(f, self)
-                if (field == null) copy(e, f, self, env, at)?.let { return it }
+                if (field == null) copy(e, f, self, env, at, start)?.let { return it }
                 if (field != null) calleeOf(field, f.name, e.args, f.pos, null) else method(f, self, env, at, isCall = true)
             }
             f is Name || f is Select -> {

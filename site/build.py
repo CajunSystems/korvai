@@ -26,7 +26,7 @@ e = html.escape
 ROW = r"/ ?\{[^{}\n]*(?:,\n[^{}\n]*)*\}|/ [a-z]\b(?=\s*(?:=|[,)]|$))"
 KEYWORDS = "fun|val|var|type|record|effect|extern|handle|with|match|return|if|else|true|false|test|property|try|finally|pub|import|resume"
 KORVAI = re.compile(
-    rf'(?P<com>//[^\n]*)|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<row>{ROW})|(?P<kw>\b(?:{KEYWORDS})\b)|(?P<ty>\b[A-Z]\w*)|(?P<num>\b\d[\d_]*(?:\.\d+)?)', re.M)
+    rf'(?P<com>//[^\n]*)|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<row>{ROW})|(?P<kw>\b(?:{KEYWORDS})\b|\bvalue(?= [A-Z])|\bwhere(?= ))|(?P<ty>\b[A-Z]\w*)|(?P<num>\b\d[\d_]*(?:\.\d+)?)', re.M)
 CONSOLE = re.compile(r"^(?P<ps>\$ )(?P<cmd>.*)$", re.M)
 
 

@@ -131,6 +131,13 @@ pub record Invalid(problems: List[Problem])
 
 extern fun Invalid.message(e: Invalid): String   // one line for each problem, for people to read
 
+// What a constructor with rules gives: `x`, or a failure with the messages of those that are broken.
+fun made[A](broken: List[List[String]], x: A): A / {Fail[Invalid]} =
+  match broken.flatMap({ messages -> messages }) {
+    [] -> x
+    messages -> fail(Invalid(messages.map { message -> Problem("", message) }))
+  }
+
 // These work for Int, Double, String, Boolean, Json, lists, maps with String keys, records and Option, where null and what is
 // missing are None. The type has to be known where they are called: text.parseJson[Order]
 // All that is wrong with the JSON is reported, up to 20 problems.

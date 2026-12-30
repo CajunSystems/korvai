@@ -78,6 +78,7 @@ class Parser(private val toks: List<Token>) {
         while (tok.type != T.EOF) {
             if (accept(";")) continue
             if (at("extern") && toks[p + 1].type == T.STRING) out += javaClass() else out += decl()
+            (out.lastOrNull() as? TypeDecl)?.ctors?.forEach { out += listOfNotNull(it.check, it.make) }
             if (tok.type != T.EOF && !tok.newlineBefore && !at(";")) fail("expected a new line before ${tok.describe()}")
         }
         return out
@@ -105,14 +106,13 @@ class Parser(private val toks: List<Token>) {
                 accept("|")
                 val ctors = ArrayList<CtorDecl>()
                 do ctors += ctor(isRecord = false) while (accept("|"))
+                if (atWhere()) fail("only a record or a value can have rules")
                 TypeDecl(name, tps, ctors, pos, pub)
             }
-            accept("record") -> {
-                val cpos = tok.pos
-                val name = upper("a record name")
-                val tps = typeParams()
-                expect("(")
-                TypeDecl(name, tps, listOf(CtorDecl(name, commaList(")") { param() }, true, cpos)), pos, pub)
+            accept("record") -> record(pos, pub, isValue = false)
+            tok.type == T.LOWER && tok.text == "value" && toks[p + 1].type == T.UPPER -> {
+                next()
+                record(pos, pub, isValue = true)
             }
             accept("effect") -> effect(pos, pub)
             accept("val") -> {
@@ -129,7 +129,66 @@ class Parser(private val toks: List<Token>) {
                 if (!at("{")) fail("expected '{'")
                 TestDecl(name, block(), pos)
             }
-            else -> fail("expected a declaration (fun, type, record, effect, val, test or property) but found ${tok.describe()}")
+            else -> fail("expected a declaration (fun, type, record, value, effect, val, test or property) but found ${tok.describe()}")
+        }
+    }
+
+    private fun atWhere() = tok.type == T.LOWER && tok.text == "where"
+
+    private fun record(pos: Pos, pub: Boolean, isValue: Boolean): TypeDecl {
+        val cpos = tok.pos
+        val name = upper(if (isValue) "the name of a value" else "a record name")
+        val tps = typeParams()
+        expect("(")
+        val start = p
+        val params = commaList(")") { param() }
+        if (isValue && params.size != 1) fail("a value has exactly one field; with more it is a record", toks[start - 1])
+        val c = CtorDecl(name, params, true, cpos, isValue)
+        if (atWhere()) {
+            if (params.isEmpty()) fail("a rule needs a field to be about")
+            rules(c)
+            // Each function has defaults of its own, as they are checked and compiled along with it.
+            val end = p
+            p = start
+            make(c, commaList(")") { param() })
+            p = end
+        }
+        return TypeDecl(name, tps, listOf(c), pos, pub)
+    }
+
+    /** `where condition else message`, any number of times. */
+    private fun rules(c: CtorDecl) {
+        val texts = ArrayList<String>()
+        val broken = ArrayList<Expr>()
+        while (atWhere()) {
+            next()
+            val from = p
+            val condition = bodyExpr()
+            val text = written(from, p)
+            val message = if (accept("else")) bodyExpr() else Lit("does not meet $text", condition.pos)
+            texts += written(from, p)
+            broken += If(condition, ListExpr(emptyList(), condition.pos), ListExpr(listOf(message), message.pos), condition.pos)
+        }
+        c.rules = texts
+        c.check = made("${c.name}\$check", c, c.params.map { Param(it.name, it.type, null, it.pos) }, ListExpr(broken, c.pos))
+    }
+
+    private fun make(c: CtorDecl, params: List<Param>) {
+        fun call(name: String, vararg args: Expr) = Call(Name(name, c.pos), args.map { Arg(null, it) }, c.pos)
+        fun fields() = params.map { Name(it.name, it.pos) }.toTypedArray()
+        c.make = made("${c.name}\$new", c, params, call("\$made", call(c.check!!.name, *fields()), call("\$${c.name}", *fields())))
+    }
+
+    /** Nobody can write its [name]. */
+    private fun made(name: String, c: CtorDecl, params: List<Param>, body: Expr) =
+        FunDecl(name, null, emptyList(), params, null, null, body, c.pos, false).also { it.ruled = c }
+
+    /** The tokens from one up to another, on one line. */
+    private fun written(from: Int, to: Int) = buildString {
+        for (i in from until to) {
+            val t = toks[i]
+            if (i > from) toks[i - 1].let { if (it.pos.line != t.pos.line || it.pos.col + it.text.length != t.pos.col) append(' ') }
+            append(t.text)
         }
     }
 
