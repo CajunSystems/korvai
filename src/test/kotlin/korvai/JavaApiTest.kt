@@ -207,6 +207,22 @@ class JavaApiTest {
         run(main("fails(() -> Bad.f()); fails(() -> Bad.f());"), build("bad", "com.acme", mapOf("bad" to "val v: Int = 1 / 0\npub fun f(): Int = v"))),
     )
 
+    /** They have the names, and most of them the parameters, of methods that every class inherits. Some of those are final. */
+    @Test
+    fun `functions can be called like the methods of Object`() {
+        val source = """
+            pub fun toString(): String = "text"
+            pub fun hashCode(): Int = 1
+            pub fun getClass(): String = "class"
+            pub fun notify(): Unit = ()
+            pub fun notifyAll(): Unit = ()
+            pub fun wait(): Unit = ()
+            pub fun equals(a: String): Boolean = a == "a"
+        """.trimIndent()
+        val calls = "Obj.notify(); Obj.notifyAll(); Obj.wait(); System.out.println(Obj.toString() + Obj.hashCode() + Obj.getClass() + Obj.equals(\"a\"));"
+        assertEquals("text1classtrue", run(main(calls), build("obj", "com.acme", mapOf("obj" to source))))
+    }
+
     private fun api(source: String, name: String = "lib", pack: String? = null) = JavaApi(load(name, mapOf(name to source)), Korvai.prelude, name, pack)
 
     @Test
