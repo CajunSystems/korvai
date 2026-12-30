@@ -1104,7 +1104,7 @@ class Checker {
         fun on(methods: Map<String, Int>) = methods.entries.firstOrNull { prelude.methods["List.${it.key}"] === decl }?.let { map.getValue(vars[it.value]) }
         on(SORTING)?.let { t ->
             later += {
-                unordered(t)?.let { error(pos, "'$name' needs values that have an order, but ${TypePrinter().show(it)} has none", "use sortBy, with a function that gives an Int, Double, String or Duration, or a tuple of these") }
+                unordered(t)?.let { error(pos, "'$name' needs values that have an order, but ${TypePrinter().show(it)} has none", "use sortBy, with a function that gives an Int, Double, String, Duration, Date, Time or Instant, or a tuple of these") }
             }
         }
         on(MATCHING)?.let { t -> later += { if (any(t) { it is TFun }) error(pos, "functions cannot be compared") } }
@@ -1114,7 +1114,7 @@ class Checker {
     private fun unordered(t: Ty): Ty? = when (val p = prune(t)) {
         is Var -> null
         is TTuple -> p.items.firstNotNullOfOrNull(::unordered)
-        else -> p.takeIf { listOf("Int", "Double", "String", "Duration", "Nothing").none { isCon(p, it) } }
+        else -> p.takeIf { ORDERED.none { isCon(p, it) } && !isCon(p, "Nothing") }
     }
 
     private fun binary(e: Binary, env: Env, at: Allowed): Ty {
@@ -1130,11 +1130,18 @@ class Checker {
             if (!unify(r, int)) error(e.pos, "'${e.op}' takes a Duration and an Int, but found ${p.show(t)} and ${p.show(r)}")
             return t
         }
+        if (isCon(t, "Instant") && (e.op == "+" || e.op == "-")) {
+            val duration = con("Duration")
+            if (e.op == "-" && !isCon(r, "Duration") && unify(r, t)) return duration
+            if (!unify(r, duration)) error(e.pos, "'${e.op}' takes an Instant and a Duration${if (e.op == "-") " or another Instant" else ""}, but found ${p.show(t)} and ${p.show(r)}")
+            return t
+        }
         val message = "'${e.op}' needs both sides to have the same type, but found ${p.show(t)} and ${p.show(r)}"
         if (!unify(t, r)) {
             error(e.pos, message, when {
                 isCon(t, "String") || isCon(r, "String") -> "convert one side; .toString() makes a String"
                 e.op == "*" && isCon(t, "Int") && isCon(r, "Duration") -> "put the Duration first"
+                e.op == "+" && isCon(t, "Duration") && isCon(r, "Instant") -> "put the Instant first"
                 else -> null
             })
             return if (e.op in setOf("+", "-", "*", "/", "%")) t else bool
@@ -1144,7 +1151,7 @@ class Checker {
                 later += { if (any(t) { it is TFun }) error(e.pos, "functions cannot be compared") }
                 bool
             }
-            "<", ">", "<=", ">=" -> bool.also { operands(t, setOf("Int", "Double", "String", "Duration"), e.op, e.pos) }
+            "<", ">", "<=", ">=" -> bool.also { operands(t, ORDERED, e.op, e.pos) }
             "+" -> t.also { operands(t, setOf("Int", "Double", "String", "Duration"), "+", e.pos) }
             "-" -> t.also { operands(t, setOf("Int", "Double", "Duration"), "-", e.pos) }
             else -> t.also { operands(t, setOf("Int", "Double"), e.op, e.pos) }
@@ -1296,12 +1303,18 @@ class Checker {
         }
     }
 
-    /** Finds mistakes in the pattern of a call of `matches` that is written there. */
-    private fun pattern(e: Call) {
-        val given = e.args.firstOrNull { it.name == "pattern" } ?: e.args.lastOrNull { it.name == null }
-        val text = given?.value as? Lit ?: return
+    /** Finds mistakes in a pattern or time zone that is written in the call [e] of [method]. */
+    private fun written(e: Call, method: Any?) {
+        val name = WRITTEN.keys.firstOrNull { prelude.methods[it] === method } ?: return
+        val parameter = WRITTEN.getValue(name)
+        val text = (e.args.firstOrNull { it.name == parameter } ?: e.args.lastOrNull { it.name == null })?.value as? Lit ?: return
+        val value = text.value as? String ?: return
         try {
-            TextPattern.of(text.value as? String ?: return)
+            when {
+                parameter == "zone" -> if (Dates.zone(value) == null) error(text.pos, Dates.noZone(value), "write one such as \"Europe/Paris\" or \"UTC\"")
+                name == "String.matches" -> TextPattern.of(value)
+                else -> DatePattern.of(value, name == "String.toDate")
+            }
         } catch (p: BadPattern) {
             error(text.pos, "this pattern makes no sense: ${p.message}")
         }
@@ -1335,7 +1348,7 @@ class Checker {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
         }
-        if (c.decl === prelude.methods["String.matches"]) pattern(e)
+        written(e, c.decl)
         if (c.decl === prelude.values["entry"] && denied.isNotEmpty()) {
             val (body, mailbox) = c.type.params
             val row = without(denied, (body as TFun).row)
@@ -1481,6 +1494,13 @@ class Checker {
         /** The methods that read or make JSON. Each has one type parameter, which says for what. */
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 
+        /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
+        val WRITTEN = mapOf(
+            "String.matches" to "pattern", "String.toDate" to "pattern", "Date.format" to "pattern", "Instant.toDate" to "zone", "Instant.toTime" to "zone", "Date.at" to "zone",
+        )
+
+        /** The types that have an order. */
+        val ORDERED = setOf("Int", "Double", "String", "Duration", "Date", "Time", "Instant")
         val SORTING = mapOf("sort" to 0, "sortBy" to 1)
         val MATCHING = mapOf("contains" to 0, "distinct" to 0, "groupBy" to 1)
 

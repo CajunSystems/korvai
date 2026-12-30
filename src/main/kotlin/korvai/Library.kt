@@ -13,6 +13,7 @@ fun interface Simple {
 /** The values of the prelude's types, whose constructors are [prelude], and its [Simple] functions. */
 class Library(prelude: List<Ctor>) {
     private val ctors = prelude.associateBy { it.name }
+    val dates = Dates(this)
 
     fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
     fun some(v: Any?) = data("Some", v)
@@ -48,6 +49,8 @@ class Library(prelude: List<Ctor>) {
         "Int.seconds" to duration(1_000_000_000),
         "Int.minute" to duration(60_000_000_000),
         "Int.minutes" to duration(60_000_000_000),
+        "Int.hour" to duration(3_600_000_000_000),
+        "Int.hours" to duration(3_600_000_000_000),
         "Double.toInt" to Simple { a, _ -> (a[0] as Double).toLong() },
         "Double.abs" to maths(Math::abs),
         "Double.floor" to maths(Math::floor),
@@ -63,6 +66,7 @@ class Library(prelude: List<Ctor>) {
         "Duration.toMillis" to Simple { a, pos -> duration(a[0], pos).nanos / 1_000_000 },
         "Duration.toSeconds" to Simple { a, pos -> duration(a[0], pos).nanos / 1_000_000_000 },
         "Duration.toMinutes" to Simple { a, pos -> duration(a[0], pos).nanos / 60_000_000_000 },
+        "Duration.toHours" to Simple { a, pos -> duration(a[0], pos).nanos / 3_600_000_000_000 },
         "String.size" to Simple { a, pos -> string(a[0], pos).length.toLong() },
         "String.isEmpty" to Simple { a, pos -> string(a[0], pos).isEmpty() },
         "String.contains" to Simple { a, pos -> string(a[1], pos) in string(a[0], pos) },
@@ -150,7 +154,7 @@ class Library(prelude: List<Ctor>) {
         // These two only change the static type.
         "ChildKey.any" to Simple { a, _ -> a[0] },
         "ChildKey.claim" to Simple { a, _ -> a[1] },
-    )
+    ) + dates.natives()
 
     private companion object {
         /** What the HTML standard has for `<input type="email">`. */

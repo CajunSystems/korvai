@@ -249,7 +249,7 @@ class Resolver(private val module: Module) {
     private fun name(e: Name, s: Scope, isCall: Boolean) {
         // Only the parser can write these, see [CtorDecl.make].
         if (e.name[0] == '$') {
-            e.target = module.ctors[e.name.drop(1)]?.let { DeclTarget(it) } ?: used(module.parent!!.values.getValue(e.name.drop(1)))
+            e.target = module.ctors[e.name.drop(1)]?.let { DeclTarget(it) } ?: used((module.parent ?: module).values.getValue(e.name.drop(1)))
             return
         }
         fun global() = global(e.name) { error(e.pos, it) }

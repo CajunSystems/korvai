@@ -1313,7 +1313,7 @@ class RaceTest : KorvaiTest() {
     @Test
     fun `the clock of a timeout is the one around it`() = assertEquals(
         "None",
-        main("println(handle timeout(1.minute) { stuck() }.toString with Clock { now() -> resume(0.seconds); sleep(d) -> resume(()) })", "fun stuck(): Unit / {Fiber} = { yield(); stuck() }"),
+        main("println(handle timeout(1.minute) { stuck() }.toString with Clock { now() -> resume(Instant(0.seconds)); sleep(d) -> resume(()) })", "fun stuck(): Unit / {Fiber} = { yield(); stuck() }"),
     )
 }
 
@@ -1648,7 +1648,7 @@ class ActorTest : KorvaiTest() {
             """
             Runtime.deterministic(1).run {
               val sup = spawn("sup") {
-                supervise($strategy(9, 1.minute), [a, b, c].map { k -> child(k, { println(k.name + " " + Clock.now().toString); counter(0) }) }, Backoff(100.millis, 1.second))
+                supervise($strategy(9, 1.minute), [a, b, c].map { k -> child(k, { println(k.name + " " + Clock.now().sinceEpoch.toString); counter(0) }) }, Backoff(100.millis, 1.second))
               }
               val refs = [a, b, c].map { k -> find(sup, k) }
               refs.forEach { r -> get(r) }
@@ -1718,12 +1718,12 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `a denied effect can be handled`() {
-        val fixed = "fun fixed(body) = handle body() with Clock { now() -> resume(1.second); sleep(d) -> resume(()) }\n"
+        val fixed = "fun fixed(body) = handle body() with Clock { now() -> resume(Instant(1.second)); sleep(d) -> resume(()) }\n"
         assertEquals(emptyList(), denied(fixed + "fun late() = Clock.now()\nfun main() = fixed({ println(late().toString) })", "Clock"))
-        assertEquals(emptyList(), denied("fun main() = handle Clock.sleep(1.second) with Clock { now() -> resume(1.second); sleep(d) -> resume(()) }", "Clock"))
+        assertEquals(emptyList(), denied("fun main() = handle Clock.sleep(1.second) with Clock { now() -> resume(Instant(1.second)); sleep(d) -> resume(()) }", "Clock"))
         assertEquals(
             listOf("test 3:23 Clock.sleep performs Clock"),
-            denied("fun main(): Unit / {Clock} = handle Clock.sleep(1.second) with Clock {\n  now() -> resume(1.second)\n  sleep(d) -> { Clock.sleep(d); resume(()) }\n}", "Clock"),
+            denied("fun main(): Unit / {Clock} = handle Clock.sleep(1.second) with Clock {\n  now() -> resume(Instant(1.second))\n  sleep(d) -> { Clock.sleep(d); resume(()) }\n}", "Clock"),
         )
     }
 
@@ -1759,7 +1759,7 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `why stops where an effect is handled`() {
-        val source = "fun fixed(body) = handle body() with Clock { now() -> resume(1.second); sleep(d) -> { println(\"x\"); resume(()) } }\n" +
+        val source = "fun fixed(body) = handle body() with Clock { now() -> resume(Instant(1.second)); sleep(d) -> { println(\"x\"); resume(()) } }\n" +
             "fun main() = fixed({ Clock.sleep(1.second) })"
         assertEquals("nothing performs Clock, or the program handles it", why(source, "Clock"))
         assertEquals("'fixed' does not perform Clock", why(source, "Clock", "fixed"))
@@ -2684,7 +2684,7 @@ class SimulationTest : KorvaiTest() {
     )
 
     @Test
-    fun `time is virtual`() = assertEquals("7200s", det("Clock.sleep(2.minutes); Clock.sleep(118.minutes)\nprintln(Clock.now().toString)"))
+    fun `time is virtual`() = assertEquals("1970-01-01T02:00:00Z", det("Clock.sleep(2.minutes); Clock.sleep(118.minutes)\nprintln(Clock.now().toString)"))
 
     @Test
     fun `timers fire in order`() = assertEquals(

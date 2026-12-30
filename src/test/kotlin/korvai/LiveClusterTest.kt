@@ -526,7 +526,7 @@ class LiveClusterTest : KorvaiTest() {
             val sink: Entry[Int, String] = entry({ _ -> drop() })
             fun drop(): Unit / {Actor[String]} = { receive(); drop() }
             fun twice(s: String, n: Int): String = if n == 0 { s } else { twice(s + s, n - 1) }
-            fun many(to: Ref[String], text: String, end: Duration): Unit / {Actors, Clock} = if Clock.now() < end { send(to, text); many(to, text, end) }
+            fun many(to: Ref[String], text: String, end: Instant): Unit / {Actors, Clock} = if Clock.now() < end { send(to, text); many(to, text, end) }
             fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(1.millis); await(n) }
             fun main() = {
               await(2)

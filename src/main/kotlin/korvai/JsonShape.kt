@@ -35,6 +35,9 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
         "String" -> "s"
         "Boolean" -> "b"
         "Json" -> "j"
+        "Date" -> "D"
+        "Time" -> "T"
+        "Instant" -> "I"
         "List" -> "l" + code(t.args[0])
         "Map" -> {
             if ((prune(t.args[0]) as? TCon)?.decl !== prelude.types["String"]) throw Problem("a Map whose keys are not Strings", "use a Map with String keys, or a list of records")

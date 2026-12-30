@@ -69,6 +69,8 @@ class CodecTest {
                 Unit, true, false, 0L, -1L, Long.MIN_VALUE, Long.MAX_VALUE, 300L, 1.5, Double.NaN, -0.0, "", "h\u00e9 \uD83D\uDE00\u0000", DurationV(-5),
                 korvai.BytesV(byteArrayOf()), korvai.BytesV(byteArrayOf(0, -1, 7, 9)).part(1, 3),
                 persistentListOf<Any?>(1L, 2L), persistentMapOf<Any?, Any?>("k" to dot, "l" to persistentListOf<Any?>()),
+                DataV(n.constructor("prelude.Date", "Date")!!, arrayOf(2026L, 12L, 30L)),
+                DataV(n.constructor("prelude.Instant", "Instant")!!, arrayOf(korvai.DurationV(5))),
                 DataV(n.constructor("prelude.HttpResponse", "HttpResponse")!!, arrayOf(200L, persistentListOf<Any?>(TupleV(arrayOf<Any?>("a", "b"))), korvai.BytesV(byteArrayOf(1)), "u")),
                 box(1, box(2, dot)), RemoteRef(NodeId("b", -7), 9, "x"), ActorNameV("n", "00ff"),
             ),

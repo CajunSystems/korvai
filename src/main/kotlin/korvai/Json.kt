@@ -198,6 +198,8 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
     private sealed interface Shape
     private enum class Plain(val shown: String) : Shape { INT("Int"), DOUBLE("Double"), STRING("String"), BOOLEAN("Boolean"), JSON("Json") }
+    /** One of the prelude's types that are a text in JSON. */
+    private enum class Dated(val type: String, val shown: String) : Shape { DATE("Date", "a date such as 2026-12-30"), TIME("Time", "a time such as 14:05:00"), INSTANT("Instant", "a time with its offset, such as 2026-12-30T14:05:00Z") }
     private class ListOf(val item: Shape) : Shape
     private class MapOf(val value: Shape) : Shape
     private class OptionOf(val value: Shape) : Shape
@@ -218,6 +220,9 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             's' -> Plain.STRING
             'b' -> Plain.BOOLEAN
             'j' -> Plain.JSON
+            'D' -> Dated.DATE
+            'T' -> Dated.TIME
+            'I' -> Dated.INSTANT
             'l' -> ListOf(shape(code.drop(1)))
             'm' -> MapOf(shape(code.drop(1)))
             'o' -> OptionOf(shape(code.drop(1)))
@@ -331,6 +336,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             Plain.DOUBLE -> if (kind == "JsonInt") (json[0] as Long).toDouble() else if (kind == "JsonDouble") json[0] else wrong("Double")
             Plain.STRING -> if (kind == "JsonText") json[0] else wrong("String")
             Plain.BOOLEAN -> if (kind == "JsonBool") json[0] else wrong("Boolean")
+            is Dated -> (if (kind == "JsonText") library.dates.read(shape.type, json[0] as String) else null) ?: wrong(shape.shown)
             is ListOf -> if (kind != "JsonList") wrong("a list")
             else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1, to) }.toPersistentList()
             is MapOf -> if (kind != "JsonObject") wrong("an object") else {
@@ -380,6 +386,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             Plain.DOUBLE -> library.data("JsonDouble", v)
             Plain.STRING -> library.data("JsonText", v)
             Plain.BOOLEAN -> library.data("JsonBool", v)
+            is Dated -> library.data("JsonText", Dates.text(v as DataV))
             is ListOf -> library.data("JsonList", list(v).map { json(it, shape.item, depth + 1, pos) }.toPersistentList())
             is MapOf -> obj(map(v).entries.map { (k, x) -> k to json(x, shape.value, depth + 1, pos) })
             is OptionOf -> (v as DataV).let { if (it.size == 0) nothing else json(it[0], shape.value, depth, pos) }

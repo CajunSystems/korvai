@@ -36,9 +36,19 @@ fun binary(op: String, l: Any?, r: Any?, pos: Pos): Any = when (op) {
         }
         l is Double && r is Double -> when (op) { "+" -> l + r; "-" -> l - r; "*" -> oneZero(l * r); "/" -> oneZero(l / r); else -> oneZero(l % r) }
         l is DurationV && r is DurationV -> DurationV(if (op == "+") l.nanos + r.nanos else l.nanos - r.nanos)
+        l is DataV -> if (r is DurationV) Dates.later(l, if (op == "+") r.nanos else negated(r.nanos, pos), pos) else between(l, r as DataV, pos)
         l is DurationV -> scaled(op, l.nanos, r as Long, pos)
         else -> l as String + r as String
     }
+}
+
+private fun negated(nanos: Long, pos: Pos) = if (nanos == Long.MIN_VALUE) throw Panic("duration out of range", pos) else -nanos
+
+/** From the instant [r] to [l]. */
+private fun between(l: DataV, r: DataV, pos: Pos) = try {
+    DurationV(Math.subtractExact((l[0] as DurationV).nanos, (r[0] as DurationV).nanos))
+} catch (_: ArithmeticException) {
+    throw Panic("duration out of range", pos)
 }
 
 private fun scaled(op: String, nanos: Long, by: Long, pos: Pos): DurationV = try {
@@ -54,9 +64,10 @@ fun order(l: Any?, r: Any?): Int = when (l) {
     else -> compare(l, r)
 }
 
-/** Orders two values of the same type, which is Int, String or Duration. */
+/** Orders two values of the same type, which is Int, String, Duration or a date or time, whose largest part is their first field. */
 fun compare(l: Any?, r: Any?): Int = when (l) {
     is Long -> l.compareTo(r as Long)
     is String -> l.compareTo(r as String)
+    is DataV -> (0 until l.size).firstNotNullOfOrNull { i -> compare(l[i], (r as DataV)[i]).takeIf { it != 0 } } ?: 0
     else -> (l as DurationV).nanos.compareTo((r as DurationV).nanos)
 }
