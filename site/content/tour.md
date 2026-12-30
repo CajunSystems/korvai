@@ -87,7 +87,7 @@ fun main() = {
 700
 ```
 
-A function value is written in braces with an arrow, and one that takes no arguments is just `{ ... }`. A function value that comes last can follow the parentheses. That is not possible in the head of an `if` or `match`; put parentheses around the call there: `match (xs.find { x -> x > 1 }) { ... }`.
+A function value is written in braces with an arrow, and one that takes no arguments is just `{ ... }`. After `=` or `->` and as a statement, that would be a block, so put parentheses around it there: `val one = ({ 1 })`. A function value that comes last can follow the parentheses. That is not possible in the head of an `if` or `match`; put parentheses around the call there: `match (xs.find { x -> x > 1 }) { ... }`.
 
 There are no loops in the syntax. Use `map`, `fold` and `forEach`, or recursion: tail calls take no stack.
 

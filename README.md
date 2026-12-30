@@ -70,7 +70,8 @@ The [website](https://cajunsystems.github.io/korvai/) goes through it step by st
 
 ## Try it
 
-You need JDK 25.0.3 or later, as earlier ones can [lose the wake-up of a virtual thread](https://bugs.openjdk.org/browse/JDK-8369227). There are no releases yet, so you build it:
+You need JDK 25.0.3 or later. Korvai uses virtual threads for blocking Java calls and in clusters, and earlier versions of JDK 25 can
+[lose the wake-up of one](https://bugs.openjdk.org/browse/JDK-8369227). There are no releases yet, so you build it:
 
 ```bash
 ./gradlew installDist
