@@ -128,25 +128,26 @@ reach its goal: a tool that parses text still needed helper functions.
 | 4 | A copy of a record with some fields changed | M | Done: `seat.copy(taken = true, price = 40)`. It replaces helpers such as `withSeat`, which have to list every field and change whenever one is added. **Breaking** for a program that calls a function `copy` of its own as a method of a record |
 | 5 | Say clearly that functions work as methods | S | Done, in the guide for agents and the tour. To look at: two types in a file cannot both have a function of the same name |
 | 6 | `Bytes`, and an effect for files with a default handler | L | Done, see [`files.md`](files.md). A second handler keeps the files in memory, so that tests and deterministic runs touch no disk |
-| 7 | An effect for HTTP requests | L | The same for a client, over the one of the JDK. Needs 6 for `Bytes`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
+| 7 | JSON | M | Done, see [`json.md`](json.md). `text.parseJson[Order]` and `order.toJson.toText`: the checker passes the type along, so no program maps fields by hand |
+| 8 | An effect for HTTP requests | L | The same as 6 for a client, over the one of the JDK. [The design](http.md) is there. Needs 6 for `Bytes` and 7. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
 
-Before 7, the runtime got simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changed for programs:
+Before 7 and 8, the runtime got simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changed for programs:
 
 - **One loop for waiting**, `Fiber.goOn`. A run inside a function whose type does not say that it waits had a second one, which forgot what the first does. Now it is
   the same, and only blocks its thread where others leave it.
 - **Only a `Region` knows what is cancelled.** Deterministic runs kept a note of their own.
 
-7 comes next.
+8 comes next.
 
 ### Mixed workloads
 
-After 7, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The names
+After 8, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The names
 are not settled.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 8 | `limit(20) { ... }`: at most so many at a time | S | Each `Blocking` call has a virtual thread of its own, so nothing keeps 10,000 fibers from asking one database at once. The right number depends on what is called, so it belongs into the program and not into the runtime. Whoever waits for a turn can be cancelled |
-| 9 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
+| 9 | `limit(20) { ... }`: at most so many at a time | S | Each `Blocking` call has a virtual thread of its own, so nothing keeps 10,000 fibers from asking one database at once. The right number depends on what is called, so it belongs into the program and not into the runtime. Whoever waits for a turn can be cancelled |
+| 10 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
 
 ## v0.6: Clusters in production
 

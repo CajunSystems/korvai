@@ -23,6 +23,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     private val library = Library(prelude)
     private val disk = Disk(library)
     private val byType = all.associateBy { it.type to it.name }
+    private val jsons = Jsons(library) { type, name -> byType[type to name] }
 
     /** Complete once the program's top-level vals have their values. */
     private val entries = ConcurrentHashMap<String, EntryV>()
@@ -30,11 +31,23 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
         "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
         *FILES.map { op -> "disk${op.replaceFirstChar(Char::uppercase)}" to Native { cx, a, pos -> Operations.disk(cx, op, pos, *a) } }.toTypedArray(),
+        "String.parseJson" to json { a, pos -> jsons.read(jsons.parse(string(a[0], pos)), a[1] as String) },
+        "Json.to" to json { a, _ -> jsons.read(a[0] as DataV, a[1] as String) },
+        "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
+        "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
             EntryV(a[2] as String, a[3] as String, a[0], Operations.limit(a[1]), pos).also { entries[it.name] = it }
         },
     )
+
+    private fun json(read: (Array<Any?>, Pos) -> Any?) = Native { cx, a, pos ->
+        try {
+            read(a, pos)
+        } catch (e: JsonProblem) {
+            Operations.fail(cx, library.data("JsonError", e.at, e.message), pos)
+        }
+    }
 
     /** While something runs. */
     private var live: Live? = null

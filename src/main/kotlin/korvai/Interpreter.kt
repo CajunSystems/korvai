@@ -250,7 +250,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
                 is Select -> then(e.target!!, env) { self ->
                     when (val m = e.member!!) {
                         is FieldMember -> value = (self as DataV).fields[m.index]
-                        is FunMember -> arrange(params(m.target), arrayOf(self), null, true) { call(value(m.target, e.name, env), it, e.pos) }
+                        is FunMember -> arrange(params(m.target), arrayOf(self), null, true) { call(value(m.target, e.name, env), shaped(it, e), e.pos) }
                         is CopyMember -> error("unreachable")
                     }
                 }
@@ -298,7 +298,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
                 val name = f as? Name
                 if (name?.typeTag != null && name.entryName == null) value = ActorNameV(given[0] as String, name.typeTag!!)
                 else arrange(target?.let(::params), given, e.slots, hasSelf) { args ->
-                    call(fn, if (name?.entryName == null) args else arrayOf(*args, name.entryName, name.typeTag), e.pos)
+                    call(fn, if (name?.entryName != null) arrayOf(*args, name.entryName, name.typeTag) else if (f is Select) shaped(args, f) else args, e.pos)
                 }
             }
             if (f is Select && f.target != null) then(f.target!!, env) { self ->
@@ -313,6 +313,8 @@ class Interpreter(private val main: Module, prelude: Module, host: Host) : Progr
                 }
             } else then(f, env) { fn -> go(fn, (f as? Name)?.target ?: (f as? Select)?.resolved, arrayOfNulls(e.args.size), false) }
         }
+
+        private fun shaped(args: Array<Any?>, f: Select) = f.shape?.let { arrayOf(*args, it) } ?: args
 
         /** Puts arguments where the parameters are and adds the defaults of those not given. */
         private fun arrange(params: List<Param>?, given: Array<Any?>, slots: IntArray?, hasSelf: Boolean, k: (Array<Any?>) -> Unit) {

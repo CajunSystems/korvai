@@ -164,6 +164,9 @@ class Select(var target: Expr?, val name: String, override val pos: Pos) : Expr(
     /** The same as for a [Name]. */
     var vars: Map<Rigid, Ty>? = null
     var member: Member? = null
+
+    /** For a method that reads or makes JSON, the [JsonShape] of the type that it does this for. It is one more argument. */
+    var shape: String? = null
 }
 
 sealed interface Member
@@ -232,8 +235,8 @@ private fun isSimple(e: Expr): Boolean = when (e) {
 private fun isSimple(m: Member?): Boolean = when (m) {
     null -> false
     is FieldMember, is CopyMember -> true
-    // A built-in method that is not given a function.
-    is FunMember -> ((m.target as? DeclTarget)?.decl as? FunDecl)?.let { d -> d.body == null && d.receiver != null && d.params.none { it.type is FunType } && d.receiver in PURE_TYPES } == true
+    // A built-in method that is not given a function and cannot fail.
+    is FunMember -> ((m.target as? DeclTarget)?.decl as? FunDecl)?.let { d -> d.body == null && d.receiver != null && d.row == null && d.params.none { it.type is FunType } && d.receiver in PURE_TYPES } == true
 }
 
 private val PURE_TYPES = setOf("Any", "Int", "Double", "String", "List", "Map")

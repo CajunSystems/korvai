@@ -113,6 +113,27 @@ extern fun Map.values[K, V](m: Map[K, V]): List[V]
 
 pub extern fun assert(condition: Boolean, message: String = "assertion failed"): Unit
 
+// ---- JSON ----
+
+pub type Json =
+  | JsonNull
+  | JsonBool(value: Boolean)
+  | JsonInt(value: Int)         // a whole number that an Int can hold
+  | JsonDouble(value: Double)   // any other
+  | JsonText(value: String)
+  | JsonList(items: List[Json])
+  | JsonObject(fields: Map[String, Json])
+
+// `at` is a line and column of a text that is not JSON, or where in the JSON something else was expected, such as orders[2].price.
+pub record JsonError(at: String, message: String)
+
+// These work for Int, Double, String, Boolean, Json, lists, maps with String keys, records and Option, where null and what is
+// missing are None. The type has to be known where they are called: text.parseJson[Order]
+extern fun String.parseJson[A](text: String): A / {Fail[JsonError]}
+extern fun Json.to[A](json: Json): A / {Fail[JsonError]}
+extern fun Any.toJson[A](x: A): Json
+extern fun Json.toText(json: Json): String   // a panic for a Double that is not finite
+
 // ---- Built-in effects; `main` and tests have default handlers for them ----
 
 pub effect Console {
