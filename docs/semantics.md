@@ -1,8 +1,10 @@
 # What is guaranteed
 
 What a program can count on when things fail, are cancelled or happen at once. The programs on this page run whenever Korvai
-is tested, on the deterministic runtime, so the times they print are exact. For what holds between nodes, see
+is tested, on the deterministic runtime, where the clock is made up, so the times they print are exact. For what holds between nodes, see
 [Clusters](cluster.md).
+
+This page is for looking things up. The [language tour](https://cajunsystems.github.io/korvai/tour/) explains effects, fibers, actors and supervisors first.
 
 ## Three ways to end
 
@@ -246,6 +248,9 @@ So neither error says that nothing was done. Make requests safe to repeat, or un
 [`booking.krv`](../examples/booking.krv) does.
 
 ## Deterministic runs
+
+In a deterministic run, a number called the seed decides the order in which fibers and actors take turns. [Testing concurrency](https://cajunsystems.github.io/korvai/testing/)
+shows what that is good for.
 
 - **A run depends only on the program and its seed.** The same seed on the same version of Korvai gives the same run on every machine
   and both engines.

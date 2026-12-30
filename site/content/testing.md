@@ -1,10 +1,18 @@
 # Testing concurrency
 
-A deterministic run depends only on its seed. The same seed gives the same schedule every time, and time is virtual, so nothing really waits.
+When several things run at once, their steps mix in an order that is new each time. Often most orders are harmless, and only a few show the bug. A normal test sees whichever comes up, so it can pass for months.
+
+Korvai can run a test so that a number decides the order:
+
+- **A schedule** is that order: who goes on at each point where there is a choice.
+- **A seed** is the number it is made from. The same program with the same seed gives the same schedule, every time and on every machine.
+- **A deterministic run** is a run with a seed. `Runtime.deterministic(seed).run { ... }` starts one. Its clock is made up too, so nothing really waits.
+
+So you try many seeds to find a bug, and one seed to see it again.
 
 ## Plant a race and find it
 
-`add` reads a cell and then writes it, so another fiber can get in between:
+A race is a bug that shows only in some orders. Here `cell` is an actor that holds a number, and `add` asks for the number, then sends back a larger one. Two fibers, which are light threads, do that at once. If both ask before either has written, one of the two additions is lost:
 
 ```korvai part race.krv
 {{examples/race.krv 3-28}}
@@ -25,7 +33,7 @@ FAIL  no lost increments
 1 passed, 1 failed
 ```
 
-Read the schedule from the top: each line is a fiber and what it did before another took over. Both fibers have asked for the value before either has written it.
+Read the schedule from the top: each line is a fiber and what it did before another took over. Both fibers have asked for the value before either has written it. A forced choice is a point where the order had to differ from the plain one for the test to fail. Here one is enough.
 
 ## Replay a seed
 
@@ -75,7 +83,7 @@ fun order(): Order / {Gen} = Order(Gen.oneOf(["tea", "coffee"]), Gen.int(1, 10))
 
 ## Skip the waiting
 
-The clock jumps to the next timer once every fiber waits. A test of a thirty minute timeout takes no time:
+In a deterministic run the clock is only a number. It jumps to the next timer once every fiber waits. A test of a thirty minute timeout takes no time:
 
 ```korvai test
 test "a long timeout takes no time" {
@@ -97,7 +105,7 @@ If every fiber waits and there is no timer, the run fails and names what each of
 
 ## Break a cluster
 
-`Runtime.deterministic(seed).cluster(names)` runs the body once for each node, connected by a network with random delays. `partition`, `heal` and `crash` break it:
+`Runtime.deterministic(seed).cluster(names)` runs the body once for each node, connected by a network with random delays. A node is one running copy of the program, and here all of them are in one process. `partition` cuts the link between two nodes, `heal` joins it again, and `crash` ends a node:
 
 ```korvai part
 {{examples/leader.krv 32-53}}

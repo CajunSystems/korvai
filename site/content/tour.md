@@ -128,7 +128,7 @@ There are no loops in the syntax. Use `map`, `fold` and `forEach`, or recursion:
 
 ## Effects
 
-An effect declares operations. A function that uses them says so in its row, after `/`:
+An effect is what a function does besides giving back a result, such as printing or waiting. Its declaration lists the operations, without saying how they work. A function that uses them says so in its row, after `/`:
 
 ```korvai
 effect Ask {
@@ -252,6 +252,8 @@ There are no exceptions, and no `catch`. A bug, such as division by zero, is a p
 
 ## Fibers
 
+A fiber is a light thread: it runs at the same time as others, and there can be very many. `fork` starts one, and `join` waits for its result. `par` runs a function on each item of a list, all at once:
+
 ```korvai run
 fun slowly(n: Int): Int / {Clock} = {
   Clock.sleep((n * 10).millis)
@@ -281,7 +283,9 @@ waiting
 
 ## Actors
 
-An actor is a function that receives messages. Its state is its arguments:
+An actor is a function that runs by itself and receives messages. They wait in its mailbox, and it takes one at a time, so nothing else can touch its state in between. Its state is its arguments: to change it, the function calls itself with new ones.
+
+`spawn` starts an actor and gives back a `Ref`, the address to send messages to:
 
 ```korvai run
 type CounterMsg =
@@ -312,6 +316,8 @@ fun main() = {
 - `spawn("store", mailbox = Bounded(1000)) { ... }` bounds the mailbox, and then `send` waits for room.
 
 ## Supervision
+
+A supervisor is an actor that starts others, its children, and starts them again when they fail. A child begins anew with a clean state, and keeps its `Ref` and the messages that wait in its mailbox. Here a negative number makes the counter fail:
 
 ```korvai test
 type CounterMsg =
@@ -345,7 +351,7 @@ ok    counter survives a crash
 1 passed, 0 failed
 ```
 
-Strategies are `OneForOne`, `OneForAll` and `RestForOne`. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
+The strategy says who is started again when one child fails: only that one with `OneForOne`, all of them with `OneForAll`, and with `RestForOne` that one and those after it in the list. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
 
 ## Java
 
