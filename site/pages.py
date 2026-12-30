@@ -16,6 +16,7 @@ GROUPS = [
         ("tour", "Language tour", CONTENT / "tour.md", "The whole language: values, types, effects, handlers, concurrency, actors and modules."),
         ("testing", "Testing concurrency", CONTENT / "testing.md", "Find races and deadlocks with seeded runs, and break simulated clusters."),
         ("errors", "Layering errors", CONTENT / "errors.md", "One type of error for each part of a program, and how to put them together with mapFail."),
+        ("calling-java", "Files, HTTP, databases", CONTENT / "calling-java.md", "Use the JDK and Java libraries behind effects of your own, with tests that need no Java."),
         ("examples", "Examples", CONTENT / "examples.md", "The complete source of every example program."),
     ]),
     ("Look up", [
@@ -86,7 +87,7 @@ def show(page: Path, file: str, first: str, last: str | None) -> str:
     lines = (ROOT / "examples" / file).read_text().rstrip("\n").split("\n")
 
     def at(start: str) -> int:
-        found = [i for i, l in enumerate(lines) if re.match(re.escape(start) + r"\b", l)]
+        found = [i for i, l in enumerate(lines) if re.match(re.escape(start) + r"(?!\w)", l)]
         if len(found) != 1:
             raise SystemExit(f"{page}: examples/{file} has {len(found)} lines that start with {start!r}")
         return found[0]

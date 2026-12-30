@@ -1,6 +1,11 @@
 package korvai
 
+import com.sun.net.httpserver.HttpServer
 import java.io.File
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.Test
 import kotlin.test.assertContains
@@ -31,6 +36,44 @@ class JavaTest : KorvaiTest() {
 
     private fun bound(owner: String, function: String, types: String = ""): String =
         ((Korvai.load("test.krv", "$types\nextern \"$owner\" {\n  $function\n}").decls.last() as FunDecl).java!!.call).run { member + descriptor }
+
+    // ---- Examples ----
+
+    @Test
+    fun `the links example, with files and a server`() {
+        val asked = ConcurrentHashMap<String, Int>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val over = CountDownLatch(1)
+        val threads = Executors.newCachedThreadPool()
+        server.executor = threads
+        server.createContext("/") { x ->
+            if (x.requestURI.path == "/slow") return@createContext over.await()
+            val times = asked.merge(x.requestURI.path, 1, Int::plus)!!
+            x.sendResponseHeaders(if (x.requestURI.path == "/gone") 404 else if (x.requestURI.path == "/restarts" && times == 1) 503 else 200, -1)
+            x.close()
+        }
+        server.start()
+        val file = File.createTempFile("links", ".txt")
+        val example = File("examples/links.krv").readText()
+        // The server never answers /slow, so this only ends if a timeout reaches the call of Java.
+        val source = example.replace("links.txt", file.invariantSeparatorsPath).replace("10.seconds", "2.seconds")
+        try {
+            val url = "http://127.0.0.1:${server.address.port}"
+            file.writeText("$url/ok\n\n$url/gone\n$url/restarts\n$url/slow\nno link\n")
+            val m = Korvai.load("links", example)
+            m.tests.forEach(program(m)::runTest)
+            val lines = run(source).lines()
+            assertEquals(listOf("$url/gone: 404", "$url/slow: takes too long", "3 of 5 links do not work"), lines.filter { !it.startsWith("no link: ") })
+            assertEquals(4, lines.size)
+            assertEquals(mapOf("/ok" to 1, "/gone" to 1, "/restarts" to 2), asked.toMap())
+        } finally {
+            over.countDown()
+            server.stop(0)
+            threads.shutdown()
+            file.delete()
+        }
+        assertEquals("cannot read ${file.invariantSeparatorsPath}", run(source))
+    }
 
     // ---- Calls ----
 

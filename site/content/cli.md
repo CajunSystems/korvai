@@ -42,6 +42,8 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 
 ## Java libraries
 
+[Files, HTTP and databases](calling-java.md) shows a program with a database driver.
+
 `--class-path` names the jars whose classes a program [declares](java.md), with all that they need themselves. Every command that reads the program needs it:
 
 ```console skip

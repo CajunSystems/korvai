@@ -143,8 +143,10 @@ class LiveClusterTest : KorvaiTest() {
         """
         val a = start(source, config("a", home))
         val b = start(source, config("b", home))
-        val gone = b.output(60).removeSuffix("ms").toLong()
-        val done = a.output().removeSuffix("ms").toLong()
+        // Whole seconds are printed as such, like 18s.
+        fun millis(s: String) = if (s.endsWith("ms")) s.removeSuffix("ms").toLong() else s.removeSuffix("s").toLong() * 1000
+        val gone = millis(b.output(60))
+        val done = millis(a.output())
         // It would have been given up after 5 seconds of the 6.5.
         assertTrue(gone > done - 1000, "a was done after $done ms, but given up after $gone")
     }

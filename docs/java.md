@@ -4,6 +4,9 @@
 effects `Java` and `Blocking`* and *Blocking and cancellation*. A native `korvai` that checks such programs, and Korvai from Java, are still a design, see
 [the steps](#in-which-steps). "Measured" marks what was tried on JDK 25 while writing the design.
 
+To write such a program, start with the guide [Files, HTTP and databases](https://cajunsystems.github.io/korvai/calling-java/). This page has the rules and the
+reasons.
+
 ## In short
 
 - A program **declares** the Java it calls, with Korvai types. `korvai check` compares that with the class file.
@@ -249,5 +252,5 @@ Each is a PR of its own:
 2. **Done.** Cancellation, and blocking inside handlers
 3. **Done.** `--class-path`, and `korvai build` with libraries
 4. A native `korvai`: `check` and `build`
-5. A guide with files, HTTP and JDBC, and an example with tests that need no Java
+5. **Done.** [A guide](https://cajunsystems.github.io/korvai/calling-java/) with files, HTTP and JDBC, and two examples with tests that need no Java
 6. `korvai build --library`

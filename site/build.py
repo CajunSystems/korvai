@@ -24,7 +24,7 @@ e = html.escape
 # ---- Code ----
 
 ROW = r"/ ?\{[^{}\n]*(?:,\n[^{}\n]*)*\}|/ [a-z]\b(?=\s*(?:=|[,)]|$))"
-KEYWORDS = "fun|val|var|type|record|effect|handle|with|match|return|if|else|true|false|test|property|try|finally|pub|import|resume"
+KEYWORDS = "fun|val|var|type|record|effect|extern|handle|with|match|return|if|else|true|false|test|property|try|finally|pub|import|resume"
 KORVAI = re.compile(
     rf'(?P<com>//[^\n]*)|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<row>{ROW})|(?P<kw>\b(?:{KEYWORDS})\b)|(?P<ty>\b[A-Z]\w*)|(?P<num>\b\d[\d_]*(?:\.\d+)?)', re.M)
 CONSOLE = re.compile(r"^(?P<ps>\$ )(?P<cmd>.*)$", re.M)
@@ -47,7 +47,7 @@ def numbered(body: str, file: str, first: int, last: int, whole: range) -> str:
     here = range(first, last + 1)
     name = file.removesuffix(".krv")
     lines = [f'<span class="line" data-n="{n}"{f""" id="{name}-{n}" """.rstrip() if here == whole else ""}>{l}</span>' for n, l in enumerate(body.split("\n"), first)]
-    where = e(file) + ("" if here == whole else f", line {first}" if first == last else f", lines {first} to {last}")
+    where = e(file) + ("" if here == whole and first == 1 else f", line {first}" if first == last else f", lines {first} to {last}")
     if here != whole and first in whole:
         where = f'<a href="#{name}-{first}">{where}</a>'
     return f'<div class="code korvai lines"><p class="where">{where}</p><pre tabindex="0"><code>' + "\n".join(lines) + "</code></pre></div>\n"

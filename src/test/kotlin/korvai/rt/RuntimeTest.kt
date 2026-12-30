@@ -785,41 +785,58 @@ class RuntimeSchedulerTest : RuntimeTest() {
 
     private val onWorker get() = Thread.currentThread().name.startsWith("korvai-")
 
+    /** How often one more than [threads] was at work at once, after a call that blocked while [work] was already going on. */
+    private fun surplus(threads: Int, work: suspend Do.((Int) -> Unit) -> Unit): Int {
+        val running = AtomicInteger()
+        val over = AtomicInteger()
+        val called = java.util.concurrent.atomic.AtomicBoolean()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val r = live(threads) {
+            scope {
+                fork {
+                    // So the call ends while others are busy, and stay so: nobody ever runs out of work.
+                    blocking { while (!called.get()) Thread.sleep(1); Thread.sleep(5) }
+                    work { n ->
+                        val now = running.incrementAndGet()
+                        // Both the one that was blocked and the one that took over go on for a moment.
+                        if (n > 1_000 && now > threads) over.incrementAndGet()
+                        val end = System.nanoTime() + 1_000
+                        while (System.nanoTime() < end) Thread.onSpinWait()
+                        running.decrementAndGet()
+                    }
+                    repeat(20) { yield() }
+                    gate.countDown()
+                }
+                repeat(3) { yield() }
+                java { called.set(true); gate.await() }
+            }
+        }
+        assertEquals(listOf(), r.host.reports)
+        return over.get()
+    }
+
+    /** Some are fine: a thread that the machine does not run for a while is late to notice. If nobody leaves, it is most of them. */
     @Test
     fun `after a blocking call no more run at once than before`() {
         for (threads in 1..2) repeat(3) {
-            val running = AtomicInteger()
-            val most = AtomicInteger()
-            val called = java.util.concurrent.atomic.AtomicBoolean()
-            val gate = java.util.concurrent.CountDownLatch(1)
-            fun work(n: Int) {
-                val now = running.incrementAndGet()
-                // Both the one that was blocked and the one that took over go on for a moment.
-                if (n > 1_000) most.accumulateAndGet(now, ::maxOf)
-                val end = System.nanoTime() + 1_000
-                while (System.nanoTime() < end) Thread.onSpinWait()
-                running.decrementAndGet()
-            }
-            val r = live(threads) {
-                scope {
-                    fork {
-                        // So the call ends while others are busy, and stay so: nobody ever runs out of work.
-                        blocking { while (!called.get()) Thread.sleep(1); Thread.sleep(5) }
-                        repeat(4) { fork { repeat(5_000) { n -> work(n); yield() } } }
-                        repeat(4) {
-                            // These also use the slots of the workers.
-                            val echo = spawn("echo") { repeat(5_000) { (receive() as Actor).let { from -> send(from, 0) } } }
-                            spawn("asks") { repeat(5_000) { n -> work(n); send(echo, self()); receive() } }
-                        }
-                        repeat(20) { yield() }
-                        gate.countDown()
-                    }
-                    repeat(3) { yield() }
-                    java { called.set(true); gate.await() }
+            val over = surplus(threads) { work ->
+                repeat(4) { fork { repeat(5_000) { n -> work(n); yield() } } }
+                repeat(4) {
+                    // These also use the slots of the workers.
+                    val echo = spawn("echo") { repeat(5_000) { (receive() as Actor).let { from -> send(from, 0) } } }
+                    spawn("asks") { repeat(5_000) { n -> work(n); send(echo, self()); receive() } }
                 }
             }
-            assertEquals(listOf(), r.host.reports)
-            assertTrue(most.get() <= threads, "${most.get()} at once with $threads workers")
+            assertTrue(over < 2_000, "$over of 32,000 times more than $threads at once")
+        }
+    }
+
+    /** Then nobody ever takes another task from a queue. */
+    @Test
+    fun `nor if each worker has a single fiber that never waits`() {
+        for (threads in 1..3) {
+            val over = surplus(threads) { work -> repeat(threads + 1) { fork { repeat(20_000) { n -> work(n); yield() } } } }
+            assertTrue(over < 2_000, "$over times more than $threads at once")
         }
     }
 

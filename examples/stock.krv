@@ -1,0 +1,96 @@
+// Three customers want tea, and the database has two cups left.
+// Run it with the jar of a database: --class-path h2.jar. The tests need none.
+
+fun main() = withStock("jdbc:h2:mem:shop;DB_CLOSE_DELAY=-1") {
+  add("tea", 2)
+  val said = par(["ann", "bob", "cem"]) { who -> serve(who, "tea") }
+  said.forEach { s -> println(s) }
+}
+
+fun serve(who: String, item: String): String / {Stock} =
+  if take(item) { "${who} gets ${item}" } else { "sorry ${who}, no ${item} left" }
+
+effect Stock {
+  add(item: String, count: Int): Unit
+  take(item: String): Boolean
+}
+
+// ---- With Java ----
+
+extern type Connection = "java.sql.Connection"
+extern type Statement = "java.sql.PreparedStatement"
+
+extern "java.sql.DriverManager" {
+  fun connect(url: String): Connection / {Blocking, Fail[JavaError]} = "getConnection"
+}
+
+extern "java.sql.Connection" {
+  fun prepare(c: Connection, sql: String): Statement
+    / {Blocking, Fail[JavaError]} = "prepareStatement"
+  fun close(c: Connection): Unit / {Blocking, Fail[JavaError]}
+}
+
+extern "java.sql.PreparedStatement" {
+  fun set(s: Statement, index: Int, value: String): Unit
+    / {Blocking, Fail[JavaError]} = "setString"
+  fun setCount(s: Statement, index: Int, value: Int): Unit
+    / {Blocking, Fail[JavaError]} = "setInt"
+  fun run(s: Statement): Int / {Blocking, Fail[JavaError]} = "executeUpdate"
+}
+
+// Opens a connection for `body` and closes it in every case.
+fun connected[A](
+  url: String,
+  body: (Connection) -> A / {Blocking, Fail[JavaError]},
+): A / {Blocking, Fail[JavaError]} = {
+  val c = connect(url)
+  try { body(c) } finally { c.close() }
+}
+
+fun withStock[A, e](
+  url: String,
+  body: () -> A / {Stock | e},
+): A / {Blocking, Fail[JavaError] | e} = {
+  connected(url) { c ->
+    val table = "stock (item varchar(80) primary key, count int)"
+    c.prepare("create table if not exists ${table}").run()
+  }
+  handle body() with Stock {
+    add(item, count) -> resume(connected(url) { c ->
+      val s = c.prepare("insert into stock values (?, ?)")
+      s.set(1, item)
+      s.setCount(2, count)
+      s.run()
+      ()
+    })
+    take(item) -> resume(connected(url) { c ->
+      val s = c.prepare(
+        "update stock set count = count - 1 where item = ? and count > 0",
+      )
+      s.set(1, item)
+      s.run() == 1
+    })
+  }
+}
+
+// ---- Tests, without Java ----
+
+fun shelf[A, e](body: () -> A / {Stock | e}): A / e = {
+  var stock: Map[String, Int] = emptyMap()
+  handle body() with Stock {
+    add(item, count) -> { stock = stock.put(item, count); resume(()) }
+    take(item) -> {
+      val left = match stock.get(item) { Some(n) -> n; None -> 0 }
+      if left > 0 { stock = stock.put(item, left - 1) }
+      resume(left > 0)
+    }
+  }
+}
+
+test "says when there is none left" {
+  shelf {
+    add("tea", 1)
+    assert(serve("ann", "tea") == "ann gets tea")
+    assert(serve("bob", "tea") == "sorry bob, no tea left")
+  }
+}
