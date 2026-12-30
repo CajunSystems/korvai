@@ -144,9 +144,16 @@ ok    every message counts
 - A `value` has exactly one field and is just that field in JSON. Use one for each kind of id: `value UserId(id: Int)`.
 - All rules are asked, so one that counts on another says so itself: `where n != 0 && 10 / n > 2`. Rules are pure and only look at the fields.
 
+## HTTP
+
+- `httpGet(url, headers = [("Accept", "text/csv")])`, `httpDelete`, `httpPost(url, bytes)`, `httpPut` and `httpPostJson(url, value)` give an `HttpResponse`, with `Http` and `Fail[HttpError]` in the row. Anything else: `httpRequest(HttpRequest("PATCH", url, headers, body))`. `main` needs no handler and no Java.
+- A 404 is a response and not a failure. Write `httpGet(url).orBadStatus.json[Order]()` if only 200 to 299 will do. `.text` and `.header(name)` are there too.
+- Put `timeout(10.seconds) { ... }` around it: there is no limit by itself, and nothing is tried again.
+- In tests: `withHttpAnswers({ request -> jsonResponse(200, value) }) { ... }`. For a server that is not there, handle `Http` with `httpSend(_) -> resume(HttpFailed(NoConnection))`.
+
 ## Calling Java
 
-Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for HTTP and JDBC to copy. Files need none. `korvai check` compares it with the class.
+Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for JDBC to copy. Files and HTTP need none. `korvai check` compares it with the class.
 
 - Every such function has `Blocking` in its row, or `Java` if it never waits for anything: `korvai check` allows that for classes like `Math`, `String`, `StringBuilder`, collections and `java.time`. It also has `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.

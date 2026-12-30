@@ -1,6 +1,7 @@
 package korvai.rt;
 
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import korvai.ActorNameV;
 import korvai.DataV;
@@ -123,13 +124,18 @@ public final class Operations {
 
     /** Does it on the disk, whoever handles {@code Files}. */
     public static Object disk(Ctx cx, String what, Pos pos, Object... args) {
+        return outside(cx, what, "a deterministic run cannot use the disk; handle Files, as withFilesInMemory does", h -> h.disk(what, args), pos);
+    }
+
+    /** Does something with the world outside that may take long. A deterministic run cannot, and says so with {@code refusal}. */
+    private static Object outside(Ctx cx, String what, String refusal, Function<Host, Object> work, Pos pos) {
         Host h = host(cx);
         return perform(cx, what, pos, c -> {
-            if (c.fiber.rt instanceof Sim) throw Exits.panic("a deterministic run cannot use the disk; handle Files, as withFilesInMemory does");
+            if (c.fiber.rt instanceof Sim) throw Exits.panic(refusal);
             c.check();
             return Blocking.callNow(c, new Foreign() {
                 @Override public boolean blocks() { return true; }
-                @Override public Object call() { return h.disk(what, args); }
+                @Override public Object call() { return work.apply(h); }
                 @Override public Object failure(Throwable t) { throw Ctx.sneaky(t); }
             }, pos);
         });
@@ -142,6 +148,18 @@ public final class Operations {
     public static Object folderCreate(Ctx cx, Object path, Pos pos) { return file(cx, "folderCreate", pos, path); }
     public static Object fileDelete(Ctx cx, Object path, Pos pos) { return file(cx, "fileDelete", pos, path); }
     public static Object fileMove(Ctx cx, Object from, Object to, Pos pos) { return file(cx, "fileMove", pos, from, to); }
+
+    // ---- HTTP ----
+
+    public static Object httpSend(Ctx cx, Object request, Pos pos) {
+        Handler h = handler(cx, "Http");
+        return h != null ? h.perform(cx, "httpSend", pos, request) : network(cx, pos, request);
+    }
+
+    /** Sends it over the network, whoever handles {@code Http}. */
+    public static Object network(Ctx cx, Pos pos, Object... args) {
+        return outside(cx, "httpSend", "a deterministic run cannot use the network; handle Http, as withHttpAnswers does", h -> h.http(args), pos);
+    }
 
     // ---- Java ----
 

@@ -39,7 +39,7 @@ private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, NodeTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
-    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, JsonTest::class, RuleTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, HttpTest::class, JsonTest::class, RuleTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class,
     RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
     RuntimeStressTest::class, RandomHandlersTest::class, MutationTest::class, NativeBuild::class,
 )
@@ -95,6 +95,7 @@ class NativeBuild {
               println(schedules())
               println(Runtime.deterministic(1).cluster(["a", "b"]) { me -> nodes().size }.toString)
               println(recover({ fail("caught") }) { e: String -> e })
+              println(recover({ httpGet("http://localhost:1/").text }) { e -> e.message })
               deep(0)
             }
             """.trimIndent(),
@@ -107,7 +108,7 @@ class NativeBuild {
         val out = execute(app, input = "\u20ac\n")
         val (schedules, others) = out.lines().filter { it != "actor 'w' crashed: uncaught failure: \"boom\"" }.partition { it.startsWith("[([") }
         assertEquals(1, schedules.size, out)
-        assertEquals("h\u00e9 \u20ac 42\n50005000\n5050\n[2, 4, 6]\n[Some(2), Some(2)]\ncaught\nkorvai: stack overflow 1", others.joinToString("\n").replace(Regex(" \\(at .*\\)"), ""))
+        assertEquals("h\u00e9 \u20ac 42\n50005000\n5050\n[2, 4, 6]\n[Some(2), Some(2)]\ncaught\nhttp://localhost:1/: no connection\nkorvai: stack overflow 1", others.joinToString("\n").replace(Regex(" \\(at .*\\)"), ""))
         // The two engines agree here as well, schedules included.
         assertEquals(out.substringBefore("korvai:"), execute(NATIVE_KORVAI, "run", source.path, input = "\u20ac\n").substringBefore("korvai:"))
         assertEquals("korvai: unknown option --nonsense 1", execute(app, "--nonsense"))

@@ -104,4 +104,4 @@ seconds since 1970. It is pure, as rules are.
 
 To settle then: whether `Email("  A@B.C ")` in a program uses `read` too, and how to be sure that `read` understands what `write` gives.
 
-[HTTP](http.md) comes before formats, and its `response.json[A]()` has the rules.
+[HTTP](http.md) came before formats, and its `response.json[A]()` has the rules.

@@ -38,6 +38,9 @@ public interface Host {
     /** Does what an operation of {@code Files} means, and gives its result. It may block, and stops if it is interrupted. */
     Object disk(String operation, Object[] args);
 
+    /** Sends the request that is the argument, and gives what came of it. It may block, and stops if it is interrupted. */
+    Object http(Object[] args);
+
     /** An actor crashed or failed and nobody else hears of it. */
     void report(String actor, Exit exit);
     void report(String problem);

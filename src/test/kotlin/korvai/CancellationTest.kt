@@ -3,6 +3,7 @@ package korvai
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.time.Duration
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
@@ -13,6 +14,13 @@ import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
  * end, and before anything after them.
  */
 class CancellationTest : KorvaiTest() {
+    private val server = TestServer()
+
+    @AfterTest
+    fun close() = server.close()
+
+    private fun request(path: String) = "withHttpOnNetwork { recover({ httpGet(\"${server.base}$path\").status }) { _: HttpError -> 0 } }"
+
     /** Ways to wait for longer than any test. Or to leave: these end in the same way, without help from outside. */
     private val waits = mapOf(
         "sleep" to "long()",
@@ -42,6 +50,7 @@ class CancellationTest : KorvaiTest() {
         "a resumed body" to "handle { op(); long() } with Op { op() -> { val r = resume(1); r + 1 } }",
         "a body in another fiber" to "handle { op(); long() } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a body in another fiber that others use" to "handle { op(); par([1, 2]) { _ -> op() + long() }.size } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
+        "a request" to "withHttpAnswers({ _ -> { long(); HttpResponse(200) } }) { recover({ httpGet(\"a\").status }) { _: HttpError -> 0 } }",
         "a runtime" to "Runtime.live.run { long() }",
         "a runtime in a function that cannot pause" to "hide({ Runtime.live.run { long() } })",
         "fibers of a runtime in a function that cannot pause" to
@@ -109,6 +118,7 @@ class CancellationTest : KorvaiTest() {
         "a runtime" to "Runtime.live.run { Clock.sleep(1.millis) }",
         "a runtime in a function that cannot pause" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
+        "a request" to "withHttpAnswers({ r -> { Clock.sleep(1.millis); jsonResponse(200, r.url) } }) { recover({ val r = httpGet(\"a\").orBadStatus; if r.json[String]() != \"a\" || r.text == \"a\" { note(\"wrong\") } }) { _: HttpError -> note(\"wrong\") } }",
         "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
         "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
         "a rule in JSON that leaves the stack" to "{ recover({ val d = \"[5000, 5001]\".parseJson[List[Deep]]; if d.size != 2 { note(\"wrong\") } }) { _: Invalid -> note(\"wrong\") }; () }",
@@ -121,6 +131,8 @@ class CancellationTest : KorvaiTest() {
         "a deterministic run that uses a handler around it" to "handle Runtime.deterministic(1).run { op() } with Op { op() -> { long(); resume(1) } }",
         "fibers of a deterministic run that use a handler around it" to
             "{ var n = 0; handle Runtime.deterministic(1).run { par([1, 2, 3]) { _ -> loop { op() } }.size } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
+        "a server that does not answer" to request("/slow"),
+        "the rest of an answer" to request("/stuck"),
         "a search" to "{ forAllSeeds(1_000_000_000) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) } } }; 1 }",
     )
     private val liveEnds = mapOf(
@@ -130,6 +142,7 @@ class CancellationTest : KorvaiTest() {
     )
     private val liveCleanups = mapOf(
         "a deterministic run" to "Runtime.deterministic(1).run { par([1, 2]) { _ -> Clock.sleep(1.second) }; () }",
+        "a request over the network" to "{ val status = ${request("/hello")}; if status != 200 { note(\"wrong\") } }",
         "a file" to "withFilesOnDisk { recover({ listFolder(\"\"); () }) { _: FileError -> note(\"wrong\") } }",
     )
 
@@ -146,6 +159,7 @@ class CancellationTest : KorvaiTest() {
         "calls that block: `a file that nobody writes to can be cancelled, and holds up nobody` and `files in a finally block`" to
             "fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove",
         "ends in one of the operations of Files" to "readBytes writeBytes appendText createFolder fileInfo deleteFile moveFile",
+        "ends in the operation of Http, as `httpGet` does" to "httpSend httpRequest httpDelete httpPost httpPut httpPostJson httpPutJson",
         "what `supervise` performs" to "startChild restartChild haltChild releaseChild",
         "only asks: `ask` is there" to "findChild",
     )

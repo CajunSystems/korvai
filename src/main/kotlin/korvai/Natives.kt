@@ -1,5 +1,7 @@
 package korvai
 
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import korvai.rt.Actor
@@ -24,6 +26,7 @@ import kotlinx.collections.immutable.toPersistentList
 class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, private val libraries: LibraryLoader? = null) : korvai.rt.Host {
     private val library = Library(prelude)
     private val disk = Disk(library)
+    private val web = Web(library)
     private val byType = all.associateBy { it.type to it.name }
     private val jsons = Jsons(library) { type, name -> byType[type to name] }
 
@@ -33,12 +36,25 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
         "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
         *FILES.map { op -> "disk${op.replaceFirstChar(Char::uppercase)}" to Native { cx, a, pos -> Operations.disk(cx, op, pos, *a) } }.toTypedArray(),
-        "String.parseJson" to json { a, pos -> jsons.parse(string(a[0], pos)) },
-        "Json.to" to json { a, _ -> a[0] as DataV },
-        "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
-        "Invalid.message" to Native { _, a, _ ->
-            list((a[0] as DataV)[0]).joinToString("\n") { p -> (p as DataV).let { if (it[0] == "") it[1] as String else "${it[0]}: ${it[1]}" } }
+        "networkHttpSend" to Native { cx, a, pos -> Operations.network(cx, pos, a[0]) },
+        "String.parseJson" to json(::invalid) { a, pos -> jsons.parse(string(a[0], pos)) },
+        "Json.to" to json(::invalid) { a, _ -> a[0] as DataV },
+        "HttpResponse.json" to json(::badBody) { a, _ -> jsons.parse(text(a[0] as DataV)) },
+        "HttpResponse.text" to Native { cx, a, pos ->
+            try {
+                text(a[0] as DataV)
+            } catch (e: JsonProblems) {
+                Operations.fail(cx, badBody(a, e), pos)
+            }
         },
+        "HttpResponse.header" to Native { _, a, pos -> library.option(header(a[0] as DataV, string(a[1], pos))) },
+        "HttpResponse.orBadStatus" to Native { cx, a, pos ->
+            val r = a[0] as DataV
+            if (int(r[0], pos) in 200..299) r else Operations.fail(cx, library.data("HttpError", r[3], library.data("BadStatus", r[0])), pos)
+        },
+        "HttpError.message" to Native { _, a, _ -> (a[0] as DataV).let { "${it[0]}: ${httpProblem(it[1] as DataV)}" } },
+        "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
+        "Invalid.message" to Native { _, a, _ -> lines(a[0] as DataV).joinToString("\n") },
         "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
@@ -46,17 +62,20 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         },
     )
 
-    /** Reads the JSON that [of] gives. The arguments after the first are its [JsonShape] and what checks the types with rules in it. */
-    private fun json(of: (Array<Any?>, Pos) -> DataV) = Native { cx, a, pos ->
+    /**
+     * Reads the JSON that [of] gives. The arguments after the first are its [JsonShape] and what checks the types with rules in it. If
+     * something is wrong, it fails with what [error] makes of that and of the arguments.
+     */
+    private fun json(error: (Array<Any?>, JsonProblems) -> DataV, of: (Array<Any?>, Pos) -> DataV) = Native { cx, a, pos ->
         try {
             val reading = jsons.read(of(a, pos), a[1] as String)
-            if (reading.isDone) reading.value() else Rules.ask(cx, questions(reading, a[2] as List<*>, pos), pos)
+            if (reading.isDone) reading.value() else Rules.ask(cx, questions(reading, a[2] as List<*>, pos) { error(a, it) }, pos)
         } catch (e: JsonProblems) {
-            invalid(cx, e, pos)
+            Operations.fail(cx, error(a, e), pos)
         }
     }
 
-    private fun questions(reading: Jsons.Reading, checks: List<*>, pos: Pos) = object : Rules.Questions {
+    private fun questions(reading: Jsons.Reading, checks: List<*>, pos: Pos, error: (JsonProblems) -> DataV) = object : Rules.Questions {
         override fun next() = reading.next()
         override fun check() = checks[reading.check] as Fn
         override fun fields() = reading.record.fields
@@ -64,12 +83,47 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         override fun end(cx: Ctx) = try {
             reading.value()
         } catch (e: JsonProblems) {
-            invalid(cx, e, pos)
+            Operations.fail(cx, error(e), pos)
         }
     }
 
-    private fun invalid(cx: Ctx, e: JsonProblems, pos: Pos) =
-        Operations.fail(cx, library.data("Invalid", e.problems.map { (at, message) -> library.data("Problem", at, message) }.toPersistentList()), pos)
+    private fun invalid(e: JsonProblems) = library.data("Invalid", e.problems.map { (at, message) -> library.data("Problem", at, message) }.toPersistentList())
+    private fun invalid(@Suppress("unused") args: Array<Any?>, e: JsonProblems) = invalid(e)
+
+    private fun lines(invalid: DataV) = list(invalid[0]).map { p -> (p as DataV).let { if (it[0] == "") it[1] as String else "${it[0]}: ${it[1]}" } }
+
+    // ---- HTTP ----
+
+    /** The `HttpError` for the response that is the first argument. */
+    private fun badBody(args: Array<Any?>, e: JsonProblems) = library.data("HttpError", (args[0] as DataV)[3], library.data("BadBody", invalid(e)))
+
+    private fun header(response: DataV, name: String): String? =
+        list(response[1]).firstNotNullOfOrNull { h -> (h as TupleV).items.let { (n, value) -> (value as String).takeIf { name.equals(n as String, ignoreCase = true) } } }
+
+    /** The body as text, in the encoding that the server says or else in UTF-8. */
+    private fun text(response: DataV): String {
+        val encoding = header(response, "Content-Type")?.split(';')?.drop(1)?.map { it.trim() }?.firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+            ?.substring("charset=".length)?.trim('"', ' ') ?: "UTF-8"
+        val charset = try {
+            Charset.forName(encoding)
+        } catch (_: IllegalArgumentException) {
+            throw JsonProblems(listOf("" to "the body has the unknown encoding $encoding"))
+        }
+        return try {
+            charset.newDecoder().decode((response[2] as BytesV).buffer()).toString()
+        } catch (_: CharacterCodingException) {
+            throw JsonProblems(listOf("" to "the body is no text in $encoding"))
+        }
+    }
+
+    private fun httpProblem(p: DataV): String = when (p.ctor.name) {
+        "BadRequest" -> "this cannot be sent: ${p[0]}"
+        "NoConnection" -> "no connection"
+        "Interrupted" -> "the connection was lost: ${p[0]}"
+        "BadStatus" -> "the server answered ${p[0]}"
+        "BadBody" -> lines(p[0] as DataV).joinToString("; ")
+        else -> p[0] as String
+    }
 
     /** While something runs. */
     private var live: Live? = null
@@ -163,6 +217,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
 
     override fun println(line: String) = host.out.println(line)
     override fun disk(operation: String, args: Array<Any?>) = disk.perform(operation, args)
+    override fun http(args: Array<Any?>) = web.send(args[0] as DataV)
     override fun readLine(): String {
         val line = ArrayBlockingQueue<List<String?>>(1)
         return host.readLine({ line.add(listOf(it)) }) { line.take().single() } ?: ""

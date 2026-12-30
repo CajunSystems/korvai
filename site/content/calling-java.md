@@ -1,63 +1,31 @@
 # Files, HTTP and databases
 
-Korvai can read and write files itself. For the network and databases it has no library yet, but the JDK has, and so do thousands of Java libraries. This page takes two programs apart that use them: one checks links, the other keeps stock in a database.
+Korvai reads files and talks to servers itself. For databases and everything else there is Java: the JDK, and thousands of libraries. This page takes two programs apart. One checks links and needs no Java, the other keeps stock in a database.
 
-Both are built in the same way:
+## Files and HTTP
 
-1. The program says what it needs as an **effect of its own**.
-2. **Declarations** say which Java methods there are, with Korvai types.
-3. A **handler** puts the two together.
+`links.krv` reads a file of links, and says which do not work. [Files](tour.md#files) and [HTTP](tour.md#http) are built in, so all of the program is about links:
 
-The rest of the program never sees Java, and neither do its tests.
+{{show links.krv | fun main | fun report}}
 
-## Say what you need
+`report` asks for all links at once, with `par`. Each gets three tries of ten seconds:
 
-`links.krv` reads a file of links, and says which do not work. Files are [built in](tour.md#files). This is all that it wants to know of the network:
+{{show links.krv | type Answer | fun problem}}
 
-{{show links.krv | type Answer | effect Http}}
-
-Write these for the program, not after the Java class. `get` only gives a status, as nothing here looks at the page.
-
-With that, the part that matters is ordinary Korvai. Each link gets three tries of ten seconds:
-
-{{show links.krv | fun problem}}
-
-`report` runs it for all links at once, with `par`.
-
-## Ask a server
-
-The JDK has an HTTP client. First the declarations, one block for each class. `korvai check` compares them with the class files, so a wrong name or type is an error before anything runs:
-
-{{show links.krv | extern type HttpClient | extern "java.net.http.HttpClient"}}
-
-- **`Java` or `Blocking`:** `URI.create` only makes an object, so `Java` will do. Sending a request waits for the network, so it has to be `Blocking`. If you get it wrong, the checker says so.
-- **`Fail[JavaError]`** turns exceptions into failures. The checker asks for it where Java declares one.
-
-`request` stands for Java's `send`, since `send` in Korvai is for actors.
-
-Then the handler. `Http` goes in, and `Java` and `Blocking` come out. Nothing can handle those two, so `main` shows that this program calls Java, and `korvai check --deny Blocking` would refuse it.
-
-{{show links.krv | fun fetch | fun reason}}
-
-- **One client for all.** It is made once, in the function around `handle`, and closed there in the end. Fibers can share it safely. Not every Java object is: keep those that are not inside one actor.
-- **Calls run side by side.** A fiber that waits for a server holds up nobody else, also inside a handler.
-- **`timeout` reaches into Java.** When the ten seconds are over, the thread in `send` is interrupted, and the client gives up the request.
-- **A failure becomes a value.** If it left the clause as a failure, it would end the whole `handle`, and one bad link would end the program.
-
-`main` puts the handler around the program:
-
-{{show links.krv | fun main}}
+- **A 404 is an answer.** `httpGet` only fails if none came. Here both are worth a line in the report, so `ask` makes one type of them.
+- **`timeout` ends the request.** When the ten seconds are over the connection is closed, and nothing goes on behind the program's back.
+- **A fiber that waits for a server holds up nobody else.**
 
 ```console skip
 $ korvai run examples/links.krv
 https://example.com/old-page: 404
-http://localhost:1/: java.net.ConnectException
+http://localhost:1/: no connection
 2 of 40 links do not work
 ```
 
-## Test it without Java
+### Test it without a network
 
-A test handles `Http` with servers that it makes up. One takes half an hour to answer, and one is down for two seconds:
+For most tests `withHttpAnswers({ request -> HttpResponse(200) }) { ... }` is enough. This program is about servers that behave badly, so its tests handle `Http` themselves. One server takes half an hour to answer, and one is down for two seconds:
 
 {{show links.krv | fun pretend | test "a server may restart"}}
 
@@ -69,29 +37,41 @@ ok    a server may restart
 3 passed, 0 failed
 ```
 
-There is no file, no network, no port and no mock library, and no waiting either: in a [deterministic run](testing.md) time is virtual. Such a run cannot call Java at all, so a test that forgets a handler does not compile or stops at once, and never asks a real server by accident.
+There is no file, no network, no port and no mock library, and no waiting either: in a [deterministic run](testing.md) time is virtual. A test that forgets a handler does not compile, so it never asks a real server by accident.
 
 ## Use a database
+
+A program that calls Java is built in three steps:
+
+1. It says what it needs as an **effect of its own**.
+2. **Declarations** say which Java methods there are, with Korvai types.
+3. A **handler** puts the two together.
+
+The rest of the program never sees Java, and neither do its tests.
 
 JDBC comes with the JDK, and the driver is a library. `stock.krv` lets three customers buy two cups of tea:
 
 {{show stock.krv | fun main | effect Stock}}
 
-The declarations are for `java.sql`, whichever database it is:
+Write the effect for the program, not after the Java class. The declarations are for `java.sql`, whichever database it is, with one block for each class. `korvai check` compares them with the class files, so a wrong name or type is an error before anything runs:
 
 {{show stock.krv | extern type Connection | extern "java.sql.PreparedStatement"}}
+
+- **`Blocking`** is for whatever may wait, such as for a database. What never does, such as `java.net.URI.create`, can have `Java` instead. If you get it wrong, the checker says so.
+- **`Fail[JavaError]`** turns exceptions into failures. The checker asks for it where Java declares one.
+- **The Java name** stands after `=` if the function has another one here.
 
 A connection has to be closed, also if something fails or the fiber is cancelled. `try` and `finally` do that in one place:
 
 {{show stock.krv | fun connected}}
 
-And the handler:
+And the handler. `Stock` goes in, and `Blocking` comes out. Nothing can handle that, so `main` shows that this program calls Java, and `korvai check --deny Blocking` would refuse it.
 
 {{show stock.krv | fun withStock}}
 
 - **Each operation has a connection of its own**, because fibers must not share one. For more than a small program take a connection pool, which is a library like any other.
 - **`take` is one statement** that looks and takes, so two customers cannot get the same cup. With an operation to look and another to take, somebody could come in between.
-- **Here a failure stays one.** Without its database this program cannot go on, so `Fail[JavaError]` is in the row and leaves `withStock`. Decide this for each effect: what callers can deal with is a value, as in `Http`.
+- **Here a failure stays one.** Without its database this program cannot go on, so `Fail[JavaError]` is in the row and leaves `withStock`. Decide this for each effect: what callers can deal with is better a value, as a failure that leaves a clause ends the whole `handle`.
 
 The driver goes on the class path. This one is [H2](https://h2database.com), a single jar:
 

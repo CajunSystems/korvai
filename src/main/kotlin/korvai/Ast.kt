@@ -159,7 +159,7 @@ class Name(val name: String, override val pos: Pos) : Expr() {
     var entryName: String? = null
 }
 
-class Arg(val name: String?, val value: Expr)
+class Arg(val name: String?, var value: Expr)
 class Call(val fn: Expr, val args: List<Arg>, override val pos: Pos) : Expr() {
     /** Which parameter each argument is for, `value` in `value.name(...)` not counted. Set if it is not the obvious one. */
     var slots: IntArray? = null

@@ -104,8 +104,8 @@ class Checker {
         },
     )
 
-    /** The effects that tests have default handlers for. For `main` there is also Cluster, since a program can be a node, and Files, which a test has to ask for. */
-    private fun defaults(): Ty = prelude.effects.values.filter { it.name !in NO_DEFAULT && it.name != "Files" }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
+    /** The effects that tests have default handlers for. For `main` there is also Cluster, since a program can be a node, and what a test [HAS_TO_ASK] for. */
+    private fun defaults(): Ty = prelude.effects.values.filter { it.name !in NO_DEFAULT && it.name !in HAS_TO_ASK }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
 
     // ---- Types as written ----
 
@@ -856,6 +856,7 @@ class Checker {
                     when {
                         isMutation(problem.key) -> if (at.owner[0] == '\'') "add Mutation to the row of ${at.owner}" else SAY_SO.takeIf { "function" in at.owner }
                         at.owner == "a test" && problem.key === prelude.effects["Gen"] -> GEN_HELP
+                        at.owner == "a test" && problem.key === prelude.effects["Http"] -> "put it in withHttpAnswers({ request -> HttpResponse(200) }) { ... }, or in withHttpOnNetwork { ... } if it is about a real server"
                         at.owner == "a test" && problem.key === prelude.effects["Files"] -> "put it in withFilesInMemory(emptyMap()) { ... }, or in withFilesOnDisk { ... } if it is about real files"
                         at.owner.startsWith("a rule of ") -> "a rule can only look at the fields; what needs more belongs in a function that makes the value"
                         else -> "add ${problem.effect} to the row of ${at.owner}, or handle it here"
@@ -1466,7 +1467,7 @@ class Checker {
 
     private companion object {
         /** The methods that read or make JSON. Each has one type parameter, which says for what. */
-        val JSON = listOf("String.parseJson", "Json.to", "Any.toJson")
+        val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 
         val SORTING = mapOf("sort" to 0, "sortBy" to 1)
         val MATCHING = mapOf("contains" to 0, "distinct" to 0, "groupBy" to 1)
@@ -1481,4 +1482,7 @@ class Checker {
 }
 
 /** Only a cluster has handlers for the first two, and only `forAllSeeds` for the last. */
+/** The effects with a default handler that a test does not have, so that it cannot delete a file or call a server by accident. */
+private val HAS_TO_ASK = setOf("Files", "Http")
+
 internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
