@@ -81,6 +81,11 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 .code .row { color: var(--color-effect); text-decoration: underline; text-decoration-color: var(--color-gold); text-decoration-thickness: 2px; text-underline-offset: 0.25em; }
 .code .ps { color: var(--color-muted); user-select: none; }
 .code .cmd { font-weight: 700; }
+.code .where { font-size: var(--text-sm); color: var(--color-muted); padding-bottom: var(--space-xs); }
+.code .line::before { content: attr(data-n); display: inline-block; width: 2ch; margin-right: 2ch; text-align: right; color: var(--color-muted); opacity: 0.75; user-select: none; }
+.code .line:target { background: color-mix(in oklab, var(--color-gold) 25%, transparent); }
+.home .code.lines pre { font-size: 0.8375rem; }
+.code.lines .copy { top: calc(var(--space-xs) + 1.9rem); }
 .code.output pre { background: none; border: var(--rule); font-size: var(--text-sm); }
 .code.prompt pre { white-space: pre-wrap; }
 .copy {
@@ -99,7 +104,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 /* ---- Front page ---- */
 .home main { max-width: var(--page); margin-inline: auto; padding-inline: var(--gutter); }
 .hero { display: grid; gap: var(--space-xl); padding-block: var(--space-xl) var(--space-3xl); }
-.intro { display: grid; gap: var(--space-lg); align-content: center; }
+.intro { display: grid; gap: var(--space-lg); align-content: start; min-width: 0; }
 .intro h1 { max-width: 11ch; }
 .intro p:not(.actions) { font-size: var(--text-md); line-height: 1.5; max-width: 34ch; min-width: min(100%, 20rem); }
 
@@ -204,7 +209,9 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 /* ---- Room ---- */
 @media (min-width: 60rem) {
-  .hero { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; padding-block: var(--space-2xl) 5.5rem; }
+  .hero { grid-template-columns: minmax(0, 4fr) minmax(0, 7fr); gap: var(--space-2xl); padding-block: var(--space-2xl) 5.5rem; }
+  /* It stays in view next to the program. */
+  .intro { position: sticky; top: calc(var(--top) + var(--space-xl)); align-self: start; }
   .part { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-2xl); }
   .part:not(:has(.show)) { grid-template-columns: minmax(0, 1fr); }
   .docs main { grid-template-columns: 15rem minmax(0, 1fr); gap: var(--space-2xl); }

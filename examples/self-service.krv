@@ -1,0 +1,31 @@
+// The shop from shop.krv without its clerk: customers look at the shelf themselves. The property fails on purpose.
+
+effect Shelf {
+  cups(): Int
+  takeCup(): Unit
+}
+
+fun help(who: String): Boolean / {Shelf, Clock} =
+  if cups() == 0 { false } else {
+    Clock.sleep(20.millis)   // looks for the money
+    takeCup()
+    true
+  }
+
+fun left(cups: Int, customers: List[String]): Int / {Fiber, Clock} = {
+  var n = cups
+  handle par(customers) { who -> help(who) } with Shelf {
+    cups()    -> resume(n)
+    takeCup() -> { n = n - 1; resume(()) }
+  }
+  n
+}
+
+property "never sells a cup that is not there" {
+  forAllSeeds(1_000) { seed ->
+    Runtime.deterministic(seed).run {
+      val n = left(2, ["ann", "bob", "cem"])
+      assert(n >= 0, "${n} cups left")
+    }
+  }
+}

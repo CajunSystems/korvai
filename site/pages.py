@@ -27,6 +27,7 @@ GROUPS = [
         ("semantics", "What is guaranteed", ROOT / "docs" / "semantics.md", "Failure, cancellation, restarts and what `ask` can say: what a program can count on."),
         ("cluster", "Clusters", ROOT / "docs" / "cluster.md", "Running nodes, finding actors on other nodes, and what is guaranteed."),
         ("java", "Java interop", ROOT / "docs" / "java.md", "Calling Java: how it is declared, what is checked, and what is not built yet."),
+        ("runtime", "The runtime", ROOT / "docs" / "runtime.md", "How fibers and actors run: a scheduler after Tokio's, why it is not virtual threads, and measurements."),
         ("compiler", "The compiler", ROOT / "docs" / "compiler.md", "How programs become bytecode or native executables, and the limits."),
         ("spec-review", "Design notes", ROOT / "docs" / "spec-review.md", "Problems found in the draft spec, the decisions made, and what is not built yet."),
     ]),
@@ -80,6 +81,25 @@ def usage() -> str:
     return re.search(r'USAGE = """(.*?)"""', text, re.S)[1]
 
 
+def show(page: Path, file: str, first: str, last: str | None) -> str:
+    """The declarations of an example from the one that starts with `first` to the one that starts with `last`, as a code block that knows its lines."""
+    lines = (ROOT / "examples" / file).read_text().rstrip("\n").split("\n")
+
+    def at(start: str) -> int:
+        found = [i for i, l in enumerate(lines) if re.match(re.escape(start) + r"\b", l)]
+        if len(found) != 1:
+            raise SystemExit(f"{page}: examples/{file} has {len(found)} lines that start with {start!r}")
+        return found[0]
+
+    a = at(first)
+    b = at(last) if last else a
+    # It ends before the next empty line that something in the first column follows.
+    while b + 1 < len(lines) and not (lines[b + 1] == "" and not lines[b + 2].startswith(" ")):
+        b += 1
+    code = "\n".join(lines[a:b + 1])
+    return f"```korvai part {file}:{a + 1}-{b + 1}\n{code}\n```"
+
+
 def source(path: Path) -> str:
     """A page's Markdown with everything filled in that is taken from the repository."""
     text = path.read_text()
@@ -92,6 +112,7 @@ def source(path: Path) -> str:
         return "\n".join(lines)
 
     text = re.sub(r"\{\{(examples/[\w./-]+)(?: (\d+)-(\d+))?\}\}", include, text)
+    text = re.sub(r"^\{\{show ([\w-]+\.krv) \| ([^|}\n]+?)(?: \| ([^|}\n]+?))?\}\}$", lambda m: show(path, *m.groups()), text, flags=re.M)
     left = re.search(r"\{\{(?!motion )[^}\n]*\}\}", text)
     if left:
         raise SystemExit(f"{path}: nothing fills in {left[0]}")

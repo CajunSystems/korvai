@@ -11,7 +11,7 @@ pip install -r site/requirements.txt
 python3 site/build.py && python3 -m http.server -d build/site
 ```
 
-`python3 site/check.py` compiles every program on the site, and compares every output that a page quotes with what Korvai
+`python3 site/check.py` compiles every program on the site, compares the code in the main `README.md` with its example, and compares every output that a page quotes with what Korvai
 prints. It needs `./gradlew installDist` first. The words after ```` ```korvai ```` that tell it what to do are explained at the top of the file.
 
 | Path | What it is |

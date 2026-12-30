@@ -70,6 +70,15 @@ fun main() {
         measure("spawn", 300_000, 1, body {
             repeat(300_000) { call { Actors.spawn(it, "a") { null } } }
         })
+        fun fanIn(name: String) = measure(name, 8 * 250_000, 1, body {
+            val sink = spawn("sink") { repeat(8 * 250_000) { receive() } }
+            repeat(8) { spawn("source") { repeat(250_000) { n -> send(sink, n) } } }
+            watch(sink)
+            receive()
+        })
+        fanIn("fan_in")
+        rt.run(body { java { Thread.sleep(5) } })
+        fanIn("fan_in after a blocking call")
         rt.shutdown()
     }
     compiled("korvai.rt", 2_000_000) { Korvai.program(it) }

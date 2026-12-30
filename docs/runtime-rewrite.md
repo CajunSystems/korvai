@@ -1172,7 +1172,7 @@ Section 19 left one thing open: such a call took 40 µs, as it wakes two threads
 - **To look for work before sleeping, the idea there, did not help.** A lone call took 8 µs then, but the program was as slow as before: as soon as a read, or what comes between
   two, takes longer than the 20 µs, both threads sleep again.
 - **Instead, the worker makes the call itself** if its queues and timers are empty, no other worker is in such a call, and no other fiber could need a handler that the fiber
-  is in. Another worker takes its place, which is started for the first such call and then stays. All other calls get a virtual thread as before.
+  is in. Another worker takes its place, which is started for the first such call and then stays, [asleep](#22-on-the-machine-of-the-targets). All other calls get a virtual thread as before.
 - **What it costs:** one more thread. Programs that compute took as long with it as without. Cancelling interrupts the call under a lock, so that no later call sees the interrupt.
 
 | | Old runtime | Before this | Now |
@@ -1199,7 +1199,7 @@ A cloud machine with 4 processors, not the one that the targets are for, and oth
 | ask | 218 to 226 | 197 to 209 | 242 to 256 | 150 |
 | spawn, with a message and its reply | 451 to 491 | 276 to 301 | | 500 |
 
-**`ask` misses its target here**, as did the code before this step on the same day (216 ns). Whether it does on the machine of section 3 is still to be measured with `actor-perf`.
+**`ask` misses its target here**, as did the code before this step on the same day (216 ns). On the machine of section 3 it [meets it](#22-on-the-machine-of-the-targets).
 ping_pong and `ask` keep one processor busy.
 
 A whole program as a jar and as an executable, in nanoseconds. A round is a message and its reply.
@@ -1219,3 +1219,45 @@ A jar has grown from 1.39 to 1.46 MB. To start and print a line takes 0.18 s, as
 - **All tests, on both engines, and again with a pause at every operation.** 325 of them in a native executable, with clusters over sockets and TLS.
 - **217 random programs with handlers** have to print what they printed on the old runtime, which was written to a file before it went.
 - **Faults put in on purpose** in what is new for blocking calls: each makes a test fail.
+
+## 22. On the machine of the targets
+
+The whole `actor-perf` suite on the M4 Pro (14 cores), at commit `9cfaa45`, in nanoseconds with cores kept busy in brackets. Korvai ran on JDK 25 GA past its version check, so its
+numbers are provisional. The machine was 30 to 40% slower that day than in earlier runs, so compare only within the table.
+
+| Default mode | ping_pong | fan_in | spawn | ask | pairs |
+|---|---|---|---|---|---|
+| Target | 60 (~1) | 80 | 500 | 150 (~1) | 20 |
+| **Korvai** | 32 (1.0) | 80 | 304 | 130 (1.9) | 9 |
+| Korvai `acda89a` | 511 (2.8) | 154 | 8,651 | 6,496 (5.3) | 121 |
+| spindle, written by hand | 12 (1.0) | 92 | 326 | 28 (1.0) | 8 |
+| Tokio | 53 (1.7) | 276 | 710 | 115 (1.7) | 22 |
+| actix | 67 (1.0) | 427 | 417 | 244 (1.0) | 23 |
+| kameo | 356 (1.6) | 373 | 2,149 | 376 (1.6) | 71 |
+| Virtual threads by hand | 1,696 (3.3) | 83 | 1,487 | 3,235 (3.4) | 61 |
+| Cajun | 1,935 (3.0) | 307 | 9,000 | 5,318 (4.4) | 107 |
+
+**All times are within the targets**, `fan_in` only just. `ask` keeps 1.9 cores busy and not about one. Why is open: on the cloud machine of section 21 the same program mostly keeps 1.0 to 1.2 busy.
+
+### One blocking call made two workers of one
+
+[Found with these runs](https://github.com/CajunSystems/korvai/issues/55): on one thread, `fan_in` took 64 ns, and 17 without the calls that read the processor time before and after each
+run. The worker that takes over for a blocking call stayed, and from then on both worked. So a program on one processor had two workers that took turns on it.
+
+- **No more than as many as there should be are woken now**, however many there are. Those whose threads are blocked do not count.
+- **If there are too many, one gives its tasks to the others and sleeps.** That is so after a blocking call, or if one wakes up for its timer or a socket. Each looks after it
+  has slept, and before every 61st task.
+- **It sleeps and does not end**, as the next lone call needs it again. Such a call takes as long as before.
+- **Whoever is about to block looks for work once more**, as nobody was woken for what came just before that.
+
+The benchmark program on the cloud machine with one worker, two runs each:
+
+| Nanoseconds (cores busy) | Before | Now |
+|---|---|---|
+| fan_in | 248 to 251 (1.9) | 79 to 86 (1.0) |
+| spawn | 699 to 700 (2.0) | 319 to 350 (1.0) |
+| pairs | 110 to 122 (2.1) | 67 (1.2) |
+| ping_pong | 50 to 53 (1.0) | 56 to 60 (1.0) |
+| ask | 226 to 236 (1.1) | 245 to 253 (1.1) |
+
+With all four it made no difference beyond the noise, which is some 15%.

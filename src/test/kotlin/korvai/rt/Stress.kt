@@ -317,17 +317,19 @@ class Stress(private val workers: Int, private val seed: Long) {
             scope {
                 parts.forEachIndexed { i, r ->
                     fork {
-                        val v = timeout(r.nextLong(3)) {
-                            blocking {
-                                running.incrementAndGet()
-                                try {
-                                    if (r.nextBoolean()) Thread.sleep(r.nextLong(4))
-                                    i
-                                } finally {
-                                    running.decrementAndGet()
-                                }
+                        val lone = r.nextBoolean()
+                        fun call(): Int {
+                            running.incrementAndGet()
+                            try {
+                                if (r.nextBoolean()) Thread.sleep(r.nextLong(4))
+                                return i
+                            } finally {
+                                running.decrementAndGet()
                             }
                         }
+                        // Without a timer, one of Java may stay on its worker.
+                        if (lone) check(java(::call) == i)
+                        val v = timeout(r.nextLong(3)) { if (r.nextBoolean()) java(::call) else blocking(::call) }
                         check(v == null || v == i)
                     }
                 }

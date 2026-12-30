@@ -22,7 +22,7 @@ public final class Live extends Scheduler {
     /** Changes only if there are more, see {@link #blocks}. */
     volatile LiveWorker[] workers;
     private final int threads;
-    private int blocked;
+    private volatile int blocked;
     /** A worker without anything else to do is in {@link Worker#tryCall such a call}. */
     private volatile boolean calling;
     final ConcurrentLinkedQueue<Task> injector = new ConcurrentLinkedQueue<>();
@@ -103,7 +103,10 @@ public final class Live extends Scheduler {
         notifyParked();
     }
 
-    /** A worker is about to block its thread. There are as many others as ever, if need be with a new one, which then stays. */
+    /**
+     * A worker is about to block its thread. There are as many others as ever, if need be with a new one. That one stays for the next
+     * such call, but no more than {@link #threads} are ever busy for long, see {@link #isFull} and {@link #leave}.
+     */
     synchronized void blocks() {
         blocked++;
         replace();
@@ -123,11 +126,15 @@ public final class Live extends Scheduler {
     }
 
     /** The same for a worker that has nothing in its queue, unless another one is blocked already: every call would need one more. */
-    synchronized boolean tryCall() {
-        if (blocked != 0) return false;
-        blocked = 1;
-        replace();
-        calling = true;
+    boolean tryCall() {
+        synchronized (this) {
+            if (blocked != 0) return false;
+            blocked = 1;
+            replace();
+            calling = true;
+        }
+        // Whoever added it may have seen this one busy, and woken nobody.
+        if (hasWork()) notifyParked();
         return true;
     }
 
@@ -145,12 +152,34 @@ public final class Live extends Scheduler {
         return driver;
     }
 
+    /** How many are neither idle nor blocked. */
+    private int busy() { return workers.length - blocked - idleCount; }
+
+    /**
+     * As many are busy as there should be, so nobody is woken for new work: they find it, at the latest when they look at every queue
+     * before they park or block.
+     */
+    private boolean isFull() { return busy() >= threads; }
+
+    /** One that was blocked goes on, and the one that took its place does so too. Or one has woken by itself, for a timer or a socket. */
+    boolean areTooMany() { return workers.length > threads && busy() > threads; }
+
+    /** Makes {@code w} idle if there are too many. If several ask at once, only as many as have to go do so. */
+    boolean leave(LiveWorker w) {
+        synchronized (idle) {
+            if (!areTooMany()) return false;
+            idle.addLast(w);
+            idleCount = idle.size();
+            return true;
+        }
+    }
+
     /** Wakes an idle worker if there is new work and nobody searches for it already. */
     void notifyParked() {
-        if (searchers.get() != 0 || idleCount == 0) return;
+        if (searchers.get() != 0 || idleCount == 0 || isFull()) return;
         LiveWorker w;
         synchronized (idle) {
-            if (searchers.get() != 0) return;
+            if (searchers.get() != 0 || isFull()) return;
             w = idle.pollLast();
             if (w == null) return;
             // Whoever waits for sockets can stay there, if there is another.
@@ -180,6 +209,13 @@ public final class Live extends Scheduler {
         synchronized (idle) {
             idle.addLast(w);
             idleCount = idle.size();
+        }
+    }
+
+    /** For one that has just seen work. False if others are there for that, or if somebody is about to wake it. */
+    boolean goesOnFor(LiveWorker w) {
+        synchronized (idle) {
+            return !isFull() && removeIdle(w);
         }
     }
 

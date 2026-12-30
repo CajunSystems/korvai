@@ -6,12 +6,15 @@ What follows ```korvai on the fence says what to do:
   run, test  the same, and print what is in the ```output block that follows, if there is one
   error      has to be rejected, with the message in the ```output block that follows
   part       not a whole program, so it is not checked
-In ```console blocks, `$ korvai check|run|test ...` runs in the repository; `...` stands for left out output.
+```output <example> <old> => <new> is what `korvai check` says about that example with <old> replaced by <new>.
+In README.md, what follows <!-- examples/<file> --> has to be in that file, declaration by declaration.
+In ```console blocks, `$ korvai check|run|test|why ...` runs in the repository; `...` stands for left out output.
 Those marked ```console skip need a terminal, a network or GraalVM.
 """
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -45,9 +48,22 @@ def check(job):
 
     if kind == "console":
         for cmd, out in re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n?)*)", code, flags=re.M):
-            if re.match(r"korvai (check|run|test) ", cmd):
-                _, stdout, stderr = korvai(cmd.split()[1:], ROOT)
+            if re.match(r"korvai (check|run|test) |korvai why \S+ examples/", cmd):
+                _, stdout, stderr = korvai(shlex.split(cmd)[1:], ROOT)
                 compare(out, (stdout + "\n" + stderr).strip(), cmd)
+        return problems
+    if kind == "same":
+        # Declarations stand apart in the example, and some can be left out.
+        text = (ROOT / "examples" / mode).read_text()
+        return [f"{where}: this is not in examples/{mode}:\n{part}" for part in code.strip().split("\n\n") if part not in text]
+    if kind == "output":
+        file, old, new = re.fullmatch(r"(\S+) (.*) => (.*)", mode).groups()
+        text = (ROOT / "examples" / file).read_text()
+        if text.count(old) != 1:
+            return [f"{where}: examples/{file} has {text.count(old)} times {old!r}"]
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / file).write_text(text.replace(old, new))
+            compare(code, korvai(["check", file], d)[2], "korvai check")
         return problems
     name = re.search(r"(\S+\.krv)", mode)
     file = name[1] if name else "demo.krv"
@@ -78,8 +94,13 @@ def jobs():
             if m[1] == "korvai" and "part" not in mode.split():
                 after = fences[i + 1] if i + 1 < len(fences) else None
                 yield where, "korvai", mode, m[3], after[3] if after and after[1] == "output" else None
+            elif m[1] == "output" and mode:
+                yield where, "output", mode, m[3], None
             elif m[1] == "console" and mode != "skip":
                 yield where, "console", mode, m[3], None
+    readme = (ROOT / "README.md").read_text()
+    for file, code in re.findall(r"^<!-- examples/(\S+) -->\n```koka\n(.*?)^```$", readme, flags=re.M | re.S):
+        yield "README.md", "same", file, code, None
 
 
 if __name__ == "__main__":

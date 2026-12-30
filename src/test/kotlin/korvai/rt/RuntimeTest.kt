@@ -786,6 +786,71 @@ class RuntimeSchedulerTest : RuntimeTest() {
     private val onWorker get() = Thread.currentThread().name.startsWith("korvai-")
 
     @Test
+    fun `after a blocking call no more run at once than before`() {
+        for (threads in 1..2) repeat(3) {
+            val running = AtomicInteger()
+            val most = AtomicInteger()
+            val called = java.util.concurrent.atomic.AtomicBoolean()
+            val gate = java.util.concurrent.CountDownLatch(1)
+            fun work(n: Int) {
+                val now = running.incrementAndGet()
+                // Both the one that was blocked and the one that took over go on for a moment.
+                if (n > 1_000) most.accumulateAndGet(now, ::maxOf)
+                val end = System.nanoTime() + 1_000
+                while (System.nanoTime() < end) Thread.onSpinWait()
+                running.decrementAndGet()
+            }
+            val r = live(threads) {
+                scope {
+                    fork {
+                        // So the call ends while others are busy, and stay so: nobody ever runs out of work.
+                        blocking { while (!called.get()) Thread.sleep(1); Thread.sleep(5) }
+                        repeat(4) { fork { repeat(5_000) { n -> work(n); yield() } } }
+                        repeat(4) {
+                            // These also use the slots of the workers.
+                            val echo = spawn("echo") { repeat(5_000) { (receive() as Actor).let { from -> send(from, 0) } } }
+                            spawn("asks") { repeat(5_000) { n -> work(n); send(echo, self()); receive() } }
+                        }
+                        repeat(20) { yield() }
+                        gate.countDown()
+                    }
+                    repeat(3) { yield() }
+                    java { called.set(true); gate.await() }
+                }
+            }
+            assertEquals(listOf(), r.host.reports)
+            assertTrue(most.get() <= threads, "${most.get()} at once with $threads workers")
+        }
+    }
+
+    @Test
+    fun `work that comes just as a blocking call begins is not left lying`() {
+        val r = live(1) { r ->
+            scope {
+                repeat(10_000) { n ->
+                    val started = java.util.concurrent.atomic.AtomicBoolean()
+                    val go = java.util.concurrent.atomic.AtomicBoolean()
+                    val gate = java.util.concurrent.CountDownLatch(1)
+                    val f = fork {
+                        blocking {
+                            started.set(true)
+                            while (!go.get()) Thread.onSpinWait()
+                            repeat(n % 100) { Thread.onSpinWait() }
+                        }
+                        gate.countDown()
+                    }
+                    while (!started.get()) yield()
+                    go.set(true)
+                    java { check(gate.await(5, java.util.concurrent.TimeUnit.SECONDS)) }
+                    join(f)
+                }
+                r.say("done")
+            }
+        }
+        assertEquals(listOf<Any?>("done"), r.out)
+    }
+
+    @Test
     fun `a lone call of Java blocks its worker, and only that one`() {
         val r = live(1) { r ->
             r.say(java { onWorker })

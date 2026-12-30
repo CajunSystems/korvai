@@ -3516,6 +3516,19 @@ class ExamplesTest : KorvaiTest() {
     }
 
     @Test
+    fun shop() {
+        val m = Korvai.load("shop", example("shop"))
+        m.tests.forEach(program(m)::runTest)
+        assertEquals("sold 2 cups to 3 customers", run(example("shop")))
+    }
+
+    @Test
+    fun `self-service`() {
+        val m = Korvai.load("self-service", example("self-service"))
+        assertContains(assertFailsWith<Panic> { program(m).runTest(m.tests[0]) }.msg, "cups left")
+    }
+
+    @Test
     fun race() {
         val m = Korvai.load("race", example("race"))
         val message = assertFailsWith<Panic> { program(m).runTest(m.tests[0]) }.msg

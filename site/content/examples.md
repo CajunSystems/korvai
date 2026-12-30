@@ -2,6 +2,22 @@
 
 Every file in `examples/`, complete. Each can also be fetched as it is, such as `{{site}}/examples/counter.krv`.
 
+## shop.krv
+
+The program of the front page: effects with handlers, an actor, a supervisor, a test and a property.
+
+```korvai
+{{examples/shop.krv}}
+```
+
+## self-service.krv
+
+The same shop without its clerk. Customers race for the last cup, and the property fails on purpose.
+
+```korvai
+{{examples/self-service.krv}}
+```
+
 ## counter.krv
 
 A supervised counter. A crash restarts it, and callers keep the same `Ref`.
