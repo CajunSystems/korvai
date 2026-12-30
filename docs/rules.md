@@ -1,6 +1,6 @@
 # Rules on records
 
-Item 8 of [Everyday data](roadmap.md#everyday-data). `value` and `where` are there; [formats](#later-formats) are still a plan.
+Item 8 of [Everyday data](roadmap.md#everyday-data). `value` and `where` are there. For helpers and dates see [`formats.md`](formats.md).
 
 ## What a program looks like
 
@@ -33,7 +33,7 @@ Whoever has a `Signup` has a good one. No function that takes one checks it agai
   no rule, as it can be true now and false in a second.
 - **All rules are asked, whatever the others say.** One that counts on another has to say so itself: `where n != 0 && 10 / n > 2`. In JSON, a record is only
   asked if all that is inside it is good.
-- **Ready-made rules are ordinary functions:** `where text.size <= 80`, `where age.isBetween(18, 120)`.
+- **Ready-made rules are ordinary functions:** `where text.size <= 80`, `where text.isEmail`, or one of your own.
 - **`where` and `value` are no new keywords.** A field can still have those names.
 
 ## Where it is checked
@@ -80,31 +80,6 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 - Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see `read` below
 - Rules on types with several constructors
 - Making random good values in `forAllSeeds`
-
-## Later: formats
-
-`where` says yes or no. Three things need more than that, in this order:
-
-1. **Ready-made checks,** as ordinary functions: `where text.isEmail`, `where text.matches("[A-Z]{2}-[0-9]{4}")`, URLs and UUIDs. Nothing of `where` changes for them.
-2. **Dates are types and not checked text:** `Date`, `Time` and `Instant`, over `java.time`, in JSON as ISO 8601 has them. Whoever has a `Date` can compare it, and `where from < to` works.
-3. **`read` and `write`,** for an API with a format of its own:
-
-```korvai
-pub value UsDate(date: Date)
-  read text -> text.toDate("MM/dd/yyyy")
-  write date.format("MM/dd/yyyy")
-
-pub value Email(text: String)
-  read text -> Some(text.trim.toLower)
-  where text.isEmail else "not an email address"
-```
-
-The format belongs to the type, so every field of that type has it. `read` gives an `Option`, and `None` is a problem like any other. The type of what it is given says what the JSON has, such as an `Int` for
-seconds since 1970. It is pure, as rules are.
-
-To settle then: whether `Email("  A@B.C ")` in a program uses `read` too, and how to be sure that `read` understands what `write` gives.
-
-[HTTP](http.md) came before formats, and its `response.json[A]()` has the rules.
 
 ## Later: rules that the compiler proves
 

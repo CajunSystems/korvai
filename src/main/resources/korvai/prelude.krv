@@ -59,6 +59,16 @@ extern fun String.split(s: String, separator: String): List[String]      // keep
 extern fun String.toInt(s: String): Option[Int]                          // digits, with a sign or without
 extern fun String.toDouble(s: String): Option[Double]                    // also what `toString` makes of any Double
 
+extern fun String.toLower(s: String): String   // the same in every country, as for the next one
+extern fun String.toUpper(s: String): String
+
+// Checks for rules, as in `value Sku(text: String) where text.matches("[A-Z]{2}-[0-9]{4}")`. A pattern has to match all of the text. It can have
+// . [a-z] [^a-z] \d \w \s ( ) | ? * + {3} {2,5} {2,}, and takes time in proportion to the text, whatever the two are.
+extern fun String.matches(s: String, pattern: String): Boolean   // panics if the pattern makes no sense
+extern fun String.isEmail(s: String): Boolean                    // as browsers check it: whether the address exists only a message shows
+extern fun String.isUrl(s: String): Boolean                      // a whole http or https URL
+extern fun String.isUuid(s: String): Boolean
+
 extern fun String.toBytes(s: String): Bytes   // in UTF-8
 
 extern fun Bytes.size(b: Bytes): Int

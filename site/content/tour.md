@@ -431,7 +431,7 @@ ok    says where it is wrong
 A record can say what makes it a good one. Whoever has one then has a good one, and no function has to check again:
 
 ```korvai test
-value Email(text: String) where text.contains("@") else "not an email address"
+value Email(text: String) where text.isEmail else "not an email address"
 
 record Stay(from: Int, to: Int)
   where from < to else "ends before it starts"

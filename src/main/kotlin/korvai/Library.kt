@@ -85,6 +85,20 @@ class Library(prelude: List<Ctor>) {
             string(a[0], pos).takeIf(DOUBLE::matches)?.let { some(oneZero(it.toDouble())) } ?: none
         },
 
+        "String.toLower" to Simple { a, pos -> string(a[0], pos).lowercase() },
+        "String.toUpper" to Simple { a, pos -> string(a[0], pos).uppercase() },
+        "String.matches" to Simple { a, pos ->
+            val pattern = string(a[1], pos)
+            try {
+                TextPattern.of(pattern).matches(string(a[0], pos))
+            } catch (e: BadPattern) {
+                throw Panic("the pattern ${brief(pattern, true)} makes no sense: ${e.message}", pos)
+            }
+        },
+        "String.isEmail" to Simple { a, pos -> string(a[0], pos).let { it.length <= 254 && EMAIL.matches(it) } },
+        "String.isUrl" to Simple { a, pos -> isUrl(string(a[0], pos)) },
+        "String.isUuid" to Simple { a, pos -> UUID.matches(string(a[0], pos)) },
+
         "String.toBytes" to Simple { a, pos -> BytesV(string(a[0], pos).toByteArray()) },
 
         "Bytes.size" to Simple { a, _ -> bytes(a[0]).size.toLong() },
@@ -139,6 +153,16 @@ class Library(prelude: List<Ctor>) {
     )
 
     private companion object {
+        /** What the HTML standard has for `<input type="email">`. */
+        private val EMAIL = "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?".let { TextPattern.of("[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@$it([.]$it)*") }
+        private val UUID = TextPattern.of("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+        private fun isUrl(s: String) = try {
+            java.net.URI(s).let { u -> u.scheme?.lowercase().let { it == "http" || it == "https" } && !u.host.isNullOrEmpty() && u.port <= 65535 }
+        } catch (_: java.net.URISyntaxException) {
+            false
+        }
+
         /** What `String.toDouble` takes: decimal digits, and all that a Double is printed as. */
         private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|Infinity)|NaN")
     }

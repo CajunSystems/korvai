@@ -1296,6 +1296,17 @@ class Checker {
         }
     }
 
+    /** Finds mistakes in the pattern of a call of `matches` that is written there. */
+    private fun pattern(e: Call) {
+        val given = e.args.firstOrNull { it.name == "pattern" } ?: e.args.lastOrNull { it.name == null }
+        val text = given?.value as? Lit ?: return
+        try {
+            TextPattern.of(text.value as? String ?: return)
+        } catch (p: BadPattern) {
+            error(text.pos, "this pattern makes no sense: ${p.message}")
+        }
+    }
+
     /** Views a value of type [t] as a function, giving it a function type if nothing is known about it. */
     private fun calleeOf(t: Ty, name: String, args: List<Arg>, pos: Pos, decl: Any?): Callee? = when (val p = prune(t)) {
         is TFun -> Callee(name, p, null, decl)
@@ -1324,6 +1335,7 @@ class Checker {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
         }
+        if (c.decl === prelude.methods["String.matches"]) pattern(e)
         if (c.decl === prelude.values["entry"] && denied.isNotEmpty()) {
             val (body, mailbox) = c.type.params
             val row = without(denied, (body as TFun).row)
