@@ -60,7 +60,8 @@ class NativeBuild {
     private fun execute(vararg command: String, input: String = ""): String {
         val p = ProcessBuilder(*command).redirectErrorStream(true).start()
         p.outputStream.use { it.write(input.toByteArray()) }
-        return p.inputStream.readBytes().decodeToString().trimEnd() + " " + p.waitFor()
+        // Java says so if it takes options from the environment.
+        return p.inputStream.readBytes().decodeToString().lines().filter { !it.startsWith("Picked up") }.joinToString("\n").trimEnd() + " " + p.waitFor()
     }
 
     @Test
