@@ -15,77 +15,58 @@ they hold as one cloth.
 
 ## A program
 
-Three customers want tea, there are two cups left, and the clerk stumbles before the first is served. This is most of
-[`examples/shop.krv`](examples/shop.krv):
+Three customers want tea, and there are two cups left. This is [`examples/shop.krv`](examples/shop.krv):
 
 <!-- examples/shop.krv -->
 ```koka
+effect Shelf {
+  cups(): Int
+  takeCup(): Unit
+}
+
+fun serve(who: String): String / {Shelf} =
+  if cups() == 0 {
+    "sorry ${who}, no tea left"
+  } else {
+    takeCup()
+    "tea for ${who}"
+  }
+
 fun main() = {
-  val outcomes = stocked(2) { bank { shop(["ann", "bob", "cem"]) } }
-  println("sold ${sold(outcomes)} cups to ${outcomes.size} customers")
+  var left = 2
+  val customers = ["ann", "bob", "cem"]
+  handle customers.forEach { who -> println(serve(who)) } with Shelf {
+    cups()    -> resume(left)
+    takeCup() -> { left = left - 1; resume(()) }
+  }
 }
-
-fun shop(customers: List[String]): List[Outcome]
-    / {Shelf, Payments, Actors, Fiber, Supervision, Clock,
-      Fail[AskError]} =
-  scope {
-    val owner = spawn("owner") {
-      supervise(OneForOne(3, 10.seconds), [
-        child(clerkKey, { clerk() })
-      ])
-    }
-    val c = findChild(owner, clerkKey, 1.second)
-    send(c, Stumble)
-    par(customers) { who -> ask(c, { r -> Buy(who, r) }, 2.seconds) }
-  }
-
-fun clerk(): Unit
-    / {Actor[ClerkMsg], Actors, Shelf, Payments, Fail[String]} =
-  match receive() {
-    Buy(who, r) -> { send(r, sell(who)); clerk() }
-    Stumble     -> fail("the clerk stumbled")
-  }
-
-fun sell(who: String): Outcome / {Shelf, Payments} =
-  if cups() == 0 { SoldOut }
-  else if charge(who, 350) { takeCup(); Bought }
-  else { Declined }
-
-effect Payments {
-  charge(who: String, cents: Int): Boolean
-}
-
-fun bank[A, e](body: () -> A / {Payments | e}): A / {Clock | e} =
-  handle body() with Payments {
-    charge(who, cents) -> {
-      Clock.sleep(20.millis)
-      resume(who != "broke")
-    }
-  }
 ```
 
 ```console
 $ korvai run examples/shop.krv
-sold 2 cups to 3 customers
+tea for ann
+tea for bob
+sorry cem, no tea left
 ```
 
-**What a function does is in its type.** `sell` performs `Shelf` and `Payments`, so it cannot print, wait or start anything. Leave one
-out and the program does not compile:
+**What a function does is in its type.** `serve` says `/ {Shelf}`: it uses the shelf, and nothing else. It cannot print, wait or start anything.
+Leave that out and the program does not compile:
 
 ```
-error: Payments.charge performs Payments, but 'sell' allows only {Shelf}
-  = fix: add Payments to the row of 'sell', or handle it here
+error: Shelf.cups performs Shelf, but 'serve' must be pure
+  = fix: add Shelf to the row of 'serve', or handle it here
 ```
 
-**You choose what an effect means.** `bank` handles `Payments`. A test handles it in another way, without mocks and without passing anything along.
+**You choose what an effect means.** `effect Shelf` only names what can be asked. `main` answers from a variable, and `resume` goes on
+with the answer. A test can answer in another way, without mocks.
 
-**Actors and supervision are effects too.** The clerk serves one customer after the other. When it fails, its supervisor starts it again on
-the same mailbox, and no customer notices.
+**When you need more, it works the same way.** Actors, supervision and time are effects too. In [`examples/clerk.krv`](examples/clerk.krv) the
+shop gets a clerk, who serves one customer at a time and is started again after a failure.
 
-**Races become seeds.** Let customers take the cups themselves, as in [`examples/self-service.krv`](examples/self-service.krv), and `korvai test` finds
+**Races become seeds.** Let customers take the cups themselves, all at once, as in [`examples/self-service.krv`](examples/self-service.krv), and `korvai test` finds
 a schedule in which a cup is sold that is not there. The same seed always gives the same run.
 
-The [website](https://cajunsystems.github.io/korvai/) takes the program apart line by line.
+The [website](https://cajunsystems.github.io/korvai/) goes through it step by step.
 
 ## Try it
 
@@ -114,7 +95,8 @@ Programs can call the JDK and Java libraries, but Java cannot call Korvai yet. [
 ## Fast without `async`
 
 The first Korvai ran each fiber on a virtual thread. A message took over 500 ns, and we wanted to know whether that was Java or the
-scheduler. So we wrote [`spindle`](experiments/spindle/README.md), [Tokio](https://tokio.rs)'s scheduler in some 500 lines of Java. A message took about 10 ns.
+scheduler. So we wrote [Tokio](https://tokio.rs)'s scheduler in some 500 lines of Java, and a message took about 10 ns. That experiment is now a
+library of its own, [Spindle](https://cajunsystems.github.io/spindle/) ([source](https://github.com/CajunSystems/spindle)).
 
 Such a scheduler needs functions that are cut into steps wherever they can wait. In Korvai the types already say where that is,
 so the compiler does it, and nobody writes `async` or `await`. On an Apple M4 Pro with 14 cores, in nanoseconds:
@@ -124,9 +106,10 @@ so the compiler does it, and nobody writes `async` or `await`. On an Apple M4 Pr
 | **Korvai** | **32** | **130** | **304** |
 | Korvai on virtual threads | 511 | 6,496 | 8,651 |
 | Tokio | 53 | 115 | 710 |
-| Plain virtual threads | 1,696 | 3,235 | 1,487 |
+| Plain virtual threads, on JDK 21 | 1,696 | 3,235 | 1,487 |
 
-These are small benchmarks on one machine, and Korvai's numbers are provisional. [`docs/runtime.md`](docs/runtime.md) has all of them, what comes from Tokio, and what is different.
+These are small benchmarks on one machine, and Korvai's numbers are provisional. **The last row is from JDK 21, and JDK 25 has much faster virtual
+threads:** on another machine, [Spindle's measurements](https://github.com/CajunSystems/spindle#speed) have a message at 4,205 ns on JDK 21 and at 304 to 1,035 ns on JDK 25, depending on the queue. [`docs/runtime.md`](docs/runtime.md) has all of them, what comes from Tokio, and what is different.
 
 ## Native executables
 
@@ -189,7 +172,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 
 | Path | What it is |
 | --- | --- |
-| `examples/` | The shop above, the spec's counter, chat room and state handler, a planted race and a planted bug (their properties fail on purpose), a leader election, a ticket office that survives crashes, a chat between nodes, and work shared between nodes |
+| `examples/` | The shop above, the same shop with a clerk and without one, the spec's counter, chat room and state handler, a planted race and a planted bug (their properties fail on purpose), a leader election, a ticket office that survives crashes, a chat between nodes, and work shared between nodes |
 | `src/main/resources/korvai/prelude.krv` | The standard library, including supervision, written in Korvai |
 | [`site/`](site/README.md) | The website, with a guide for AI agents in [`site/content/agents.md`](site/content/agents.md) |
 | `src/main/kotlin/korvai/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
@@ -201,4 +184,4 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | [`docs/roadmap.md`](docs/roadmap.md) | What comes next, and what does not |
 | [`docs/runtime.md`](docs/runtime.md) | How fibers and actors run, what comes from Tokio, and measurements |
 | [`docs/runtime-rewrite.md`](docs/runtime-rewrite.md) | The design of the runtime, and what each step of building it found |
-| [`experiments/spindle/`](experiments/spindle/README.md) | The experiment that the runtime grew out of |
+| [`experiments/spindle/`](experiments/spindle/README.md) | The experiment that the runtime grew out of. [Spindle](https://cajunsystems.github.io/spindle/) is the library made from it |

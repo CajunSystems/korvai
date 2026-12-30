@@ -80,8 +80,8 @@ const scenes = {
     s.on("clerk", "down", false); s.set("clerk", "serving"); s.set("owner", "watching");
     await s.wait(900);
     s.say("The message that waited is handled.");
-    await s.fly("clerk", "ann", "Bought");
-    s.set("ann", "Bought");
+    await s.fly("clerk", "ann", "true");
+    s.set("ann", "has tea");
     s.say("Ann has the tea, and never noticed the restart.");
   },
 

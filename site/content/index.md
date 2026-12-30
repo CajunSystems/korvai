@@ -2,97 +2,62 @@
 
 Korvai is a statically typed language for the JVM. Concurrency, actors and supervision are ordinary effects: a function's type lists the ones it performs, and you choose what handles them.
 
-Here is a whole program. A shop, three customers, two cups of tea, and a clerk who stumbles. The rest of this page takes it apart.
+Here is a whole program: three customers, and two cups of tea. The rest of this page takes it apart, then lets it grow.
 
 [Get started](start.md) [For AI agents](agents.md)
 
-{{show shop.krv | // Three | fun sold}}
+{{show shop.krv | // Three | fun main}}
 
 ```console
 $ korvai run examples/shop.krv
-sold 2 cups to 3 customers
-```
-
-## Start with `main`
-
-`main` stocks the shelf, opens a bank and runs the shop. Nothing here says what the program may do to the world, because Korvai works it out: `main` prints, waits and starts actors.
-
-You can also ask why it needs one of its effects:
-
-{{show shop.krv | fun main}}
-
-```console
-$ korvai why Clock examples/shop.krv
-'main' performs Clock:
-  examples/shop.krv:5:18: 'main' calls stocked with a function
-  examples/shop.krv:5:31: the function calls bank
-...
+tea for ann
+tea for bob
+sorry cem, no tea left
 ```
 
 ## A type that tells all
 
-`sell` looks at the shelf and charges a customer. What stands after the `/` is its row: it performs `Shelf` and `Payments`, and nothing else. It cannot print, wait or start a thread.
+`serve` takes a name and gives back a sentence. What stands after the `/` is its row, the list of its effects. This one uses the `Shelf`, and nothing else: it cannot print, wait or start a thread.
 
-Leave `Payments` out, and the program does not compile. The error comes with the fix.
+Leave the row out, and the program does not compile. The error comes with the fix.
 
-{{show shop.krv | fun sell}}
+{{show shop.krv | fun serve}}
 
-```output shop.krv {Shelf, Payments} = => {Shelf} =
-shop.krv:38:11: error: Payments.charge performs Payments, but 'sell' allows only {Shelf}
- 38 |   else if charge(who, 350) { takeCup(); Bought }
-    |           ^
-    = fix: add Payments to the row of 'sell', or handle it here
+```output shop.krv String / {Shelf} = => String =
+shop.krv:9:6: error: Shelf.cups performs Shelf, but 'serve' must be pure
+ 9 |   if cups() == 0 {
+   |      ^
+   = fix: add Shelf to the row of 'serve', or handle it here
+...
 ```
-
-## Every effect ends somewhere
-
-Pick an effect and follow its gold thread. It crosses every function that performs it, and is tied off where something handles it.
-
-{{motion weave}}
-
-| | `sell` | `clerk` | `shop` | `main` |
-| --- | --- | --- | --- | --- |
-| `Shelf` | performs | performs | performs | handles |
-| `Payments` | performs | performs | performs | handles |
-| `Fail[String]` | | performs | handles | |
-| `Actors` | | performs | performs | performs |
-| `Supervision` | | | performs | performs |
-| `Clock` | | | performs | performs |
-
-The four functions of the program, and six of its effects. `main` handles `Shelf` with `stocked` and `Payments` with `bank`. The clerk's failure ends in `shop`, at the supervisor. What `main` still performs, the runtime handles.
 
 ## You decide what an effect does
 
-`effect` only names the operations. A handler gives them a meaning, and `resume` goes on where the program had asked. This one keeps the cups in a variable; another could ask a database. `sell` would not change.
+`effect` only names what can be asked: how many cups there are, and to take one. It does not say how.
+
+`main` gives the answers. `handle` runs the customers, and each time `serve` asks something, the matching line answers. `resume` goes on where `serve` had stopped. Here the cups are in a variable; they could be in a database, and `serve` would not change.
 
 {{show shop.krv | effect Shelf}}
 
-{{show shop.krv | fun stocked}}
+{{show shop.krv | fun main}}
 
 ## So a test needs no mocks
 
-The test brings its own bank and remembers who has paid. No parameter is passed along, and no framework is involved.
+The test brings its own shelf, which is always empty. No parameter is passed along, and no framework is involved.
 
-{{show shop.krv | test "who cannot pay}}
+{{show shop.krv | test "an empty}}
 
 ```console
 $ korvai test examples/shop.krv
-ok    who cannot pay leaves the cup for others
-ok    never sells a cup that is not there
-2 passed, 0 failed
+ok    an empty shelf has no tea
+1 passed, 0 failed
 ```
 
-## One clerk, one customer at a time
+That is the core of Korvai. The rest of the page is about many things at once, and uses the same idea.
 
-The clerk is an actor: a fiber with a mailbox. Customers ask all at once, and the clerk serves one after the other, so nobody else can take a cup between the look at the shelf and the payment.
+## When customers help themselves, a race
 
-`clerk` calls itself to wait for the next message. There is no callback, no `async` and no `await`: `receive` just waits, and [costs next to nothing](runtime.md) while it does.
-
-{{show shop.krv | type ClerkMsg | fun clerk}}
-
-## Without the clerk, a race
-
-Say that customers help themselves. That looks fine, and passes when you try it with one of them. With several, two see the same last cup.
+Let the customers come all at once and take the cups themselves. That looks fine, and passes when you try it with one of them. With several, two see the same last cup.
 
 A deterministic run depends only on its seed, so Korvai can try a thousand schedules, report one that fails, and replay it whenever you ask. Time is virtual there, and waiting takes none.
 
@@ -100,7 +65,7 @@ A deterministic run depends only on its seed, so Korvai can try a thousand sched
 
 {{show self-service.krv | fun help}}
 
-{{show shop.krv | property "never sells}}
+{{show self-service.krv | property "never sells}}
 
 ```console
 $ korvai test examples/self-service.krv
@@ -111,6 +76,20 @@ FAIL  never sells a cup that is not there
 0 passed, 1 failed
 ```
 
+## One clerk, one customer at a time
+
+So the shop hires a clerk, who is an actor: something that runs by itself and handles its messages one by one. Nobody else can take a cup between the look at the shelf and the sale.
+
+`receive` waits for the next message, and `clerk` calls itself to wait for another. There is no callback, no `async` and no `await`, and waiting [costs next to nothing](runtime.md).
+
+{{show clerk.krv | type ClerkMsg | fun clerk}}
+
+```console
+$ korvai test examples/clerk.krv
+ok    never sells a cup that is not there
+1 passed, 0 failed
+```
+
 ## The clerk stumbles, the shop goes on
 
 `shop` starts a supervisor with one child, and trips the clerk before anyone is served. The supervisor starts the clerk again on the same mailbox. Callers keep the `Ref` they had, and what they sent is still there.
@@ -119,7 +98,23 @@ FAIL  never sells a cup that is not there
 
 {{motion restart}}
 
-{{show shop.krv | fun shop}}
+{{show clerk.krv | fun shop}}
+
+## Every effect ends somewhere
+
+Actors, supervision and time are effects too, so they show in the types. Pick one and follow its gold thread. It crosses every function that performs it, and is tied off where something handles it.
+
+{{motion weave}}
+
+| | `sell` | `clerk` | `shop` | `sold` |
+| --- | --- | --- | --- | --- |
+| `Shelf` | performs | performs | performs | handles |
+| `Clock` | performs | performs | performs | performs |
+| `Fail[String]` | | performs | handles | |
+| `Actors` | | performs | performs | performs |
+| `Supervision` | | | performs | performs |
+
+Four functions of the shop with a clerk, `examples/clerk.krv`, and five of its effects. `sold` handles `Shelf` with a variable, as `main` did above. The clerk's failure ends in `shop`, at the supervisor. What is still performed on the right, the runtime handles.
 
 ## The same calls between machines
 
@@ -143,18 +138,18 @@ ok    every node agrees on the leader after a partition
 
 ## What it runs on
 
-Early Korvai ran each fiber on a virtual thread, and a message took 511 ns. To see where that time went, we built [Tokio](https://tokio.rs)'s scheduler in 500 lines of Java, and called it spindle. A message took 12 ns. It was never Java that was slow.
+Early Korvai ran each fiber on a virtual thread, and a message took 511 ns. To see where that time went, we built [Tokio](https://tokio.rs)'s scheduler in 500 lines of Java, and a message took 12 ns. It was never Java that was slow. That scheduler is now [Spindle](https://cajunsystems.github.io/spindle/), a library that you can use from Java without Korvai.
 
-The catch: such code has to be cut into steps by hand. But a row already says where a function can wait, so Korvai's compiler does the cutting. You write the clerk above, and get this:
+The catch: such code has to be cut into steps by hand. But a row already says where a function can wait, so Korvai's compiler does the cutting. You write plain functions like the clerk above, and get this:
 
 | ns, on 14 cores | a message | an `ask` | an actor |
 | --- | --- | --- | --- |
 | **Korvai** | **32** | **130** | **304** |
 | Korvai on virtual threads | 511 | 6,496 | 8,651 |
 | Tokio | 53 | 115 | 710 |
-| Plain virtual threads | 1,696 | 3,235 | 1,487 |
+| Plain virtual threads, JDK 21 | 1,696 | 3,235 | 1,487 |
 
-These are small benchmarks on one machine. [The whole story](runtime.md) has all of them, what we took from Tokio, and what is different.
+These are small benchmarks on one machine. The last row is from JDK 21, and [JDK 25 closes much of that gap](runtime.md#what-jdk-25-changes). [The whole story](runtime.md) has all of them, what we took from Tokio, and what is different.
 
 ## Your agent can read this too
 

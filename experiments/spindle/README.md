@@ -1,5 +1,7 @@
 # spindle
 
+**This is the prototype, kept for its measurements.** The library made from it is [Spindle](https://cajunsystems.github.io/spindle/), in [a repository of its own](https://github.com/CajunSystems/spindle). Use that one.
+
 A Tokio-style task scheduler for the JVM, in about 500 lines of Java with no dependencies. It was written in the
 `actor-perf` benchmark suite to answer one question: is the JVM's actor overhead due to Java, or to the
 virtual-thread scheduler? (It's the scheduler.) It is the starting point for the Korvai runtime rewrite described in
@@ -199,6 +201,8 @@ A scenario still unfinished after 30 s fails as a hang. Results:
 The stress test covers `Actor`, not `Fiber`. The fiber benchmarks ran clean with assertions in both modes.
 
 ## Benchmark results
+
+The virtual threads here are those of JDK 21. JDK 25 closes much of the gap: see [Spindle's measurements](https://github.com/CajunSystems/spindle#speed).
 
 All runs on an Apple M4 Pro (14 cores), JDK 21.0.8. Korvai ran on JDK 25 GA past its version check, so its numbers
 are provisional. Raw data is in `results/`: the Tokio column is from `results-20261229-133132-combined.csv`, the rest from `results-20261229-135817.csv`. Nanoseconds per message (or per actor, per request), with cores kept

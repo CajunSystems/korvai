@@ -1,0 +1,59 @@
+// The shop from shop.krv gets a clerk: an actor, who serves one customer at a time. The clerk stumbles before the
+// first is served, and a supervisor starts the clerk again.
+
+effect Shelf {
+  cups(): Int
+  takeCup(): Unit
+}
+
+fun sell(): Boolean / {Shelf, Clock} =
+  if cups() == 0 { false } else {
+    Clock.sleep(20.millis)   // the customer looks for the money
+    takeCup()
+    true
+  }
+
+type ClerkMsg = Buy(replyTo: Ref[Boolean]) | Stumble
+
+fun clerk(): Unit
+    / {Actor[ClerkMsg], Actors, Shelf, Clock, Fail[String]} =
+  match receive() {
+    Buy(r)  -> { send(r, sell()); clerk() }
+    Stumble -> fail("the clerk stumbled")
+  }
+
+val clerkKey: ChildKey[ClerkMsg] = childKey("clerk")
+
+fun shop(customers: List[String]): List[Boolean]
+    / {Shelf, Actors, Fiber, Supervision, Clock, Fail[AskError]} =
+  scope {
+    val owner = spawn("owner") {
+      supervise(OneForOne(3, 10.seconds), [
+        child(clerkKey, { clerk() })
+      ])
+    }
+    val c = findChild(owner, clerkKey, 1.second)
+    send(c, Stumble)
+    par(customers) { _ -> ask(c, { r -> Buy(r) }, 2.seconds) }
+  }
+
+// How many cups are sold if there are `cups`.
+fun sold(cups: Int, customers: List[String]) = {
+  var left = cups
+  val served = handle shop(customers) with Shelf {
+    cups()    -> resume(left)
+    takeCup() -> { left = left - 1; resume(()) }
+  }
+  served.filter { got -> got }.size
+}
+
+fun main() =
+  println("sold ${sold(2, ["ann", "bob", "cem"])} cups to 3 customers")
+
+property "never sells a cup that is not there" {
+  forAllSeeds(1_000) { seed ->
+    Runtime.deterministic(seed).run {
+      assert(sold(2, ["ann", "bob", "cem"]) == 2)
+    }
+  }
+}

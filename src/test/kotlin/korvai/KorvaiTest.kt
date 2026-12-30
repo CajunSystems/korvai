@@ -3519,7 +3519,14 @@ class ExamplesTest : KorvaiTest() {
     fun shop() {
         val m = Korvai.load("shop", example("shop"))
         m.tests.forEach(program(m)::runTest)
-        assertEquals("sold 2 cups to 3 customers", run(example("shop")))
+        assertEquals("tea for ann\ntea for bob\nsorry cem, no tea left", run(example("shop")))
+    }
+
+    @Test
+    fun clerk() {
+        val m = Korvai.load("clerk", example("clerk"))
+        m.tests.forEach(program(m)::runTest)
+        assertEquals("sold 2 cups to 3 customers", run(example("clerk")))
     }
 
     @Test

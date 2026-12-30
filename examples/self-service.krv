@@ -1,4 +1,4 @@
-// The shop from shop.krv without its clerk: customers look at the shelf themselves. The property fails on purpose.
+// The shop from shop.krv, but the customers come all at once and help themselves. The property fails on purpose.
 
 effect Shelf {
   cups(): Int

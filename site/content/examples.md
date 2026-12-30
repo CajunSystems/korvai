@@ -4,7 +4,7 @@ Every file in `examples/`, complete. Each can also be fetched as it is, such as 
 
 ## shop.krv
 
-The program of the front page: effects with handlers, an actor, a supervisor, a test and a property.
+The program that the front page starts with: one effect, a handler and a test. Begin here.
 
 ```korvai
 {{examples/shop.krv}}
@@ -12,10 +12,18 @@ The program of the front page: effects with handlers, an actor, a supervisor, a 
 
 ## self-service.krv
 
-The same shop without its clerk. Customers race for the last cup, and the property fails on purpose.
+The shop when customers help themselves, all at once. They race for the last cup, and the property fails on purpose.
 
 ```korvai
 {{examples/self-service.krv}}
+```
+
+## clerk.krv
+
+The shop with a clerk, who is an actor and serves one customer at a time, and a supervisor who starts the clerk again. Its property holds.
+
+```korvai
+{{examples/clerk.krv}}
 ```
 
 ## counter.krv
