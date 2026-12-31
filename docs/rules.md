@@ -129,6 +129,72 @@ What it adds is small: a new type of errors in a record shows with its plain tex
 - Rules on types with several constructors
 - Making random good values in `forAllSeeds`
 
+## Next: one match for all errors
+
+A design. **Nothing of it is built yet.**
+
+Today a new type of errors shows with its plain text, and the compiler does not say that nobody has written a better one. With this, it does:
+
+```korvai
+// Once for the whole program: complete, no _
+fun text(p: Problem): String = match p.error {
+  x: EmailError   -> match x { NotAnEmail -> "this is no email address"; Blocked(d) -> "we take no addresses of ${d}" }
+  x: StayError    -> match x { Backwards -> "this ends before it starts"; TooLong(n) -> "${n} nights are too many" }
+  x: BuiltinError -> p.message
+}
+
+// Where one type matters: the rest goes on to the function above
+fun formText(p: Problem): String = match p.error {
+  x: EmailError -> "Please check your address"
+  _             -> text(p)
+}
+```
+
+After somebody adds a `Phone` with a `PhoneError`, `text` does not compile, and `formText` needs no change:
+
+```
+errors.krv:2: error: this match does not cover PhoneError, which Phone gives (signup.krv:9)
+  = fix: add a case for x: PhoneError
+```
+
+### Rules
+
+- **A `match` on an `AnyError` has cases `x: Type ->`,** and covers all types that something in the program gives as an error, or ends with `_`. A case with an `if` does not count, as everywhere.
+- **Nobody declares the set.** It is every type after an `else`, every type of an `x.toError`, and `BuiltinError`. The row stays `Fail[Invalid]`.
+- **Korvai's own errors are one type,** `BuiltinError`, in place of `RuleError`, `JsonError`, `DateError` and `Described`, with the same constructors. Otherwise every complete `match` would begin
+  with four cases that all do the same. **Breaking** for `e.errors[JsonError]`.
+- **A case for a type that nothing gives is allowed.** A test or a second program can load less of the same code. `e.errors[Type]` stays an error there, as it can only be a mistake.
+- **An error type of a `pub` record or value is `pub` too.** Otherwise the one `match` could not name it. **Breaking** for those that are not.
+- **What another node sends** and is not in the set here arrives as its text, also if the type is declared here and only nobody gives it. So `BuiltinError` covers it.
+- **A module that is built as a library** has to end such a `match` with `_`, as it does not know what the programs give that use it.
+
+### What it does not do
+
+- **It is complete in one place and not everywhere.** The set belongs to the program and not to the value. A `match` for a signup would have to cover the errors of an invoice too, so it ends
+  with `_ -> text(p)`, and nothing points there when a `Signup` can break in a new way.
+- **A program with 30 types of errors has a `match` with 30 cases,** in a file that imports them all. That is fine once, and a reason to do it only once.
+- **Two types with the same name** from two modules cannot be imported into one file, so they cannot be in one `match`. One of them needs another name.
+
+### Other ways
+
+| | Why not |
+| --- | --- |
+| Only by type, as now | Nothing says that a type was forgotten |
+| `Fail[Invalid[Signup]]` | Complete everywhere, but the type of a failure is then in every row above it, and a function that makes an `Email` and a `Stay` has two |
+| A type `AppError` that the program writes | More to write, and what turns an `Invalid` into it can forget one as well |
+| A text where the error type is declared | Cannot be forgotten, but is only a text, in one language, in the middle of the rules |
+
+**Later,** with types that the compiler derives: `match p.error.in[Signup]`, which is complete for just the errors of a `Signup`. The cases look the same, so nothing written now has to change.
+
+### Steps
+
+1. The pattern `x: Type` for an `AnyError`, with `_` required.
+2. The set, and the check without `_`. It needs all modules, so it runs where `e.errors` of a type that nothing gives is found today.
+3. `BuiltinError`, `pub` for error types, and what arrives from other nodes.
+
+Tests: a type that is missing, given in another module, or given only by `toError`; a program and its tests with different sets; a library; two nodes with different sets; private types; and all of it in the compiler
+and the interpreter.
+
 ## Later: rules that the compiler proves
 
 A plan, and nothing is decided. Today only constants are good without a check at run time. Refinement types would let the compiler see that other values are good too:
