@@ -45,7 +45,6 @@ class Library(prelude: List<Ctor>) {
     val functions: Map<String, Simple> = mapOf(
         "Any.toString" to Simple { a, _ -> show(a[0]) },
         // An error is itself: what its type is, it knows. After the arguments comes the type that is asked for.
-        "Any.toError" to Simple { a, _ -> a[0] },
         "asError" to Simple { a, _ -> a[0] },
         "brokenRule" to Simple { a, _ -> data("Broken", a[0]) },
         "AnyError.to" to Simple { a, _ -> if (isError(a[0], a[1])) some(a[0]) else none },

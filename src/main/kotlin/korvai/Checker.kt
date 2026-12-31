@@ -1317,7 +1317,7 @@ class Checker {
         if (why != null) return error(e.pos, why)
         val d = (p as TCon).decl
         e.shape = d.id
-        if (prelude.types[d.name] !== d) if (e.name == "toError") module.given.putIfAbsent(d, "which is an error in ${e.pos.file}:${e.pos.line}") else module.asked += Triple(d, e.name, e.pos)
+        if (prelude.types[d.name] !== d) module.asked += Triple(d, e.name, e.pos)
     }
 
     /** Why a value of type [t] cannot be an error in an `Invalid`, or null. */
@@ -1557,7 +1557,7 @@ class Checker {
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 
         /** The methods whose first type parameter is a type of errors. */
-        val ERRORS = listOf("Any.toError", "AnyError.to", "Invalid.errors", "Invalid.describe")
+        val ERRORS = listOf("AnyError.to", "Invalid.errors", "Invalid.describe")
 
         /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
         val WRITTEN = mapOf(

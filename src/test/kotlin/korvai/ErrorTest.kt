@@ -9,7 +9,14 @@ class ErrorTest : KorvaiTest() {
         type EmailError = NotAnEmail(text: String) | TooLong(size: Int)
         type StayError = Backwards
         type Unused = Unused
-        fun unused(): AnyError = Unused.toError
+        // A rule can give what the program has already.
+        value OfEmail(x: EmailError) where shown(x) == "" else x
+        value OfStay(x: StayError) where x != Backwards else x
+        value OfUnused(x: Unused) where x != Unused else x
+        fun first(e: Invalid): AnyError = match e.problems { [p, ..] -> p.error; _ -> first(e) }
+        fun long(n: Int): AnyError = first(wrong { OfEmail(TooLong(n)) })
+        fun back(): AnyError = first(wrong { OfStay([Backwards].fold(Backwards) { a, _ -> a }) })
+        fun unused(): AnyError = first(wrong { OfUnused([Unused].fold(Unused) { a, _ -> a }) })
         value Email(text: String)
           where text.isEmail else NotAnEmail(text)
           where text.size < 10 else TooLong(text.size)
@@ -58,7 +65,7 @@ class ErrorTest : KorvaiTest() {
         lines(
             "email: NotAnEmail(\"ann and bob\")", "email: TooLong(11)", "stay: Backwards", "small: does not meet n < 5", "day: expected a date such as 2026-12-30, found \"x\"", "--",
             "email: ann and bob is no address", "email: 11 is too long", "stay: the wrong way round", "small: does not meet n < 5", "day: expected a date such as 2026-12-30, found \"x\"", "--",
-            "[\"ann and bob is no address\", \"11 is too long\", \"Backwards\"]", "[]", "there is no such day|there is no such time|this is missing|",
+            "[\"ann and bob is no address\", \"11 is too long\", \"Backwards\"]", "[]", "there is no such day|there is no such time|",
         ),
         main(
             """
@@ -71,7 +78,7 @@ class ErrorTest : KorvaiTest() {
             println(said.problems.take(3).map({ p -> p.message }).toString)
             // What has a text is no error of its type any more.
             println(said.errors[EmailError].toString)
-            println("${'$'}{NoSuchDay.toError.message}|${'$'}{NoSuchTime.toError.message}|${'$'}{MissingField.toError.message}|${'$'}{Invalid([]).describe(shown).message}")
+            println("${'$'}{wrong({ Date(2026, e.problems.size + 20, 1) }).message}|${'$'}{wrong({ Time(e.problems.size + 20, 0) }).message}|${'$'}{Invalid([]).describe(shown).message}")
             """,
             decls,
         ),
@@ -86,8 +93,8 @@ class ErrorTest : KorvaiTest() {
             wrong({ "[{\"text\": \"a@b\"}, {\"text\": \"b\"}]".parseJson[List[Mail]] }).problems.forEach { p -> println(p.at + " " + p.message) }
             println(wrong({ Stay(1, 5).copy(from = 5, to = two) }).message)
             println(wrong({ Stay(two, 1) }).errors[StayError].toString)
-            println(wrong({ if two > 1 { fail(Invalid([Problem("here", TooLong(3).toError)])) } }).message)
-            println("${'$'}{Backwards.toError == Backwards.toError} ${'$'}{TooLong(1).toError == TooLong(2).toError} ${'$'}{Backwards.toError == TooLong(1).toError}")
+            println(wrong({ if two > 1 { fail(Invalid([Problem("here", long(3))])) } }).message)
+            println("${'$'}{back() == back()} ${'$'}{long(1) == long(2)} ${'$'}{back() == long(1)}")
             """,
             "$decls\nrecord Mail(text: Email)",
         ),
@@ -113,7 +120,7 @@ class ErrorTest : KorvaiTest() {
                 "$decls\neffect Names { name(n: Int): String }\nfun text(p: Option[Problem]): String = match p { Some(q) -> q.at + \": \" + q.message; None -> \"\" }",
             ),
         )
-        assertEquals("50000", main("println(Invalid([1, 2, 3, 4, 5].flatMap({ _ -> many })).describe({ x: EmailError -> shown(x) }).problems.size.toString)", "$decls\nval many: List[Problem] = more([Problem(\"\", TooLong(1).toError)], 10000)\nfun more(ps: List[Problem], n: Int): List[Problem] = if ps.size >= n { ps.take(n) } else { more(ps.concat(ps), n) }"))
+        assertEquals("50000", main("println(Invalid([1, 2, 3, 4, 5].flatMap({ _ -> many })).describe({ x: EmailError -> shown(x) }).problems.size.toString)", "$decls\nval many: List[Problem] = more([Problem(\"\", long(1))], 10000)\nfun more(ps: List[Problem], n: Int): List[Problem] = if ps.size >= n { ps.take(n) } else { more(ps.concat(ps), n) }"))
     }
 
     @Test
@@ -170,10 +177,10 @@ class ErrorTest : KorvaiTest() {
             show(wrong { "{\"from\": 1}".parseJson[Stay] })
             show(Invalid([Problem("", unused())]))
             show(Invalid([Problem("", unused())]).describe({ _: Unused -> "yes" }))
-            val both = [Backwards.toError, TooLong(1).toError]
-            println("${'$'}{first(both)} ${'$'}{both.flatMap({ e -> match e { x: StayError -> [x]; _ -> [] } })} ${'$'}{first([])}")
+            val both = [back(), long(1)]
+            println("${'$'}{which(both)} ${'$'}{both.flatMap({ e -> match e { x: StayError -> [x]; _ -> [] } })} ${'$'}{which([])}")
             """,
-            "$decls\n$text\nfun first(es: List[AnyError]): Int = match es { [_: StayError, _: EmailError] -> 2; [_: EmailError, ..] -> 3; _ -> 1 }",
+            "$decls\n$text\nfun which(es: List[AnyError]): Int = match es { [_: StayError, _: EmailError] -> 2; [_: EmailError, ..] -> 3; _ -> 1 }",
         ),
     )
 
@@ -188,7 +195,6 @@ class ErrorTest : KorvaiTest() {
         // Nothing gives a B, but a larger program may.
         assertEquals(emptyList(), missing("_: A -> 1; _: RuleError -> 2; _: B -> 3"))
         assertEquals(emptyList(), missing("_: B -> 1; _ -> 2"))
-        assertEquals(listOf("match does not cover B, which is an error in test.krv:4"), missing("_: A -> 1; _: RuleError -> 2", "fun g(): AnyError = B1.toError\n"))
         assertEquals(listOf("match does not cover B, which W gives (test.krv:4)"), missing("_: A -> 1; _: RuleError -> 2", "record W(n: Int) where n > 1 else B1\n"))
         assertEquals(listOf("this case can never match"), missing("_: A -> 1; _: RuleError -> 2; _: A -> 3"))
         assertEquals(listOf("this case can never match"), missing("_ -> 1; _: A -> 3"))
@@ -204,12 +210,12 @@ class ErrorTest : KorvaiTest() {
         fun load(source: String, texts: String, lib: String) = assertProblems {
             Korvai.load("test.krv", source) { path -> when (path.single()) { "lib" -> "lib.krv" to lib; "texts" -> "texts.krv" to texts; else -> null } }
         }
-        val main = "import texts.{text}\nfun main() = println(text(MissingField.toError))"
+        val main = "import texts.{text}\nfun main() = recover({ Date(2026, [13].size + 12, 1); () }) { e: Invalid -> e.problems.forEach { p -> println(text(p.error)) } }"
         assertEquals("texts.krv:2:37: match does not cover PhoneError, which Phone gives (lib.krv:2)", load(main, texts, lib))
         assertEquals("", load(main, texts.replace("{one}", "{one, PhoneError}").replace("x: RuleError", "_: PhoneError -> \"p\"; x: RuleError"), lib))
         assertEquals("", load(main, texts, lib.replace(" where text.startsWith(\"+\") else NoPrefix", "")))
         // A type that only the importing module gives, which the other one cannot name.
-        assertEquals("texts.krv:2:37: match does not cover Own, which is an error in test.krv:4", load("$main\ntype Own = Own\nval own: AnyError = Own.toError", texts, "pub fun one(): Int = 1"))
+        assertEquals("texts.krv:2:37: match does not cover Own, which Mine gives (test.krv:4)", load("$main\ntype Own = Own\nvalue Mine(n: Int) where n > 1 else Own", texts, "pub fun one(): Int = 1"))
     }
 
     private fun assertProblems(load: () -> Unit) = try {
@@ -273,12 +279,11 @@ class ErrorTest : KorvaiTest() {
         fun error(expression: String) = errors("$decls\nfun f(e: Invalid) = { val x = $expression; () }").single().substringAfter(' ')
         assertEquals("Int is no type for an error", error("e.errors[Int]"))
         assertEquals("errors needs a type that is known here", error("e.errors.size"))
-        assertEquals("Int is no type for an error", error("1.toError"))
         val main = "\nfun main() = ()"
         fun whole(expression: String) = mistakes("$decls\ntype Never = Never\nfun f(e: Invalid) = { val x = $expression; () }$main")
         assertEquals(listOf("nothing in the program gives Email as an error, so errors never finds one"), whole("e.errors[Email]"))
         assertEquals(listOf("nothing in the program gives Never as an error, so describe never finds one"), whole("e.describe { _: Never -> \"\" }"))
-        assertEquals(emptyList(), whole("Never.toError.to[Never]"))
+        assertEquals(emptyList(), whole("e.problems.map({ p -> p.error.to[StayError] })"))
         assertEquals(emptyList(), whole("(e.errors[RuleError], e.errors[StayError])"))
         assertEquals("a match of an EmailError is complete", if (errors("$decls\nfun f(x: EmailError): Int = match x { TooLong(n) -> n }").single().contains("NotAnEmail")) "a match of an EmailError is complete" else "")
     }

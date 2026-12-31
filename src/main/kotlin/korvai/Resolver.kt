@@ -31,7 +31,7 @@ class Module(
     /** Calls of constructors with rules whose arguments are all constants. The compiler checks these, see [Constants]. */
     val constants = LinkedHashSet<Call>()
 
-    /** The types of the program that some rule or `toError` gives as an error, with who does, and those that something asks an `Invalid` for, with how and where. */
+    /** The types of the program that some rule gives as an error, with whose it is, and those that something asks an `Invalid` for, with how and where. */
     val given = LinkedHashMap<TypeDecl, String>()
     val asked = ArrayList<Triple<TypeDecl, String, Pos>>()
 

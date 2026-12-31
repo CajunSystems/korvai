@@ -96,7 +96,6 @@ recover({ register(signup(body)) }) { e ->
 | `problem.error.to[EmailError]` | The one of a single problem, as an `Option`. `problem.at` has its place |
 | `e.message`, `problem.message` | For people. An error of the program is printed as it is: `stay: Backwards` |
 | `e.describe { x: EmailError -> ... }` | The same `Invalid`, with a text of the program for each of these errors, which `message` then has. The others stay as they are. One with a text is no longer an `EmailError`, so do this last |
-| `fail(Invalid([Problem("email", Taken.toError)]))` | An error that no rule finds, in the same list |
 
 - **The type has to be known at the call,** as for `parseJson`.
 - **Asking for a type that nothing gives does not compile,** if the program has a `main`. `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
@@ -132,11 +131,11 @@ errors.krv:2:32: error: match does not cover PhoneError, which Phone gives (sign
    = fix: add a case for x: PhoneError, or end with _
 ```
 
-- **Nobody declares the set.** It is every type after an `else`, every type of an `x.toError`, and `RuleError`. The row stays `Fail[Invalid]`.
+- **Nobody declares the set.** It is every type after an `else`, and `RuleError`. The row stays `Fail[Invalid]`.
 - **A case with an `if` does not count,** as everywhere. Such a case can also be inside of others: `Problem("email", x: EmailError) -> ...`.
 - **A case for a type that nothing gives is allowed.** A test or a second program can load less of the same code. `e.errors[Type]` is an error there, as it can only be a mistake.
 - **An error type of a `pub` record or value is `pub` too.** Otherwise the one `match` could not name it.
-- **It is only about rules.** Other failures keep their own type in the row, such as `Fail[HttpError]`, and are never part of this. So Korvai's other types cannot be errors in an `Invalid`.
+- **It is only about rules.** Nothing else can put an error into an `Invalid`. Other failures keep their own type in the row, such as `Fail[HttpError]`, and are never part of this. So Korvai's other types cannot be errors in an `Invalid`.
 - **It is complete in one place and not everywhere.** The set belongs to the program and not to the value. A `match` for a signup would have to cover the errors of an invoice too, so it ends
   with `_ -> text(p)`, and nothing points there when a `Signup` can break in a new way.
 - **Two types with the same name** from two modules cannot be imported into one file, so they cannot be in one `match`. One of them needs another name.

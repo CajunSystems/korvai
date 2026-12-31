@@ -142,11 +142,10 @@ pub type Json =
 pub record Problem(at: String, error: AnyError)
 pub record Invalid(problems: List[Problem])
 
-// An error of any type that has constructors, no type parameters and no functions in it. A `match` has a case for each type that
-// the program gives as an error, or ends with _:
+// What comes after an `else` in a rule: of any type that has constructors, no type parameters and no functions in it. A `match` has a case for each type that
+// a rule in the program gives, or ends with _:
 //   match p.error { x: EmailError -> ...; x: RuleError -> p.message }
 pub extern type AnyError
-extern fun Any.toError[E](x: E): AnyError
 extern fun AnyError.to[E](error: AnyError): Option[E]                                 // None if it is of another type
 extern fun Invalid.errors[E](e: Invalid): List[E]                                     // those of this type, in the order of the problems
 extern fun Invalid.describe[E, e](e: Invalid, text: (E) -> String / e): Invalid / e   // with a text for people for each error of this type
