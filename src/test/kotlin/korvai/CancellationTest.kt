@@ -70,6 +70,10 @@ class CancellationTest : KorvaiTest() {
         "a body in another fiber, past a handler" to "handle pastOp({ op(); long() }) with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "nothing, and gives up past a handler" to "pastQuit({ quit() })",
         "nothing, and fails past a recover" to "pastFail({ fail(\"own\") })",
+        "a function that names another error" to "named({ other(); long() })",
+        "a case for an error that a callback names" to "handle named({ failIn(\"x\") }) with _: String -> long()",
+        "fibers, in a function that names another error" to "named({ par([1, 2, 3]) { _ -> other(); long() }.size })",
+        "nothing, and fails past a function that names another error" to "named({ other(); fail(\"own\") })",
         "nothing, and gives up" to "quit()",
         "nothing, and fails" to "fail(\"own\")",
         "nothing, and gives up in a fiber" to "scope { fork { quit() }; long() }",
@@ -98,6 +102,12 @@ class CancellationTest : KorvaiTest() {
         "a clause gives up that was asked past a handler" to "handle scope { fork { begun(); pastStop({ stop() }) }; body(); () } with Stop { stop() -> () }",
         "a clause gives up around a handler that is passed" to "{ val _: Int = handle pastStop({ scope { fork { begun(); stop() }; body() } }) with Stop { stop() -> 0 }; () }",
         "a fiber fails past a recover" to "recover({ scope { fork { begun(); pastFail({ failIn(\"s\") }) }; fork { pastFail(body) }; () } }) { _: String -> () }",
+        "several fibers fail past a function that names another error" to
+            "recover({ scope { fork { named({ par([1, 2, 3]) { _ -> begun(); other(); failIn(\"s\") }.size }) }; fork { named(body) }; () } }) { _: String -> () }",
+        "a fiber fails that a function which names another error has around it, and its scope not" to
+            "recover({ scope { named({ other(); fork { begun(); failIn(\"s\") }; body() }); () } }) { _: String -> () }",
+        "a clause that waits fails, past a function that names another error" to
+            "recover({ named({ handle scope { fork { begun(); stop() }; fork { body() }; other(); 1 } with Stop { stop() -> { Clock.sleep(1.millis); failIn(\"s\") } } }); () }) { _: String -> () }",
         "a clause that takes turns gives up" to "{ var n = 0; handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> { n = n + 1; Clock.sleep(1.millis); () } } }",
         "a clause fails" to "recover({ handle scope { fork { begun(); stop() }; fork { body() }; () } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
         "a clause gives up after resuming in a fiber" to "handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> scope { val t = fork { begun(); 1 }; join(t); () } }",
@@ -132,6 +142,8 @@ class CancellationTest : KorvaiTest() {
             "recover({ recover({ try { other(); failIn(\"s\") } finally { Clock.sleep(1.millis) } }) { _: OtherError -> note(\"wrong\") } }) { _: String -> Clock.sleep(1.millis) }",
         "a note, past a handler" to "{ pastLog({ note(\"x\"); Clock.sleep(1.millis); drop(\"x\"); 1 }); () }",
         "an error, past a recover" to "recover({ pastFail({ Clock.sleep(1.millis); failIn(\"s\") }); note(\"wrong\") }) { _: String -> Clock.sleep(1.millis) }",
+        "an error, past a function that names another one" to
+            "recover({ named({ try { other(); failIn(\"s\") } finally { Clock.sleep(1.millis) } }); note(\"wrong\") }) { _: String -> Clock.sleep(1.millis) }",
         "ask" to "scope { val a = echo(); recover({ ask(a, { r -> r }, 1.minute); () }) { _ -> note(\"wrong\") } }",
         "receive" to "{ alone { val m: Option[Int] = receiveWithin(2.millis); num(m) }; () }",
         "a handler" to "{ var n = 0; handle { par([1, 2]) { _ -> op() }; () } with Op { op() -> { n = n + 1; Clock.sleep(1.millis); resume(n) } } }",
@@ -240,6 +252,8 @@ class CancellationTest : KorvaiTest() {
             fun pastStop[e](f: () -> Int / e): Int / e = handle { if begins() == 0 { stop(); () }; f() } with Stop { stop() -> 0 }
             fun pastQuit[e](f: () -> Int / e): Int / e = handle { if begins() == 0 { quit(); () }; f() } with Quit { quit() -> 0 }
             fun pastFail[e](f: () -> Int / e): Int / e = recover({ val r = f(); if begins() == 0 { fail("lib") } else { r } }) { _: String -> 0 }
+            // It handles both, but of `f` only the one that is named.
+            fun named[e](f: () -> Int / {Fail[OtherError] | e}): Int / e = handle { val r = f(); if begins() == 0 { fail("lib") } else { r } } with _: OtherError -> 0 with _: String -> 0
             fun pastLog[e](f: () -> Int / e): Int / e = handle { note("lib"); f() } with Log { note(_) -> resume(()); drop(_) -> resume(()); seen(_) -> resume(false) }
             fun askers(): Unit / {Fiber, Clock, Log, Stop} = { par([1, 2, 3, 4]) { _ -> begun(); stop() }; () }
             fun idle(): Ref[Ref[Int]] / {Actors, Clock} = spawn("idle") { long() }

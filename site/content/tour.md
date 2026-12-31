@@ -247,7 +247,7 @@ from main
 LOUD for loud
 ```
 
-So nobody has to know which effects a function uses inside, and an error of yours is never taken by a library that happens to have one of the same type. A handler that gets nothing for that reason does not compile.
+So nobody has to know which effects a function uses inside, and an error of yours is never taken by a library that happens to have one of the same type. A handler that gets nothing for that reason does not compile. Of errors, a type can name some: with `f: () -> A / {Fail[StoreError] | e}`, all but a `StoreError` goes to the caller.
 
 ## Errors
 
@@ -304,7 +304,34 @@ nothing
 cannot write out/item.txt
 ```
 
-Forget a case and the error is in the row, or the program does not compile. [Layering errors](errors.md) shows this in a program with several layers.
+Forget a case and the error is in the row, up to `main`, which does not compile if an error is left.
+
+As an error is an effect, a `handle` can take both, with a `with` for each. What a part does itself goes to those below it:
+
+```korvai run
+effect Log { log(line: String): Unit }
+type LoadError = NotFound(id: Int)
+
+fun load(id: Int): String / {Log, Fail[LoadError]} = {
+  log("loading ${id}")
+  if id > 9 { fail(NotFound(id)) } else { "item ${id}" }
+}
+
+fun main() = {
+  val text = handle load(12)
+  with x: LoadError -> { log("not there"); "nothing" }
+  with Log { log(line) -> { println("log: ${line}"); resume(()) } }
+  println(text)
+}
+```
+
+```output
+log: loading 12
+log: not there
+nothing
+```
+
+[Layering errors](errors.md) shows all this in a program with several layers.
 
 There are no exceptions, and no `catch`. A bug, such as division by zero, is a panic. `recover` doesn't see it; it ends the program or the actor. `try { ... } finally { ... }` runs its second block in every case.
 
@@ -360,7 +387,7 @@ fun main() = {
   val c = spawn("counter") { counter(0) }
   send(c, Inc(2))
   send(c, Inc(3))
-  println(ask(c, { r -> Get(r) }, 1.second).toString)
+  println(handle ask(c, { r -> Get(r) }, 1.second).toString with e: AskError -> "no answer: ${e}")
 }
 ```
 

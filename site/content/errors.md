@@ -11,7 +11,7 @@ This page builds that shop. There are only three things to learn:
 | You write | It means |
 | --- | --- |
 | `Fail[A \| B]` | An `A` or a `B` can come out of here |
-| `x: A -> ...` in `recover` | An `A` ends here. Everything else goes on up |
+| `x: A -> ...` in `recover`, or `with x: A -> ...` | An `A` ends here. Everything else goes on up |
 | `Invalid[Order]` | What came in was no `Order`, and here is all that was wrong with it |
 
 ## Say what can go wrong
@@ -165,6 +165,128 @@ fun numberOr(config: Map[String, String], key: String, default: Int): Int / {Fai
 
 If the reason doesn't matter, make it an `Option`: `recover({ Some(number(config, "size")) }) { _ -> None }`.
 
+## Handle errors and effects together
+
+An error is an effect: a function performs it, its row says so, and somebody outside handles it. So `handle` takes errors too, with a `with` for each thing that it takes:
+
+```korvai run
+effect Log { log(line: String): Unit }
+
+record Order(item: String, qty: Int) where qty > 0
+type StoreError = Full(size: Int)
+record Answer(code: Int, text: String)
+
+fun save(o: Order): Unit / {Fail[StoreError]} = if o.qty > 100 { fail(Full(100)) }
+
+fun reply(body: String): Answer / {Console} =
+  handle {
+    val order = body.parseJson[Order]
+    log("got ${order.qty} ${order.item}")
+    save(order)
+    Answer(200, "saved")
+  }
+  with x: Invalid[Order] -> { log("bad order"); Answer(400, x.message) }
+  with x: StoreError     -> Answer(503, "try again later")
+  with Log { log(line) -> { println("log: ${line}"); resume(()) } }
+
+fun main() = {
+  println("${reply("{\"item\": \"tea\", \"qty\": 2}")}")
+  println("${reply("{\"item\": \"tea\"}")}")
+  println("${reply("{\"item\": \"tea\", \"qty\": 500}")}")
+}
+```
+
+```output
+log: got 2 tea
+Answer(200, "saved")
+log: bad order
+Answer(400, "qty: this is missing")
+log: got 500 tea
+Answer(503, "try again later")
+```
+
+**Each part is around all that is above it.** What the body does goes down until a part takes it, and so does what a part does itself:
+
+{{motion parts}}
+
+That is why the first part can call `log`. The order matters for this: put `with Log` first, and the `log` in the part for `Invalid[Order]` has nobody below that takes it, so it is in the row of `reply`.
+
+- **`with x: A -> ...`** takes the errors of type `A`. `with _ -> ...` takes all that are left.
+- **All parts give the same type,** here `Answer`.
+- **What no part takes stays in the row,** as ever.
+- **An answer that is a `handle` itself needs braces,** or the parts after it belong to that one.
+
+### Or recover?
+
+Both do the same with an error that comes out of the body. They differ in where an error goes that comes out of a case:
+
+| | `recover` | `with` |
+| --- | --- | --- |
+| **Is for** | Errors | Errors and effects |
+| **The cases are** | Side by side. One of them runs, and that is all | Below each other. What one of them does goes to those below |
+| **An error out of a case goes** | To whoever called | To the parts below, and then to whoever called |
+| **Use it** | For one or two errors in the middle of a function | At an edge, where everything ends, or if there are effects to handle as well |
+
+## What nobody handles
+
+An error goes up until something takes it. If nothing does, it gets to `main`, and there the compiler stops it:
+
+```korvai error
+type StoreError = Full(size: Int)
+
+fun save(qty: Int): Unit / {Fail[StoreError]} = if qty > 100 { fail(Full(100)) }
+
+fun main() = {
+  save(500)
+  println("saved")
+}
+```
+
+```output
+demo.krv:5:1: error: nothing handles StoreError, which 'main' can fail with
+ 5 | fun main() = {
+   | ^
+   = fix: add a case: handle { ... } with x: StoreError -> ..., or write fun main(): Unit / {Fail[StoreError], Console} to end the program with it
+```
+
+In a small script it can be fine to just end. Then say so in the type of `main`, and the program ends with `uncaught failure: Full(100)`. In a `test` there is nothing to write: an error that nobody handles fails the test.
+
+## Functions that take a function
+
+A handler gets the errors of its own code, and those that the type of a callback names. All others go to the caller, who knows what they mean:
+
+```korvai run
+type StoreError = Busy | Full
+type OrderError = SoldOut(item: String)
+
+// It is about StoreError. Whatever else f does is in e
+fun retry[A, e](times: Int, f: () -> A / {Fail[StoreError] | e}): A / {Fail[StoreError] | e} =
+  if times <= 1 { f() } else { handle f() with _: StoreError -> retry(times - 1, f) }
+
+fun buy(item: String): String / {Console, Fail[StoreError | OrderError]} = {
+  println("buying ${item}")
+  if item == "jam" { fail(SoldOut(item)) } else { fail(Busy) }
+}
+
+fun show(item: String): String / {Console} =
+  handle retry(3, { buy(item) })
+  with x: StoreError -> "gave up: ${x}"
+  with x: OrderError -> "no: ${x}"
+
+fun main() = { println(show("tea")); println(show("jam")) }
+```
+
+```output
+buying tea
+buying tea
+buying tea
+gave up: Busy
+buying jam
+no: SoldOut("jam")
+```
+
+`retry` tries again after a `StoreError`. It never sees the `SoldOut`, and has not heard of `OrderError`.
+
 ## Look into an Invalid
 
 `x.message` is enough for a log. To give each mistake an answer of your own, look inside. An `Invalid` has a `Problem` for everything that was wrong, with the place and the error:
@@ -251,7 +373,8 @@ NoAnswer
 | Say that something went wrong | `fail(SoldOut(sku))` |
 | Leave an error to whoever calls me | Nothing. It is in the row |
 | Handle one error, and let the others pass | `recover({ ... }) { x: OrderError -> ... }` |
-| Answer all of them, as the edge does | `recover` with a case for each type, and no `_`, so that a new error does not compile until it has an answer |
+| Handle errors and effects in one place | `handle { ... } with x: OrderError -> ... with Log { ... }` |
+| Answer all of them, as the edge does | `recover` or `handle` with a case for each type, and no `_`, so that a new error does not compile until it has an answer |
 | Go on without a result | `recover({ Some(...) }) { _ -> None }` |
 | Give each mistake in the input its own text | `match p.error`, with a case for each type |
 | Hide what is below, as a library does | `mapFail({ ... }) { ... }` |

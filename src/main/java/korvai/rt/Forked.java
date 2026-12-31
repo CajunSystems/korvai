@@ -16,7 +16,7 @@ public final class Forked extends Fiber implements Opaque {
 
     private Body body;
     /** The handlers for {@code Fail} between where this was forked, which is {@link #at}, and the scope: the checker takes a failure to be for them. */
-    private final List<Handler> around;
+    private final List<Node> around;
     private final Pos at;
     private final Group group;
     private final Region region;
@@ -60,8 +60,8 @@ public final class Forked extends Fiber implements Opaque {
     @Override void ended(Object value, Exit exit) {
         region.close();
         // The scope would fail with an error that its row does not have, and that the handlers around it may not expect.
-        if (exit instanceof Failure f && around.stream().anyMatch(h -> h.takes(f.getError())))
-            exit = new Panic("a forked fiber failed inside a handler for Fail that is inside its scope: " + rt.host.describe(exit), at, List.of());
+        if (exit instanceof Failure f && !around.isEmpty() && (exit = Node.through(around, f)) == null)
+            exit = new Panic("a forked fiber failed inside a handler for Fail that is inside its scope: " + rt.host.describe(f), at, List.of());
         if (exit instanceof Left l) {
             // It was in something that ends as a whole, with the scope in it, which may have no other way to know.
             if (!group.region.isBeingCancelled() && l.ends(group.region)) group.fail(l, cx.worker);

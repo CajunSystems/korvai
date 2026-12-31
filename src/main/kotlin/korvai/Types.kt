@@ -185,7 +185,10 @@ class TypePrinter {
 
     fun row(t: Ty): String {
         val (ls, tail) = labels(t)
-        val effects = ls.filter { it.key !is Rigid }.map { name(it.name, it.args) }.distinct().joinToString(", ")
+        // A function and one that is passed to it can fail with different things.
+        val fails = ls.filter { (it.key as? EffectDecl)?.tag?.name == "Fail" }.flatMap { it.args }.takeIf { it.size > 1 }?.map(::errorsIn)?.takeIf { null !in it }
+        val all = fails?.flatMap { it!!.first }?.map(::show)?.distinct()?.sorted()?.joinToString(" | ")
+        val effects = ls.filter { it.key !is Rigid }.map { if (all != null && (it.key as? EffectDecl)?.tag?.name == "Fail") "Fail[$all]" else name(it.name, it.args) }.distinct().joinToString(", ")
         val tails = ls.filter { it.key is Rigid }.map { it.name }.distinct() + if (tail is Var && !tail.open) listOf(show(tail)) else emptyList()
         return when {
             tails.isEmpty() -> "{$effects}"

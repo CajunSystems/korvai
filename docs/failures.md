@@ -29,6 +29,8 @@ fun show(): String =
   }
 ```
 
+A `handle` can take errors too, with `with x: ConfigError -> ...` next to parts for effects, see [`handlers.md`](handlers.md#several-parts).
+
 There are three things to learn, and the second is the pattern that a `match` on a [`RuleError`](rules.md#a-match-for-the-errors-of-a-record) has already:
 
 1. **`Fail[A | B]`** is one `Fail` that can be an `A` or a `B`. The order does not matter.

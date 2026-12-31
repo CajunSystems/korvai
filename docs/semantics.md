@@ -10,7 +10,7 @@ This page is for looking things up. The [language tour](https://cajunsystems.git
 
 | | Comes from | Who sees it |
 | --- | --- | --- |
-| **A failure** | `fail(error)` | The nearest handler of `Fail`, such as `recover`, that takes errors of this type. A `recover` with cases for other types is passed, as if it were not there. Without one it ends the fiber or actor. It is in the row |
+| **A failure** | `fail(error)` | The nearest handler of `Fail`, such as `recover`, that takes errors of this type. A `recover` with cases for other types is passed, as if it were not there. Without one it ends the fiber or actor. It is in the row, and `main` has to handle it or [name it in its type](https://cajunsystems.github.io/korvai/errors/#what-nobody-handles) |
 | **A panic** | A bug: division by zero, a failed `assert`, a full stack | No handler. It ends the actor, or the program if there is none. Supervisors and watchers see `Crashed(message)` |
 | **Cancellation** | `cancel`, a failing sibling, an actor's owner, a handler that does not resume | Nobody. Only `finally` blocks run |
 
@@ -64,6 +64,9 @@ Such a function cannot reach another fiber or actor: see [who can use a `var`](c
   runs to its end first. A clause that does more after `resume`, or never calls it, is cancelled with the `handle`, so a `timeout` in the
   body does not cut it off.
 - **Failing:** a failure in a clause is one of the whole `handle` expression, whichever fiber performed the operation.
+- **Several `with` parts** are handlers around each other: the first is the innermost. What a clause or a case of one performs or fails with goes to those below it.
+- **An error of a callback** goes to a handler of the function that it was passed to only if the type of the callback names it: with `f: () -> A / {Fail[StoreError] | e}`, all
+  but a `StoreError` goes to the caller. That is so for a fiber that `f` forks, too.
 - **`resume`** works once. A second call is a panic.
 - **What is around `resume` is around the rest of the body.** A `timeout` there cuts off the body, and if the clause calls it in a fiber, the
   body is cancelled with that fiber.
@@ -100,7 +103,7 @@ demo.krv:9:17: error: this actor can outlive the handler for Log, which it uses
 - **A scope ends when all of its fibers have.** None is left behind, whether the scope succeeds, fails or is cancelled.
 - **One failure cancels the rest.** The scope then fails with the first one. If two fibers fail at the same time, the other failure is lost.
 - **A failure goes to the scope, not to where the `fork` stands.** A `recover` between the two could not catch it, so the checker rejects
-  a `fork` there that can fail with an error that the `recover` takes. One with cases for other types is passed. Where it cannot see that, as when another function does the forking, the failure is a panic. Put a
+  a `fork` there that can fail with an error that the `recover` takes. One with cases for other types is passed, and so is a function that names other errors in the type of its callback. Where it cannot see that, as when another function does the forking, the failure is a panic. Put a
   `scope` inside the `recover`, or `recover` inside the `fork`.
 - **Cancelling is cooperative.** A fiber notices at its next effect operation, or at once if it is waiting in one. `recover`
   does not catch it. A call of Java is interrupted, and what it returns or throws then does not count.
@@ -246,13 +249,15 @@ fun try3(s: Ref[Msg]): Unit / {Actors, Fiber, Console} = {
   println(par(asks) { mk -> recover({ ask(s, mk, 2.seconds).toString }) { e -> e.toString } }.toString)
 }
 
-fun main() = Runtime.deterministic(1).run {
-  val sup = spawn("sup") {
-    supervise(OneForOne(3, 10.seconds), [child(key, { squares() })], backoff = Backoff(1.second, 1.minute))
+fun main() =
+  handle Runtime.deterministic(1).run {
+    val sup = spawn("sup") {
+      supervise(OneForOne(3, 10.seconds), [child(key, { squares() })], backoff = Backoff(1.second, 1.minute))
+    }
+    try3(findChild(sup, key, 1.second))
+    try3(spawn("alone") { squares() })
   }
-  try3(findChild(sup, key, 1.second))
-  try3(spawn("alone") { squares() })
-}
+  with e: AskError -> println("no child: ${e}")
 ```
 
 ```output

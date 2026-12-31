@@ -39,7 +39,7 @@ private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, NodeTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
-    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, HttpTest::class, JsonTest::class, RuleTest::class, FormTest::class, ErrorTest::class, InvalidTest::class, ErrorSetsTest::class, PassingErrorsTest::class, OwnHandlersTest::class, DateTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class, ContinuationsTest::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, HttpTest::class, JsonTest::class, RuleTest::class, FormTest::class, ErrorTest::class, InvalidTest::class, ErrorSetsTest::class, PassingErrorsTest::class, OwnHandlersTest::class, DateTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class, WithTest::class, ContinuationsTest::class,
     RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
     RuntimeStressTest::class, RandomHandlersTest::class, MutationTest::class, NativeBuild::class,
 )

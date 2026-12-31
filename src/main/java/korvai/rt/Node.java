@@ -3,6 +3,7 @@ package korvai.rt;
 import java.util.ArrayList;
 import java.util.List;
 import korvai.Exploration;
+import korvai.Failure;
 
 /** One of the handlers around some code, or the edge of a fiber, or where the inputs of a property come from. They are linked from the inside to the outside. */
 final class Node {
@@ -20,11 +21,26 @@ final class Node {
     /** What {@link #effect} is for an entry that is no handler: operations of {@link #effects} go on after {@link #barrier}. */
     private static final Object PAST = new Object();
     private Node barrier;
-    private java.util.Set<String> effects;
+    private Effects effects;
+
+    /** Some effects by their names. Of {@code Fail} it can be all but {@code errors}, or if that is null, all of it. */
+    record Effects(java.util.Set<String> names, korvai.TheseErrors errors) {
+        /** {@code Log|Fail!A!B} is {@code Log}, and what fails with neither {@code A} nor {@code B}. */
+        static Effects of(String written) {
+            var names = new java.util.HashSet<String>();
+            korvai.TheseErrors errors = null;
+            for (String s : written.split("\\|")) {
+                String[] parts = s.split("!");
+                names.add(parts[0]);
+                if (parts.length > 1) errors = new korvai.TheseErrors(new java.util.HashSet<>(java.util.Arrays.asList(parts).subList(1, parts.length)));
+            }
+            return new Effects(names, errors);
+        }
+    }
     /** The same as it is in the program, which is quicker to compare. */
     private String written;
 
-    static Node past(Node around, Node barrier, java.util.Set<String> effects, String written) {
+    static Node past(Node around, Node barrier, Effects effects, String written) {
         Node n = new Node(PAST, null, around);
         n.barrier = barrier;
         n.effects = effects;
@@ -40,9 +56,11 @@ final class Node {
     private static String name(Object effect) { return effect instanceof korvai.EffectTag t ? t.getName() : (String) effect; }
 
     /** Whether this handles one of {@code names}, or is about where they go. */
-    boolean isFor(java.util.Set<String> names) { return effect == PAST ? false : effect != null && names.contains(name(effect)); }
+    boolean isFor(Effects effects) { return effect == PAST ? false : effect != null && effects.names.contains(name(effect)); }
 
-    private boolean passes(Object effect) { return this.effect == PAST && effects.contains(name(effect)); }
+    private boolean passes(Object effect) { return this.effect == PAST && effects.names.contains(name(effect)); }
+
+    private boolean passesFailure(Object error) { return passes(Handler.FAIL) && (effects.errors == null || !effects.errors.has(error)); }
 
     /** Whether a fiber has its edge between {@code from} and {@code to}. */
     static boolean edgeBetween(Node from, Node to) {
@@ -107,7 +125,7 @@ final class Node {
     static Handler ofFailure(Node n, Object error) {
         for (; n != null && n.effect != null; n = n.next) {
             if (n.effect == Handler.FAIL && n.handler.takes(error)) return n.handler;
-            if (n.passes(Handler.FAIL)) {
+            if (n.passesFailure(error)) {
                 if (edgeBetween(n, n.barrier)) return null;
                 n = n.barrier;
             }
@@ -115,22 +133,38 @@ final class Node {
         return null;
     }
 
-    /** What a failure still has to go past when it leaves its fiber, or null. */
-    static Node leftToPass(Node n) {
-        for (; n != null && n.effect != null; n = n.next) if (n.passes(Handler.FAIL)) {
+    /** What a failure with {@code error} still has to go past when it leaves its fiber, or null. */
+    static Node leftToPass(Node n, Object error) {
+        for (; n != null && n.effect != null; n = n.next) if (n.passesFailure(error)) {
             if (edgeBetween(n, n.barrier)) return n.barrier;
             n = n.barrier;
         }
         return null;
     }
 
-    /** The handlers for {@code Fail} between {@code from} and {@code to}. */
-    static List<Handler> failsBetween(Node from, Node to) {
-        List<Handler> out = List.of();
-        for (Node n = from; n != null && n != to; n = n.next) if (n.effect == Handler.FAIL) {
-            if (out.isEmpty()) out = new ArrayList<>(1);
-            out.add(n.handler);
-        }
+    /** What is between {@code from} and {@code to}, or nothing if none of it says where failures go. */
+    static List<Node> failsBetween(Node from, Node to) {
+        boolean any = false;
+        for (Node n = from; !any && n != null && n != to; n = n.next) any = n.effect == Handler.FAIL || n.passes(Handler.FAIL);
+        if (!any) return List.of();
+        List<Node> out = new ArrayList<>();
+        for (Node n = from; n != null && n != to; n = n.next) out.add(n);
         return out;
+    }
+
+    /**
+     * What becomes of {@code f} on its way through {@code around}, which is from {@link #failsBetween}: the same, with what it still has to
+     * go past after that, or null if a handler in there takes it.
+     */
+    static Failure through(List<Node> around, Failure f) {
+        Node past = (Node) f.getPast();
+        for (Node n : around) {
+            if (past != null) {
+                if (n == past) past = null;
+            } else if (n.effect == Handler.FAIL) {
+                if (n.handler.takes(f.getError())) return null;
+            } else if (n.passesFailure(f.getError())) past = n.barrier;
+        }
+        return past == f.getPast() ? f : new Failure(f.getError(), f.getPos(), past);
     }
 }

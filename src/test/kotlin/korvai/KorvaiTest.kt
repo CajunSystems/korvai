@@ -37,6 +37,10 @@ abstract class KorvaiTest {
 
     protected fun main(body: String, decls: String = "") = run("$decls\nfun main() = {\n$body\n}")
 
+    /** For a [body] that can fail with an [error], which a test does not expect. */
+    protected fun handled(error: String?, body: String, decls: String = "") =
+        if (error == null) main(body, decls) else run("$decls\nfun main() = handle {\n$body\n} with e: $error -> println(\"failed: ${'$'}{e}\")")
+
     protected fun panic(body: String, decls: String = "") = assertFailsWith<Panic> { main(body, decls) }.msg
 
     protected fun errors(source: String) =
@@ -714,7 +718,8 @@ class CompilerTest : KorvaiTest() {
               (xs, n, Random.nextInt(1000))
             }
             fun upTo(n: Int, acc: List[Int]): List[Int] = if n == 0 { acc } else { upTo(n - 1, acc.append(n)) }
-            fun main() = upTo(100, []).forEach { s -> println(Runtime.deterministic(s).run { scenario() }.toString) }
+            fun main() = handle all() with e: AskError -> println(e.toString)
+            fun all() = upTo(100, []).forEach { s -> println(Runtime.deterministic(s).run { scenario() }.toString) }
         """)
         fun output(interpret: Boolean) = ByteArrayOutputStream().also { Korvai.program(module, Host(PrintStream(it)), interpret).runMain() }.toString()
         val compiled = output(false)
@@ -844,7 +849,7 @@ class SharedHandlerTest : KorvaiTest() {
             count(100, { seed -> Runtime.deterministic(seed).run {
               var x = 0
               var y = 0
-              handle handle par([1, 2, 3, 4]) { i -> if i % 2 == 0 { a() } else { b() } } with B { b() -> { x = x + 1; resume(x) } } with A { a() -> { y = y + 1; resume(y) } }
+              handle par([1, 2, 3, 4]) { i -> if i % 2 == 0 { a() } else { b() } } with B { b() -> { x = x + 1; resume(x) } } with A { a() -> { y = y + 1; resume(y) } }
               if x != 2 || y != 2 { wrong = wrong + 1 }
             } })
             println(wrong.toString)
@@ -873,7 +878,7 @@ class SharedHandlerTest : KorvaiTest() {
             effect P { p(): Int }
             effect Q { q(): Int }
             fun once(): List[Int] / {Fiber, Clock} =
-              handle handle par([1, 2, 3]) { _ -> scope { val a = fork { p() }; val b = fork { q() }; join(a) + join(b) + p() } }
+              handle par([1, 2, 3]) { _ -> scope { val a = fork { p() }; val b = fork { q() }; join(a) + join(b) + p() } }
                 with P { p() -> scope { val t = fork { resume(1) }; join(t) } }
                 with Q { q() -> scope { val t = fork { resume(1) }; join(t) } }
             fun count[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); count(n - 1, f) }
@@ -1030,7 +1035,7 @@ class SharedHandlerTest : KorvaiTest() {
     @Test
     fun `resume can be called inside another handler or function`() = assertEquals(
         "caught 3\ncaught 4",
-        main(
+        handled("Int", 
             """
             fun1(3)
             fun2(4)
@@ -1321,7 +1326,7 @@ class ActorTest : KorvaiTest() {
     @Test
     fun `a handler for Actor outside an actor or runtime is not for its mailbox`() = assertEquals(
         "7\n8\nmocked",
-        main(
+        handled("String", 
             """
             handle {
               spawn("child") { match receive() { Msg(n) -> println(n.toString) } }.send(Msg(7))
@@ -1461,7 +1466,7 @@ class ActorTest : KorvaiTest() {
 
     @Test
     fun `messages arrive in order`() = assertEquals(
-        "3", main("val c = spawn(\"c\") { counter(0) }\nsend(c, Inc(1)); send(c, Inc(2))\nprintln(get(c).toString)", counter),
+        "3", handled("AskError", "val c = spawn(\"c\") { counter(0) }\nsend(c, Inc(1)); send(c, Inc(2))\nprintln(get(c).toString)", counter),
     )
 
     @Test
@@ -1485,7 +1490,8 @@ class ActorTest : KorvaiTest() {
           val said = recover({ ask(to, mk, 30.seconds).toString }) { e -> e.toString }
           println(said + (if Clock.now() - start < 1.second { "" } else { " late" }))
         }
-        fun main() = Runtime.deterministic(1).run {
+        fun main() = handle all() with e: AskError -> println(e.toString)
+        fun all() = Runtime.deterministic(1).run {
           val a = spawn("a") { server() }
           attempt(a, { r -> Answer(r) })
           attempt(a, { r -> Fail1(r) })
@@ -1562,7 +1568,7 @@ class ActorTest : KorvaiTest() {
     @Test
     fun `one for one restarts only the failed child and keeps its queue`() = assertEquals(
         "2 5",
-        main(
+        handled("AskError", 
             """
             val sup = spawn("sup") { supervise(OneForOne(3, 10.seconds), [child(a, { counter(0) }), child(b, { counter(0) })]) }
             val x = find(sup, a)
@@ -1576,7 +1582,7 @@ class ActorTest : KorvaiTest() {
 
     @Test
     fun `one for all and rest for one restart the right siblings`() {
-        fun program(strategy: String) = main(
+        fun program(strategy: String) = handled("AskError", 
             """
             val sup = spawn("sup") { supervise($strategy(3, 10.seconds), [a, b, c].map { k -> child(k, { counter(0) }) }) }
             val refs = [a, b, c].map { k -> find(sup, k) }
@@ -1595,7 +1601,7 @@ class ActorTest : KorvaiTest() {
     @Test
     fun `too many restarts make the supervisor give up`() = assertEquals(
         "Down(Failed(SupervisorGaveUp(\"a\", Failed(\"negative\"))))",
-        main(
+        handled("AskError", 
             """
             val sup = spawn("sup") { supervise(OneForOne(2, 10.seconds), [child(a, { counter(0) })]) }
             watch(sup) { e -> e }
@@ -1610,7 +1616,7 @@ class ActorTest : KorvaiTest() {
     @Test
     fun `backoff doubles, keeps messages and does not hold up the other children`() = assertEquals(
         "a: [100ms, 200ms, 300ms]\nb answered while a was down: true\nDown(Failed(SupervisorGaveUp(\"a\", Failed(\"negative\"))))",
-        main(
+        handled("AskError", 
             """
             Runtime.deterministic(1).run {
               val sup = spawn("sup") {
@@ -1644,7 +1650,7 @@ class ActorTest : KorvaiTest() {
     /** While `c` waits for its restart, `b` fails, and then `a`. */
     @Test
     fun `a sibling's failure starts the wait of halted children anew`() {
-        fun starts(strategy: String) = main(
+        fun starts(strategy: String) = handled("AskError", 
             """
             Runtime.deterministic(1).run {
               val sup = spawn("sup") {
@@ -1667,7 +1673,7 @@ class ActorTest : KorvaiTest() {
     @Test
     fun `decide sees the child's own error type and can stop it`() = assertEquals(
         "Down(Failed(\"negative\"))",
-        main(
+        handled("AskError", 
             """
             val sup = spawn("sup") {
               supervise(OneForOne(2, 10.seconds), [child(a, { counter(0) }, decide = { e -> if e == "negative" { Stop } else { Restart } })])
@@ -1821,7 +1827,7 @@ class CheckerTest : KorvaiTest() {
         rejects("h performs Console, but 'f' must be pure", applies + "fun f(): Int = { val h = { g -> apply(g) }; h({ println(\"x\"); 1 }) }")
         rejects("k performs Console, but 'f' must be pure", applies + "fun f(): Int = { val h = { g -> apply(g) }; val k = { g -> h(g) }; k({ println(\"x\"); 1 }) }")
         rejects(
-            "is Fail[Int]",
+            "nothing handles Int, ",
             applies + "fun hof[e](b: (() -> Int / {Fail[Int] | e}) -> Int / {Fail[Int] | e}, g: () -> Int / {Fail[Int] | e}): Int / {Fail[Int] | e} = b(g)\n" +
                 "fun main() = println(recover({ hof({ g -> apply(g) }, { fail(\"s\") }) }) { s: String -> 0 }.toString)",
         )
@@ -2309,12 +2315,12 @@ class CheckerTest : KorvaiTest() {
         val call = "\nfun main() = { val r = recover({ a({ fail(\"boom\") }) }) { s: String -> s.size }; println(\"${'$'}{r}\") }"
         assertEquals("4", run("fun a(g) = { val x = g(); x + (handle g() + fail(1) with Fail { fail(n) -> n + 1 }) }$call"))
         // A function that is kept has its own errors and those of g in one row, so whoever handles them gets both.
-        val passed = "the function passed to a performs Fail[String], but a runs it where Fail is Fail[Int]"
-        rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() + fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
-        rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() }, { fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
+        // Here that is this handler, which only gets those that the row names.
+        assertEquals("4", run("fun a[e](g: () -> Int / e): Int / e = [{ g() + fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call"))
+        assertEquals("4", run("fun a[e](g: () -> Int / e): Int / e = [{ g() }, { fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call"))
         // A lambda before a dot is not kept. But if what comes after that does not handle its errors, they are in one row again.
         assertEquals("4", run("fun a[e](g: () -> Int / e): Int / e = ({ g() + fail(1) }).recover({ n -> n + 1 })$call"))
-        rejects(passed, "fun twice[e](g: () -> Int / e): Int / e = g() + g()\nfun a[e](g: () -> Int / e): Int / {Fail[Int] | e} = ({ g() + fail(1) }).twice()$call")
+        rejects("nothing handles Int, ", "fun twice[e](g: () -> Int / e): Int / e = g() + g()\nfun a[e](g: () -> Int / e): Int / {Fail[Int] | e} = ({ g() + fail(1) }).twice()$call")
         rejects(
             "'n' has no type, as it can be Int | String",
             "fun a(k: Int) = {\n  if k > 0 { handle { a(k - 1); fail(1) } with Fail { fail(n) -> println(\"${'$'}{n + 1}\") } }\n  if k == 0 { fail(\"s\") }\n}\nfun main() = recover({ a(1) }) { s -> println(s) }",
@@ -2612,10 +2618,14 @@ class CheckerTest : KorvaiTest() {
         ok(a + "fun f(): Int / {Fail[String]} = a { fail(\"x\") }")
         rejects("a performs Fail[String], but 'f' ", a + "fun f(): Int = a { fail(\"x\") }")
         ok(a + "fun f(): Int / {Fail[Int], Console} = a { println(\"x\"); fail(2) }")
-        // Not so if both are in the same row. The callee may come later in the file, and the limit passes through other generic functions.
+        // If both are in the same row, whoever calls it gets both. The callee may come later in the file, and the limit passes through other generic functions.
         val both = "fun a[e](g: () -> Int / e): Int / {Fail[Int] | e} = g() + fail(1)\n"
-        rejects("performs Fail[String], but a runs it where Fail is Fail[Int]", both + "fun f() = a { fail(\"x\") }")
-        rejects("performs Fail[String], but b runs it where Fail is Fail[Int]", "fun f() = b { fail(\"x\") }\nfun b[e](g: () -> Int / e): Int / {Fail[Int] | e} = a(g)\n" + both)
+        for (f in listOf(both + "fun f() = a { fail(\"x\") }", "fun f() = b { fail(\"x\") }\nfun b[e](g: () -> Int / e): Int / {Fail[Int] | e} = a(g)\n" + both)) {
+            rejects("nothing handles Int | String", "$f\nfun main() = println(\"${'$'}{f()}\")")
+            rejects("nothing handles Int, ", "$f\nfun main() = println(\"${'$'}{recover({ f() }) { s: String -> s.size }}\")")
+        }
+        // They have to be the same if only what is in the brackets tells them apart, as an error does not know that.
+        rejects("performs Fail[Box[String]], but a runs it where Fail is Fail[Box[Int]]", "record Box[A](a: A)\nfun a[e](g: () -> Int / e): Int / {Fail[Box[Int]] | e} = g() + fail(Box(1))\nfun f() = a { fail(Box(\"x\")) }")
         rejects("nothing here fails with Int, only with String", "fun f(): Int = recover({ fail(\"x\") }) { n: Int -> n }")
     }
 
@@ -3276,8 +3286,8 @@ class ClusterTest : KorvaiTest() {
         fun find(): Ref[P] / {Cluster, Clock} = match lookup(name) { Found(r) -> r; _ -> { Clock.sleep(10.millis); find() } }
     """
 
-    private fun cluster(nodes: String, body: String, decls: String = "", seed: Int = 1) =
-        main("println(Runtime.deterministic($seed).cluster($nodes) { me -> {\n$body\n} }.toString)", lib + decls)
+    private fun cluster(nodes: String, body: String, decls: String = "", seed: Int = 1, error: String? = null) =
+        handled(error, "println(Runtime.deterministic($seed).cluster($nodes) { me -> {\n$body\n} }.toString)", lib + decls)
 
     @Test
     fun `actors are found by name and answer across nodes`() = assertEquals(
@@ -3588,14 +3598,14 @@ class ClusterTest : KorvaiTest() {
               [x.toString, why, ask(begin(b, 1), { to -> Ping(41, to) }, 1.second).toString]
             }
             """,
-            workers,
+            workers, error = "AskError",
         ),
     )
 
     @Test
     fun `a node can start an entry on itself`() = assertEquals(
         "a Ref(a/worker)\n[Some(42)]",
-        cluster("""["a"]""", "ask(begin(me, 2), { r -> Ping(40, r) }, 1.second)", workers),
+        cluster("""["a"]""", "ask(begin(me, 2), { r -> Ping(40, r) }, 1.second)", workers, error = "AskError"),
     )
 
     @Test
@@ -3610,7 +3620,7 @@ class ClusterTest : KorvaiTest() {
               match lookup(name) { Found(r) -> ask(r, { to -> Ping(1, to) }, 1.second); _ -> 0 }
             } else { 0 }
             """,
-            "val keeper: Entry[Unit, P] = entry { _ -> { register(name, { _ -> Lost }); server() } }",
+            "val keeper: Entry[Unit, P] = entry { _ -> { register(name, { _ -> Lost }); server() } }", error = "AskError",
         ),
     )
 
@@ -3665,7 +3675,7 @@ class ClusterTest : KorvaiTest() {
         assertContains(errors("val e = entry { n -> () }\nfun main() = ()").last(), "needs to know the types")
         assertContains(errors("val e: Int = entry { n -> () }\nfun main() = ()").single(), "expected Int")
         assertContains(errors("effect S { s(): Int }\nval e: Entry[Int, Int] = entry { _ -> { s(); () } }\nfun main() = ()").single(), "performs S")
-        assertContains(errors("val e: Entry[Int, Int] = entry { n -> () }\nfun main() = { spawnOn(Node(\"a\"), e, \"x\"); () }").first(), "expected Int but found String")
+        assertContains(errors("val e: Entry[Int, Int] = entry { n -> () }\nfun main() = handle { spawnOn(Node(\"a\"), e, \"x\"); () } with _: SpawnError -> ()").first(), "expected Int but found String")
     }
 
     @Test
@@ -3839,7 +3849,7 @@ class ExamplesTest : KorvaiTest() {
 }
 
 class MailboxTest : KorvaiTest() {
-    private fun det(body: String, decls: String = "") = main("Runtime.deterministic(1).run {\n$body\n}", decls)
+    private fun det(body: String, decls: String = "", error: String? = null) = handled(error, "Runtime.deterministic(1).run {\n$body\n}", decls)
 
     /** An actor that prints what it gets, one message a second, from the first second on. */
     private val slow = """
@@ -3992,7 +4002,7 @@ class MailboxTest : KorvaiTest() {
         """, """
             val key: ChildKey[Int] = childKey("w")
             fun work(): Unit / {Actor[Int], Fail[String], Clock, Console} = { Clock.sleep(100.millis); println(receive().toString); fail("again") }
-        """),
+        """, error = "String"),
     )
 
     @Test

@@ -41,8 +41,10 @@ quiet.krv:3:43: error: this handler gets nothing: the Log of a function that is 
 That is only so if there is a callback in it. `handle { 1 } with Log { ... }` is useless as well, but it always was, and does no harm.
 
 **An error of before is gone,** as what it was about cannot happen any more: `the function passed to cached performs Fail[Mine], but cached runs it where Fail is Fail[String]`.
-It is still there where an own error and those of a callback get into one row, as in a function with `{Fail[String] | e}`, or in a lambda that is passed on:
-`recover({ xs.forEach { x -> f(x); fail(1) } }) { ... }`. Then they have to be of one type, as whoever handles that row gets both. Item 6 will split them.
+It is still there for errors that differ only in their brackets, such as `Box[Int]` and `Box[String]`. An error knows that it is a `Box`, and not of what.
+
+**A callback can name some of its errors:** with `f: () -> A / {Fail[StoreError] | e}`, the function's handlers get a `StoreError` of `f`. What else `f` fails with is in `e`, and goes to the caller.
+So a `retry` for one error does not have to know the others. If a type parameter stands for the errors, as in `{Fail[E] | e}`, that is all of them.
 
 ## Cases
 
@@ -99,9 +101,9 @@ A handful of the 701 tests that there were depended on the old rule, all of them
 
 The idea is known as *tunneling*, and Zhang and Myers have [shown](https://www.researchgate.net/publication/330150445_Abstraction-safe_effect_handlers_via_tunneling) for a small language that no effect is handled by accident then.
 
-## Next
+## Several parts
 
-One `handle` with a `with` for each thing that it takes, errors and effects alike:
+One `handle` has a `with` for each thing that it takes, errors and effects alike:
 
 ```korvai
 fun reply(body: String): Answer / {Console} =
@@ -116,11 +118,22 @@ fun reply(body: String): Answer / {Console} =
   with Log { log(line) -> { println(line); resume(()) } }
 ```
 
-- **`with x: A -> ...`** takes the errors of type `A`. It is short for `with Fail[A] { fail(x) -> ... }`, and looks like a case of `recover`.
+- **`with x: A -> ...`** takes the errors of type `A`. It is short for `with Fail[A] { fail(x) -> ... }`, and looks like a case of `recover`. Both let all other errors pass.
 - **Each `with` is around all that is above it.** So it is short for one `handle` inside of another. `log` in the first case above goes to the `Log` below it.
 - **All parts give the same type,** here `Answer`. Only an effect's `return` clause can change it for the parts below.
-- **What no part takes stays in the row,** up to `main`, where the compiler says what is not handled.
+- **What no part takes stays in the row,** up to `main`.
+- **A part for an error that nothing above it fails with** does not compile, such as one after `with _ -> ...`.
 - **`recover` stays** for errors alone. Its cases are side by side, so an error out of one of them goes to the caller. Out of a `with`, it goes to the parts below.
-- **`main` refuses an error that nobody handles, unless its type names it.** Now such a program compiles, and ends with `uncaught failure: Full(5)`. Tests keep their
+- **`main` refuses an error that nobody handles, unless its type names it.** Before, such a program compiled, and ended with `uncaught failure: Full(5)`. Tests keep their
   rule: a failure in a `test` fails that test.
-- **A callback can name one of its errors:** `f: () -> A / {Fail[StoreError] | e}`, with its other errors in `e`. That does not compile yet if `f` can fail with something else.
+- **A part whose answer is a `handle` itself** needs braces around that, or the next parts belong to the inner one. The same goes for an `if` in an `if` in other languages.
+
+There is no word between the parts, such as `or with`. Each part begins with `with`, and what a line is about is seen from what comes after it: a name and a type, or an effect.
+
+**In the compiler** the parts are nested in the parser: an error part is a `recover` with one case, and an effect part is a `handle`. Nothing after the parser knows of several parts, so both engines, cancelling and `resume`
+are as they were. The one new thing at run time is that an error can go past a handler by its type. That costs about 30 ns for each call of a callback that names some of its errors, and nothing anywhere else.
+
+**What it found.** The random programs of `PassingErrorsTest` have such functions now, and showed two mistakes in the rule above, both fixed:
+
+- In a function with a callback, one of its *own* errors that an inner `recover` had no case for also went past its outer `recover`, to the caller.
+- If a callback forked a fiber that failed with an error of a type that the function handles too, the program crashed, though that error goes to the caller.

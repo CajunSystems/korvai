@@ -16,6 +16,19 @@ object Format {
     private class Frame(val kind: Kind, val outer: Int, val base: Int) {
         /** Where the statement or item starts that is being laid out. What follows its `=` or `->` on a new line is further in. */
         var item = base
+            private set
+
+        /** Where the first `with` of a `handle` is. The next ones are there too, however far in the one before them ends. */
+        private var with: Int? = null
+
+        fun begin() {
+            item = base
+            with = null
+        }
+
+        fun further() { item += STEP }
+
+        fun with() { with?.let { item = it } ?: run { with = item } }
 
         /** Whether this is in a rule of a record that has a line of its own. */
         var rule = false
@@ -23,12 +36,15 @@ object Format {
         /** What the next `{` in here is, if a word before it has said so. */
         var next: Kind? = null
 
+        /** For the lines in here that begin with `with`, as [Line.arms]. */
+        val parts = Any()
+
         /** Whether a `->` would end the parameters of the lambda that this may be. */
         var params = kind == Kind.BLOCK
     }
 
-    /** One line. If it is a case of [arms], [arrow] is where its `->` is in [text], and [wide] whether it was moved to the right. */
-    private class Line(val indent: Int, var text: String, val comment: String?, val arms: Frame?, val arrow: Int, val wide: Boolean)
+    /** One line. If it is a case of [arms], or a `with` like one, [arrow] is where its `->` is in [text], and [wide] whether it was moved to the right. */
+    private class Line(val indent: Int, var text: String, val comment: String?, val arms: Any?, val arrow: Int, val wide: Boolean)
 
     /** Gives [source] in the standard layout. Throws a [KorvaiError] if it cannot be parsed. */
     fun format(file: String, source: String): String {
@@ -106,13 +122,15 @@ object Format {
         fun line(row: List<Token>, comment: String?): Line {
             val starts = startsItem(row[0])
             val indent = indent(row, starts)
-            val arms = frames.last().takeIf { starts && it.kind == Kind.ARMS }
+            val frame = frames.last()
+            // The `with` parts of a `handle` that are for errors look like cases.
+            val arms: Any? = if (starts) frame.takeIf { it.kind == Kind.ARMS } else frame.parts.takeIf { row[0].text == "with" && row[0].type == T.KEYWORD && row.getOrNull(1)?.type == T.LOWER }
             val text = StringBuilder(" ".repeat(indent))
             var arrow = -1
             var wide = false
             for ((i, t) in row.withIndex()) {
                 if (i > 0) {
-                    if (arrow < 0 && t.text == "->" && t.type == T.SYMBOL && frames.last() === arms) {
+                    if (arrow < 0 && t.text == "->" && t.type == T.SYMBOL && frames.last() === frame && arms != null) {
                         arrow = text.length + 1
                         wide = t.pos.col - row[i - 1].pos.col - row[i - 1].text.length > 1
                     }
@@ -141,12 +159,13 @@ object Format {
             val f = frames.last()
             val t = row[0]
             if (starts) {
-                f.item = f.base
+                f.begin()
                 f.rule = false
             } else if (isRule(t)) f.rule = true
             if (starts) Unit
             else if (f.rule && !isRule(t)) return f.item + 2 * STEP
-            else if (prev!!.type == T.SYMBOL && prev!!.text in setOf("=", "->")) f.item += STEP
+            else if (prev!!.type == T.SYMBOL && prev!!.text in setOf("=", "->")) f.further()
+            else if (t.type == T.KEYWORD && t.text == "with") f.with()
             else if (t.type == T.KEYWORD && t.text in CONTINUING || t.type == T.SYMBOL && t.text == "|") Unit
             // The result type of a function stands out from the body that follows.
             else if (f.kind == Kind.TOP && t.type == T.SYMBOL && t.text in setOf(":", "/")) return f.item + 2 * STEP
@@ -177,6 +196,8 @@ object Format {
             val f = frames.last()
             sign = false
             afterParams = false
+            // For an error, as in `with x: A -> { ... }`.
+            if (p?.type == T.KEYWORD && p.text == "with" && t.type == T.LOWER) f.next = null
             if (t.type == T.KEYWORD) {
                 f.params = false
                 when (t.text) {
@@ -197,9 +218,9 @@ object Format {
                     frames += Frame(kind, indent, indent + STEP)
                 }
                 ")", "]", "}" -> frames.removeLast()
-                "," -> f.item = f.base
+                "," -> f.begin()
                 ";" -> {
-                    f.item = f.base
+                    f.begin()
                     f.params = false
                 }
                 "=" -> f.params = false
