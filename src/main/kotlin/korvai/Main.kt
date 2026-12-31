@@ -15,9 +15,16 @@ typealias Sources = (List<String>) -> Pair<String, String>?
 class CompileErrors(val errors: List<KorvaiError>) : Exception(errors.joinToString("\n") { it.message!! })
 
 object Korvai {
-    private val checker = Checker()
+    /** Has checked the prelude, and nothing else. */
+    private val base = Checker()
 
-    private fun load(name: String, file: String, source: String, parent: Module?, deny: Set<String> = emptySet(), libraries: Libraries = Libraries.NONE, import: (Import) -> Module): Module {
+    /** One for a program. This process can load any number of them, so nothing that lives on may refer to it. */
+    private fun checker(trace: Trace? = null): Checker {
+        prelude // whose types it starts with
+        return Checker(base, trace)
+    }
+
+    private fun load(checker: Checker, name: String, file: String, source: String, parent: Module?, deny: Set<String> = emptySet(), libraries: Libraries = Libraries.NONE, import: (Import) -> Module): Module {
         val module = try {
             val parser = Parser(Lexer(file, source).lex())
             val imports = parser.imports()
@@ -38,15 +45,18 @@ object Korvai {
 
     val prelude: Module by lazy {
         val source = Korvai::class.java.getResource("/korvai/prelude.krv")!!.readText()
-        load("prelude", Natives.PRELUDE, source, null) { throw KorvaiError(it.pos, "the prelude cannot import") }
+        load(base, "prelude", Natives.PRELUDE, source, null) { throw KorvaiError(it.pos, "the prelude cannot import") }
     }
 
     /** Parses and checks [source] and what it imports, or throws [CompileErrors]. For [deny], see [Checker.check]. */
     fun load(file: String, source: String, deny: Set<String> = emptySet(), libraries: Libraries = Libraries.NONE, sources: Sources = { null }): Module =
-        loadTyped(file, source, deny, libraries, sources).also {
-            val shared = sharing(it).check()
+        load(checker(), file, source, deny, libraries, sources)
+
+    private fun load(checker: Checker, file: String, source: String, deny: Set<String>, libraries: Libraries, sources: Sources): Module =
+        loadTyped(checker, file, source, deny, libraries, sources).also {
+            val shared = sharing(checker, it).check()
             if (it.unsaid.isNotEmpty()) throw CompileErrors(shared.ifEmpty { it.unsaid })
-            val errors = (shared + Lifetimes(inOrder(it, prelude)).check() + errors(it))
+            val errors = (shared + Lifetimes(inOrder(it, prelude)).check() + errors(checker, it))
                 .sortedWith(compareBy({ e -> e.pos.file }, { e -> e.pos.line }, { e -> e.pos.col }))
             if (errors.isNotEmpty()) throw CompileErrors(errors)
         }
@@ -55,7 +65,7 @@ object Korvai {
      * What is wrong with the errors that a `RuleError` can be, which are only known now that all modules are: a `match` without a
      * case for one, or a question for a type that nothing gives. Without a `main`, somebody else may give that.
      */
-    private fun errors(main: Module): List<KorvaiError> {
+    private fun errors(checker: Checker, main: Module): List<KorvaiError> {
         val modules = inOrder(main, prelude)
         val given = LinkedHashMap<TypeDecl, String>()
         for (m in modules) m.given.forEach(given::putIfAbsent)
@@ -86,10 +96,10 @@ object Korvai {
         return missing + never + asked
     }
 
-    private fun sharing(main: Module) = Sharing(inOrder(main, prelude), checker::fields)
+    private fun sharing(checker: Checker, main: Module) = Sharing(inOrder(main, prelude), checker::fields)
 
     /** Does not look at who shares a `var` yet, and leaves the errors in [Module.unsaid]. */
-    private fun loadTyped(file: String, source: String, deny: Set<String>, libraries: Libraries, sources: Sources): Module {
+    private fun loadTyped(checker: Checker, file: String, source: String, deny: Set<String>, libraries: Libraries, sources: Sources): Module {
         val loaded = HashMap<List<String>, Module>()
         val loading = ArrayList<List<String>>()
         fun import(i: Import): Module {
@@ -100,17 +110,18 @@ object Korvai {
             if (i.path in loading) throw KorvaiError(i.pos, "$name imports itself, directly or through other modules")
             val (path, text) = sources(i.path) ?: throw KorvaiError(i.pos, "there is no module $name (looked for ${i.path.joinToString("/")}.krv)")
             loading += i.path
-            return load(name, path, text, prelude, deny, libraries, ::import).also {
+            return load(checker, name, path, text, prelude, deny, libraries, ::import).also {
                 loading -= i.path
                 loaded[i.path] = it
             }
         }
-        return load("", file, source, prelude, deny, libraries, ::import)
+        return load(checker, "", file, source, prelude, deny, libraries, ::import)
     }
 
     /** How the variables called [name] get to other fibers, which is an error. Throws [CompileErrors] if there are others. */
     fun whyVar(file: String, source: String, name: String, libraries: Libraries = Libraries.NONE, sources: Sources = { null }): List<String> {
-        val sharing = sharing(loadTyped(file, source, emptySet(), libraries, sources))
+        val checker = checker()
+        val sharing = sharing(checker, loadTyped(checker, file, source, emptySet(), libraries, sources))
         sharing.check()
         return sharing.why(name) ?: throw Panic("the program has no var named $name", null)
     }
@@ -121,16 +132,12 @@ object Korvai {
      */
     fun why(file: String, source: String, effect: String, from: String? = null, libraries: Libraries = Libraries.NONE, sources: Sources = { null }): List<String> {
         val trace = Trace()
-        prelude // which is not traced
         var broken = false
-        checker.trace = trace
         val main = try {
-            load(file, source, libraries = libraries, sources = sources)
+            load(checker(trace), file, source, emptySet(), libraries, sources)
         } catch (e: CompileErrors) {
             broken = true
             trace.main ?: throw e
-        } finally {
-            checker.trace = null
         }
         val effects = inOrder(main, prelude).flatMap { it.effects.values }.filter { it.name == effect }.distinct()
         if (effects.isEmpty()) throw Panic("neither the program nor the prelude has an effect named $effect", null)

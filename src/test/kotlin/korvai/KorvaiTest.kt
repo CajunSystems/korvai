@@ -3718,6 +3718,29 @@ class ModuleTest : KorvaiTest() {
     @Test
     fun `errors in an imported module name its file`() =
         rejects("shapes.krv:1:20: error: expected Int but found String", "import shapes.{f}\nfun main() = ()", "shapes" to "pub fun f(): Int = \"x\"")
+
+    /** A process can load any number of them, as these tests do. One takes 50 kB or more while something refers to it. */
+    @Test
+    fun `nothing of a program stays behind`() {
+        val lib = "pub type E = E1\npub record P[A](x: A)\npub effect Log { log(s: String): Unit }\n" +
+            "pub fun over[e](g: () -> Int / e): Int / e = recover({ g() + fail(E1) }) { _: E -> 1 }\n" + (1..30).joinToString("\n") { "fun f$it(a, b) = (a, [b], $it)" }
+        val good = "import lib.{over, P, Log}\nval one = P(1)\nfun f(g) = over(g)\nfun main() = { var n = one.x; n = n + f({ 2 }); println(n.toString) }"
+        fun loads(times: Int) = repeat(times) {
+            load(good, "lib" to lib)
+            rejects("expected Int but found String", "import lib.{over}\nfun main() = { over({ \"x\" }); () }", "lib" to lib)
+            Korvai.why("main.krv", good, "Console") { "lib.krv" to lib }
+            assertFailsWith<Panic> { Korvai.whyVar("main.krv", good, "m") { "lib.krv" to lib } }
+        }
+        fun used(): Long {
+            repeat(3) { System.gc() }
+            return Runtime.getRuntime().run { totalMemory() - freeMemory() }
+        }
+        loads(20)
+        val before = used()
+        loads(100)
+        val more = (used() - before) / 1024
+        assertTrue(more < 4 * 1024, "400 more programs leave $more kB behind")
+    }
 }
 
 class ExamplesTest : KorvaiTest() {

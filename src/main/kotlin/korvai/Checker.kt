@@ -10,22 +10,23 @@ package korvai
  * A row a program writes has one instance of each effect. Internally the body of a handler for `Fail[E]` is allowed
  * `Fail[E]` followed by everything allowed outside, which may hold another `Fail`; looking up an effect takes the
  * first one, which is the innermost handler, as at run time.
+ *
+ * It is for the modules of one program, and keeps the types of all their declarations. It starts with what [base] knows, the one that has
+ * checked the prelude, and never changes that, so nothing of a program outlives its own checker.
  */
-class Checker {
+class Checker(base: Checker? = null, val trace: Trace? = null) {
     private class Scheme(val vars: List<Rigid>, val type: TFun, val params: List<Param>?)
     private class OpSig(val effectVars: List<Rigid>, val vars: List<Rigid>, val type: TFun)
 
-    private val funs = HashMap<Decl, Scheme>()
-    private val vals = HashMap<Decl, Ty>()
-    private val ctors = HashMap<CtorDecl, Scheme>()
-    private val ops = HashMap<OpDecl, OpSig>()
+    private val funs: HashMap<Decl, Scheme> = HashMap(base?.funs.orEmpty())
+    private val vals: HashMap<Decl, Ty> = HashMap(base?.vals.orEmpty())
+    private val ctors: HashMap<CtorDecl, Scheme> = HashMap(base?.ctors.orEmpty())
+    private val ops: HashMap<OpDecl, OpSig> = HashMap(base?.ops.orEmpty())
     private val errors = ArrayList<KorvaiError>()
     private lateinit var module: Module
     private lateinit var prelude: Module
 
-    /** Where to note what each piece of code performs, for `korvai why`. */
-    var trace: Trace? = null
-
+    /** Notes in [trace] what each piece of code performs, for `korvai why`. */
     private fun place(d: Decl, name: String) = trace?.let { t -> Trace.Place(name).also { t.places[d] = it } }
 
     /** The effects that the program must not have. */
@@ -440,7 +441,7 @@ class Checker {
     }
     private class Use(val name: String, val vars: Map<Rigid, Ty>, val pos: Pos)
 
-    private val limits = HashMap<Rigid, ArrayList<Limit>>()
+    private val limits: HashMap<Rigid, ArrayList<Limit>> = HashMap<Rigid, ArrayList<Limit>>().also { own -> base?.limits?.forEach { (v, ls) -> own[v] = ArrayList(ls) } }
     private val uses = ArrayList<Use>()
 
     /** [t], in which each type that nothing has settled is a new one. */
@@ -470,13 +471,13 @@ class Checker {
     }
 
     /** Row variables that are performed in forked fibers, so that `Actor` cannot be in them. */
-    private val apart = HashSet<Rigid>()
+    private val apart: HashSet<Rigid> = HashSet(base?.apart.orEmpty())
 
     /** The rows of forked functions, in which those are looked for once they are known. */
     private val forked = ArrayList<Ty>()
 
     /** Type parameters that messages have. */
-    private val sent = HashSet<Rigid>()
+    private val sent: HashSet<Rigid> = HashSet(base?.sent.orEmpty())
     private val messages = ArrayList<Pair<Ty, Pos>>()
 
     /** Checks each use of a generic function against its limits, passing them on where one generic function uses another. */
