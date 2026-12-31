@@ -247,7 +247,8 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
     }
 
     private fun make(data: Pair<Ctor, Array<Any?>>) = try {
-        data.first.make(data.second)
+        // The rules of a program are not asked again, but the runtime itself counts on these.
+        data.first.make(data.second).also { if (!Dates.exists(it)) throw Undecodable("a ${data.first.name} that does not exist") }
     } catch (_: ClassCastException) {
         throw Undecodable("a field of ${data.first.name} has a value of the wrong type")
     }

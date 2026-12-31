@@ -141,6 +141,20 @@ class CodecTest {
     }
 
     @Test
+    fun `a date that does not exist is not taken`() {
+        val n = node(shapes)
+        fun fields(vararg n: Long) = n.toList()
+        fun sent(type: String, fields: List<Long>) = encode(DataV(n.constructor("prelude.$type", type)!!, arrayOf<Any?>(*fields.toTypedArray())), n)
+        assertEquals("2028-02-29", show(Decoder(sent("Date", fields(2028, 2, 29)), n).value()))
+        assertEquals("23:59:59.999999999", show(Decoder(sent("Time", fields(23, 59, 59, 999_999_999)), n).value()))
+        val wrong = listOf(
+            sent("Date", fields(2026, 13, 45)), sent("Date", fields(2026, 2, 29)), sent("Date", fields(1L.shl(32), 1, 1)),
+            sent("Time", fields(24, 0, 0, 0)), sent("Time", fields(0, -1, 0, 0)), sent("Time", fields(0, 0, 0, 1_000_000_000)),
+        )
+        for (w in wrong) assertContains(assertFailsWith<Undecodable> { show(Decoder(w, n).value()) }.message!!, "that does not exist")
+    }
+
+    @Test
     fun `another version of a type is noticed`() {
         val v = encode(example(node(shapes)), node(shapes))
         assertContains(assertFailsWith<Undecodable> { Decoder(v, node("fun main() = ()")).value() }.message!!, "of type Shape is unknown")

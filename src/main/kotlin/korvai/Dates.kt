@@ -102,6 +102,13 @@ class Dates(private val library: Library) {
         private fun time(t: Any?) = (t as DataV).let { LocalTime.of(it.int(0), it.int(1), it.int(2), it.int(3)) }
         private fun moment(i: Any?) = ((i as DataV)[0] as DurationV).nanos.let { JavaInstant.ofEpochSecond(Math.floorDiv(it, SECOND), Math.floorMod(it, SECOND)) }
 
+        /** False for a date or a time that breaks its rule, as one from another node can. */
+        fun exists(v: DataV) = when (v.ctor.type) {
+            "prelude.Date" -> isDate(v[0] as Long, v[1] as Long, v[2] as Long)
+            "prelude.Time" -> v[0] as Long in 0..23 && v[1] as Long in 0..59 && v[2] as Long in 0..59 && v[3] as Long in 0..999_999_999
+            else -> true
+        }
+
         /** What ISO 8601 has for [v], or null if that is none of these three types. A program can have types of its own with these names. */
         fun text(v: DataV): String? = when (v.ctor.type) {
             "prelude.Date" -> ISO.write(java(v))

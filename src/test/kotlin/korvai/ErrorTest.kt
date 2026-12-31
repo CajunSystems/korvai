@@ -96,7 +96,7 @@ class ErrorTest : KorvaiTest() {
     @Test
     fun `describe can do what its function does`() {
         assertEquals(
-            lines("asked 11", "waited 1s", "email: 11", "stop", "[]"),
+            lines("asked 11", "waited 1s", "email: 11", "stop", "[]", "true"),
             main(
                 """
                 val e = wrong { "$bad".parseJson[Signup] }
@@ -108,6 +108,7 @@ class ErrorTest : KorvaiTest() {
                 println(said.problems.get(1) |> text)
                 println(recover({ e.describe({ _: EmailError -> fail("stop") }).message }) { s -> s })
                 println(Invalid([]).describe({ _: EmailError -> "x" }).problems.toString)
+                println((e.describe({ _: DateError -> "x" }) == e).toString)
                 """.replace("said.problems.get(1) |> text", "text(said.problems.get(1))"),
                 "$decls\neffect Names { name(n: Int): String }\nfun text(p: Option[Problem]): String = match p { Some(q) -> q.at + \": \" + q.message; None -> \"\" }",
             ),
