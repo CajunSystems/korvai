@@ -1,0 +1,20 @@
+<!-- An order with three mistakes, and the Invalid[Order] that parseJson fails with. Each mistake is one Problem: the place, and an error. NotAnEmail and TooMany(10) come from rules of the program, and MissingField from Korvai, as every Line has a sku. -->
+<div class="took">
+<div><p class="over">What came in</p><pre>{
+  "email": <mark>"ann"</mark><sup>1</sup>,
+  "lines": [
+    {"sku": "tea", "qty": <mark>50</mark><sup>2</sup>},
+    {<mark> </mark><sup>3</sup>"qty": 1}
+  ]
+}</pre><p class="over">The rule that was broken</p><pre class="rules">value Email(text: String)
+  where text.isEmail else <mark>NotAnEmail</mark><sup>1</sup>
+value Qty(n: Int)
+  where n > 0 else TooFew
+  where n &lt;= 10 else <mark>TooMany(10)</mark><sup>2</sup>
+record Line(sku: String, qty: Qty)<sup>3</sup></pre></div>
+<div class="box"><p class="over"><code>Invalid[Order]</code></p>
+<div class="box"><p class="over"><sup>1</sup><code>Problem</code></p><dl><dt>at</dt><dd><code>email</code></dd><dt>error</dt><dd><code>NotAnEmail</code><span>yours, an <code>EmailError</code></span></dd></dl></div>
+<div class="box"><p class="over"><sup>2</sup><code>Problem</code></p><dl><dt>at</dt><dd><code>lines[0].qty</code></dd><dt>error</dt><dd><code>TooMany(10)</code><span>yours, a <code>QtyError</code></span></dd></dl></div>
+<div class="box"><p class="over"><sup>3</sup><code>Problem</code></p><dl><dt>at</dt><dd><code>lines[1].sku</code></dd><dt>error</dt><dd><code>MissingField</code><span>Korvai’s, a <code>BuiltinError</code></span></dd></dl></div>
+</div>
+</div>

@@ -82,7 +82,9 @@ ok    runs out of coffee
 - A function value that uses a `var` from outside itself has the effect `Mutation`. Say so in the types that it goes to: `record Button(run: () -> Unit / {Mutation})`, and with parentheses as a result, `fun counter(): (() -> Int / {Mutation})`. A `var` that stays inside a function is in no row.
 - Write the row after the result type: `: Int / {Fail[String], Clock}`. Order doesn't matter.
 - Leave out the result type and the row together to have both inferred. Never do that on a `pub` function.
-- A row holds one `Fail`. Combine errors in a `type`, and convert with `mapFail(body, Wrapped)` where one layer calls another. See [errors.md]({{site}}/errors.md).
+- A row holds one `Fail`, with all types of errors in it: `Fail[ConfigError | StoreError]`, never `{Fail[A], Fail[B]}`. A function that calls two layers has the errors of both. Don't wrap them in a type of its own.
+- Handle an error where something can be done about it, with a case for its type, on lines of their own: `recover({ ... }) { x: StoreError -> ... }`. The others pass and stay in the row. At the edge, such as `main` or an HTTP handler, write a case for each and no `_`, so that a new error does not compile until it has an answer. `{ e -> ... }` without a type works only if there is one type.
+- Make one type with `mapFail({ ... }) { x: A -> ...; ... }` only at the border of a library that others use. Its function needs a case for each type. See [errors.md]({{site}}/errors.md).
 - A function that takes a function is usually generic in its effects: `fun f[A, e](body: () -> A / e): A / e`.
 - Handling an effect removes it from the row. `main`, `test` and `property` handle the built-in effects. Only `main` handles `Cluster`, and `Network` exists only inside `Runtime.deterministic(seed).cluster(...)`.
 
@@ -173,7 +175,7 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 ## Where to look
 
 - [tour.md]({{site}}/tour.md): the whole language, with examples that compile
-- [errors.md]({{site}}/errors.md): one type of error for each part of a program
+- [errors.md]({{site}}/errors.md): several errors in one row, layers, and when to make one type
 - [calling-java.md]({{site}}/calling-java.md): files, HTTP and databases
 - [library.md]({{site}}/library.md): every built-in signature
 - [examples.md]({{site}}/examples.md): complete programs

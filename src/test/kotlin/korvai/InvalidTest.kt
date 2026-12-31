@@ -156,6 +156,17 @@ class InvalidTest : KorvaiTest() {
         assertEquals(emptyList(), mistakes("${types}fun f[T](x: Problem[G[T]]): Int = match x.error { _: E3 -> 1; _: Not -> 2; _ -> 3 }"))
     }
 
+    /** So the name of its record, which it has inside, never gets into any. */
+    @Test
+    fun `an Invalid has no JSON`() {
+        val types = "record Has(e: Option[Invalid[Any]])\n"
+        val why = "has no JSON: it is or contains a RuleError (in Problem.error)"
+        assertEquals(listOf("Invalid[Zip] $why"), mistakes("$decls${types}fun f(e: Invalid[Zip]) = e.toJson"))
+        assertEquals(listOf("Has $why"), mistakes("$decls${types}fun f(e: Has) = e.toJson"))
+        assertEquals(listOf("Has $why"), mistakes("$decls${types}fun f(s: String) = s.parseJson[Has]"))
+        assertContains(mistakes("$decls${types}fun f(e: HttpError) = e.toJson").single(), "HttpError has no JSON")
+    }
+
     // ---- Running ----
 
     private val shop = """

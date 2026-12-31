@@ -1,4 +1,4 @@
-// The scenes on the front page. Without this file, or with reduced motion, each shows how it ends, with the whole
+// The scenes that move. Without this file, or with reduced motion, each shows how it ends, with the whole
 // story below it. A scene plays once when it comes into view, and can be paused and replayed.
 import { cloth, LENGTH, REST } from "./cloth.js";
 
@@ -94,6 +94,24 @@ const scenes = {
     s.say("Two cups sold, and there was one.");
   },
 
+  // One error at a time goes up, through every function that has no case for it.
+  async layers(s) {
+    const { id, type, from, path } = s.choice ??= ERRORS[0];
+    const mark = (n, name, yes = true) => s.on(`${id}-${n}`, name, yes);
+    for (const c of s.el.querySelectorAll("i")) c.classList.remove("lit");
+    for (const f of s.el.querySelectorAll(".floor")) f.classList.remove("here");
+    s.el.classList.add("one");
+    for (const [i, [floor, says]] of path.entries()) {
+      const n = from + i;
+      if (i) await s.fly(`${id}-${n - 1}`, `${id}-${n}`, type);
+      s.on(path[Math.max(0, i - 1)][0], "here", false);
+      s.on(floor, "here");
+      mark(n, "lit");
+      s.say(says);
+      if (i < path.length - 1) await s.wait(2000);
+    }
+  },
+
   async restart(s) {
     s.on("clerk", "down", false);
     s.set("ann", "wants tea"); s.set("owner", "watching"); s.set("clerk", "serving");
@@ -142,6 +160,29 @@ const scenes = {
     s.say("The older claim wins. Exactly one leader is left.");
   },
 };
+
+const ERRORS = [
+  { id: "sold", type: "OrderError", from: 0, name: "Jam is sold out", path: [
+    ["total", "There is no price for jam. total fails with an OrderError."],
+    ["available", "available has a case for it: it leaves out the jam and calls total again. The error ends here, and nobody above ever hears of it."],
+  ] },
+  { id: "file", type: "FileError", from: 0, name: "No price file", path: [
+    ["total", "prices.json is not there. total fails with a FileError."],
+    ["available", "available has no case for a FileError, so it is in its row and goes on up."],
+    ["checkout", "checkout has none either."],
+    ["reply", "reply has a case for a FileError. It writes the reason to the log, and the customer gets a 500."],
+  ] },
+  { id: "prices", type: "Invalid[Prices]", from: 0, name: "A broken price", path: [
+    ["total", "A price is a text and no number. total fails with an Invalid[Prices]."],
+    ["available", "available has no case for it, so it goes on up."],
+    ["checkout", "checkout has none either. It has read an order, but this is not an Invalid[Order]."],
+    ["reply", "reply has a case for an Invalid[Prices]. The mistake is ours, so the customer gets a 500, and nothing about our prices."],
+  ] },
+  { id: "order", type: "Invalid[Order]", from: 2, name: "A broken order", path: [
+    ["checkout", "The order has no quantity. checkout fails with an Invalid[Order], before anything below was called."],
+    ["reply", "reply has a case for an Invalid[Order]. The mistake is the customer's, who gets a 400 that says what to change."],
+  ] },
+];
 
 /** Puts the cloth where its picture is, and draws when something has changed. Returns false where that cannot be done. */
 function weaveCloth(s) {
@@ -221,27 +262,52 @@ for (const figure of document.querySelectorAll(".scene")) {
   const running = () => s.el.getAnimations({ subtree: true });
   const label = { ended: "Replay", playing: "Pause", paused: "Play" };
   const become = next => { state = next; button.textContent = label[next]; };
+  // Only the last call plays, once the scene that it cuts off has ended.
+  let plays = 0;
   const play = () => {
-    if (s.lost) return;
-    become("playing");
-    scene(s).catch(() => {}).finally(() => become("ended"));
+    const mine = ++plays;
+    running().forEach(a => a.cancel());
+    setTimeout(() => {
+      if (s.lost || mine !== plays) return;
+      become("playing");
+      scene(s).catch(() => {}).finally(() => become("ended"));
+    });
   };
   button.hidden = false;
   s.again?.addEventListener("click", () => {
     s.again.hidden = true;
     button.focus({ preventScroll: true });
-    running().forEach(a => a.cancel());
-    setTimeout(play);   // once the old scene has ended
+    play();
   });
   button.addEventListener("click", () => {
     if (state === "ended") play();
     else if (state === "playing") { running().forEach(a => a.pause()); become("paused"); }
     else { running().forEach(a => a.play()); become("playing"); s.wake?.(); }
   });
+  if (figure.dataset.scene === "layers") {
+    const choices = Object.assign(document.createElement("div"), { className: "choices" });
+    choices.setAttribute("role", "group");
+    choices.setAttribute("aria-label", "What goes wrong");
+    s.caption.setAttribute("aria-live", "polite");
+    const all = ERRORS.map(error => {
+      const b = Object.assign(document.createElement("button"), { type: "button", textContent: error.name });
+      b.addEventListener("click", () => {
+        s.choice = error;
+        all.forEach(o => o.setAttribute("aria-pressed", o === b));
+        play();
+      });
+      b.setAttribute("aria-pressed", error === ERRORS[0]);
+      return b;
+    });
+    choices.append(...all);
+    s.el.after(choices);
+  }
   if (still.matches || s.cloth) button.textContent = "Play";
   if (!still.matches) {
     const seen = new IntersectionObserver(([e]) => {
-      if (e.isIntersecting) { seen.disconnect(); play(); }
+      if (!e.isIntersecting) return;
+      seen.disconnect();
+      if (!plays) play();   // or somebody has started it already
     }, { threshold: 0.7 });
     seen.observe(s.el);
   }

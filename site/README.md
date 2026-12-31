@@ -19,7 +19,7 @@ prints. It needs `./gradlew installDist` first. The words after ```` ```korvai `
 | `pages.py` | The list of pages, and what is filled in from the repository |
 | `build.py` | Makes `build/site`: HTML, Markdown, `llms.txt`, `llms-full.txt`, the search index and the sitemap. Stops at a broken link |
 | `content/` | The pages. `index.md` is the front page |
-| `scenes/`, `assets/motion.js` | The animated diagrams: how each ends, and how it gets there |
+| `scenes/`, `assets/motion.js` | The diagrams, put into a page with `{{motion name}}`: how each ends, and for those that move, how it gets there. The comment at the top is the caption, and all that a Markdown page has of it |
 | `assets/cloth.js`, `assets/cloth.webp` | The woven cloth, drawn with WebGL, and a picture of its end for browsers without it |
 | `assets/tokens.css` | Colours, type and spacing |
 

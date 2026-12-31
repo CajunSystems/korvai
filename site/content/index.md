@@ -162,6 +162,35 @@ Actors, supervision and time are effects too, so they show in the types. Pick on
 
 Four functions of the shop with a clerk, `examples/clerk.krv`, and five of its effects. `sold` handles `Shelf` with a variable, as `main` did above. The clerk's failure ends in `shop`, at the supervisor. What is still performed on the right, the runtime handles.
 
+## An error cannot get lost
+
+A failure is an effect as well, so the row says which errors can come out of a function. An error goes up until a function has a case for it, and the others pass. This is how far each one gets in a shop:
+
+{{motion layers}}
+
+Forget one, and the program does not compile. [Layering errors](errors.md) builds this shop.
+
+```korvai error
+record Order(id: Int)
+record Prices(all: Map[String, Int])
+
+fun checkout(body: String, prices: String)
+    : Int / {Fail[Invalid[Order] | Invalid[Prices]]} =
+  body.parseJson[Order].id + prices.parseJson[Prices].all.size
+
+fun reply(body: String, prices: String): String =
+  recover({ "200 ${checkout(body, prices)}" }) {
+    x: Invalid[Order] -> "400 ${x.message}"
+  }
+```
+
+```output
+demo.krv:9:3: error: this recover, which has no case for Invalid[Prices], performs Fail[Invalid[Prices]], but 'reply' must be pure
+ 9 |   recover({ "200 ${checkout(body, prices)}" }) {
+   |   ^
+   = fix: add Fail[Invalid[Prices]] to the row of 'reply', or handle it here
+```
+
 ## The same calls between machines
 
 One machine is not always enough. Run the program several times, each under a name of its own, and these nodes find each other. A `Ref` can then point to an actor on another node, and `send`, `ask` and `watch` work as before.

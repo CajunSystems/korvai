@@ -1,7 +1,7 @@
 # Several errors in one row
 
-The sets, the cases of `recover` and errors that pass one are built, and work with all other functions that get an error: steps 1 to 3 of the [list below](#steps). Before that, a row had one `Fail` with one type of error, and a function that called two layers had to
-[wrap one](https://cajunsystems.github.io/korvai/errors/).
+How `Fail[A | B]` works, and why it is as it is. [Layering errors](https://cajunsystems.github.io/korvai/errors/) shows how to use it. Before that, a row had one `Fail` with one type of error, and a function that called two
+layers had to wrap one.
 
 ## What it looks like
 
@@ -138,7 +138,7 @@ child.krv:3:9: error: the cases do not cover StoreError, and only recover lets a
 | 1 | A trial of the set in the checker alone, with the tests that exist and random programs. **If inference turns out to depend on the order of the lines, stop here.** Done: it does not | M |
 | 2 | `Fail[A \| B]`, cases in `recover`, and handlers with a list, in both engines. Done | L |
 | 3 | `mapFail`, `child`, `race`, `fork` and one's own generic functions, with all of the table above as tests. Done | M |
-| 4 | The page about layers, the tour and the guide for agents: when a set, and when a type of one's own | S |
+| 4 | The page about layers, the tour and the guide for agents: when a set, and when a type of one's own. Done | S |
 | 5 | `Invalid[Signup]`, instead of `in[Signup]`. See [`invalid.md`](invalid.md). Done | L |
 
 ## Other ways

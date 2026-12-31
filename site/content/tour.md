@@ -145,7 +145,7 @@ fun shout(): Unit / {Ask, Console} =
 
 - No row means pure: no effects. Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
 - An operation is called by its name, `question(...)`, or with its effect, `Ask.question(...)`. The second is needed when two effects share a name.
-- A row holds each effect once. For two kinds of errors, make one type of them and wrap with `mapFail`. [Layering errors](errors.md) shows how.
+- A row holds each effect once. A `Fail` can have several types of errors, as in `Fail[LoadError | FileError]`, see [Errors](#errors).
 
 ## Changing a `var`
 
@@ -248,6 +248,36 @@ item 1
 not allowed
 no item 12
 ```
+
+A function that calls two others can fail with the errors of both. `recover` has a case for each type that it handles, and the others go on to whoever is outside:
+
+```korvai run
+type LoadError = NotFound(id: Int)
+
+fun load(id: Int): String / {Fail[LoadError]} = if id > 9 { fail(NotFound(id)) } else { "item ${id}" }
+
+fun copy(id: Int): String / {Files, Fail[LoadError | FileError]} = {
+  val text = load(id)
+  writeText("out/item.txt", text)
+  text
+}
+
+// A FileError is none of its business, so it stays in the row
+fun copyOr(id: Int, other: String): String / {Files, Fail[FileError]} =
+  recover({ copy(id) }) { _: LoadError -> other }
+
+fun main() = withFilesInMemory(emptyMap()) {
+  println(recover({ copyOr(12, "nothing") }) { e -> "cannot write ${e.path}" })
+  println(recover({ copyOr(1, "nothing") }) { e -> "cannot write ${e.path}" })
+}
+```
+
+```output
+nothing
+cannot write out/item.txt
+```
+
+Forget a case and the error is in the row, or the program does not compile. [Layering errors](errors.md) shows this in a program with several layers.
 
 There are no exceptions, and no `catch`. A bug, such as division by zero, is a panic. `recover` doesn't see it; it ends the program or the actor. `try { ... } finally { ... }` runs its second block in every case.
 

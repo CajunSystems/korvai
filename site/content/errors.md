@@ -1,46 +1,49 @@
 # Layering errors
 
-Each part of a program has errors of its own. This page shows how to put the parts together, so that whoever handles an error sees one type with everything that can go wrong.
+An error goes up. It starts in the function where something went wrong, and goes to the one that called it, and on, until a function has a case for it. The row says which errors can still come out of a function, so you see how far each one gets.
 
-A row holds one `Fail`, so a function fails with one type of error. The reasons are in the [design notes](spec-review.md). What follows is what to do with it.
+Here is a shop with four functions, each calling the one below, and how far each error gets:
 
-## One type for each layer
+{{motion layers}}
 
-A layer is a group of functions that fail with the same type. Here one reads settings, one stores things, and `start` uses both:
+This page builds that shop. There are only three things to learn:
+
+| You write | It means |
+| --- | --- |
+| `Fail[A \| B]` | An `A` or a `B` can come out of here |
+| `x: A -> ...` in `recover` | An `A` ends here. Everything else goes on up |
+| `Invalid[Order]` | What came in was no `Order`, and here is all that was wrong with it |
+
+## Say what can go wrong
+
+An error is a `type` of your own, and `fail` starts it on its way. A function that calls two others can fail with the errors of both, and its row has them with a `|` in between. Nothing is wrapped:
 
 ```korvai run
-// Settings
-type ConfigError = Missing(key: String) | NotANumber(key: String, value: String)
+type ConfigError = Missing(key: String) | NotANumber(key: String)
+type StoreError = Full(size: Int)
 
 fun number(config: Map[String, String], key: String): Int / {Fail[ConfigError]} =
   match config.get(key) {
     None       -> fail(Missing(key))
-    Some(text) -> match text.toInt {
-      None    -> fail(NotANumber(key, text))
-      Some(n) -> n
-    }
+    Some(text) -> match text.toInt { None -> fail(NotANumber(key)); Some(n) -> n }
   }
-
-// Storage
-type StoreError = Full(size: Int)
 
 fun save(items: List[Int], item: Int, size: Int): List[Int] / {Fail[StoreError]} =
   if items.size >= size { fail(Full(size)) } else { items.append(item) }
 
-// The program, which uses both
-type AppError = Config(error: ConfigError) | Store(error: StoreError)
+// It calls both, so both can come out
+fun start(config: Map[String, String]): List[Int] / {Fail[ConfigError | StoreError]} =
+  save([], 7, number(config, "size"))
 
-fun start(config: Map[String, String]): List[Int] / {Fail[AppError]} = {
-  val size = mapFail({ number(config, "size") }, Config)
-  mapFail({ save([], 7, size) }, Store)
-}
-
+// It has a case for each, so nothing comes out
 fun show(config: Map[String, String]): String =
-  recover({ "saved ${start(config)}" }) { e -> match e {
-    Config(Missing(key))           -> "set '${key}'"
-    Config(NotANumber(key, value)) -> "'${key}' is '${value}', which is not a number"
-    Store(Full(size))              -> "no room for more than ${size}"
-  } }
+  recover({ "saved ${start(config)}" }) {
+    x: ConfigError -> match x {
+      Missing(key)    -> "set '${key}'"
+      NotANumber(key) -> "'${key}' is not a number"
+    }
+    x: StoreError -> match x { Full(size) -> "no room for more than ${size}" }
+  }
 
 fun main() = {
   println(show(emptyMap()))
@@ -52,78 +55,177 @@ fun main() = {
 
 ```output
 set 'size'
-'size' is 'ten', which is not a number
+'size' is not a number
 no room for more than 0
 saved [7]
 ```
 
-- `mapFail(body, f)` runs `body`. If it fails with `e`, the whole fails with `f(e)`. A constructor is a function, so `Config` is enough.
-- Wrap where one layer calls another, and only there. Functions of the same layer call each other as they are.
-- The lower layers don't know `AppError`, so they can be used and tested alone.
-- `match` has to cover every case. If storage gets a new error, the compiler shows every place that has to deal with it.
+- **The order in the row does not matter,** and each type is there once.
+- **A function that is not `pub` can leave out its row.** The compiler finds the errors by itself.
+- **With one type of error, a case needs no type:** `recover({ ... }) { e -> ... }`. With more there is a case for each, and `_ -> ...` as the last one takes all that are left.
 
-If you forget to wrap, the compiler says where:
+## Handle one, let the others pass
 
-```korvai error
-type ConfigError = Missing(key: String)
-type AppError = Config(error: ConfigError)
+This is the shop from the picture. `total` is at the bottom, and three things can go wrong in it. `available` can help with one of them: it leaves out what is sold out. It has no case for the other two, so they stay in its row:
 
-fun number(key: String): Int / {Fail[ConfigError]} = fail(Missing(key))
-fun start(): Int / {Fail[AppError]} = number("size")
+```korvai run
+type OrderError = SoldOut(sku: String)
+
+record Line(sku: String, qty: Int)
+record Order(lines: List[Line])
+record Prices(all: Map[String, Int])
+
+fun total(o: Order): Int / {Files, Fail[OrderError | FileError | Invalid[Prices]]} = {
+  val prices = readText("prices.json").parseJson[Prices]
+  o.lines.fold(0, { sum, l -> match prices.all.get(l.sku) {
+    Some(price) -> sum + price * l.qty
+    None        -> fail(SoldOut(l.sku))
+  } })
+}
+
+// One error ends here, and two pass
+fun available(o: Order): Int / {Files, Fail[FileError | Invalid[Prices]]} =
+  recover({ total(o) }) {
+    x: OrderError -> match x {
+      SoldOut(sku) -> available(o.copy(lines = o.lines.filter({ l -> l.sku != sku })))
+    }
+  }
+
+// Reading the order adds one
+fun checkout(body: String): Int / {Files, Fail[FileError | Invalid[Prices] | Invalid[Order]]} =
+  available(body.parseJson[Order])
+
+// The edge. All that are left end here
+fun reply(body: String): String / {Files, Console} =
+  recover({ "200 ${checkout(body)} cents" }) {
+    x: FileError       -> sorry("cannot read ${x.path}")
+    x: Invalid[Prices] -> sorry(x.message)
+    x: Invalid[Order]  -> "400 ${x.message}"
+  }
+
+fun sorry(reason: String): String / {Console} = { println("log: ${reason}"); "500 please try again later" }
+
+fun main() = withFilesInMemory(emptyMap()) {
+  val order = "{\"lines\": [{\"sku\": \"tea\", \"qty\": 2}, {\"sku\": \"jam\", \"qty\": 1}]}"
+  println(reply(order))
+  recover({
+    writeText("prices.json", "{\"all\": {\"tea\": \"free\"}}")
+    println(reply(order))
+    writeText("prices.json", "{\"all\": {\"tea\": 300}}")
+    println(reply(order))
+    println(reply("{\"lines\": [{\"sku\": \"tea\"}]}"))
+  }) { e -> println("cannot write ${e.path}") }
+}
 ```
 
 ```output
-demo.krv:5:39: error: number performs Fail[ConfigError], but the Fail here is Fail[AppError]
- 5 | fun start(): Int / {Fail[AppError]} = number("size")
-   |                                       ^
-   = fix: wrap the error with mapFail
+log: cannot read prices.json
+500 please try again later
+log: all.tea: expected Int, found "free"
+500 please try again later
+200 600 cents
+400 lines[0].qty: this is missing
 ```
 
-## Handle some errors, pass on the others
+Read the rows from the bottom to the top, and you have the picture again: three errors come out of `total`, two out of `available`, three out of `checkout` and none out of `reply`.
 
-What handles an error can fail itself. That failure goes to the next handler further out:
+The two `Invalid`s have different names for a reason. A broken order is the mistake of the customer, who gets a 400 and is told what to change. A broken price list is ours, so it goes to the log, and the customer gets a 500.
 
-```korvai run
-type ConfigError = Missing(key: String) | NotANumber(key: String, value: String)
+**You can't forget one.** Leave out the case for `Invalid[Prices]`, and the compiler says what gets out:
 
-fun number(config: Map[String, String], key: String): Int / {Fail[ConfigError]} =
-  match config.get(key) {
-    None       -> fail(Missing(key))
-    Some(text) -> match text.toInt { None -> fail(NotANumber(key, text)); Some(n) -> n }
+```korvai error
+record Order(id: Int)
+record Prices(all: Map[String, Int])
+
+fun checkout(body: String, prices: String): Int / {Fail[Invalid[Order] | Invalid[Prices]]} =
+  body.parseJson[Order].id + prices.parseJson[Prices].all.size
+
+fun reply(body: String, prices: String): String =
+  recover({ "200 ${checkout(body, prices)}" }) {
+    x: Invalid[Order] -> "400 ${x.message}"
   }
+```
 
-// A missing number has a default, but a wrong one is still an error.
+```output
+demo.krv:8:3: error: this recover, which has no case for Invalid[Prices], performs Fail[Invalid[Prices]], but 'reply' must be pure
+ 8 |   recover({ "200 ${checkout(body, prices)}" }) {
+   |   ^
+   = fix: add Fail[Invalid[Prices]] to the row of 'reply', or handle it here
+```
+
+To handle only some errors of one type, look into it and `fail` again with the others:
+
+```korvai part
 fun numberOr(config: Map[String, String], key: String, default: Int): Int / {Fail[ConfigError]} =
   recover({ number(config, key) }) { e -> match e {
     Missing(_) -> default
     other      -> fail(other)
   } }
+```
 
-fun show(config: Map[String, String]) = println(recover({ "${numberOr(config, "size", 5)}" }) { e -> "${e}" })
+If the reason doesn't matter, make it an `Option`: `recover({ Some(number(config, "size")) }) { _ -> None }`.
 
-fun main() = {
-  show(emptyMap())
-  show(emptyMap().put("size", "ten"))
+## Look into an Invalid
+
+`x.message` is enough for a log. To give each mistake an answer of your own, look inside. An `Invalid` has a `Problem` for everything that was wrong, with the place and the error:
+
+{{motion invalid}}
+
+An error in a `Problem` comes from one of two sides:
+
+- **Yours** is what you wrote after `else` in a [rule](tour.md#rules), here `NotAnEmail` and `TooMany(10)`.
+- **`BuiltinError`** is what Korvai finds without any rule of yours: a field is missing, there is a text where a number should be, or a rule has no `else`.
+
+`p.error` can be of any of these types, and that is what `RuleError` says: "one of the errors that the rules can give". A `match` on it has a case for each type:
+
+```korvai run
+type EmailError = NotAnEmail
+type QtyError = TooFew | TooMany(most: Int)
+
+value Email(text: String) where text.isEmail else NotAnEmail
+value Qty(n: Int)
+  where n > 0 else TooFew
+  where n <= 10 else TooMany(10)
+
+record Line(sku: String, qty: Qty)
+record Order(email: Email, lines: List[Line])
+
+// Just what can be wrong with an Order, or with something in it
+fun text(p: Problem[Order]): String = match p.error {
+  x: EmailError   -> "this is no email address"
+  x: QtyError     -> match x { TooFew -> "at least one, please"; TooMany(most) -> "${most} at most" }
+  x: BuiltinError -> p.message
 }
+
+fun check(body: String): String =
+  recover({ "thank you, ${body.parseJson[Order].email.text}" }) {
+    x: Invalid[Order] -> x.problems.map({ p -> "${p.at}: ${text(p)}" }).join("\n")
+  }
+
+fun main() =
+  println(check("{\"email\": \"ann\", \"lines\": [{\"sku\": \"tea\", \"qty\": 50}, {\"qty\": 1}]}"))
 ```
 
 ```output
-5
-NotANumber("size", "ten")
+email: this is no email address
+lines[0].qty: 10 at most
+lines[1].sku: this is missing
 ```
 
-If the reason doesn't matter, turn the failure into an `Option`: `recover({ Some(number(config, "size")) }) { _ -> None }`.
+The compiler knows the rules of `Order`, so it knows which cases there have to be. Add a field with a rule of its own, and `text` does not compile until it has an answer for that too. The rows of the shop stay as they are.
 
-## Errors that come with Korvai
+## One type for a library
 
-`ask` fails with `AskError`, `sendWithin` with `Timeout`, and `spawnOn` with `SpawnError`. Treat each as a lower layer: wrap it at the call, so that your callers see your type and not how you got the answer.
+Between the layers of one program, let errors pass as they are. At the border of a library that is too much: its users would see how it works inside, and their rows would change with it. There, make one type of your own, and turn what comes from below into it with `mapFail`:
+
+{{motion border}}
 
 ```korvai run
 type StockMsg = Count(item: String, replyTo: Ref[Int])
-type StockError = NoAnswer(why: AskError) | SoldOut(item: String)
+pub type StockError = NoAnswer | SoldOut(item: String)
 
-fun count(stock: Ref[StockMsg], item: String): Int / {Actors, Fail[StockError]} = {
-  val n = mapFail({ ask(stock, { r -> Count(item, r) }, 1.second) }, NoAnswer)
+pub fun count(stock: Ref[StockMsg], item: String): Int / {Actors, Fail[StockError]} = {
+  val n = mapFail({ ask(stock, { r -> Count(item, r) }, 1.second) }) { _ -> NoAnswer }
   if n == 0 { fail(SoldOut(item)) } else { n }
 }
 
@@ -137,11 +239,26 @@ fun main() = {
 
 ```output
 SoldOut("tea")
-NoAnswer(Gone(Normal))
+NoAnswer
 ```
 
-## When not to wrap
+`mapFail(body, f)` runs `body`, and if that fails with `e`, the whole fails with `f(e)`. With several types, `f` needs a case for each: only `recover` lets errors pass.
+
+## Which one do I need?
+
+| I want to | Write |
+| --- | --- |
+| Say that something went wrong | `fail(SoldOut(sku))` |
+| Leave an error to whoever calls me | Nothing. It is in the row |
+| Handle one error, and let the others pass | `recover({ ... }) { x: OrderError -> ... }` |
+| Answer all of them, as the edge does | `recover` with a case for each type, and no `_`, so that a new error does not compile until it has an answer |
+| Go on without a result | `recover({ Some(...) }) { _ -> None }` |
+| Give each mistake in the input its own text | `match p.error`, with a case for each type |
+| Hide what is below, as a library does | `mapFail({ ... }) { ... }` |
+
+## What to keep in mind
 
 - **A bug is not an error.** Division by zero is a panic, which `recover` and `mapFail` don't see. Don't make a case for it.
-- **An actor doesn't have to handle everything.** Let it fail, and its supervisor starts it again. Its `decide` gets the error, so the type should say what is worth a restart.
-- **Don't wrap for each function.** A type with one case for every function that was passed on the way tells the reader nothing. A new layer is worth it when its callers would do something else with the error.
+- **An actor doesn't have to handle everything.** Let it fail, and its supervisor starts it again. Its `decide` gets the error, and needs a case for each type or `_`.
+- **A fiber fails into its scope.** A `recover` around the `fork` never sees that, so it does not compile if it has a case for such an error. Put it inside the fiber, or around the `scope`.
+- **Don't handle what you can't help.** A case that turns an error into a text tells the edge less than the error did. Leave it in the row.

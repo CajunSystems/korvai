@@ -477,6 +477,46 @@ class LiveClusterTest : KorvaiTest() {
     }
 
     @Test
+    fun `an Invalid from another node gets to its own case`() {
+        val source = """
+            type ZipError = NotAZip
+            value Zip(text: String) where text.size == 2 else NotAZip
+            value Age(n: Int) where n > 3
+            type Msg = Broken(e: Invalid[Any], to: Ref[String])
+            fun text(p: Problem[Zip]): String = match p.error { x: ZipError -> match x { NotAZip -> "no zip" }; x: BuiltinError -> p.message }
+            fun told(e: Invalid[Any]): String = recover({ fail(e); "" }) {
+              x: Invalid[Zip] -> "zip: " + x.problems.map(text).join(",")
+              x: Invalid[Any] -> "other: " + x.message
+            }
+            fun serve(): Unit / {Actor[Msg], Actors} = match receive() { Broken(e, to) -> { send(to, told(e)); serve() } }
+            val remote: Entry[Int, Msg] = entry({ _ -> serve() })
+            fun broken(zip: String, n: Int): Invalid[Any] = recover({ Zip(zip); Age(n); Invalid([]) }) { x: Invalid[Any] -> x }
+            fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(1.millis); await(n) }
+            fun main() = {
+              await(2)
+              if node() == Node("a") { await(1) } else {
+                Clock.sleep(200.millis) // long enough to be noticed
+                val told = recover({
+                  val s = spawnOn(Node("a"), remote, 0)
+                  [broken("a", 5), broken("ab", 1)].map({ e -> ask(s, { to -> Broken(e, to) }, 5.seconds) }).toString
+                }) { e: SpawnError -> e.toString
+                  e: AskError -> e.toString }
+                println(told)
+              }
+            }
+        """.trimIndent()
+        // On the other node a Zip has other errors, which the case over there knows nothing about.
+        val changed = source.replace("type ZipError = NotAZip", "type ZipError = NotAZip | TooLong")
+            .replace("NotAZip -> \"no zip\"", "NotAZip -> \"no zip\"; TooLong -> \"too long\"")
+        for ((there, zip) in listOf(source to "zip: no zip", changed to "other: NotAZip")) {
+            val home = folder()
+            val a = start(there, config("a", home))
+            assertEquals("[\"$zip\", \"other: does not meet n > 3\"]", start(source, config("b", home)).output())
+            assertEquals("", a.output())
+        }
+    }
+
+    @Test
     fun `a node that stops takes along what others started on it`() {
         val home = folder()
         val a = start(spawning.replace("await(1) }", "Clock.sleep(1.second) }"), config("a", home))

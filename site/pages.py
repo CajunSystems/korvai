@@ -15,7 +15,7 @@ GROUPS = [
         ("start", "Get started", CONTENT / "start.md", "Install Korvai, then run, test and build a first program."),
         ("tour", "Language tour", CONTENT / "tour.md", "The whole language: values, types, effects, handlers, concurrency, actors and modules."),
         ("testing", "Testing concurrency", CONTENT / "testing.md", "Find races and deadlocks with seeded runs, and break simulated clusters."),
-        ("errors", "Layering errors", CONTENT / "errors.md", "One type of error for each part of a program, and how to put them together with mapFail."),
+        ("errors", "Layering errors", CONTENT / "errors.md", "How errors get from the bottom of a program to its edge: several in one row, a case for each, and when to make one type of them."),
         ("calling-java", "Files, HTTP, databases", CONTENT / "calling-java.md", "Use the JDK and Java libraries behind effects of your own, with tests that need no Java."),
         ("examples", "Examples", CONTENT / "examples.md", "The complete source of every example program."),
     ]),
