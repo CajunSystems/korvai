@@ -70,7 +70,7 @@ class Lower(private val module: Module) {
         val owner = module.name
         for (d in module.decls) when (d) {
             is FunDecl -> {
-                if (d.body != null) funs[d] = IrFun(owner, d.name, emptyList(), d.params.zip(d.signature.params) { p, t -> Local(p.name, kind(t)) }, kind(d.signature.result), d.pos).also { it.mayPause = pauses(d.signature.row) }
+                if (d.body != null) funs[d] = IrFun(owner, if (d.receiver == null) d.name else "${d.receiver}\$${d.name}", emptyList(), d.params.zip(d.signature.params) { p, t -> Local(p.name, kind(t)) }, kind(d.signature.result), d.pos).also { it.mayPause = pauses(d.signature.row) }
                 declareDefaults(d.name, d.params, d.signature.params)
             }
             is TypeDecl -> d.ctors.forEach { declareDefaults(it.name, it.params, null) }

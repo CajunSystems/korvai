@@ -71,7 +71,7 @@ fun main() = {
 - `match` has to cover every case, and the error names the missing one. Guards don't count towards that.
 - Patterns are constructors, tuples, lists, literals, names and `_`.
 - `==` compares by value. Lists, maps and records never change. `p.copy(x = 5)` gives a record like `p` with another `x`; name as many fields as you like.
-- There is no null. What may be missing is an `Option`: `Some(x)` or `None`.
+- There is no null. What may be missing is an `Option`: `Some(x)` or `None`. `o.orElse { ... }` gives what to use, or `fail`s, if nothing is there: `text.toInt.orElse { 0 }`. `map` and `flatMap` go on with what is there.
 
 A list is also a queue: `xs.append(x)` puts something at the end, and `[first, ..rest]` takes the first. Both are fast, however long it is.
 
@@ -451,9 +451,9 @@ fun main() = match args() {
   names -> names.forEach { n -> println(greeting(n)) }
 }
 
-fun greeting(name: String): String / {Env} = match env("GREETING") {
-  Some(word) -> "${word}, ${name}"
-  None -> "Hello, ${name}"
+fun greeting(name: String): String / {Env} = {
+  val word = env("GREETING").orElse { "Hello" }
+  "${word}, ${name}"
 }
 
 test "greets as it is told" {

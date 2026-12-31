@@ -23,10 +23,7 @@ type ConfigError = Missing(key: String) | NotANumber(key: String)
 type StoreError = Full(size: Int)
 
 fun number(config: Map[String, String], key: String): Int / {Fail[ConfigError]} =
-  match config.get(key) {
-    None       -> fail(Missing(key))
-    Some(text) -> match text.toInt { None -> fail(NotANumber(key)); Some(n) -> n }
-  }
+  config.get(key).orElse { fail(Missing(key)) }.toInt.orElse { fail(NotANumber(key)) }
 
 fun save(items: List[Int], item: Int, size: Int): List[Int] / {Fail[StoreError]} =
   if items.size >= size { fail(Full(size)) } else { items.append(item) }
@@ -77,10 +74,7 @@ record Prices(all: Map[String, Int])
 
 fun total(o: Order): Int / {Files, Fail[OrderError | FileError | Invalid[Prices]]} = {
   val prices = readText("prices.json").parseJson[Prices]
-  o.lines.fold(0, { sum, l -> match prices.all.get(l.sku) {
-    Some(price) -> sum + price * l.qty
-    None        -> fail(SoldOut(l.sku))
-  } })
+  o.lines.fold(0, { sum, l -> sum + prices.all.get(l.sku).orElse({ fail(SoldOut(l.sku)) }) * l.qty })
 }
 
 // One error ends here, and two pass

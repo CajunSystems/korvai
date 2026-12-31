@@ -69,7 +69,7 @@ ok    runs out of coffee
 | `for`, `while` | `xs.forEach { x -> ... }`, `fold`, or tail recursion | There are no loops |
 | `try { } catch { }` | `recover({ ... }) { err -> ... }`, or `handle { ... } with x: StoreError -> ...` | Failure is the effect `Fail` |
 | `handle { handle { ... } with A { ... } } with B { ... }` | `handle { ... } with A { ... } with B { ... }` | One `handle` can have several parts |
-| `null` | `Option`: `Some(x)`, `None` | There is no null |
+| `null`, `x ?: 0`, `x.getOrElse(0)` | `Option`: `Some(x)`, `None`, and `x.orElse { 0 }`, also with `fail(...)` in it | There is no null. The block only runs for `None` |
 | `if xs.map { x -> x }.isEmpty { }` | `if (xs.map { x -> x }).isEmpty { }` | No trailing function in the head of `if` or `match` |
 | `(x) => x + 1`, `fn`, `lambda` | `{ x -> x + 1 }` | One syntax for function values |
 | `val f: () -> Int = { 1 }`, or `{ 1 }` as a result | `({ 1 })` | After `=` or `->` and as a statement, braces are a block. Parentheses make them a function without arguments |

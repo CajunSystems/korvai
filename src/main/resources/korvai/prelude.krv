@@ -19,6 +19,11 @@ pub extern type Task[A]
 
 pub type Option[A] = None | Some(value: A)
 
+// What is there, or what `other` gives, which only runs if there is nothing: `text.toInt.orElse { 0 }`, or `.orElse { fail(NoNumber) }`.
+fun Option.orElse[A, e](o: Option[A], other: () -> A / e): A / e = match o { Some(x) -> x; None -> other() }
+fun Option.map[A, B, e](o: Option[A], f: (A) -> B / e): Option[B] / e = match o { Some(x) -> Some(f(x)); None -> None }
+fun Option.flatMap[A, B, e](o: Option[A], f: (A) -> Option[B] / e): Option[B] / e = match o { Some(x) -> f(x); None -> None }
+
 // ---- Methods of built-in types: `value.name(args)` ----
 
 extern fun Any.toString[A](x: A): String
@@ -501,7 +506,15 @@ pub type FileProblem =
   | OtherProblem(message: String)
 pub record FileInfo(size: Int, isFolder: Boolean)   // the size of a folder is 0
 
-extern fun FileError.message(e: FileError): String   // for people to read
+// For people to read. Only the operation knows whether the file or its folder has to be there.
+fun FileError.message(e: FileError): String = e.path + ": " + match e.problem {
+  Missing -> "it is not there, or its folder is not"
+  NoAccess -> "no access"
+  NotText -> "it is not text in UTF-8"
+  WrongKind -> "a folder is where a file is needed, or the other way round"
+  NotEmpty -> "the folder is not empty"
+  OtherProblem(text) -> text
+}
 
 // Programs call the functions below. Only a handler has to do with the operations: a failure in one of its clauses would end
 // the whole `handle`, so they give a result, which the functions turn into a failure where they are called.

@@ -75,10 +75,7 @@ fun scripted[A, e](lines: List[String], body: () -> A / {Net | e}): A / {Clock, 
     handle body() with Net {
       readLine(sock) -> {
         Clock.sleep(40.millis)
-        match next() {
-          Some(line) -> resume(line)
-          None -> fail(Closed(sock.user))
-        }
+        resume(next().orElse { fail(Closed(sock.user)) })
       }
       writeLine(sock, line) -> resume(Console.println("[" + sock.user + "] " + line))
     }
