@@ -1,6 +1,6 @@
 # `Invalid[T]`: what was not valid
 
-A design, and nothing of it is built. It would come instead of `p.error.in[Signup]`, and it settles step 5 of [`failures.md`](failures.md#steps).
+A design. A [trial](#steps) in the checker worked, and nothing else is built. It would come instead of `p.error.in[Signup]`, and it settles step 5 of [`failures.md`](failures.md#steps).
 
 ## The problem
 
@@ -88,7 +88,7 @@ fun text(p: Problem[Any]): String = match p.error { ... }    // has to cover all
 | Case | What has to happen |
 | --- | --- |
 | **`parseJson` whose `T` is only known later:** `val r: Rates = text.parseJson` | The set waits until `T` is known, as `fail` with a value of unknown type does. If it never is, that is an error today already |
-| **An `Email` and a `Stay` made by hand** | `Fail[Invalid[Email] \| Invalid[Stay]]`. `{ e -> e.message }` around both compiles today, and then needs `x: Invalid[Any] -> x.message` |
+| **An `Email` and a `Stay` made by hand** | `Fail[Invalid[Email] \| Invalid[Stay]]`. `{ e -> e.message }` around both compiles today, and then needs `x: Invalid[Any] -> x.message`. The error says so |
 | **A generic record with a rule:** `Page[Order]` and `Page[Item]` | `Page(x, n)` does not know what `x` is while the program runs. So type arguments of one's own records do not tell two apart, and both in one set are refused, as for `Bad[Int]`. For Korvai's `List`, `Map`, `Option` and tuples they do |
 | **A generic function that makes a `Page[A]`** | `Fail[Invalid[Page[A]]]`. In it a `match` needs `_`, as nobody knows the rules of `A` |
 | **A case for `Invalid[Email]`, where the row says `Invalid[Any]`** | Allowed, and takes just those. `Invalid[Any]` stays in the row |
@@ -97,12 +97,13 @@ fun text(p: Problem[Any]): String = match p.error { ... }    // has to cover all
 | **A record that is a field of two others** | A bad `Zip` in a `Parcel` is in an `Invalid[Parcel]`, never in an `Invalid[Zip]`. So a case for `Invalid[Zip]` gets only those made alone |
 | **Another node** | The name of `T` goes along. An error that is not in the set over there arrives as `Unreadable(text)`, as now |
 | **Two records with the same name** from two modules | Two types, as they have different ids |
+| **A program with a type `Any` of its own** | It hides that of Korvai, as everywhere, so `Invalid[Any]` is about that one. Whoever needs both renames it |
 | **Printing** | `Invalid([Problem("to", NotAZip)])`, as now |
 
 ## What it costs
 
 - **A line for each type in each `match`.** Ten forms with an `Email` have ten times `x: EmailError -> emailText(x)`. Whoever does not want that writes one `match` for `Problem[Any]`, and has today's program.
-- **It changes programs.** Every written `Fail[Invalid]`, `x: Invalid` and `p: Problem` needs a type. The error says which one. In the tests, examples and guides of Korvai that is about 60 lines.
+- **It changes programs.** Every written `Fail[Invalid]`, `x: Invalid` and `p: Problem` needs a type. The error says which one. In the tests, examples and guides of Korvai that is about 60 lines. With `Invalid[Any]` in all of them, the tests that are there mean the same as before.
 - **A set can be a bit too big.** `Route(from, to)` with two good zips can only break its own rule, but a `match` on its errors asks for `ZipError` too.
 
 ## What changes in the compiler
@@ -116,7 +117,7 @@ fun text(p: Problem[Any]): String = match p.error { ... }    // has to cover all
 
 | Step | | Size |
 | --- | --- | --- |
-| 1 | A trial in the checker alone: `Invalid[T]` in sets, with the random programs. **If the result depends on the order of the lines, stop here** | M |
+| 1 | A trial in the checker alone: `Invalid[T]` in sets, with the random programs. **If the result depends on the order of the lines, stop here.** Done: it does not | M |
 | 2 | The runtime, `match` for the set of a record, `Any`, and all of the table above as tests, in both engines | L |
 | 3 | The guides, together with step 4 of [`failures.md`](failures.md#steps), so that they are written once | S |
 
