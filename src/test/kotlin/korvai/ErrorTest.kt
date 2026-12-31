@@ -218,6 +218,15 @@ class ErrorTest : KorvaiTest() {
         assertEquals("texts.krv:2:38: match does not cover Own, which Mine gives (test.krv:4)", load("$main\ntype Own = Own\nvalue Mine(n: Int) where n > 1 else Own", texts, "pub fun one(): Int = 1"))
     }
 
+    @Test
+    fun `of two types with the same name the message has the one that is missing`() {
+        fun lib(n: Int) = "pub type Bad = Bad$n\npub value V$n(n: Int) where n > 1 else Bad$n"
+        val source = "import one.{V1, Bad}\nimport two.{V2}\nfun f(e: RuleError): Int = match e { _: Bad -> 1; _: BuiltinError -> 2 }\nfun main() = ()"
+        fun load(source: String) = assertProblems { Korvai.load("test.krv", source) { path -> path.single().let { "$it.krv" to lib(if (it == "one") 1 else 2) } } }
+        assertEquals("test.krv:3:28: match does not cover Bad, which V2 gives (two.krv:2)", load(source))
+        assertEquals("test.krv:3:28: match does not cover Bad, which V1 gives (one.krv:2)", load(source.replace("{V1, Bad}", "{V1}").replace("{V2}", "{V2, Bad}")))
+    }
+
     private fun assertProblems(load: () -> Unit) = try {
         load()
         ""

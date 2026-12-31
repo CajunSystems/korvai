@@ -67,7 +67,8 @@ object Korvai {
         val cover = Exhaustive(given.keys.toList())
         val missing = modules.flatMap { it.matches }.mapNotNull { (pos, patterns) ->
             cover.missing(patterns)?.let { w ->
-                val d = given.keys.firstOrNull { Regex("_: ${it.name}(?!\\w)").containsMatchIn(w) }
+                // Two modules can have a type of the same name, so it also has to be one that is not covered.
+                val d = given.keys.firstOrNull { Regex("_: ${it.name}(?!\\w)").containsMatchIn(w) && Exhaustive(listOf(it)).missing(patterns) != null }
                 val what = w.removePrefix("_: ")
                 KorvaiError(pos, "match does not cover $what" + if (d == null) "" else ", ${given[d]}", ("make ${d?.name} pub, and ".takeIf { d != null && !d.isPub && d.pos.file != pos.file } ?: "") + "add a case for ${if (what == w) w else "x: $what"}, or end with _")
             }
