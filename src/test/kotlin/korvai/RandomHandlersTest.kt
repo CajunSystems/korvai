@@ -10,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Tag
 import org.junit.jupiter.api.assertThrows
 
 /** Runs random programs full of handlers. */
@@ -29,9 +30,9 @@ class RandomHandlersTest : KorvaiTest() {
         }
     }
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `many fibers share many handlers`() {
-        for (seed in 0 until 60) {
+        forSeeds(60) { seed ->
             val source = SharedHandlers(seed).program()
             val got = try {
                 output(::program, Korvai.load("test.krv", source))
@@ -113,10 +114,10 @@ class RandomHandlersTest : KorvaiTest() {
         assertTrue("deadlock" in e.msg, e.msg)
     }
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `a schedule is the same run on both engines`() {
         assumeTrue(!INTERPRET, "compares the engines, so only one of them has to run it")
-        for (seed in 0 until 60) {
+        forSeeds(60) { seed ->
             val random = Random(seed)
             val choices = (0 until 60).filter { random.nextInt(3) > 0 }.joinToString(",") { "$it=${random.nextInt(5)}/9" }
             // It fails, so that the report says all that has happened.
@@ -126,6 +127,18 @@ class RandomHandlersTest : KorvaiTest() {
             val expected = output({ m, h -> Compiled(m, Korvai.prelude, h) }, module)
             val got = output({ m, h -> Interpreter(m, Korvai.prelude, h) }, module)
             assertTrue("fork" in expected, expected)
+            if (got != expected) throw AssertionError("seed $seed gives\n$got\ninterpreted, and compiled\n$expected\n\n$source")
+        }
+    }
+
+    @Test @Tag(RANDOM)
+    fun `random programs do the same on both engines`() {
+        assumeTrue(!INTERPRET, "compares the engines, so only one of them has to run it")
+        forSeeds(60) { seed ->
+            val source = RandomHandlers(seed).program(3 + Math.floorMod(seed, 3))
+            val module = Korvai.load("test.krv", source)
+            val expected = output({ m, h -> Compiled(m, Korvai.prelude, h) }, module)
+            val got = output({ m, h -> Interpreter(m, Korvai.prelude, h) }, module)
             if (got != expected) throw AssertionError("seed $seed gives\n$got\ninterpreted, and compiled\n$expected\n\n$source")
         }
     }

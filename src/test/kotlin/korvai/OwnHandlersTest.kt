@@ -4,6 +4,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.fail
+import org.junit.jupiter.api.Tag
 
 /**
  * A handler takes what its own code performs, and what the type of a callback names. Random programs are written twice: with one effect for all handlers, and with one of
@@ -99,18 +100,18 @@ class OwnHandlersTest : KorvaiTest() {
         "error: " + e.errors.map { if ("this handler gets nothing" in it.msg) "nothing" else it.msg }.toSet()
     }
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `each handler gets what is meant for it`() {
-        val first = Integer.getInteger("korvai.first", 0)
+        var count = 0
         var good = 0
         var refused = 0
         var mixed = 0
-        val count = Integer.getInteger("korvai.programs", 300)
-        for (seed in first until first + count) {
+        forSeeds(300) { seed ->
+            count++
             val (one, many) = listOf(false, true).map { Maker(seed, it).program() }
             val expected = attempt(many)
             // An own error and one of a callback, of two types, in one row: that is refused, see docs/handlers.md. With a single type it is not.
-            if ("runs it where Fail is" in expected) { mixed++; continue }
+            if ("runs it where Fail is" in expected) { mixed++; return@forSeeds }
             // In which order the functions are checked must not matter.
             val shuffled = one.trim().lines().shuffled(Random(seed)).joinToString("\n", postfix = "\n")
             for (source in listOf(one, shuffled)) attempt(source).let { if (it != expected) fail("seed $seed gives\n$it\ninstead of\n$expected\n$source\n$many") }
@@ -118,7 +119,7 @@ class OwnHandlersTest : KorvaiTest() {
             if (expected.length > 40) good++
         }
         println("programs that say something: $good of $count, and refused: $refused, and $mixed for two types of errors")
-        assert(good > count / 4) { "only $good" }
+        assert(SECONDS != null || good > count / 4) { "only $good" }
     }
 
     @Test

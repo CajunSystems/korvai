@@ -57,11 +57,13 @@ not test that. Then put the code back. Run all four variants, as they differ in 
 After a change to the runtime, let the random programs run for longer, with seeds that nobody has tried:
 
 ```bash
-JAVA_TOOL_OPTIONS="-Dkorvai.programs=2000 -Dkorvai.first=100000" ./gradlew test --tests '*EndingHandlersTest*'
+./gradlew test -Pfirst=100000 -Pseconds=60 --tests '*EndingHandlersTest*'
 ```
 
 What only a race between threads shows, random programs may come to once in half a million. Then set up that very moment in `RuntimeTest`, whose tests
 see the inside of the runtime.
+
+A new random test takes its seeds from `forSeeds(n) { seed -> ... }` and has `@Tag(RANDOM)`. Then the nightly run has it too.
 
 A seed that fails is a bug until you know why it is not. Do not change the generator so that it avoids the case, unless the program is wrong by the
 rules in [`docs/semantics.md`](../../../docs/semantics.md), and then say which.

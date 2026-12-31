@@ -30,7 +30,7 @@ const val NATIVE_KORVAI = "build/native/korvai"
  * same whether a JVM or an executable made it.
  */
 private val NEED_A_JVM = setOf(
-    "both engines run the same schedules", "a schedule is the same run on both engines", "all that the classes in a jar refer to is there",
+    "both engines run the same schedules", "random programs do the same on both engines", "a schedule is the same run on both engines", "all that the classes in a jar refer to is there",
     "data of a compiled program survives the trip, and a field of the wrong type is noticed",
 )
 

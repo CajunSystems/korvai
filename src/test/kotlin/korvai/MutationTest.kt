@@ -8,6 +8,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Tag
 
 /** The effect `Mutation`: functions that use a `var` from outside. */
 class MutationTest : KorvaiTest() {
@@ -107,25 +108,25 @@ class MutationTest : KorvaiTest() {
      * Makes functions in many ways. If the checker says that one is pure, it has to give the same each time, and a `tick` that nothing
      * handles would end the run. No error can be about `Cell`, as each program handles that.
      */
-    @Test
+    @Test @Tag(RANDOM)
     fun `random functions without Mutation always give the same`() {
         var pure = 0
         var not = 0
-        for (seed in 0 until (Integer.getInteger("korvai.mutations") ?: 600)) {
+        forSeeds(600) { seed ->
             val source = RandomFunctions(Random(seed)).program()
             val module = try {
                 Korvai.load("test.krv", source)
             } catch (e: CompileErrors) {
                 assertTrue(e.errors.all { it.mutation || "Tick" in it.msg }, "seed $seed: $e\n\n$source")
                 not++
-                continue
+                return@forSeeds
             }
             pure++
             val out = ByteArrayOutputStream().also { program(module, Host(PrintStream(it))).runMain() }
             val (a, b) = out.toString().trim().split(" ")
             assertEquals(a, b, "seed $seed\n\n$source")
         }
-        assertTrue(pure > 50 && not > 50, "$pure pure and $not not")
+        assertTrue(SECONDS != null || pure > 50 && not > 50, "$pure pure and $not not")
     }
 }
 

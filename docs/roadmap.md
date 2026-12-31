@@ -166,7 +166,7 @@ are not settled.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | New seeds every night, in CI | S | Each check runs the same seeds, so it sees when an old bug comes back but finds no new one. A seed that fails becomes a test of its own |
+| 1 | New seeds every night, in CI. **There** | S | Each check runs the same seeds, so it sees when an old bug comes back but finds no new one. Every night the [random tests](handlers.md#how-it-is-tested) go on with others for four minutes each, in all four variants, and what fails becomes an issue. A seed that fails becomes a test of its own |
 | 2 | A wider model: `race`, fibers that run at once, actors and supervision | L | It has handlers, `resume`, errors, `timeout`, `finally` and one fiber at a time. With several at once there is more than one right result, so it has to say which ones are |
 | 3 | Real threads: a tool such as OpenJDK's `jcstress`, and long runs under load | M | A deterministic run does one thing at a time, so it cannot see a race inside the scheduler. For mailboxes, waking, and a body that moves to another fiber |
 | 4 | More faults in clusters | L | The same as [the first item of v0.6](#v06-clusters-in-production) |

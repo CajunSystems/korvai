@@ -1,0 +1,105 @@
+name: nightly
+
+# The random tests with programs that no run had before. The other checks always have the same ones, so that a pull request does not
+# fail for something that was there already. What fails here becomes an issue.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How many seconds each test goes on
+        default: "240"
+
+permissions:
+  contents: read
+
+env:
+  SECONDS_EACH: ${{ inputs.seconds || '240' }}
+
+jobs:
+  random:
+    name: ${{ matrix.task }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { task: test, part: 0 }
+          - { task: interpreterTest, part: 1 }
+          - { task: pausesTest, part: 2 }
+          - { task: pausesInterpreterTest, part: 3 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+            .github/workflows/check.yml
+      # Each night and each variant begins somewhere else, and run again at the same place. Steps of the golden ratio keep all of them far
+      # apart, however many there are: after three years still by hundreds of thousands, as quick tests get through that many.
+      - run: ./gradlew --continue "$TASK" -Pfirst=$(((RUN * 4 + PART) * 1236067977 % 2000000000)) "-Pseconds=$SECONDS_EACH"
+        env:
+          TASK: ${{ matrix.task }}
+          RUN: ${{ github.run_number }}
+          PART: ${{ matrix.part }}
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.task }}
+          path: build/test-results/${{ matrix.task }}/*.xml
+
+  # Many threads at once on the scheduler itself. It prints its seeds, but with threads those do not repeat a run.
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+            .github/workflows/check.yml
+      - run: ./gradlew stress "-Pseconds=$SECONDS_EACH"
+
+  report:
+    needs: [random, stress]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # There is none if only the stress test failed, or if a job ended before its tests did.
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          path: results
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: A random program fails in the nightly run
+        run: |
+          python3 .github/nightly.py results > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          # As long as one is open, the next nights add to it.
+          open=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number,title --jq "map(select(.title == \"$TITLE\"))[0].number // empty")
+          if [ -n "$open" ]; then gh issue comment "$open" --body-file report.md
+          else gh issue create --title "$TITLE" --body-file report.md --label bug; fi

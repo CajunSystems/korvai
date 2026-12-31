@@ -4,6 +4,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import org.junit.jupiter.api.Tag
 
 /** `parseJson`, `to`, `toJson` and `toText`. */
 class JsonTest : KorvaiTest() {
@@ -288,23 +289,25 @@ class JsonTest : KorvaiTest() {
         ),
     )
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `no text crashes it`() {
-        val random = Random(7)
         val parts = listOf("{", "}", "[", "]", ",", ":", "\"", "\\", "\\u00e9", "\\ud800", "1", "-", "0", ".", "e", "+", "true", "null", " ", "a", "\"a\":", "\"id\":1", "\u0000", "😀")
-        val texts = List(3_000) { List(random.nextInt(12)) { parts.random(random) }.joinToString("") }
-        val results = run(
-            """
-            $decls
-            fun once(s: String): String = recover({
-              val j = s.parseJson[Json]
-              if j.toText.parseJson[Json] == j { "ok" } else { "changed" }
-            }) { e -> if e.message.startsWith("line 1, column ") { "ok" } else { e.toString } } + recover({ s.parseJson[Order]; "" }) { _ -> "" }
-            fun all(n: Int): Unit / {Console} = if n > 0 { println(once(readLine())); all(n - 1) }
-            fun main() = all(${texts.size})
-            """,
-            texts,
-        ).split("\n")
-        assertEquals(emptyList(), texts.zip(results).filter { it.second != "ok" })
+        forSeeds(1) { seed ->
+            val random = Random(seed)
+            val texts = List(3_000) { List(random.nextInt(12)) { parts.random(random) }.joinToString("") }
+            val results = run(
+                """
+                $decls
+                fun once(s: String): String = recover({
+                  val j = s.parseJson[Json]
+                  if j.toText.parseJson[Json] == j { "ok" } else { "changed" }
+                }) { e -> if e.message.startsWith("line 1, column ") { "ok" } else { e.toString } } + recover({ s.parseJson[Order]; "" }) { _ -> "" }
+                fun all(n: Int): Unit / {Console} = if n > 0 { println(once(readLine())); all(n - 1) }
+                fun main() = all(${texts.size})
+                """,
+                texts,
+            ).split("\n")
+            assertEquals(emptyList(), texts.zip(results).filter { it.second != "ok" }, "seed $seed")
+        }
     }
 }

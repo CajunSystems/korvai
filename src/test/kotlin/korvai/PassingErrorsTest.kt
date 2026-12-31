@@ -7,18 +7,18 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.Tag
 
 /**
  * Runs random programs whose errors pass each `recover` that has no case for them. A model of the program knows all that it prints and in
  * which order: first the case, then the `finally` blocks that the error has left, from the inside to the outside.
  */
 class PassingErrorsTest : KorvaiTest() {
-    @Test
+    @Test @Tag(RANDOM)
     fun `an error gets to the innermost case that takes it`() {
-        val first = Integer.getInteger("korvai.first", 0)
         var passed = 0
         var past = 0
-        for (seed in first until first + Integer.getInteger("korvai.programs", 300)) {
+        forSeeds(300) { seed ->
             val model = Model(Random(seed))
             val functions = List(3) { model.start(4) }
             val source = model.prefix + model.own.joinToString("") + functions.mapIndexed { i, f -> "fun p$i() = { ${f.text} }\n" }.joinToString("") +

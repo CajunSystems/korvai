@@ -10,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Tag
 
 /** `Date`, `Time` and `Instant`. */
 class DateTest : KorvaiTest() {
@@ -99,10 +100,10 @@ class DateTest : KorvaiTest() {
         )
     }
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `patterns of dates agree with those of Java`() {
-        val random = Random(3)
-        repeat(3000) {
+        forSeeds(3000) { seed ->
+            val random = Random(seed)
             val d = LocalDate.of(random.nextInt(0, 10_000), random.nextInt(1, 13), random.nextInt(1, 29))
             val signs = List(2) { listOf("/", ".", "-", " ", "", ", ").random(random) }
             val parts = listOf("yyyy", listOf("MM", "M").random(random), listOf("dd", "d").random(random)).shuffled(random)
@@ -110,7 +111,7 @@ class DateTest : KorvaiTest() {
             val ours = try { DatePattern.of(pattern, true) } catch (_: BadPattern) { null }
             // Only where it is not clear where a number ends does it make no sense.
             assertEquals(listOf(0, 1).none { parts[it].length == 1 && signs[it] == "" }, ours != null, pattern)
-            if (ours == null) return@repeat
+            if (ours == null) return@forSeeds
             val text = d.format(DateTimeFormatter.ofPattern(pattern.replace("yyyy", "uuuu")))
             assertEquals(text, ours.write(d), pattern)
             assertEquals(Triple(d.year.toLong(), d.monthValue.toLong(), d.dayOfMonth.toLong()), assertNotNull(ours.read(text), "$pattern $text"))
