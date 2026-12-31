@@ -6,30 +6,28 @@ import java.time.Duration
 import kotlin.random.Random
 import kotlin.test.Test
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import org.junit.jupiter.api.Tag
 
 /**
  * Runs random programs whose handlers end while fibers still need them: clauses fail or do not resume, and what performs operations
  * is cancelled. What such a program comes to depends on the schedule, but some things have to be true of all, see [EndingHandlers].
  */
 class EndingHandlersTest : KorvaiTest() {
-    private val programs = Integer.getInteger("korvai.programs", 80)
-
-    @Test
+    @Test @Tag(RANDOM)
     fun `handlers end in a deterministic run`() = check(EndingHandlers.Place.SIMULATED)
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `handlers end on the live runtime`() = check(EndingHandlers.Place.LIVE)
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `handlers end around a deterministic run`() = check(EndingHandlers.Place.AROUND_SIMULATED)
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `handlers end around a live runtime`() = check(EndingHandlers.Place.AROUND_LIVE)
 
     private fun check(place: EndingHandlers.Place) {
-        val first = Integer.getInteger("korvai.first", 0)
         val wrong = mutableListOf<String>()
-        for (seed in first until first + programs) {
+        for (seed in seeds(80)) {
             val source = EndingHandlers(seed, place).program()
             val bytes = ByteArrayOutputStream()
             val out = PrintStream(bytes, true)

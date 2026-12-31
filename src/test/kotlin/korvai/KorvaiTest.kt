@@ -14,11 +14,29 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Tag
 
 /** Both engines have to pass every test. */
 internal val INTERPRET = isNative || System.getProperty("korvai.interpret") != null
 
 internal fun program(module: Module, host: Host = Host()) = Korvai.program(module, host, INTERPRET)
+
+/** The tag of a test that takes its programs or values from [seeds]. */
+const val RANDOM = "random"
+
+/** How long each of those tests goes on, for `-Pseconds`. Without that each does as much as in any other run. */
+internal val SECONDS: Long? = java.lang.Long.getLong("korvai.seconds")
+
+/**
+ * What a random test makes its programs from. Each run has the same [count] of them, so that it does not fail for something that was there
+ * before. `./gradlew test -Pfirst=5000 -Pseconds=60` goes on with others until the time is up, and with 0 seconds that is just one.
+ */
+internal fun seeds(count: Int): Sequence<Int> {
+    val first = Integer.getInteger("korvai.first", 0)
+    val seconds = SECONDS ?: return (first until first + count).asSequence()
+    val end = System.nanoTime() + seconds * 1_000_000_000
+    return generateSequence(first) { it + 1 }.takeWhile { it == first || System.nanoTime() < end }
+}
 
 abstract class KorvaiTest {
     /** Runs a program and returns what it printed. */
@@ -2502,13 +2520,13 @@ class CheckerTest : KorvaiTest() {
     }
 
     /** Against trying all values, for patterns that look at no more than two items of a list. */
-    @Test
+    @Test @Tag(RANDOM)
     fun `what a match covers is what its patterns match`() {
         val pos = Pos("test.krv", 1, 1)
-        val random = java.util.SplittableRandom(1)
         fun lists(items: List<Any?>): List<Any?> = (0..3).flatMap { n -> (0 until n).fold(listOf(emptyList<Any?>())) { all, _ -> all.flatMap { l -> items.map { l + it } } } }.map { listOf(it.toTypedArray()) }
         val inner = lists(listOf(true, false))
         val values = lists(inner)
+        var random = java.util.SplittableRandom()
         fun list(item: () -> Pattern) = ListPat(List(random.nextInt(3)) { item() }, listOf(null, WildPat(pos), VarPat("r", pos))[random.nextInt(3)], pos)
         fun pattern(depth: Int): Pattern = when {
             random.nextInt(4) == 0 -> WildPat(pos)
@@ -2516,18 +2534,21 @@ class CheckerTest : KorvaiTest() {
             else -> list { pattern(depth - 1) }
         }
         var covered = 0
-        repeat(1500) {
+        var all = 0
+        for (seed in seeds(1500)) {
+            all++
+            random = java.util.SplittableRandom(seed.toLong())
             val rows = List(1 + random.nextInt(7)) { pattern(2) }
             var left = values
             rows.forEachIndexed { i, p ->
                 val (now, later) = left.partition { match(p, it, null) !== NO_MATCH }
-                assertEquals(now.isNotEmpty(), Exhaustive().useful(rows.take(i), p))
+                assertEquals(now.isNotEmpty(), Exhaustive().useful(rows.take(i), p), "seed $seed, $rows")
                 left = later
             }
-            assertEquals(left.isEmpty(), Exhaustive().missing(rows) == null)
+            assertEquals(left.isEmpty(), Exhaustive().missing(rows) == null, "seed $seed, $rows")
             if (left.isEmpty()) covered++
         }
-        assertTrue(covered in 100..1400, "$covered")
+        assertTrue(SECONDS != null || covered in all / 15..all * 14 / 15, "$covered of $all")
     }
 
     @Test
@@ -4247,11 +4268,11 @@ class DataTest : KorvaiTest() {
         ),
     )
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `what is left of a list is a list like any other`() {
-        val random = java.util.SplittableRandom(1)
         var shared = 0
-        repeat(300) {
+        for (seed in seeds(300)) {
+            val random = java.util.SplittableRandom(seed.toLong())
             var mine: Any = listOf(Array(random.nextInt(200)) { it })
             var model = List(list(mine).size) { it as Any? }
             repeat(30) {

@@ -4,6 +4,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.fail
+import org.junit.jupiter.api.Tag
 
 /** Random functions that fail in several ways, for which a model knows the set of errors. The checker has to find the same one, whatever the order of the lines. */
 class ErrorSetsTest {
@@ -91,11 +92,10 @@ class ErrorSetsTest {
         e.errors.map { "${it.pos}: ${it.msg}" }
     }
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `the checker finds the set of errors that a program can fail with`() {
-        val first = Integer.getInteger("korvai.first", 0)
         val sizes = IntArray(TYPES + 1)
-        for (seed in first until first + Integer.getInteger("korvai.programs", 300)) {
+        for (seed in seeds(300)) {
             val r = Random(seed)
             val functions = ArrayList<Set<Int>>()
             val lines = ArrayList<String>()
@@ -226,11 +226,10 @@ class ErrorSetsTest {
     /** Whether each handler without a type gets a single one. */
     private fun clear(ps: List<Part>, known: List<Set<Int>>): Boolean = ps.all { it !is Around || (it.taken != ONLY || errors(it.parts, known).size == 1) && clear(it.parts, known) }
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `functions that call each other are the same in any order`() {
-        val first = Integer.getInteger("korvai.first", 0)
         val verdicts = IntArray(2)
-        for (seed in first until first + Integer.getInteger("korvai.programs", 300)) {
+        for (seed in seeds(300)) {
             val r = Random(seed)
             val n = r.nextInt(1, 5)
             val functions = List(n) { parts(r, 2, n) }

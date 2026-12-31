@@ -91,6 +91,16 @@ The callbacks of the last three do next to nothing, so this is the worst case.
   and `finally` blocks in between.
 - **`CancellationTest` and `EndingHandlersTest`** wait, end and clean up past a handler too.
 
+These and the other random tests have the same programs in each check. Every night they go on with new ones. To do that by hand, for a minute each, or to run the one program of a seed that failed:
+
+```bash
+./gradlew test -Pfirst=5000 -Pseconds=60
+```
+
+```bash
+./gradlew test -Pfirst=700160 -Pseconds=0 --tests '*ContinuationsTest*'
+```
+
 A handful of the 701 tests that there were depended on the old rule, all of them about just that. No example and nothing in the prelude did.
 
 ## Other ways

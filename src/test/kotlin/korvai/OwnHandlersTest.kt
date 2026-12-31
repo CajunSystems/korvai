@@ -4,6 +4,7 @@ import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.fail
+import org.junit.jupiter.api.Tag
 
 /**
  * A handler takes what its own code performs, and what the type of a callback names. Random programs are written twice: with one effect for all handlers, and with one of
@@ -99,14 +100,14 @@ class OwnHandlersTest : KorvaiTest() {
         "error: " + e.errors.map { if ("this handler gets nothing" in it.msg) "nothing" else it.msg }.toSet()
     }
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `each handler gets what is meant for it`() {
-        val first = Integer.getInteger("korvai.first", 0)
+        var count = 0
         var good = 0
         var refused = 0
         var mixed = 0
-        val count = Integer.getInteger("korvai.programs", 300)
-        for (seed in first until first + count) {
+        for (seed in seeds(300)) {
+            count++
             val (one, many) = listOf(false, true).map { Maker(seed, it).program() }
             val expected = attempt(many)
             // An own error and one of a callback, of two types, in one row: that is refused, see docs/handlers.md. With a single type it is not.
@@ -118,7 +119,7 @@ class OwnHandlersTest : KorvaiTest() {
             if (expected.length > 40) good++
         }
         println("programs that say something: $good of $count, and refused: $refused, and $mixed for two types of errors")
-        assert(good > count / 4) { "only $good" }
+        assert(SECONDS != null || good > count / 4) { "only $good" }
     }
 
     @Test

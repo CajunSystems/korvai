@@ -3,17 +3,17 @@ package korvai
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import org.junit.jupiter.api.Tag
 
 /**
  * Random programs in which clauses resume, do so late, in another fiber or not at all, and errors, limits of time and `finally` blocks
  * get in between. A [Model] of what [docs/semantics.md] says has to come to the same.
  */
 class ContinuationsTest : KorvaiTest() {
-    @Test
+    @Test @Tag(RANDOM)
     fun `resuming, giving up, failing and running out of time do what the model says`() {
-        val first = Integer.getInteger("korvai.first", 0)
         val wrong = mutableListOf<String>()
-        for (seed in first until first + Integer.getInteger("korvai.programs", 300)) {
+        for (seed in seeds(300)) {
             val (body, source) = Programs(seed).program()
             val expected = try { Model().run(body) } catch (_: Model.AtTheSameTime) { continue }
             val got = try { run(source).trim() } catch (e: CompileErrors) { e.errors.joinToString { it.msg } } catch (e: Throwable) { "$e" }
@@ -168,7 +168,7 @@ private sealed class Do {
 private const val EFFECTS = 3
 private const val TYPES = 2
 
-private class Programs(seed: Int) {
+private class Programs(private val seed: Int) {
     private val random = Random(seed)
     private var said = 0
 
@@ -188,7 +188,7 @@ private class Programs(seed: Int) {
             fun sleep(n: Int): Int / {Clock} = { Clock.sleep(n.millis); 0 }
             fun second(a: Int, b: Int): Int = b
             fun orNone(x: Option[Int]): Int = match x { Some(n) -> n; None -> -1 }
-            fun main() = Runtime.deterministic(1).run { println("= " + (${show(body)}).toString) }
+            fun main() = Runtime.deterministic($seed).run { println("= " + (${show(body)}).toString) }
         """.trimIndent()
     }
 

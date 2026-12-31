@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import org.junit.jupiter.api.Tag
 
 /** What checks the form of a text: `matches`, `isEmail` and the like. */
 class FormTest : KorvaiTest() {
@@ -20,9 +21,9 @@ class FormTest : KorvaiTest() {
 
     // ---- Patterns ----
 
-    @Test
+    @Test @Tag(RANDOM)
     fun `patterns match as those of Java`() {
-        val random = Random(7)
+        var random = Random(0)
         val atoms = listOf("a", "b", "c", ".", "[ab]", "[^a]", "[a-c]", "\\d", "\\w", "\\S", "1", "-", "[\\d-]", "\\.")
         fun part(depth: Int): String = when (random.nextInt(if (depth == 0) 3 else 6)) {
             0, 1, 2 -> atoms.random(random)
@@ -31,17 +32,18 @@ class FormTest : KorvaiTest() {
             else -> part(depth - 1) + part(depth - 1)
         }
         var good = 0
-        repeat(3000) {
+        for (seed in seeds(3000)) {
+            random = Random(seed)
             val pattern = part(3)
             val java = java.util.regex.Pattern.compile(pattern)
             repeat(20) {
                 val text = String(CharArray(random.nextInt(7)) { "abc1-.\n".random(random) })
                 val expected = java.matcher(text).matches()
                 if (expected) good++
-                assertEquals(expected, matches(pattern, text), "${brief(pattern, true)} and ${brief(text, true)}")
+                assertEquals(expected, matches(pattern, text), "seed $seed: ${brief(pattern, true)} and ${brief(text, true)}")
             }
         }
-        assertTrue(good > 3000, "only $good matched")
+        assertTrue(SECONDS != null || good > 3000, "only $good matched")
     }
 
     @Test

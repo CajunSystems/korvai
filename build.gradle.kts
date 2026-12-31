@@ -29,7 +29,11 @@ application {
 }
 
 tasks.withType<Test>().configureEach {
-    useJUnitPlatform()
+    // For the random tests alone: each goes on for so many seconds, with programs that no other run has.
+    val seconds = providers.gradleProperty("seconds").orNull
+    useJUnitPlatform { if (seconds != null) includeTags("random") }
+    seconds?.let { systemProperty("korvai.seconds", it) }
+    providers.gradleProperty("first").orNull?.let { systemProperty("korvai.first", it) }
     // Needs GraalVM; `nativeTest` runs it.
     exclude("korvai/NativeBuild*")
     // The test classes share nothing, so each gets its own JVM when there are cores to spare.
