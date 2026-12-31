@@ -366,6 +366,10 @@ class Lower(private val module: Module) {
                 is WildPat -> Unit
                 is VarPat -> out += Rename(bind(p.name, v.kind, mutable), v)
                 is LitPat -> out += TestLit(v, p.value)
+                is TypePat -> {
+                    out += TestType(v, p.decl.id)
+                    visit(p.inner, v)
+                }
                 is TuplePat -> parts(p.items, null)
                 is ListPat -> {
                     if (p.items.isNotEmpty() || p.rest == null) out += TestList(v, p.items.size, p.rest != null)

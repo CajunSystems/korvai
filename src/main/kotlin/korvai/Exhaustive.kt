@@ -1,7 +1,7 @@
 package korvai
 
-/** Pattern-match coverage (Maranget's usefulness check). */
-object Exhaustive {
+/** Pattern-match coverage (Maranget's usefulness check). [errors] are all types that a `RuleError` can have, or null if they are not known yet. */
+class Exhaustive(private val errors: List<TypeDecl>? = null) {
     /** An example value that no row of [rows] matches, or null if there is none. */
     fun missing(rows: List<Pattern>): String? = witness(rows.map { listOf(it) }, 1)?.single()
 
@@ -11,9 +11,10 @@ object Exhaustive {
     /** The lists with [size] items, or with that many or [more]. Patterns that look at fewer items see no difference between the latter. */
     private data class Length(val size: Int, val more: Boolean)
 
-    /** The constructor at the head of a pattern: a [CtorDecl], a tuple size or a literal; null for a variable. Lists have none, see [cases]. */
+    /** The constructor at the head of a pattern: a [CtorDecl], a tuple size or a literal; null for a variable. A [TypePat] has its [TypeDecl]. Lists have none, see [cases]. */
     private fun head(p: Pattern): Any? = when (p) {
         is CtorPat -> p.ctor
+        is TypePat -> p.decl
         is TuplePat -> p.items.size
         is LitPat -> listOf(p.value)
         else -> null
@@ -50,6 +51,7 @@ object Exhaustive {
         val p = rows.map { it[0] }.firstOrNull { !isOpen(it) } ?: return null
         return when (p) {
             is CtorPat -> if (rows.any { (it[0] as? CtorPat)?.onAny == true }) null else p.ctor.type.ctors
+            is TypePat -> errors
             is TuplePat -> listOf(p.items.size)
             is ListPat -> {
                 // From here on no pattern asks for an exact length, or for more items.
@@ -67,6 +69,7 @@ object Exhaustive {
 
     private fun describe(h: Any, args: List<String>) = when (h) {
         is CtorDecl -> h.name + if (args.isEmpty()) "" else args.joinToString(", ", "(", ")")
+        is TypeDecl -> "_: ${h.name}"
         is Int -> args.joinToString(", ", "(", ")")
         is Length -> (if (h.more) args + ".." else args).joinToString(", ", "[", "]")
         else -> show((h as List<*>)[0], true)

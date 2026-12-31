@@ -328,8 +328,8 @@ private class Emit(private val module: Module, private val lower: Lower) {
         ).astore(maker)
         for (d in module.decls) when (d) {
             is TypeDecl -> for (c in d.ctors) {
-                b.new_(CTOR).dup().string(c.name).loadConstant(c.params.size).string(d.id).string(d.shape).aload(maker).loadConstant(made.getValue(c))
-                b.invokespecial(CTOR, "<init>", method(VOID, STRING, INT, STRING, STRING, MAKER, INT)).putstatic(self, field(c), CTOR)
+                b.new_(CTOR).dup().string(c.name).loadConstant(c.params.size).string(d.id).string(d.shape).aload(maker).loadConstant(made.getValue(c)).loadConstant(if (c.tag.isError) 1 else 0)
+                b.invokespecial(CTOR, "<init>", method(VOID, STRING, INT, STRING, STRING, MAKER, INT, BOOLEAN)).putstatic(self, field(c), CTOR)
                 if (c.params.isEmpty()) dataClass(module.name, c).let { b.new_(it).dup().invokespecial(it, "<init>", method(VOID)).putstatic(self, only(c), DATA) }
             }
             is EffectDecl -> {
@@ -891,7 +891,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 if (arm.guard != null) condition(arm.guard, next)
                 body(arm.body)
                 b.labelBinding(next)
-                open = arm.guard != null || arm.steps.any { it is TestCtor || it is TestLit || it is TestList }
+                open = arm.guard != null || arm.steps.any { it is TestCtor || it is TestType || it is TestLit || it is TestList }
             }
             if (open) noMatch(e.subject, e.pos) else b.aconst_null().athrow()
         }
@@ -907,6 +907,10 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 is TestCtor -> {
                     load(s.value, Kind.REF)
                     b.instanceOf(dataClass(s.owner, s.ctor)).ifeq(fail)
+                }
+                is TestType -> {
+                    load(s.value, Kind.REF)
+                    b.string(s.type).invokestatic(OPERATORS, "isOf", method(BOOLEAN, OBJECT, STRING)).ifeq(fail)
                 }
                 is TestLit -> equal(s.value.kind, { load(s.value, it) }, { constant(s.literal, it) }, fail)
                 is TestList -> {

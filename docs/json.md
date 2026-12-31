@@ -41,13 +41,13 @@ fun handled(e: Event): String / {Fail[Invalid]} = match e.type_ {
 ## What it fails with
 
 ```korvai
-record Problem(at: String, error: AnyError)
+record Problem(at: String, error: RuleError)
 record Invalid(problems: List[Problem])
 
-type JsonError = MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
+type BuiltinError = Broken(rule: String) | MissingField | Expected(what: String, found: String) | Unreadable(reason: String) | ...
 ```
 
-A form with three wrong fields gives all three, so nobody has to send it three times. After 20 it stops. `e.message` is a text with one line for each, and `e.errors[JsonError]` has them
+A form with three wrong fields gives all three, so nobody has to send it three times. After 20 it stops. `e.message` is a text with one line for each, and `e.errors[BuiltinError]` has them
 as values, see [what a rule fails with](rules.md#what-it-fails-with). A text that is
 no JSON has one problem, as what comes after it means little.
 

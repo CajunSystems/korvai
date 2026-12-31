@@ -46,17 +46,35 @@ object Korvai {
         loadTyped(file, source, deny, libraries, sources).also {
             val shared = sharing(it).check()
             if (it.unsaid.isNotEmpty()) throw CompileErrors(shared.ifEmpty { it.unsaid })
-            val errors = (shared + Lifetimes(inOrder(it, prelude)).check() + neverGiven(it))
+            val errors = (shared + Lifetimes(inOrder(it, prelude)).check() + errors(it))
                 .sortedWith(compareBy({ e -> e.pos.file }, { e -> e.pos.line }, { e -> e.pos.col }))
             if (errors.isNotEmpty()) throw CompileErrors(errors)
         }
 
-    /** Where a program asks for errors of a type that nothing in it gives. In a library, somebody else may give them. */
-    private fun neverGiven(main: Module): List<KorvaiError> {
-        if ("main" !in main.values) return emptyList()
+    /**
+     * What is wrong with the errors that a `RuleError` can be, which are only known now that all modules are: a `match` without a
+     * case for one, or a question for a type that nothing gives. Without a `main`, somebody else may give that.
+     */
+    private fun errors(main: Module): List<KorvaiError> {
         val modules = inOrder(main, prelude)
-        val given = modules.flatMapTo(HashSet()) { it.given }
-        return modules.flatMap { it.asked }.filter { (d) -> d !in given }
+        val given = LinkedHashMap<TypeDecl, String>()
+        for (m in modules) m.given.forEach(given::putIfAbsent)
+        // Every program can get these from JSON or from another node. They come last, so that a type of the program is missed first.
+        val own = prelude.types.getValue("BuiltinError")
+        given.remove(own)
+        given[own] = "which Korvai gives itself"
+        for (d in given.keys) d.ctors.forEach { it.tag.isError = true }
+        val cover = Exhaustive(given.keys.toList())
+        val missing = modules.flatMap { it.matches }.mapNotNull { (pos, patterns) ->
+            cover.missing(patterns)?.let { w ->
+                // Two modules can have a type of the same name, so it also has to be one that is not covered.
+                val d = given.keys.firstOrNull { Regex("_: ${it.name}(?!\\w)").containsMatchIn(w) && Exhaustive(listOf(it)).missing(patterns) != null }
+                val what = w.removePrefix("_: ")
+                KorvaiError(pos, "match does not cover $what" + if (d == null) "" else ", ${given[d]}", ("make ${d?.name} pub, and ".takeIf { d != null && !d.isPub && d.pos.file != pos.file } ?: "") + "add a case for ${if (what == w) w else "x: $what"}, or end with _")
+            }
+        }
+        if ("main" !in main.values) return missing
+        return missing + modules.flatMap { it.asked }.filter { (d) -> d !in given }
             .map { (d, method, pos) -> KorvaiError(pos, "nothing in the program gives ${d.name} as an error, so $method never finds one", "ask for the type that comes after `else`") }
     }
 

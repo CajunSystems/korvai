@@ -138,7 +138,7 @@ Before 7 to 9, the runtime got simpler inside, as the bugs that `CancellationTes
   the same, and only blocks its thread where others leave it.
 - **Only a `Region` knows what is cancelled.** Deterministic runs kept a note of their own.
 
-Checks for rules, such as `text.isEmail` and `text.matches("[A-Z]{2}-[0-9]{4}")`, are there, and so are `Date`, `Time` and `Instant`, and [errors of your own](rules.md#what-it-fails-with) after `else`. `read` and `write` for a type wait until a program needs
+Checks for rules, such as `text.isEmail` and `text.matches("[A-Z]{2}-[0-9]{4}")`, are there, and so are `Date`, `Time` and `Instant`, and [errors of your own](rules.md#what-it-fails-with) after `else`. [One `match` for all errors](rules.md#one-match-for-all-errors) is checked by the compiler for the whole program. `read` and `write` for a type wait until a program needs
 them, see [`formats.md`](formats.md#not-in-this-round).
 
 ### Mixed workloads
@@ -163,7 +163,8 @@ are not settled.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
+| 1 | `p.error.in[Signup]`: a `match` that is complete for the errors of one record | M | Today it is complete for [all of the program](rules.md#one-match-for-all-errors). The compiler works out the set from the fields, so neither rows nor subtyping are needed, see [`rules.md`](rules.md#next-one-match-for-the-errors-of-a-record) |
+| 2 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
 
 ## At any time
 

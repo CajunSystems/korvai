@@ -198,7 +198,7 @@ class Checker {
         d as FunDecl
         d.ruled?.let { c ->
             val s = ctors.getValue(c)
-            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("AnyError"))), REmpty)
+            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("RuleError"))), REmpty)
             else TFun(s.type.params, s.type.result, invalid())
             funs[d] = Scheme(s.vars, type, d.params)
             return true
@@ -531,6 +531,9 @@ class Checker {
             is TTuple -> p.items.firstNotNullOfOrNull { problem(it, inField) }
             is Rigid -> null.also { if (!inField) sent += p.declared ?: p }
             is TCon -> when {
+                // It takes the text of its error along, for nodes that do not know the type.
+                isCon(p, "Problem") -> null
+                isCon(p, "RuleError") -> "a RuleError by itself, which can only be sent in a Problem"
                 isCon(p, "Task") -> "a Task, which belongs to its scope"
                 else -> p.args.firstNotNullOfOrNull { problem(it, inField) } ?: if (!seen.add(p.decl)) null else p.decl.ctors.firstNotNullOfOrNull { c ->
                     ctors.getValue(c).type.params.zip(c.params).firstNotNullOfOrNull { (ft, f) -> problem(ft, true)?.let { "$it (in ${c.name}.${f.name})" } }
@@ -1001,10 +1004,19 @@ class Checker {
         if (errors.size > sound) return
         val seen = ArrayList<Pattern>()
         for (arm in e.arms) {
-            if (!Exhaustive.useful(seen, arm.pattern)) error(arm.pattern.pos, "this case can never match")
+            if (!Exhaustive().useful(seen, arm.pattern)) error(arm.pattern.pos, "this case can never match")
             if (arm.guard == null) seen += arm.pattern
         }
-        Exhaustive.missing(seen)?.let { error(e.pos, "match does not cover $it", "add a case for $it") }
+        if (e.arms.any { hasType(it.pattern) }) module.matches += e.pos to seen
+        else Exhaustive().missing(seen)?.let { error(e.pos, "match does not cover $it", "add a case for $it") }
+    }
+
+    private fun hasType(p: Pattern): Boolean = when (p) {
+        is TypePat -> true
+        is TuplePat -> p.items.any(::hasType)
+        is ListPat -> p.items.any(::hasType)
+        is CtorPat -> p.args.any(::hasType)
+        else -> false
     }
 
     private fun pattern(p: Pattern, t: Ty, env: Env, mutable: Boolean, value: Trace.Span?) {
@@ -1015,6 +1027,15 @@ class Checker {
                 p.ty = t
             }
             is LitPat -> if (isCon(t, "Any")) p.onAny = true else expect(literal(p.value), t, p.pos)
+            is TypePat -> {
+                if (prune(t).let { it is TCon && !isCon(it, "RuleError") || it is TTuple || it is TFun }) error(p.pos, "a case with a type is for a RuleError, but this is a value of type ${TypePrinter().show(t)}")
+                else expect(con("RuleError"), t, p.pos)
+                val d = module.type(p.type)
+                val type = if (d == null) Var(false) else TCon(d, d.typeParams.map { Var(isRowName(it)) })
+                val why = if (d == null) "unknown type '${p.type}'" else if (d.typeParams.isEmpty()) noError(type) else "${p.type} is no type for an error, as it has type parameters"
+                if (why != null) error(p.pos, why) else p.decl = d!!
+                pattern(p.inner, type, env, mutable, value)
+            }
             is TuplePat -> {
                 val items = p.items.map { Var(false) }
                 expect(t, TTuple(items), p.pos)
@@ -1053,7 +1074,7 @@ class Checker {
                     check(s.value, t, env, at)
                     pattern(s.pattern, t, env, s.mutable, at.place?.since(start))
                     if (s.mutable) at = around.with(env.labels)
-                    if (s.pattern !is VarPat) Exhaustive.missing(listOf(s.pattern))?.let { error(s.pattern.pos, "this pattern does not match $it; use match") }
+                    if (s.pattern !is VarPat) Exhaustive().missing(listOf(s.pattern))?.let { error(s.pattern.pos, "this pattern does not match $it; use match") }
                 }
                 is Assign -> env.find(s.name)!!.let { v ->
                     captured(v, s.name, env, at, s.pos)
@@ -1296,7 +1317,7 @@ class Checker {
         if (why != null) return error(e.pos, why)
         val d = (p as TCon).decl
         e.shape = d.id
-        if (prelude.types[d.name] !== d) if (e.name == "toError") module.given += d else module.asked += Triple(d, e.name, e.pos)
+        if (prelude.types[d.name] !== d) module.asked += Triple(d, e.name, e.pos)
     }
 
     /** Why a value of type [t] cannot be an error in an `Invalid`, or null. */
@@ -1305,6 +1326,7 @@ class Checker {
         return when {
             t !is TCon || t.decl.ctors.isEmpty() -> "$shown is no type for an error"
             t.args.isNotEmpty() -> "$shown is no type for an error, as it has type parameters"
+            t.decl.pos.file == Natives.PRELUDE && t.decl.name != "BuiltinError" -> "$shown is no type for an error, as it is Korvai's own; put it into a type of the program"
             else -> unsendable(t)?.let { "$shown is no type for an error: it contains ${it.substringAfter("it contains ")}" }
         }
     }
@@ -1321,7 +1343,9 @@ class Checker {
             prune(e.ty!!).let { it is TCon && it.decl !== (type as TCon).decl } ->
                 error(pos, "this gives ${TypePrinter().show(prune(e.ty!!))}, but another rule of ${c.name} gives $shown", "use one type for all errors of ${c.name}")
         }
-        module.given += (type as TCon).decl
+        val d = (type as TCon).decl
+        if (c.isPub && !d.isPub) error(at, "${c.name} is pub, but its errors are of the private type $shown, which a match elsewhere cannot name", "make $shown pub")
+        module.given.putIfAbsent(d, "which ${c.name} gives (${c.pos.file}:${c.pos.line})")
     }
 
     /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. */
@@ -1533,7 +1557,7 @@ class Checker {
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 
         /** The methods whose first type parameter is a type of errors. */
-        val ERRORS = listOf("Any.toError", "AnyError.to", "Invalid.errors", "Invalid.describe")
+        val ERRORS = listOf("RuleError.to", "Invalid.errors", "Invalid.describe")
 
         /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
         val WRITTEN = mapOf(

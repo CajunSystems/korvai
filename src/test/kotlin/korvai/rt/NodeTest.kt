@@ -89,16 +89,19 @@ class CodecTest {
 
     @Test
     fun `an error of a type that a node does not have arrives as its text`() {
+        val shapes = "$shapes\nvalue Give(n: Int) where n > 1 else Dot"
         fun problem(n: ClusterNode, error: Any?) = DataV(n.constructor("prelude.Problem", "Problem")!!, arrayOf("a.b", error))
         val n = node(shapes)
         fun box(w: Long) = DataV(n.constructor("Shape", "Box")!!, arrayOf(w, DataV(n.constructor("prelude.Option", "None")!!, emptyArray())))
-        val day = DataV(n.constructor("prelude.DateError", "NoSuchDay")!!, emptyArray())
+        val day = DataV(n.constructor("prelude.BuiltinError", "NoSuchDay")!!, emptyArray())
         val v = DataV(n.constructor("prelude.Invalid", "Invalid")!!, arrayOf(persistentListOf<Any?>(problem(n, box(1)), problem(n, day), problem(n, box(2)))))
         fun read(by: ClusterNode) = Decoder(encode(TupleV(arrayOf(v, 7L)), n), by).let { d -> show(d.value()).also { assertTrue(d.atEnd()) } }
         assertEquals("(Invalid([Problem(\"a.b\", Box(1, None)), Problem(\"a.b\", NoSuchDay), Problem(\"a.b\", Box(2, None))]), 7)", read(node(shapes, "b")))
         val text = "(Invalid([Problem(\"a.b\", Described(\"Box(1, None)\")), Problem(\"a.b\", NoSuchDay), Problem(\"a.b\", Described(\"Box(2, None)\"))]), 7)"
         assertEquals(text, read(node("fun main() = ()", "b")))
-        assertEquals(text, read(node("type Shape = Box(w: Int, inner: Option[Int])\nfun main() = ()", "b")))
+        assertEquals(text, read(node("type Shape = Box(w: Int, inner: Option[Int])\nvalue Give(n: Int) where n > 1 else Box(1, None)\nfun main() = ()", "b")))
+        // It has the type, but nothing there gives it as an error, so no `match` has a case for it.
+        assertEquals(text, read(node(this.shapes, "b")))
     }
 
     @Test

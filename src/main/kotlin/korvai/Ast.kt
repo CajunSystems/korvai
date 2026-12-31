@@ -288,6 +288,11 @@ class LitPat(val value: Any, override val pos: Pos) : Pattern {
     /** See [CtorPat.onAny]. */
     var onAny = false
 }
+/** Of a `RuleError` that is of the type [type]. [inner] is a [VarPat] for it, or a [WildPat]. */
+class TypePat(val inner: Pattern, val type: String, override val pos: Pos) : Pattern {
+    /** Filled in by the [Checker]. */
+    lateinit var decl: TypeDecl
+}
 class TuplePat(val items: List<Pattern>, override val pos: Pos) : Pattern
 
 /** Of a list with exactly these [items], or with these at its start if there is a [rest]: a [VarPat] for all others, or a [WildPat]. */

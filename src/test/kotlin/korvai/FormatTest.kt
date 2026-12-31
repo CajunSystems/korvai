@@ -40,6 +40,22 @@ class FormatTest {
     }
 
     @Test
+    fun `cases with a type`() = assertLayout(
+        """
+        fun f(p: Problem): Int = match p.error {
+          x: BuiltinError if g(x) -> 1
+          _: EmailError -> 2
+        }
+        """,
+        """
+        fun f(p: Problem): Int = match p.error {
+        x :BuiltinError if g(x)->1
+           _:EmailError -> 2
+        }
+        """,
+    )
+
+    @Test
     fun `spaces are where they belong`() = assertLayout(
         """
         import a.{b, C}

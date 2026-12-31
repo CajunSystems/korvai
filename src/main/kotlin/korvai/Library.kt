@@ -45,11 +45,10 @@ class Library(prelude: List<Ctor>) {
     val functions: Map<String, Simple> = mapOf(
         "Any.toString" to Simple { a, _ -> show(a[0]) },
         // An error is itself: what its type is, it knows. After the arguments comes the type that is asked for.
-        "Any.toError" to Simple { a, _ -> a[0] },
         "asError" to Simple { a, _ -> a[0] },
         "brokenRule" to Simple { a, _ -> data("Broken", a[0]) },
-        "AnyError.to" to Simple { a, _ -> if (isError(a[0], a[1])) some(a[0]) else none },
-        "AnyError.message" to Simple { a, _ -> errorText(a[0]) },
+        "RuleError.to" to Simple { a, _ -> if (isError(a[0], a[1])) some(a[0]) else none },
+        "RuleError.message" to Simple { a, _ -> errorText(a[0]) },
         "Invalid.errors" to Simple { a, _ -> list((a[0] as DataV)[0]).map { (it as DataV)[1] }.filter { isError(it, a[1]) }.toPersistentList() },
 
         "Int.toDouble" to Simple { a, pos -> int(a[0], pos).toDouble() },
@@ -196,9 +195,9 @@ internal fun list(v: Any?) = v as PersistentList<Any?>
 @Suppress("UNCHECKED_CAST")
 internal fun map(v: Any?) = v as PersistentMap<Any?, Any?>
 
-/** What an `AnyError` tells people. */
+/** What a `RuleError` tells people. */
 fun errorText(error: Any?): String = (error as DataV).let { e ->
-    when (if (e.ctor.type.startsWith("prelude.")) e.ctor.name else "") {
+    when (if (e.ctor.type == "prelude.BuiltinError") e.ctor.name else "") {
         "Broken" -> "does not meet ${e[0]}"
         "MissingField" -> "this is missing"
         "Expected" -> "expected ${e[0]}, found ${e[1]}"

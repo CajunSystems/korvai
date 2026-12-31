@@ -33,7 +33,7 @@ interface Directory {
     fun entry(name: String): EntryV?
 }
 
-/** The type whose last field is an `AnyError`, of which nodes have not compared the type. */
+/** The type whose last field is a `RuleError`, of which nodes have not compared the type. */
 private const val PROBLEM = "prelude.Problem"
 
 private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY, BYTES, ERROR }
@@ -280,10 +280,11 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
         val text = string()
         val error = Decoder(blob(), node)
         return try {
-            error.value(depth + 1) as? DataV
+            // A `match` here has no case for a type that only other programs give as an error.
+            (error.value(depth + 1) as? DataV)?.takeIf { it.ctor.isError }
         } catch (_: Undecodable) {
             null
-        } ?: DataV(node.constructor("prelude.Described", "Described")!!, arrayOf(text))
+        } ?: DataV(node.constructor("prelude.BuiltinError", "Described")!!, arrayOf(text))
     }
 
     /** Grows as items arrive, since the count is only a claim. */

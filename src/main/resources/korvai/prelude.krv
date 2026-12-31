@@ -139,35 +139,37 @@ pub type Json =
 
 // What is wrong with some input. `at` is where: a line and column of a text that is not JSON, or a place in the JSON such as
 // orders[2].price. It is empty if it is all of it.
-pub record Problem(at: String, error: AnyError)
+pub record Problem(at: String, error: RuleError)
 pub record Invalid(problems: List[Problem])
 
-// An error of any type that has constructors, no type parameters and no functions in it. A `match` needs the type again:
-//   e.errors[EmailError].forEach { x -> match x { NotAnEmail -> ...; TooLong(n) -> ... } }
-pub extern type AnyError
-extern fun Any.toError[E](x: E): AnyError
-extern fun AnyError.to[E](error: AnyError): Option[E]                                 // None if it is of another type
+// What comes after an `else` in a rule: of any type that has constructors, no type parameters and no functions in it. A `match` has a case for each type that
+// a rule in the program gives, or ends with _:
+//   match p.error { x: EmailError -> ...; x: BuiltinError -> p.message }
+pub extern type RuleError
+extern fun RuleError.to[E](error: RuleError): Option[E]                               // None if it is of another type
 extern fun Invalid.errors[E](e: Invalid): List[E]                                     // those of this type, in the order of the problems
 extern fun Invalid.describe[E, e](e: Invalid, text: (E) -> String / e): Invalid / e   // with a text for people for each error of this type
 
-pub type RuleError = Broken(rule: String)   // of a rule without `else`
-pub type JsonError =
+// The errors that Korvai gives itself.
+pub type BuiltinError =
+  | Broken(rule: String)   // of a rule without `else`
   | MissingField
   | Expected(what: String, found: String)
   | Unreadable(reason: String)   // what is no JSON, or no text
-pub type DateError = NoSuchDay | NoSuchTime
-pub record Described(text: String)   // what `describe` makes of an error
+  | NoSuchDay
+  | NoSuchTime
+  | Described(text: String)   // what `describe` makes of an error, or a node of one that this program does not have
 
 // For people to read, as `describe` says it, or else as the error is printed. The first has a line for each problem.
 extern fun Invalid.message(e: Invalid): String
 extern fun Problem.message(p: Problem): String
-extern fun AnyError.message(error: AnyError): String
+extern fun RuleError.message(error: RuleError): String
 
-extern fun asError[E](x: E): AnyError
-extern fun brokenRule(rule: String): AnyError
+extern fun asError[E](x: E): RuleError
+extern fun brokenRule(rule: String): RuleError
 
 // What a constructor with rules gives: `x`, or a failure with the errors of those that are broken.
-fun made[A](broken: List[List[AnyError]], x: A): A / {Fail[Invalid]} =
+fun made[A](broken: List[List[RuleError]], x: A): A / {Fail[Invalid]} =
   match broken.flatMap({ errors -> errors }) {
     [] -> x
     errors -> fail(Invalid(errors.map { error -> Problem("", error) }))
