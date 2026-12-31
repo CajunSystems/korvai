@@ -705,16 +705,19 @@ pub fun loop[A, e](body: () -> A / e): Nothing / e = {
   loop(body)
 }
 
-// Runs `f` for all of them at the same time, or for `atMost` so many. The results are in the order of `xs`.
-pub fun par[A, B, e](xs: List[A], f: (A) -> B / e, atMost: Int = xs.size): List[B] / {Fiber | e} =
+// Runs `f` for all of them at the same time, or for `atMost` so many. The results are in the order of `xs`. No list has as many
+// as the default.
+pub fun par[A, B, e](xs: List[A], f: (A) -> B / e, atMost: Int = 2147483647): List[B] / {Fiber | e} = {
+  // Also for an empty list, or it would only show once there is something to do.
+  if atMost < 1 { panic("par needs an atMost of 1 or more, but this is ${atMost}") }
   if atMost >= xs.size { scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } } } else {
-    if atMost < 1 { panic("par needs an atMost of 1 or more, but this is ${atMost}") }
     var next = 0
     val done = handle {
       scope { xs.take(atMost).map { _ -> fork { inTurn(xs, f, []) } }.flatMap { t -> join(t) } }
     } with InTurn { nextIndex() -> { next = next + 1; resume(next - 1) } }
     done.sortBy { r -> match r { (i, _) -> i } }.map { r -> match r { (_, x) -> x } }
   }
+}
 
 effect InTurn { nextIndex(): Int }
 

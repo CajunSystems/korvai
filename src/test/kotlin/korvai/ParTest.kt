@@ -81,7 +81,9 @@ class ParTest : KorvaiTest() {
 
     @Test
     fun `none at a time makes no sense`() {
-        for (n in listOf(0, -1)) assertContains(panic("par([1, 2], { x -> x }, atMost = $n)"), "par needs an atMost of 1 or more, but this is $n")
+        for (n in listOf(0, -1)) for (xs in listOf("[1, 2]", "[]"))
+            assertContains(panic("val xs: List[Int] = $xs; par(xs, { x -> x }, atMost = $n)"), "par needs an atMost of 1 or more, but this is $n")
+        assertEquals("[]", main("val xs: List[Int] = []; println(par(xs) { x -> x }.toString)"))
         // An effect of the prelude that is not for programs.
         assertContains(errors("fun main() = println(nextIndex().toString)").single(), "nextIndex")
     }
