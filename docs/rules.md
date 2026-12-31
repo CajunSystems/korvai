@@ -70,16 +70,66 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 ```korvai
 record Problem(at: String, error: RuleError)
 record Invalid(problems: List[Problem])
+```
 
-type BuiltinError =                            // what Korvai gives itself
-  | Broken(rule: String)                       // a rule without else
-  | MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
-  | NoSuchDay | NoSuchTime
+`parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place.
+
+### `RuleError`: a type that every rule can extend
+
+An ordinary `type` is closed: all its constructors stand in one place. `RuleError` is open. Nobody lists what is in it, as each `else` adds the type of its error:
+
+```korvai
+type EmailError = NotAnEmail | Blocked(domain: String)
+type StayError = Backwards | TooLong(nights: Int)
+
+value Email(text: String) where text.isEmail else NotAnEmail         // EmailError is a RuleError now
+record Stay(from: Int, to: Int) where from < to else Backwards       // and so is StayError
+record Order(id: Int) where id > 0                                   // no else: this gives a BuiltinError
+```
+
+So in this program a `RuleError` is an `EmailError`, a `StayError` or a `BuiltinError`. There is nothing to declare, and no common type to keep up to date.
+
+- **Each type stays a type of its own.** An `EmailError` has its own constructors, and a `match` on one is complete with those two. `NotAnEmail` is an `EmailError` in the program, and becomes a
+  `RuleError` only when the rule is broken. There is no subtyping: a `List[EmailError]` is no `List[RuleError]`.
+- **Open for modules, closed for the program.** Any module can add a type, without a change to the others. When all of them are loaded, the compiler knows the whole set, so it can say
+  [which one a `match` forgot](#one-match-for-all-errors).
+- **Only rules add to it.** The program cannot make a `RuleError` by itself, so `Problem("email", NotAnEmail)` does not compile. What goes wrong elsewhere is an ordinary failure with its own type,
+  such as `Fail[HttpError]` or `Fail[Taken]`, and never gets in here.
+- **What can be in it:** any type with constructors, without type parameters and without functions in it.
+
+### `BuiltinError`: what Korvai says itself
+
+Some errors have no type of the program, as no `else` gave them. They are all of one type, an ordinary closed one, which is part of `RuleError` in every program:
+
+```korvai
+type BuiltinError =
+  | Broken(rule: String)
+  | MissingField
+  | Expected(what: String, found: String)
+  | Unreadable(reason: String)
+  | NoSuchDay
+  | NoSuchTime
   | Described(text: String)
 ```
 
-`parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place. A `RuleError` is an error of
-any type, and is only taken out by its type:
+| | When | `message` |
+| --- | --- | --- |
+| `Broken("id > 0")` | A rule without `else` is broken | `does not meet id > 0` |
+| `MissingField` | JSON has no such field, and it is no `Option` | `this is missing` |
+| `Expected("Int", "\"x\"")` | JSON has something else there, also a date that does not exist | `expected Int, found "x"` |
+| `Unreadable(...)` | The text is no JSON at all, or the bytes are no text | What is wrong with it |
+| `NoSuchDay`, `NoSuchTime` | The program makes a `Date(y, m, d)` or a `Time(h, m)` that does not exist | `there is no such day`, `there is no such time` |
+| `Described(text)` | `describe` gave an error this text, or it is from a node whose type is not here | The text |
+
+They have good texts already, so most programs need one case for all: `x: BuiltinError -> p.message`. To treat one differently, look into it:
+
+```korvai
+x: BuiltinError -> match x { MissingField -> "please fill this in"; _ -> p.message }
+```
+
+A rule with an `else` never gives a `Broken`. Whoever wants no text of Korvai for a rule gives it an `else`.
+
+### Taking errors out by their type
 
 ```korvai
 recover({ register(signup(body)) }) { e ->
@@ -141,7 +191,22 @@ errors.krv:2:32: error: match does not cover PhoneError, which Phone gives (sign
 - **Two types with the same name** from two modules cannot be imported into one file, so they cannot be in one `match`. One of them needs another name.
 - **A module that others use** should end such a `match` with `_`. It is checked again in each program, with the types of that, and may miss some.
 
-Later, with types that the compiler derives, there could be a `match p.error.in[Signup]`, which is complete for just the errors of a `Signup`. The cases would look the same.
+### Next: one match for the errors of a record
+
+Planned, and not there yet. `p.error.in[Signup]` would be an `Option`, with an error that a `Signup` can have, and the compiler would work out which those are from its fields:
+
+```korvai
+fun formText(p: Problem): String = match p.error.in[Signup] {
+  Some(x: EmailError)   -> "Please check your address"
+  Some(x: StayError)    -> "Please check the dates"
+  Some(x: BuiltinError) -> p.message
+  None                  -> text(p)     // no error that a Signup can have
+}
+```
+
+- A new field `phone: Phone` shows this `match`, and a new error of an `Invoice` does not.
+- It is an `Option`, as an `Invalid` does not say which type it came from.
+- The rows stay as they are, and there is no subtyping. That would not help: which errors a `Signup` has depends on its fields, and not on what its errors have in common.
 
 ### Why the row does not say which errors
 

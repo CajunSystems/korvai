@@ -478,8 +478,9 @@ ok    a copy is checked too
 ```
 
 - **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure.
-- **An `Invalid` holds errors of any type,** each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete.
-- **One `match` covers all errors of the program.** `text` has a case for each type that comes after an `else` somewhere, and one for `BuiltinError`, which are Korvai's own. Without one of them it does not compile. A `match` that ends with `_` needs only the types it cares about.
+- **`RuleError` is an open type.** Each `else` adds its type to it, so nobody keeps a list. `BuiltinError` is the part that Korvai gives itself: a missing field, a wrong type in JSON, a rule without `else`.
+- **An `Invalid` holds a list of them,** each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete.
+- **One `match` covers all errors of the program.** `text` has a case for each type that comes after an `else` somewhere, and one for `BuiltinError`. Without one of them it does not compile. A `match` that ends with `_` needs only the types it cares about.
 - **Making one can fail,** so `Email(input)` and `copy` have `Fail[Invalid]` in the row, as `parseJson` does.
 - **Constants cannot:** `Stay(1, 5)` is checked by the compiler and needs nothing in the row. `Stay(5, 1)` does not compile.
 - **A `value` is a record with one field,** and in JSON it is just that: `"ann@example.com"`. It is useful without rules as well, as nobody mixes up a `value UserId(id: Int)` with a `value OrderId(id: Int)`.
