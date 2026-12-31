@@ -32,7 +32,11 @@ tasks.withType<Test>().configureEach {
     // For the random tests alone: each goes on for so many seconds, with programs that no other run has.
     val seconds = providers.gradleProperty("seconds").orNull
     useJUnitPlatform { if (seconds != null) includeTags("random") }
-    seconds?.let { systemProperty("korvai.seconds", it) }
+    if (seconds != null) {
+        systemProperty("korvai.seconds", seconds)
+        // How far it gets depends on the time, so having passed before says nothing.
+        outputs.upToDateWhen { false }
+    }
     providers.gradleProperty("first").orNull?.let { systemProperty("korvai.first", it) }
     // Needs GraalVM; `nativeTest` runs it.
     exclude("korvai/NativeBuild*")

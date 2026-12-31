@@ -43,8 +43,9 @@ jobs:
             **/*.gradle*
             **/gradle-wrapper.properties
             .github/workflows/check.yml
-      # Each night and each variant has seeds of its own. Run again, it has the same.
-      - run: ./gradlew --continue "$TASK" -Pfirst=$(((RUN * 4 + PART) * 100000)) "-Pseconds=$SECONDS_EACH"
+      # Each night and each variant begins somewhere else, and run again at the same place. Steps of the golden ratio keep all of them far
+      # apart, however many there are: after three years still by hundreds of thousands, as quick tests get through that many.
+      - run: ./gradlew --continue "$TASK" -Pfirst=$(((RUN * 4 + PART) * 1236067977 % 2000000000)) "-Pseconds=$SECONDS_EACH"
         env:
           TASK: ${{ matrix.task }}
           RUN: ${{ github.run_number }}
