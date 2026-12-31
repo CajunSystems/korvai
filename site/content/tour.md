@@ -387,7 +387,7 @@ fun main() = {
   val c = spawn("counter") { counter(0) }
   send(c, Inc(2))
   send(c, Inc(3))
-  println(ask(c, { r -> Get(r) }, 1.second).toString)
+  println(handle ask(c, { r -> Get(r) }, 1.second).toString with e: AskError -> "no answer: ${e}")
 }
 ```
 

@@ -140,6 +140,52 @@ class WithTest : KorvaiTest() {
     }
 
     @Test
+    fun `a named error in fibers, races, limits, actors and finally blocks`() = assertEquals(
+        """
+            ["-1", "text two", "3"]
+            ["-1", "text two", "3"]
+            ["-1", "text two", "2"]
+            ["-1", "text two", "3"]
+            bad 2
+            -7
+            text two
+            inner
+            text two
+        """.trimIndent().trim(),
+        main(
+            """
+              // in fibers, races and timeouts of the callback
+              println([1, 2, 3].map({ n -> show({ one({ race([{ work(n) }, { Clock.sleep(1.minute); 9 }]) }, { _ -> -1 }) }) }).toString)
+              println([1, 2, 3].map({ n -> show({ one({ match (timeout(1.minute) { work(n) }) { Some(k) -> k; None -> 0 } }, { _ -> -1 }) }) }).toString)
+              println([1, 2, 3].map({ n -> show({ one({ par([n, 5]) { k -> work(k) }.size }, { _ -> -1 }) }) }).toString)
+              println([1, 2, 3].map({ n -> show({ one({ scope { join(fork { work(n) }) } }, { _ -> -1 }) }) }).toString)
+              // the answer of the case fails, with the same type
+              println(show({ one({ work(1) }, { x -> fail(Bad(x.n + 1)) }) }))
+              // an actor that is gone, next to an error of the caller
+              val a = spawn("a") { match receive() { Get(_) -> () } }
+              println(show({ quietly({ ask(a, { r -> Get(r) }, 1.second) }, -7) }))
+              println(show({ quietly({ work(2) + ask(a, { r -> Get(r) }, 1.second) }, -7) }))
+              // finally blocks run after the case, however far it goes
+              println(show({ one({ try { work(2) } finally { println("inner") } }, { _ -> -1 }) }))
+            """,
+            """
+            record Bad(n: Int)
+            type M = Get(r: Ref[Int])
+            fun one[A, e](f: () -> A / {Fail[Bad] | e}, or: (Bad) -> A / e): A / e = handle f() with x: Bad -> or(x)
+            fun quietly[A, e](f: () -> A / {Fail[AskError] | e}, or: A): A / e = handle f() with _: AskError -> or
+            fun work(n: Int): Int / {Fail[Bad | String], Clock} = { Clock.sleep(1.millis); if n == 1 { fail(Bad(1)) }; if n == 2 { fail("two") }; n }
+            fun show[e](f: () -> Int / {Fail[Bad | String] | e}): String / e = handle f().toString with x: Bad -> "bad ${'$'}{x.n}" with s: String -> "text ${'$'}{s}"
+            """,
+        ),
+    )
+
+    @Test
+    fun `korvai why knows a part for an error`() {
+        val out = Korvai.why("test.krv", "$errors\nfun f() = handle { println(\"a\"); save(1) } with _ -> 1", "Console").joinToString("\n")
+        assertContains(out, "'f' calls handle with a function")
+    }
+
+    @Test
     fun `main refuses an error that nobody handles, unless its type names it`() {
         val all = errors("$errors\nfun main() = println(save(1).toString)")
         assertEquals(1, all.size)

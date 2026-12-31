@@ -1996,7 +1996,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             if (prune(v) is Errors) error(pos, "the result of ${c.name} has the type of the error, which can be ${TypePrinter().show(v)}", "handle all but one of them first")
         }
 
-        val what = op?.let { "${it.effect.name}.${it.name}" } ?: if (site is Call && isWith(site)) "with" else c.name
+        val what = op?.let { "${it.effect.name}.${it.name}" } ?: if (site is Call && isWith(site)) "handle" else c.name
         resuming = what == "resume" && c.decl == null
         perform(c.type.row, at, pos, what)
         resuming = false

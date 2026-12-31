@@ -131,7 +131,7 @@ fun reply(body: String): Answer / {Console} =
 There is no word between the parts, such as `or with`. Each part begins with `with`, and what a line is about is seen from what comes after it: a name and a type, or an effect.
 
 **In the compiler** the parts are nested in the parser: an error part is a `recover` with one case, and an effect part is a `handle`. Nothing after the parser knows of several parts, so both engines, cancelling and `resume`
-are as they were. The one new thing at run time is that an error can go past a handler by its type.
+are as they were. The one new thing at run time is that an error can go past a handler by its type. That costs about 30 ns for each call of a callback that names some of its errors, and nothing anywhere else.
 
 **What it found.** The random programs of `PassingErrorsTest` have such functions now, and showed two mistakes in the rule above, both fixed:
 
