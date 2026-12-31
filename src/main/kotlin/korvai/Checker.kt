@@ -1882,7 +1882,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun shape(e: Select, t: Ty) {
         try {
             val shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }
-            val text = shape.of(t)
+            val text = if (e.name == "toRecord") shape.ofTexts(t) else shape.of(t)
             e.shape = text
             if (e.name != "toJson") lastly += { e.shape = text + OF + (idOf(con("Invalid", t)) as InvalidId).name }
             if (e.name != "toJson") e.checks = shape.checks
@@ -1891,9 +1891,10 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             val message = when (type) {
                 is Var -> "${e.name} needs a type that is known here"
                 is Rigid -> "${e.name} needs a type that is known here, but it has ${p.what}"
-                else -> "${TypePrinter().show(t)} has no JSON: it is or contains ${p.what}"
+                else -> if (e.name == "toRecord") "${TypePrinter().show(t)} cannot be made from texts: it is or contains ${p.what}"
+                else "${TypePrinter().show(t)} has no JSON: it is or contains ${p.what}"
             }
-            error(e.pos, message, p.fix)
+            error(e.pos, message, if (type is Var && e.name == "toRecord") "write the type, as in toRecord[Order]()" else p.fix)
         }
     }
 
@@ -2260,7 +2261,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val NO_HANDLERS = setOf("Fiber", "Actor", "Actors", "Supervision", "Mutation", "Gen")
 
         /** The methods that read or make JSON. Each has one type parameter, which says for what. */
-        val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
+        val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json", "Map.toRecord")
 
         /** The methods whose first type parameter is a type of errors. */
         val ERRORS = listOf("RuleError.to", "Invalid.errors")

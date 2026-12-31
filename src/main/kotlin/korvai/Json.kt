@@ -240,7 +240,12 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     }
 
     /** Makes the value that [json] stands for, but does not know yet whether that is good if there are types with rules in it. */
-    fun read(json: DataV, shape: String): Reading = Reading().also {
+    fun read(json: DataV, shape: String): Reading = read(json, shape, Reading(false))
+
+    /** The same for a record that is made from texts, whose [JsonShape.ofTexts] is [shape]. */
+    fun readTexts(texts: Map<*, *>, shape: String): Reading = read(obj(texts.map { (k, v) -> k to library.data("JsonText", v) }), shape, Reading(true))
+
+    private fun read(json: DataV, shape: String, to: Reading): Reading = to.also {
         try {
             it.start(read(json, shape(shape), null, 0, it))
         } catch (e: Enough) {
@@ -254,7 +259,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     }
 
     /** Finds out what is wrong with a value. Problems are in the order of the JSON, so they wait until the rules before them have been asked. */
-    class Reading {
+    class Reading(internal val fromTexts: Boolean) {
         /** A record whose rules are still to be asked. [from] is the first of the [steps] that are about something in it. */
         private class Ask(val check: Int, val record: DataV, val at: Place?, val from: Int)
 
@@ -333,6 +338,17 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
         }
         fun wrong(expected: String) = problem(library.data("Expected", expected, found(json)))
         if (depth > MAX_DEPTH) return problem(library.data("Unreadable", DEEP))
+        if (to.fromTexts && kind == "JsonText") {
+            val text = json[0] as String
+            when (shape) {
+                Plain.INT -> return whole(text) ?: wrong("Int")
+                Plain.DOUBLE -> return decimal(text) ?: wrong("Double")
+                Plain.BOOLEAN -> return text.toBooleanStrictOrNull() ?: wrong("true or false")
+                // What somebody left out is an empty cell or field.
+                is OptionOf -> if (text == "") return library.none
+                else -> {}
+            }
+        }
         return when (shape) {
             Plain.JSON -> json
             Plain.INT -> if (kind == "JsonInt") json[0] else wrong("Int")

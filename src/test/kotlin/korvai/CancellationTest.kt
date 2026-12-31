@@ -163,6 +163,7 @@ class CancellationTest : KorvaiTest() {
         "a request" to "withHttpAnswers({ r -> { Clock.sleep(1.millis); jsonResponse(200, r.url) } }) { recover({ val r = httpGet(\"a\").orBadStatus; if r.json[String]() != \"a\" || r.text == \"a\" { note(\"wrong\") } }) { _: HttpError -> note(\"wrong\") } }",
         "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
         "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
+        "a rule for a record of texts that is broken" to "{ recover({ emptyMap().put(\"n\", \"3\").toRecord[Evens](); note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
         "a rule in JSON that leaves the stack" to "{ recover({ val d = \"[5000, 5001]\".parseJson[List[Deep]]; if d.size != 2 { note(\"wrong\") } }) { _: Invalid[Any] -> note(\"wrong\") }; () }",
         "a copy that breaks a rule" to "{ recover({ Even(2).copy(n = 3 * begins()); note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
         "fail" to "failIn(\"cleanup\")",
@@ -239,6 +240,7 @@ class CancellationTest : KorvaiTest() {
             record Three(b: One, a: Else, c: Two)
             fun three(): Invalid[Three] = recover({ "{\"b\": 5, \"a\": 5, \"c\": 5}".parseJson[Three]; Invalid([]) }) { e -> e }
             value Even(n: Int) where n % 2 == 0
+            record Evens(n: Even)
             value Deep(n: Int) where count(n) == n
             fun count(n: Int): Int = if n == 0 { 0 } else { 1 + count(n - 1) }
             // Not a constant, so that the program asks the rule.

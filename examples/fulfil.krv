@@ -6,48 +6,39 @@
 
 // ---- What an order is ----
 
-type LineError = Fields(found: Int) | NoNumber(field: String, text: String) | NoDay(text: String)
 type OrderError = BadSku | BadEmail | NoneOrdered
 
 value Sku(text: String) where text.matches("[A-Z]{2}-[0-9]{4}") else BadSku
 value Email(text: String) where text.isEmail else BadEmail
 value Quantity(count: Int) where count > 0 else NoneOrdered
 
+// The names are those in the first line of the file
 record Order(id: Int, sku: Sku, quantity: Quantity, email: Email, day: Date)
 
 // What is wrong with a line, for people
-record BadLine(line: Int, problem: String)
+record BadLine(line: Int, problems: List[String])
 
-fun order(line: String): Order / {Fail[LineError | Invalid[Sku] | Invalid[Quantity] | Invalid[Email]]} =
-  match line.split(",").map({ f -> f.trim }) {
-    [id, sku, quantity, email, day] ->
-      Order(
-        number("id", id),
-        Sku(sku),
-        Quantity(number("quantity", quantity)),
-        Email(email),
-        day.toDate.orElse { fail(NoDay(day)) },
-      )
-    fields -> fail(Fields(fields.size))
-  }
+record WrongCells(found: Int, expected: Int)
 
-fun number(field: String, text: String): Int / {Fail[LineError]} = text.toInt.orElse { fail(NoNumber(field, text)) }
-
-fun text(e: LineError): String = match e {
-  Fields(n) -> "expected 5 fields, found ${n}"
-  NoNumber(field, text) -> "${field}: '${text}' is no number"
-  NoDay(text) -> "day: '${text}' is no day such as 2026-12-31"
+// All that is wrong with a line comes at once, so that nobody has to send the file three times
+fun order(names: List[String], line: String): Order / {Fail[WrongCells | Invalid[Order]]} = {
+  val cells = cells(line)
+  if cells.size != names.size { fail(WrongCells(cells.size, names.size)) }
+  names.zip(cells).fold(emptyMap(), { all, (name, cell) -> all.put(name, cell) }).toRecord[Order]()
 }
+
+fun cells(line: String): List[String] = line.split(",").map { c -> c.trim }
 
 type Line = Good(order: Order) | Bad(line: BadLine)
 
-// The first line has the names of the fields
-fun lines(csv: String): List[Line] =
-  numbered(csv.split("\n")).drop(1).filter { (_, l) -> l.trim != "" }.map { (n, l) -> line(n, l) }
+fun lines(csv: String): List[Line] = match numbered(csv.split("\n")) {
+  [(_, names), ..rest] -> rest.filter({ (_, l) -> l.trim != "" }).map { (n, l) -> line(n, cells(names), l) }
+  [] -> []
+}
 
-fun line(n: Int, text_: String): Line = recover({ Good(order(text_)) }) {
-  e: LineError -> Bad(BadLine(n, text(e)))
-  e: Invalid[Any] -> Bad(BadLine(n, e.message))
+fun line(n: Int, names: List[String], text: String): Line = recover({ Good(order(names, text)) }) {
+  e: WrongCells -> Bad(BadLine(n, ["expected ${e.expected} cells, found ${e.found}"]))
+  e: Invalid[Order] -> Bad(BadLine(n, e.message.split("\n")))
 }
 
 fun numbered(xs: List[String]): List[(Int, String)] =
@@ -121,7 +112,7 @@ val someOrders = [
   "id,sku,quantity,email,day",
   "1,AB-1234,2,ann@a.org,2026-12-31",
   "",
-  "2,AB-1234,x,ann@a.org,2026-12-31",
+  "2,AB-12,x,ann@a.org,2026-13-31",
   "3,CD-0001,9,bo@b.org,2026-12-31",
   "4,XX-0000,1,bo@b.org,2026-12-31",
   "5,EE-0000,1,bo@b.org,2026-12-31",
@@ -146,7 +137,11 @@ test "a day of orders" {
       assert(r.ship.map({ s -> s.id }) == [1])
       assert(r.wait.map({ d -> (d.id, d.until.toString) }) == [(3, "2027-01-04"), (3, "2027-01-04")])
       assert(r.unknown == [NoAnswer(4, "there is no XX-0000"), NoAnswer(5, "http://stock/stock/EE-0000: the server answered 503")])
-      assert(r.bad == [BadLine(4, "quantity: 'x' is no number"), BadLine(8, "NoneOrdered"), BadLine(9, "expected 5 fields, found 3")])
+      assert(r.bad == [
+        BadLine(4, ["sku: BadSku", "quantity: expected Int, found \"x\"", "day: expected a date such as 2026-12-30, found \"2026-13-31\""]),
+        BadLine(8, ["quantity: NoneOrdered"]),
+        BadLine(9, ["expected 5 cells, found 3"]),
+      ])
     }
   }
 }
