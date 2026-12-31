@@ -235,4 +235,19 @@ class FilesTest : KorvaiTest() {
         """
         assertEquals("the same", run(random))
     }
+
+    @Test
+    fun `a file larger than the memory is an error like any other`() {
+        if (isNative) return // It would need an executable with a limit of its own.
+        val dir = Files.createTempDirectory("korvai").toFile()
+        try {
+            val big = File(dir, "big")
+            java.io.RandomAccessFile(big, "rw").use { it.setLength(1L shl 30) } // It takes no room on the disk.
+            val source = File(dir, "a.krv").also { it.writeText("fun main() = { println(recover({ readBytes(\"${big.path}\").size.toString }) { e -> e.message }); println(\"goes on\") }") }
+            val p = ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-Xmx200m", "-cp", System.getProperty("java.class.path"), "korvai.MainKt", "run", source.path).redirectError(File(dir, "err")).start()
+            assertEquals("${big.path}: it does not fit into the memory\ngoes on", p.inputStream.readBytes().decodeToString().trim())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

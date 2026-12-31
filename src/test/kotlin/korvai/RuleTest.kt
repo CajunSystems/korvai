@@ -207,7 +207,7 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `not more than 20 problems`() {
-        fun count(text: String) = run("$decls\nfun main() = { val s = readLine(); println(recover({ s.parseJson[List[Email]].size }) { e -> e.problems.size }.toString) }", listOf(text))
+        fun count(text: String) = run("$decls\nfun main() = { val s = readLine().orElse { \"\" }; println(recover({ s.parseJson[List[Email]].size }) { e -> e.problems.size }.toString) }", listOf(text))
         assertEquals("20", count(List(50_000) { "\"x\"" }.toString()))
         assertEquals("20", count(List(100) { if (it % 2 == 0) "\"x\"" else "1" }.toString()))
         assertEquals("19", count(List(50_000) { if (it % 2700 == 0) "\"x\"" else "\"@\"" }.toString()))

@@ -1,6 +1,8 @@
 package korvai
 
+import java.io.IOException
 import java.io.PrintStream
+import java.nio.charset.Charset
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 import kotlin.concurrent.withLock
@@ -15,7 +17,7 @@ class Host(
     /** What the program was started with. */
     val args: List<String> = emptyList(),
     val env: (String) -> String? = System::getenv,
-    private val readLine: () -> String? = ::readlnOrNull,
+    private val readLine: () -> String? = { STDIN.readLine() },
 ) {
     /** What `forAllSeeds(count)` tries. */
     fun seeds(count: Long): Iterable<Long> = if (seed != null) listOf(seed) else 0 until count
@@ -28,9 +30,17 @@ class Host(
     private val reader by lazy {
         // A blocking read cannot be interrupted, so it gets a thread of its own. Its line is for whoever waits by then.
         thread(isDaemon = true, name = "korvai-stdin") {
+            var ended = false
             while (true) {
                 input.withLock { while (waiting.isEmpty()) wanted.await() }
-                val line = readLine()
+                val line = if (ended) null else try {
+                    readLine()
+                } catch (e: IOException) {
+                    // Such as a folder, or an input that is closed. There is nothing more to read, and whoever waits must hear that.
+                    err.println("cannot read the input: ${e.message}")
+                    ended = true
+                    null
+                }
                 input.withLock { deliver(line, last = true) }
             }
         }
@@ -63,5 +73,10 @@ class Host(
             }
             throw t
         }
+    }
+
+    private companion object {
+        /** What is no text in its encoding becomes U+FFFD, as in a file. `readln` would fail there. */
+        val STDIN by lazy { System.`in`.bufferedReader(Charset.defaultCharset()) }
     }
 }

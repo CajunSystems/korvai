@@ -28,10 +28,12 @@ fun follow(known: List[Node]): Unit / {Cluster, Clock, Console} = {
 }
 
 fun talk(): Unit / {Actors, Cluster, Console} = {
-  val text = Console.readLine()
-  if text != "" {
-    members(room).forEach { m -> send(m, Said(node(), text)) }
-    talk()
+  match Console.readLine() {
+    Some(text) if text != "" -> {
+      members(room).forEach { m -> send(m, Said(node(), text)) }
+      talk()
+    }
+    _ -> ()
   }
 }
 

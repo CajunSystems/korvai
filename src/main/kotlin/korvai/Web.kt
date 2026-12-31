@@ -89,7 +89,7 @@ class Web(private val library: Library) {
         return when {
             all.any { it is ConnectException || it is HttpConnectTimeoutException } -> library.data("HttpFailed", library.data("NoConnection"))
             all.any { it is javax.net.ssl.SSLException } -> failed("OtherHttpProblem", all.last().let { it.message ?: it.toString() })
-            all.any { it.message == TOO_LONG } -> failed("OtherHttpProblem", "the body is longer than 100 MB")
+            all.any { it.message == TOO_LONG } -> failed("OtherHttpProblem", "the body is longer than ${MAX_BODY / 1_000_000} MB")
             // What the program asked for is checked by now, so this is from the server.
             all.any { it is RuntimeException && it !is UncheckedIOException } -> failed("OtherHttpProblem", "$NONSENSE: ${all.last().message}")
             all.any { it is IOException } -> failed("Interrupted", all.firstNotNullOfOrNull { it.message } ?: e.toString())
@@ -124,8 +124,12 @@ class Web(private val library: Library) {
     }
 
     private companion object {
-        const val MAX_BODY = 100_000_000L
-        const val TOO_LONG = "body exceeds capacity: $MAX_BODY"
+        /**
+         * How long the body of a response can be: 100 MB, or a quarter of the memory if that is less. The client needs its size twice, and
+         * where there is no room for that, a thread of the client dies and nobody hears of the response any more.
+         */
+        val MAX_BODY = minOf(100_000_000L, Runtime.getRuntime().maxMemory() / 4)
+        private val TOO_LONG = "body exceeds capacity: $MAX_BODY"
         const val MAX_REDIRECTS = 5
         val REDIRECTS = setOf(301, 302, 303, 307, 308)
         const val NONSENSE = "the server's answer makes no sense"

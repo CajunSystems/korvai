@@ -71,7 +71,7 @@ class CodecTest {
                 korvai.BytesV(byteArrayOf()), korvai.BytesV(byteArrayOf(0, -1, 7, 9)).part(1, 3),
                 persistentListOf<Any?>(1L, 2L), persistentMapOf<Any?, Any?>("k" to dot, "l" to persistentListOf<Any?>()),
                 DataV(n.constructor("prelude.Date", "Date")!!, arrayOf(2026L, 12L, 30L)),
-                DataV(n.constructor("prelude.Instant", "Instant")!!, arrayOf(korvai.DurationV(5))),
+                DataV(n.constructor("prelude.Instant", "Instant")!!, arrayOf(5L, 7L)),
                 DataV(n.constructor("prelude.HttpResponse", "HttpResponse")!!, arrayOf(200L, persistentListOf<Any?>(TupleV(arrayOf<Any?>("a", "b"))), korvai.BytesV(byteArrayOf(1)), "u")),
                 box(1, box(2, dot)), RemoteRef(NodeId("b", -7), 9, "x"), ActorNameV("n", "00ff"),
             ),
@@ -152,7 +152,9 @@ class CodecTest {
         fun sent(type: String, fields: List<Long>) = encode(DataV(n.constructor("prelude.$type", type)!!, arrayOf<Any?>(*fields.toTypedArray())), n)
         assertEquals("2028-02-29", show(Decoder(sent("Date", fields(2028, 2, 29)), n).value()))
         assertEquals("23:59:59.999999999", show(Decoder(sent("Time", fields(23, 59, 59, 999_999_999)), n).value()))
+        assertEquals("9999-12-31T23:59:59.999999999Z", show(Decoder(sent("Instant", fields(253402300799, 999_999_999)), n).value()))
         val wrong = listOf(
+            sent("Instant", fields(253402300800, 0)), sent("Instant", fields(-62167219201, 0)), sent("Instant", fields(0, -1)), sent("Instant", fields(0, 1_000_000_000)),
             sent("Date", fields(2026, 13, 45)), sent("Date", fields(2026, 2, 29)), sent("Date", fields(1L.shl(32), 1, 1)),
             sent("Time", fields(24, 0, 0, 0)), sent("Time", fields(0, -1, 0, 0)), sent("Time", fields(0, 0, 0, 1_000_000_000)),
         )

@@ -1,31 +1,28 @@
 package korvai
 
 import java.time.DateTimeException
+import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.OffsetDateTime
 import java.time.YearMonth
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 import java.time.Instant as JavaInstant
 
 /** The prelude's `Date`, `Time` and `Instant`, over those of the JDK. */
 class Dates(private val library: Library) {
-    private fun date(d: LocalDate, pos: Pos): DataV =
-        if (d.year in YEARS) made(d) else throw Panic("date out of range: years go from ${YEARS.first} to ${YEARS.last}", pos)
+    // What would be before the first or after the last one is that one, as for durations. All years with four digits are there.
+    private fun date(d: LocalDate) = made(d.coerceIn(FIRST, LAST))
 
     private fun made(d: LocalDate) = library.data("Date", d.year.toLong(), d.monthValue.toLong(), d.dayOfMonth.toLong())
     private fun made(t: LocalTime) = library.data("Time", t.hour.toLong(), t.minute.toLong(), t.second.toLong(), t.nano.toLong())
-    private fun made(i: JavaInstant) = library.data("Instant", DurationV(Math.addExact(Math.multiplyExact(i.epochSecond, SECOND), i.nano.toLong())))
+    private fun made(i: JavaInstant) = library.data("Instant", i.epochSecond, i.nano.toLong())
 
-    private fun moved(pos: Pos, to: () -> LocalDate) = try {
-        date(to(), pos)
-    } catch (_: DateTimeException) {
-        throw Panic("date out of range", pos)
-    } catch (_: ArithmeticException) {
-        throw Panic("date out of range", pos)
-    }
+    /** [by] is limited to what is more than all days that there are, as Java has an end too. */
+    private fun moved(a: Array<Any?>, pos: Pos, to: LocalDate.(Long) -> LocalDate) = date(java(a[0]).to(int(a[1], pos).coerceIn(-ALL_DAYS, ALL_DAYS)))
 
     private fun zone(name: String, pos: Pos) = zone(name) ?: throw Panic(noZone(name), pos)
 
@@ -34,11 +31,9 @@ class Dates(private val library: Library) {
         when (type) {
             "Date" -> read(text, ISO)
             "Time" -> if (TIME.matches(text)) made(LocalTime.parse(text)) else null
-            else -> if (INSTANT.matches(text)) made(OffsetDateTime.parse(text).toInstant()) else null
+            else -> if (INSTANT.matches(text)) OffsetDateTime.parse(text).toInstant().takeIf { it.epochSecond in SECONDS }?.let(::made) else null
         }
     } catch (_: DateTimeException) {
-        null
-    } catch (_: ArithmeticException) {
         null
     }
 
@@ -58,19 +53,16 @@ class Dates(private val library: Library) {
         "String.toInstant" to Simple { a, pos -> library.option(read("Instant", string(a[0], pos))) },
         "String.isTimeZone" to Simple { a, pos -> zone(string(a[0], pos)) != null },
         "Date.format" to Simple { a, pos -> pattern(string(a[1], pos), false, pos).write(java(a[0])) },
-        "Date.plusDays" to Simple { a, pos -> moved(pos) { java(a[0]).plusDays(int(a[1], pos)) } },
-        "Date.plusMonths" to Simple { a, pos -> moved(pos) { java(a[0]).plusMonths(int(a[1], pos)) } },
-        "Date.plusYears" to Simple { a, pos -> moved(pos) { java(a[0]).plusYears(int(a[1], pos)) } },
+        "Date.plusDays" to Simple { a, pos -> moved(a, pos, LocalDate::plusDays) },
+        "Date.plusMonths" to Simple { a, pos -> moved(a, pos, LocalDate::plusMonths) },
+        "Date.plusYears" to Simple { a, pos -> moved(a, pos, LocalDate::plusYears) },
         "Date.daysUntil" to Simple { a, _ -> ChronoUnit.DAYS.between(java(a[0]), java(a[1])) },
         "Date.weekday" to Simple { a, _ -> library.data(java(a[0]).dayOfWeek.name.let { it[0] + it.drop(1).lowercase() }) },
         "Date.at" to Simple { a, pos ->
-            try {
-                made(LocalDateTime.of(java(a[0]), time(a[1])).atZone(zone(string(a[2], pos), pos)).toInstant())
-            } catch (_: ArithmeticException) {
-                throw Panic(FAR, pos)
-            }
+            made(LocalDateTime.of(java(a[0]), time(a[1])).atZone(zone(string(a[2], pos), pos)).toInstant().coerceIn(START, END))
         },
-        "Instant.toDate" to Simple { a, pos -> date(local(a[0], string(a[1], pos), pos).toLocalDate(), pos) },
+        "Instant.sinceEpoch" to Simple { a, _ -> between(a[0] as DataV, made(JavaInstant.EPOCH)) },
+        "Instant.toDate" to Simple { a, pos -> date(local(a[0], string(a[1], pos), pos).toLocalDate()) },
         "Instant.toTime" to Simple { a, pos -> made(local(a[0], string(a[1], pos), pos).toLocalTime()) },
     )
 
@@ -78,8 +70,16 @@ class Dates(private val library: Library) {
 
     companion object {
         private const val SECOND = 1_000_000_000L
-        const val FAR = "instant out of range: they go from 1677 to 2262"
+        private const val NEAR = 9_000_000_000L
         private val YEARS = 0..9999
+        private val FIRST = LocalDate.of(YEARS.first, 1, 1)
+        private val LAST = LocalDate.of(YEARS.last, 12, 31)
+        private const val ALL_DAYS = 4_000_000L
+        private val START = FIRST.atStartOfDay().toInstant(ZoneOffset.UTC)
+        private val END = LAST.atTime(LocalTime.MAX).toInstant(ZoneOffset.UTC)
+
+        /** The same as in the rule of the prelude. */
+        private val SECONDS = START.epochSecond..END.epochSecond
         private val ISO = DatePattern.of("yyyy-MM-dd", true)
 
         // The JDK would also take years of nine digits, and a time zone after the offset.
@@ -100,12 +100,13 @@ class Dates(private val library: Library) {
         private fun DataV.int(i: Int) = (this[i] as Long).toInt()
         private fun java(d: Any?) = (d as DataV).let { LocalDate.of(it.int(0), it.int(1), it.int(2)) }
         private fun time(t: Any?) = (t as DataV).let { LocalTime.of(it.int(0), it.int(1), it.int(2), it.int(3)) }
-        private fun moment(i: Any?) = ((i as DataV)[0] as DurationV).nanos.let { JavaInstant.ofEpochSecond(Math.floorDiv(it, SECOND), Math.floorMod(it, SECOND)) }
+        private fun moment(i: Any?) = (i as DataV).let { JavaInstant.ofEpochSecond(it[0] as Long, it[1] as Long) }
 
         /** False for a date or a time that breaks its rule, as one from another node can. */
         fun exists(v: DataV) = when (v.ctor.type) {
             "prelude.Date" -> isDate(v[0] as Long, v[1] as Long, v[2] as Long)
             "prelude.Time" -> v[0] as Long in 0..23 && v[1] as Long in 0..59 && v[2] as Long in 0..59 && v[3] as Long in 0..999_999_999
+            "prelude.Instant" -> v[0] as Long in SECONDS && v[1] as Long in 0..999_999_999
             else -> true
         }
 
@@ -119,10 +120,20 @@ class Dates(private val library: Library) {
         }
 
         /** [i] and [nanos] later. */
-        fun later(i: DataV, nanos: Long, pos: Pos): DataV = try {
-            i.ctor.make(arrayOf(DurationV(Math.addExact((i[0] as DurationV).nanos, nanos))))
-        } catch (_: ArithmeticException) {
-            throw Panic(FAR, pos)
+        fun later(i: DataV, nanos: Long): DataV =
+            moment(i).plusNanos(nanos).coerceIn(START, END).let { i.ctor.make(arrayOf(it.epochSecond, it.nano.toLong())) }
+
+        /** From [r] to [l]. */
+        fun between(l: DataV, r: DataV): DurationV {
+            val seconds = l[0] as Long - r[0] as Long
+            val nanos = l[1] as Long - r[1] as Long
+            // Far from the ends, so that this cannot get past them.
+            if (seconds in -NEAR..NEAR) return DurationV(seconds * SECOND + nanos)
+            return try {
+                DurationV(Duration.ofSeconds(seconds, nanos).toNanos())
+            } catch (_: ArithmeticException) {
+                DurationV(if (seconds < 0) Long.MIN_VALUE else Long.MAX_VALUE)
+            }
         }
     }
 }

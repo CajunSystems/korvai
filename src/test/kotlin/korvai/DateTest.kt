@@ -31,7 +31,7 @@ class DateTest : KorvaiTest() {
         ),
         prints(
             "Date(2026, 2, 3)", "Date(1, 12, 31)", "[Date(2026, 2, 3)]", "Some((Date(2026, 2, 3), Time(14, 5)))", "Time(14, 5, 9)", "Time(0, 0)", "Time(14, 5, nano = 120000000)", "Time(14, 5, 0, 1)",
-            "Instant(0.seconds)", "Instant(1500.millis)", "Instant(-(1.millis))", "Stay(Date(2026, 2, 3))", decls = "record Stay(from: Date)",
+            "Instant(0)", "Instant(1, 500000000)", "Instant(-1, 999000000)", "Stay(Date(2026, 2, 3))", decls = "record Stay(from: Date)",
         ),
     )
 
@@ -71,7 +71,7 @@ class DateTest : KorvaiTest() {
     @Test
     fun `fields and patterns`() = assertEquals(
         "2026 14 5s\nJanuary",
-        main("val d = Date(2026, 1, 3)\nprintln(\"\${d.year} \${Time(14, 5).hour} \${Instant(5.seconds).sinceEpoch}\")\nprintln(match d { Date(_, 1, _) -> \"January\"; _ -> \"later\" })"),
+        main("val d = Date(2026, 1, 3)\nprintln(\"\${d.year} \${Time(14, 5).hour} \${Instant(5).sinceEpoch}\")\nprintln(match d { Date(_, 1, _) -> \"January\"; _ -> \"later\" })"),
     )
 
     // ---- Texts ----
@@ -95,8 +95,9 @@ class DateTest : KorvaiTest() {
             listOf(
                 "2026-12-30T14:05:00Z" to "2026-12-30T14:05:00Z", "2026-12-30T14:05:00+02:00" to "2026-12-30T12:05:00Z", "2026-12-30t23:05:00.25-05:30" to "2026-12-31T04:35:00.250Z",
                 "2026-12-30T14:05z" to "2026-12-30T14:05:00Z", "1969-12-31T23:59:59.9Z" to "1969-12-31T23:59:59.900Z",
+                "9999-12-31T00:00:00Z" to "9999-12-31T00:00:00Z", "0001-01-01T00:00:00Z" to "0001-01-01T00:00:00Z",
             ),
-            listOf("", "2026-12-30", "2026-12-30T14:05:00", "2026-02-30T14:05:00Z", "2026-12-30 14:05:00Z", "2026-12-30T14:05:00+2", "2026-12-30T14:05:00Z[UTC]", "9999-12-31T00:00:00Z", "0001-01-01T00:00:00Z"),
+            listOf("", "2026-12-30", "2026-12-30T14:05:00", "2026-02-30T14:05:00Z", "2026-12-30 14:05:00Z", "2026-12-30T14:05:00+2", "2026-12-30T14:05:00Z[UTC]", "9999-12-31T23:59:59-00:01", "0000-01-01T00:00:00+00:01"),
         )
     }
 
@@ -163,10 +164,10 @@ class DateTest : KorvaiTest() {
             println("${'$'}{a < b} ${'$'}{a > b} ${'$'}{a <= a} ${'$'}{a >= a} ${'$'}{a == b}")
             println([b, a, Date(2025, 12, 31)].sort.toString)
             println([Time(10, 0, 0, 1), Time(9, 59, 59), Time(10, 0)].sort.toString)
-            println([Instant(0.seconds), Instant(-(1.second))].sort.toString)
+            println([Instant(0), Instant(-1)].sort.toString)
             println([(Date(2026, 1, 1), 2), (Date(2026, 1, 1), 1)].sort.toString)
             println([Date(2026, 1, 1), Date(2026, 2, 1)].sortBy { d -> -(d.month) }.toString)
-            println((Clock.now() > Instant(0.seconds)).toString)
+            println((Clock.now() > Instant(0)).toString)
             """,
         ),
     )
@@ -205,13 +206,52 @@ class DateTest : KorvaiTest() {
     )
 
     @Test
-    fun `out of range`() {
-        for (e in listOf("plusDays(1)", "plusYears(1)", "plusMonths(9223372036854775807)", "plusDays(9223372036854775807)")) assertTrue(panic("println(Date(9999, 12, 31).$e.toString)").startsWith("date out of range"), e)
-        val far = "instant out of range: they go from 1677 to 2262"
-        assertEquals(far, panic("println(Date(2300, 1, 1).at(Time(0, 0), \"UTC\").toString)"))
-        assertEquals(far, panic("println((Instant(2000000.hours) + 2000000.hours).toString)"))
-        assertEquals(far, panic("println((Instant(-(2000000.hours)) - 2000000.hours).toString)"))
-        assertEquals("duration out of range", panic("println((Instant(2000000.hours) - Instant(-(2000000.hours))).toString)"))
+    fun `what would be past an end is that end`() {
+        val days = listOf("plusDays(1)", "plusYears(1)", "plusMonths(1)", "plusMonths(9223372036854775807)", "plusDays(9223372036854775807)", "plusYears(9223372036854775807)")
+        assertEquals(List(days.size) { "9999-12-31" }.joinToString("\n"), main(days.joinToString("\n") { "println(Date(9999, 12, 31).$it.toString)" }))
+        assertEquals(List(days.size) { "0000-01-01" }.joinToString("\n"), main(days.joinToString("\n") { "println(Date(0, 1, 1).${it.replace("(", "(-")}.toString)" }))
+        assertEquals(
+            lines(
+                "9999-12-31T00:00:00Z true", "9999-12-31T23:59:59.999999999Z", "0000-01-01T00:00:00Z", "9999-12-31T23:59:59.999999999Z", "0000-01-01T00:00:00Z",
+                "9999-12-31 0000-01-01", "9223372036854775807ns", "-9223372036854775808ns", "9223372036854775807ns", "9999-12-31T01:00:00Z", "3600s",
+                "Some(9999-12-31T23:59:59Z) None None",
+            ),
+            main(
+                """
+                val never = Date(9999, 12, 31).at(Time(0, 0), "UTC")
+                val first = Date(0, 1, 1).at(Time(0, 0), "UTC")
+                println("${'$'}{never} ${'$'}{never > Clock.now()}")
+                println(Date(9999, 12, 31).at(Time(23, 0), "America/New_York").toString)
+                println(Date(0, 1, 1).at(Time(0, 0), "Asia/Tokyo").toString)
+                println((never + 100.hours).toString)
+                println((first - 1.second).toString)
+                println("${'$'}{(never + 23.hours).toDate("Asia/Tokyo")} ${'$'}{first.toDate("America/New_York")}")
+                println((never - first).toString)
+                println((first - never).toString)
+                println(never.sinceEpoch.toString)
+                println((never + 1.hour).toString)
+                println((never + 1.hour - never).toString)
+                println("${'$'}{"9999-12-31T23:59:59Z".toInstant} ${'$'}{"9999-12-31T23:59:59-01:00".toInstant} ${'$'}{"0000-01-01T00:00:00+01:00".toInstant}")
+                """,
+            ),
+        )
+        for (x in listOf("-62167219201", "253402300800", "0, 1000000000", "0, -1")) assertTrue("an instant from the year 0 to 9999" in oneError("Instant($x)"), x)
+    }
+
+    @Test
+    fun `far instants are as far apart as Java says`() {
+        val random = Random(7)
+        val ends = listOf(-62167219200, 253402300799, 0L, 9_000_000_000, 9_223_372_036, 9_223_372_037, -9_223_372_037)
+        val cases = List(80) { List(2) { (if (random.nextBoolean()) ends.random(random) else random.nextLong(-62167219200, 253402300800)) to random.nextLong(0, 1_000_000_000) } }
+        val exact = cases.map { (a, b) -> (java.math.BigInteger.valueOf(a.first - b.first) * java.math.BigInteger.valueOf(1_000_000_000) + java.math.BigInteger.valueOf(a.second - b.second)) }
+        assertEquals(
+            exact.joinToString("\n") { it.coerceIn(java.math.BigInteger.valueOf(Long.MIN_VALUE), java.math.BigInteger.valueOf(Long.MAX_VALUE)).toLong().let { n -> "true ${n / 1_000_000}" } },
+            main(
+                cases.joinToString("\n") { (a, b) -> "show(Instant(${a.first}, ${a.second}), Instant(${b.first}, ${b.second}))" },
+                // Where it is not the longest one, adding it gives the first one back.
+                "fun show(a: Instant, b: Instant) = { val d = a - b; println(\"\${b + d == a || d.toHours.toString.replace(\"-\", \"\") == \"2562047\"} \${d.toMillis}\") }",
+            ),
+        )
     }
 
     @Test
@@ -220,21 +260,21 @@ class DateTest : KorvaiTest() {
             lines("1970-01-01T02:00:00Z", "1969-12-31T23:59:00Z", "3600s", "-3600s", "2 1970-01-01T00:00:03Z"),
             main(
                 """
-                val i = Instant(0.seconds)
+                val i = Instant(0)
                 println((i + 2.hours).toString)
                 println((i - 1.minute).toString)
                 println((i + 1.hour - i).toString)
                 println((i - (i + 1.hour)).toString)
                 println("${'$'}{(7300.seconds).toHours} ${'$'}{later(i)}")
                 """,
-                "fun later(i: Instant) = i + 1.second + 2.seconds + since(i)\nfun since(i: Instant) = i - Instant(0.seconds)",
+                "fun later(i: Instant) = i + 1.second + 2.seconds + since(i)\nfun since(i: Instant) = i - Instant(0)",
             ),
         )
-        assertEquals("'+' takes an Instant and a Duration, but found Instant and Int", oneError("Instant(0.seconds) + 3"))
-        assertEquals("'+' takes an Instant and a Duration, but found Instant and Instant", oneError("Instant(0.seconds) + Instant(0.seconds)"))
-        assertEquals("'-' takes an Instant and a Duration or another Instant, but found Instant and Int", oneError("Instant(0.seconds) - 3"))
-        assertTrue("Duration and Instant" in oneError("2.seconds + Instant(0.seconds)"))
-        assertTrue("'*'" in oneError("Instant(0.seconds) * 2"))
+        assertEquals("'+' takes an Instant and a Duration, but found Instant and Int", oneError("Instant(0) + 3"))
+        assertEquals("'+' takes an Instant and a Duration, but found Instant and Instant", oneError("Instant(0) + Instant(0)"))
+        assertEquals("'-' takes an Instant and a Duration or another Instant, but found Instant and Int", oneError("Instant(0) - 3"))
+        assertTrue("Duration and Instant" in oneError("2.seconds + Instant(0)"))
+        assertTrue("'*'" in oneError("Instant(0) * 2"))
     }
 
     // ---- Zones ----
@@ -277,7 +317,7 @@ class DateTest : KorvaiTest() {
                 val t = java.time.Instant.ofEpochSecond(s).atZone(ZoneId.of(z))
                 "${t.toLocalDate()} ${t.toLocalTime().format(DateTimeFormatter.ISO_LOCAL_TIME)} ${t.dayOfWeek.name.lowercase()}"
             },
-            main(cases.joinToString("\n") { (s, z) -> "show(Instant(($s).seconds), \"$z\")" }, "fun show(i: Instant, z: String) = println(\"\${i.toDate(z)} \${i.toTime(z)} \${i.toDate(z).weekday.toString.toLower}\")"),
+            main(cases.joinToString("\n") { (s, z) -> "show(Instant($s), \"$z\")" }, "fun show(i: Instant, z: String) = println(\"\${i.toDate(z)} \${i.toTime(z)} \${i.toDate(z).weekday.toString.toLower}\")"),
         )
         assertEquals("09:00:00", LocalTime.of(9, 0).format(DateTimeFormatter.ISO_LOCAL_TIME))
     }

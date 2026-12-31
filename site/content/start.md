@@ -63,7 +63,7 @@ test "greets by name" {
   var printed = ""
   handle greet("ada") with Console {
     println(line) -> { printed = printed + line; resume(()) }
-    readLine() -> resume("")
+    readLine() -> resume(None)
   }
   assert(printed == "hello, ada", printed)
 }
