@@ -284,7 +284,7 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
             (error.value(depth + 1) as? DataV)?.takeIf { it.ctor.isError }
         } catch (_: Undecodable) {
             null
-        } ?: DataV(node.constructor("prelude.BuiltinError", "Described")!!, arrayOf(text))
+        } ?: DataV(node.constructor("prelude.BuiltinError", "Unreadable")!!, arrayOf(text))
     }
 
     /** Grows as items arrive, since the count is only a claim. */

@@ -1767,7 +1767,7 @@ class Checker {
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 
         /** The methods whose first type parameter is a type of errors. */
-        val ERRORS = listOf("RuleError.to", "Invalid.errors", "Invalid.describe")
+        val ERRORS = listOf("RuleError.to", "Invalid.errors")
 
         /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
         val WRITTEN = mapOf(

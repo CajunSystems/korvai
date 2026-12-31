@@ -146,21 +146,17 @@ pub record Invalid(problems: List[Problem])
 // a rule in the program gives, or ends with _:
 //   match p.error { x: EmailError -> ...; x: BuiltinError -> p.message }
 pub extern type RuleError
-extern fun RuleError.to[E](error: RuleError): Option[E]                               // None if it is of another type
-extern fun Invalid.errors[E](e: Invalid): List[E]                                     // those of this type, in the order of the problems
-extern fun Invalid.describe[E, e](e: Invalid, text: (E) -> String / e): Invalid / e   // with a text for people for each error of this type
+extern fun RuleError.to[E](error: RuleError): Option[E]   // None if it is of another type
+extern fun Invalid.errors[E](e: Invalid): List[E]         // those of this type, in the order of the problems
 
 // The errors that Korvai gives itself.
 pub type BuiltinError =
   | Broken(rule: String)   // of a rule without `else`
   | MissingField
-  | Expected(what: String, found: String)
-  | Unreadable(reason: String)   // what is no JSON, or no text
-  | NoSuchDay
-  | NoSuchTime
-  | Described(text: String)   // what `describe` makes of an error, or a node of one that this program does not have
+  | Expected(what: String, found: String)   // also a day or a time that does not exist
+  | Unreadable(reason: String)              // what is no JSON or no text, or the text of an error from another node whose type is not here
 
-// For people to read, as `describe` says it, or else as the error is printed. The first has a line for each problem.
+// For people to read. An error of the program is as it is printed. The first has a line for each problem.
 extern fun Invalid.message(e: Invalid): String
 extern fun Problem.message(p: Problem): String
 extern fun RuleError.message(error: RuleError): String
@@ -179,10 +175,10 @@ fun made[A](broken: List[List[RuleError]], x: A): A / {Fail[Invalid]} =
 
 // Each is written as in ISO 8601, by toString and in JSON: 2026-12-30, 14:05:00 and 2026-12-30T13:05:00Z. The earlier one is less, so <, > and sort work.
 pub record Date(year: Int, month: Int, day: Int)
-  where isDay(year, month, day) else NoSuchDay
+  where isDay(year, month, day) else Expected("a day that exists", "${year}-${month}-${day}")
 
 pub record Time(hour: Int, minute: Int, second: Int = 0, nano: Int = 0)
-  where hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && nano >= 0 && nano < 1000000000 else NoSuchTime
+  where hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && nano >= 0 && nano < 1000000000 else Expected("a time that exists", "${hour}:${minute}:${second}" + if nano == 0 { "" } else { ".${nano}" })
 
 // A moment, the same everywhere. `instant + 2.hours` is another one, and `instant - other` is a Duration. They go from 1677 to 2262.
 pub value Instant(sinceEpoch: Duration)

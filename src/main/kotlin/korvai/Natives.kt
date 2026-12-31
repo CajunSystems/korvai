@@ -56,13 +56,6 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
         "Invalid.message" to Native { _, a, _ -> lines(a[0] as DataV).joinToString("\n") },
         "Problem.message" to Native { _, a, _ -> errorText((a[0] as DataV)[1]) },
-        "Invalid.describe" to Native { cx, a, pos ->
-            val type = a[2]
-            Lists.describe(
-                cx, (a[0] as DataV)[0], { p -> library.isError((p as DataV)[1], type) }, a[1],
-                { p, text -> library.data("Problem", (p as DataV)[0], library.data("Described", text)) }, { ps -> library.data("Invalid", ps) }, pos,
-            )
-        },
         "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
