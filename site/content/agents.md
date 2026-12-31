@@ -37,7 +37,9 @@ fun serve(o: Order): String / {Stock, Fail[String]} =
 fun onlyTea[A, e](body: () -> A / {Stock | e}): A / e =
   handle body() with Stock { take(item) -> resume(item == "tea") }
 
-fun main() = println(onlyTea { serve(Tea) })
+fun main() =
+  handle println(onlyTea { serve(Tea) })
+  with e: String -> println("sorry, ${e}")
 
 test "runs out of coffee" {
   val said = recover({ onlyTea { serve(Coffee(2)) } }) { err -> err }
@@ -65,7 +67,8 @@ ok    runs out of coffee
 | `xs.sortWith { a, b -> ... }`, `sortByDescending` | `xs.sortBy { x -> (x.day, -x.size) }` | The key is an `Int`, `Double`, `String`, `Duration`, `Date`, `Time` or `Instant`, or a tuple of these |
 | `fun Point.up(): Point` | `fun up(p: Point): Point`, and then `p.up()` | Every function can be called as a method of its first argument |
 | `for`, `while` | `xs.forEach { x -> ... }`, `fold`, or tail recursion | There are no loops |
-| `try { } catch { }` | `recover({ ... }) { err -> ... }` | Failure is the effect `Fail` |
+| `try { } catch { }` | `recover({ ... }) { err -> ... }`, or `handle { ... } with x: StoreError -> ...` | Failure is the effect `Fail` |
+| `handle { handle { ... } with A { ... } } with B { ... }` | `handle { ... } with A { ... } with B { ... }` | One `handle` can have several parts |
 | `null` | `Option`: `Some(x)`, `None` | There is no null |
 | `if xs.map { x -> x }.isEmpty { }` | `if (xs.map { x -> x }).isEmpty { }` | No trailing function in the head of `if` or `match` |
 | `(x) => x + 1`, `fn`, `lambda` | `{ x -> x + 1 }` | One syntax for function values |
@@ -96,6 +99,10 @@ ok    runs out of coffee
 - When a clause does more than one thing, use a block: `put(n) -> { s = n; resume(()) }`.
 - A handler does not get what a callback does, unless the callback's type names the effect: `f: () -> A / {Log | e}` to handle its `Log`, and `f: () -> A / e` to leave it to the caller. The same goes for `Fail` and `recover`. "This handler gets nothing" means that the type should name it.
 - Two effects with an operation of the same name need the effect's name in front: `State.get()`.
+
+- One `handle` can have several `with` parts, for errors (`with x: StoreError -> 0`) and effects (`with Log { ... }`). Each is around all that is above it, so what a part performs goes to those below: put `with Log` after the parts that log. An answer that is a `handle` itself needs braces.
+- `main` has to handle every error, with a part or a case for each. Only if the program is meant to end with an error, write it in the type: `fun main(): Unit / {Console, Fail[StoreError]}`.
+- To handle one error of a callback and leave the others to the caller, name it: `f: () -> A / {Fail[StoreError] | e}`.
 
 ## Concurrency
 

@@ -1,0 +1,8 @@
+<!-- Read it from the top to the bottom, as the program. The Invalid[Order] ends in the first part, and the StoreError passes that and ends in the second. A line that the body logs goes past both, to the part for Log. So does the line that the first part logs, as that one is above Log too. -->
+<div class="floors down">
+<p></p><code>Invalid<wbr>[Order]</code><code>Store<wbr>Error</code><code>log in the body</code><code>log in a part</code>
+<p class="floor"><b>handle { … }</b><span>the body</span></p><i class="starts"></i><i class="starts"></i><i class="starts"></i><i></i>
+<p class="floor"><b>with x: Invalid[Order]</b></p><i class="ends"><b>400</b></i><i class="passes"></i><i class="passes"></i><i class="starts"></i>
+<p class="floor"><b>with x: StoreError</b></p><i></i><i class="ends"><b>503</b></i><i class="passes"></i><i class="passes"></i>
+<p class="floor"><b>with Log { … }</b></p><i></i><i></i><i class="ends"><b>print</b></i><i class="ends"><b>print</b></i>
+</div>
