@@ -159,6 +159,12 @@ ok    every message counts
 - A `value` has exactly one field and is just that field in JSON. Use one for each kind of id: `value UserId(id: Int)`.
 - All rules are asked. One that panics is broken, so a rule can count on another: with `where n != 0 else Zero where 10 / n > 2 else Small`, 0 gives just `Zero`. If no other rule is broken, it is `Broken("10 / n > 2: division by zero")`. Rules are pure and only look at the fields.
 
+## Arguments, environment and files
+
+- `args(): List[String]` and `env(name): Option[String]` have the effect `Env`. Take arguments apart with `match args() { [path] -> ...; _ -> println("usage: ...") }`. Don't declare `System.getenv`.
+- `readText(path)`, `writeText`, `appendText` and `listFolder` have `Files` and `Fail[FileError]`. `e.message` is for people, `e.problem` for a `match`. They don't make the folder: `createFolder(path)` does, with those above it.
+- In tests: `withEnv(emptyMap().put("PORT", "80"), args = ["a.csv"]) { ... }` and `withFilesInMemory(emptyMap().put("a.csv", "x".toBytes)) { ... }`.
+
 ## HTTP
 
 - `httpGet(url, headers = [("Accept", "text/csv")])`, `httpDelete`, `httpPost(url, bytes)`, `httpPut` and `httpPostJson(url, value)` give an `HttpResponse`, with `Http` and `Fail[HttpError]` in the row. Anything else: `httpRequest(HttpRequest("PATCH", url, headers, body))`. `main` needs no handler and no Java.

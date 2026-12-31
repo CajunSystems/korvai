@@ -63,7 +63,7 @@ A headless service (`clusterIP: None`) has a DNS name that stands for the addres
 `publishNotReadyAddresses: true`, so that pods which are still starting find each other. These are the parts of the pod's
 description that matter, for a jar made with `korvai build`:
 
-An executable made with `korvai build --native` takes the same options, with its own name in place of `java -jar app.jar`.
+An executable made with `korvai build --native` takes the same options, with its own name in place of `java -jar app.jar`. Arguments of the program come after them.
 
 ```yaml
 command: [java, -jar, app.jar, --node, $(POD_NAME), --discover, "dns:app.default.svc.cluster.local"]

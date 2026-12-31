@@ -38,6 +38,9 @@ class Module(
     /** Somebody asks an `Invalid` or an error of [of] for errors of the type [error]. */
     class Asked(val error: TypeDecl, val method: String, val pos: Pos, val of: Ty)
 
+    /** Something in here asks what the program was started with. If nothing does, it takes no arguments. */
+    var readsArgs = false
+
     /** Each [TypePat] that is for a `RuleError`. */
     val cases = ArrayList<TypePat>()
 
@@ -189,7 +192,7 @@ class Resolver(private val module: Module) {
                 val options = ops.map { "${it.effect.name}.$name" }.sorted().joinToString(" or ")
                 ambiguous("'$name' is ambiguous: write $options")
             }
-            if (ops.isNotEmpty()) return OpTarget(ops[0])
+            if (ops.isNotEmpty()) return target(ops[0])
             m = m.parent
         }
         return null
@@ -292,6 +295,11 @@ class Resolver(private val module: Module) {
         if (!isCall || scopes.takeWhile { it !== clause }.any { it.isFunction }) h.resumeEscapes = true
     }
 
+    private fun target(op: OpDecl): OpTarget {
+        if (op.name == "args" && op.effect === (module.parent ?: module).effects["Env"]) module.readsArgs = true
+        return OpTarget(op)
+    }
+
     private fun select(e: Select, s: Scope, isCall: Boolean) {
         val target = e.target!!
         if (target is Name && target.name[0].isUpperCase() && module.ctor(target.name) == null) {
@@ -299,7 +307,7 @@ class Resolver(private val module: Module) {
             if (eff != null) {
                 val op = eff.op(e.name)
                 if (op == null) error(e.pos, "effect ${eff.name} has no operation '${e.name}'")
-                else e.resolved = OpTarget(op)
+                else e.resolved = target(op)
                 e.target = null
                 return
             }

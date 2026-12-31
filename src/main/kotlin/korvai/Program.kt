@@ -27,6 +27,9 @@ object Standalone {
 
     /** Lists the jars of the libraries, one on each line, as paths from the folder of this one. */
     const val LIBRARIES = "korvai/app/libraries"
+
+    /** Is there if the program reads its arguments. */
+    const val ARGS = "korvai/app/args"
     internal lateinit var natives: Natives
 
     /** An executable has them in it. */
@@ -40,10 +43,11 @@ object Standalone {
 
     @JvmStatic
     fun main(args: Array<String>) {
-        fixOutput(always = "--json" in args)
-        requireJdk()
         // For containers, which have the jar but not the korvai command.
-        if (args.take(2) == listOf("cluster", "status")) {
+        val asksStatus = args.take(2) == listOf("cluster", "status")
+        fixOutput(always = asksStatus && "--json" in args)
+        requireJdk()
+        if (asksStatus) {
             var well = false
             reportingExit { well = ClusterStatus.main(args.drop(2)) }
             exitProcess(if (well) 0 else 1)
@@ -52,8 +56,11 @@ object Standalone {
         exitProcess(
             if (reportingExit {
                     val cluster = ClusterOptions()
-                    for (i in args.indices step 2) if (!cluster.take(args[i], args.getOrNull(i + 1))) throw Panic("unknown option ${args[i]}", null)
-                    run(resource(MODULES).lines().map { Class.forName(it) }, Host(cluster = cluster.config(resource(NAME))))
+                    var i = 0
+                    while (i < args.size && cluster.take(args[i], args.getOrNull(i + 1))) i += 2
+                    if (args.getOrNull(i) == "--") i++
+                    val given = arguments(args.drop(i), Standalone::class.java.getResource("/$ARGS") != null)
+                    run(resource(MODULES).lines().map { Class.forName(it) }, Host(cluster = cluster.config(resource(NAME)), args = given))
                 }
             ) 0 else 1,
         )
@@ -91,6 +98,10 @@ internal fun requireJdk() {
     System.err.println("korvai: needs JDK 25.0.3 or later, but this is $jdk, which can hang (JDK-8369227)")
     exitProcess(2)
 }
+
+/** What a program gets of the [args] that it was started with. If it never [reads] them, they are a mistake that nobody would notice. */
+internal fun arguments(args: List<String>, reads: Boolean, help: String = ""): List<String> =
+    if (reads || args.isEmpty()) args else throw Panic("this program takes no arguments, but got ${args.joinToString(" ")}$help", null)
 
 /** Runs [program] and prints why it failed, if it did. */
 fun reportingExit(program: () -> Unit): Boolean {

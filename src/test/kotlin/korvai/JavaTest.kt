@@ -80,7 +80,7 @@ class JavaTest : KorvaiTest() {
         val file = File.createTempFile("links", ".txt")
         val example = File("examples/links.krv").readText()
         // The server never answers /slow, so this only ends if the time limit ends the request.
-        val source = example.replace("links.txt", file.invariantSeparatorsPath).replace("10.seconds", "2.seconds")
+        val source = example.replace("args()", "[\"${file.invariantSeparatorsPath}\"]").replace("10.seconds", "2.seconds")
         try {
             val url = "http://127.0.0.1:${server.address.port}"
             file.writeText("$url/ok\n\n$url/gone\n$url/restarts\n$url/slow\nno link\n")
@@ -96,7 +96,8 @@ class JavaTest : KorvaiTest() {
             threads.shutdown()
             file.delete()
         }
-        assertEquals("cannot read ${file.invariantSeparatorsPath}", run(source))
+        assertEquals("${file.invariantSeparatorsPath}: it is not there, or its folder is not", run(source))
+        assertEquals("usage: korvai run links.krv <file>", run(example))
     }
 
     // ---- Calls ----

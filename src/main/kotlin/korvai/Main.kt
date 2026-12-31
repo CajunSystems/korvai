@@ -152,7 +152,7 @@ object Korvai {
 
 private const val USAGE = """usage: korvai <command> <file>
 
-  run <file>              run the file's main function
+  run <file> [args]       run the file's main function; what comes after the file is for the program
   run --node <n> <file>   the same, as node <n> of a cluster with the other nodes that run this file
   test <file>             run the file's test and property blocks
   test --seed <n> <file>  the same, but every forAllSeeds tries only seed n
@@ -177,7 +177,7 @@ private const val USAGE = """usage: korvai <command> <file>
 to call Java libraries, with run, test, build, check and why:
   --class-path <jars>     the jars, separated like the class path of java; dir/* means all in a folder
 
-for clusters, with run and with jars:
+for clusters, with run before the file, and with jars before the arguments, where -- ends them:
   --node <name>           what to call this node
   --join <host[:port]>    a node on another machine to find the cluster by; can be given several times
   --discover dns:<name[:port]>  find nodes at the addresses that a DNS name stands for, all at that port
@@ -185,7 +185,7 @@ for clusters, with run and with jars:
   --cluster <name>        which cluster to be in, if not that of the file's name
 Nodes on several machines need the same KORVAI_SECRET in the environment, or the same ~/.korvai/secret."""
 
-private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val library: Boolean, val pack: String?, val cluster: ClusterOptions, val libraries: Libraries)
+private class Options(val command: String, val file: String, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val library: Boolean, val pack: String?, val cluster: ClusterOptions, val libraries: Libraries, val args: List<String>)
 
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check", "why") } ?: return null
@@ -202,7 +202,8 @@ private fun options(args: Array<String>): Options? {
     val classPath = ArrayList<String>()
     val files = ArrayList<String>()
     var i = 1
-    while (i < args.size) {
+    // What comes after the file belongs to the program that runs, also what looks like an option of this one.
+    while (i < args.size && !(command == "run" && files.isNotEmpty())) {
         when {
             args[i] == "--json" && command == "check" -> json = true
             args[i] == "--deny" && command == "check" -> deny += args.getOrNull(++i)?.takeIf { !it.startsWith("-") } ?: return null
@@ -223,7 +224,7 @@ private fun options(args: Array<String>): Options? {
     if (library && native || pack != null && !library) return null
     val why = if (command == "why") files.removeFirstOrNull()?.ifEmpty { return null } else null
     if (from != null && why?.first()?.isUpperCase() == false) return null
-    return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath)) }
+    return files.singleOrNull()?.let { Options(command, it, json, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath), args.drop(i)) }
 }
 
 private fun printErrors(errors: List<KorvaiError>) {
@@ -381,7 +382,7 @@ internal fun replace(f: File, text: String) {
 }
 
 fun main(args: Array<String>) {
-    fixOutput(always = "--json" in args)
+    fixOutput(always = "--json" in args && args[0] != "run")
     requireJdk()
     if (args.take(2) == listOf("cluster", "status")) {
         var well = false
@@ -431,7 +432,8 @@ fun main(args: Array<String>) {
                 if (isNative) inOrder(module, Korvai.prelude).firstNotNullOfOrNull { m -> m.decls.firstNotNullOfOrNull { (it as? FunDecl)?.java?.call } }?.let {
                     throw Panic("${it.unloaded}; build the program with korvai build, or run it with a korvai that runs on a JVM", null)
                 }
-                val host = Host(cluster = options.cluster.config(file.nameWithoutExtension))
+                val reads = inOrder(module, Korvai.prelude).any { it.readsArgs }
+                val host = Host(cluster = options.cluster.config(file.nameWithoutExtension), args = arguments(options.args, reads, "; options of korvai itself come before the file"))
                 Korvai.program(module, host, options.interpret).runMain()
             }
             // What is left to find is code that is too large for the JVM.
