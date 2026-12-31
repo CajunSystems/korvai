@@ -46,10 +46,19 @@ object Korvai {
         loadTyped(file, source, deny, libraries, sources).also {
             val shared = sharing(it).check()
             if (it.unsaid.isNotEmpty()) throw CompileErrors(shared.ifEmpty { it.unsaid })
-            val errors = (shared + Lifetimes(inOrder(it, prelude)).check())
+            val errors = (shared + Lifetimes(inOrder(it, prelude)).check() + neverGiven(it))
                 .sortedWith(compareBy({ e -> e.pos.file }, { e -> e.pos.line }, { e -> e.pos.col }))
             if (errors.isNotEmpty()) throw CompileErrors(errors)
         }
+
+    /** Where a program asks for errors of a type that nothing in it gives. In a library, somebody else may give them. */
+    private fun neverGiven(main: Module): List<KorvaiError> {
+        if ("main" !in main.values) return emptyList()
+        val modules = inOrder(main, prelude)
+        val given = modules.flatMapTo(HashSet()) { it.given }
+        return modules.flatMap { it.asked }.filter { (d) -> d !in given }
+            .map { (d, method, pos) -> KorvaiError(pos, "nothing in the program gives ${d.name} as an error, so $method never finds one", "ask for the type that comes after `else`") }
+    }
 
     private fun sharing(main: Module) = Sharing(inOrder(main, prelude), checker::fields)
 

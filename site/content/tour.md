@@ -34,7 +34,7 @@ hi, 9 m; hi, 16 km
 - `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`. `Double` has the usual maths, such as `2.0.sqrt`, `x.pow(3.0)` and `x.round`.
 - Lists have `map`, `filter`, `fold`, `sortBy`, `groupBy`, `take`, `zip`, `join` and more, and `xs.get(0)` is an `Option`. All are in the [standard library](library.md).
 - What has an order can be sorted: numbers, strings, durations, and tuples of these. `trips.sortBy { t -> (t.day, -t.length) }` sorts by day, and the longest first within one.
-- `90.seconds` is a `Duration`. `d.toSeconds` makes an `Int` of it, and `d * 2` and `d / 2` are durations again.
+- `90.seconds` and `2.hours` are durations, of the type `Duration`. `d.toSeconds` makes an `Int` of it, and `d * 2` and `d / 2` are durations again.
 - Comments start with `//`. There is no other kind.
 
 ## Types and matching
@@ -431,10 +431,14 @@ ok    says where it is wrong
 A record can say what makes it a good one. Whoever has one then has a good one, and no function has to check again:
 
 ```korvai test
-value Email(text: String) where text.contains("@") else "not an email address"
+type EmailError = NotAnEmail | TooLong(size: Int)
+
+value Email(text: String)
+  where text.isEmail else NotAnEmail
+  where text.size < 80 else TooLong(text.size)
 
 record Stay(from: Int, to: Int)
-  where from < to else "ends before it starts"
+  where from < to
   where to - from <= 30
 
 record Signup(email: Email, stay: Stay)
@@ -445,7 +449,19 @@ fun longer(stay: Stay, days: Int): Stay / {Fail[Invalid]} = stay.copy(to = stay.
 
 test "says all that is wrong" {
   val problems = recover({ signup("{\"email\": \"ann\", \"stay\": {\"from\": 5, \"to\": 2}}"); "" }) { e -> e.message }
-  assert(problems == "email: not an email address\nstay: ends before it starts")
+  assert(problems == "email: NotAnEmail\nstay: does not meet from < to")
+}
+
+fun text(x: EmailError): String = match x {
+  NotAnEmail -> "this is no email address"
+  TooLong(n) -> "${n} characters are too many"
+}
+
+test "errors have types" {
+  recover({ signup("{\"email\": \"ann\", \"stay\": {\"from\": 1, \"to\": 2}}"); assert(false) }) { e ->
+    assert(e.errors[EmailError] == [NotAnEmail])
+    assert(e.describe(text).message == "email: this is no email address")
+  }
 }
 
 test "a copy is checked too" {
@@ -456,14 +472,48 @@ test "a copy is checked too" {
 
 ```output
 ok    says all that is wrong
+ok    errors have types
 ok    a copy is checked too
-2 passed, 0 failed
+3 passed, 0 failed
 ```
 
-- **`where condition else message`** comes after the fields and can use them. Without a message it is the rule itself. A rule is pure.
+- **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure.
+- **An `Invalid` holds errors of any type,** each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete. `e.describe` gives them a text for people.
 - **Making one can fail,** so `Email(input)` and `copy` have `Fail[Invalid]` in the row, as `parseJson` does.
 - **Constants cannot:** `Stay(1, 5)` is checked by the compiler and needs nothing in the row. `Stay(5, 1)` does not compile.
 - **A `value` is a record with one field,** and in JSON it is just that: `"ann@example.com"`. It is useful without rules as well, as nobody mixes up a `value UserId(id: Int)` with a `value OrderId(id: Int)`.
+
+## Dates
+
+```korvai test
+record Booking(from: Date, to: Date, booked: Instant)
+  where from < to
+
+fun nights(b: Booking): Int = b.from.daysUntil(b.to)
+
+test "dates in JSON" {
+  val b = "{\"from\": \"2026-12-30\", \"to\": \"2027-01-02\", \"booked\": \"2026-11-05T18:30:00+01:00\"}".parseJson[Booking]
+  assert(nights(b) == 3)
+  assert(b.from.weekday == Wednesday)
+  assert(b.booked.toTime("Europe/London") == Time(17, 30))
+}
+
+test "other forms" {
+  assert("12/30/2026".toDate("MM/dd/yyyy") == Some(Date(2026, 12, 30)))
+  assert("2026-02-30".toDate == None)
+  assert(Date(2026, 1, 31).plusMonths(1).format("d.M.yyyy") == "28.2.2026")
+}
+```
+
+```output
+ok    dates in JSON
+ok    other forms
+2 passed, 0 failed
+```
+
+- **`Date`, `Time` and `Instant`** are records with rules: `Date(2026, 2, 30)` does not compile. The earlier one is less, so `<` and `sort` work.
+- **An `Instant` is a moment, the same everywhere.** `Clock.now()` gives one, `now + 2.hours` is another, and `now - start` is a `Duration`.
+- **The time zone is always written,** as in `now.toDate("Europe/Paris")`. A program never takes the one of its computer.
 
 ## HTTP
 

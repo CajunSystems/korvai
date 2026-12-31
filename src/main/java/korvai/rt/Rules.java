@@ -15,7 +15,7 @@ public final class Rules {
         Fn check();
         Object[] fields();
 
-        /** Takes the answer: a list for each rule, with a message in it if that is broken. */
+        /** Takes the answer: a list for each rule, with an error in it if that is broken. */
         void answer(List<?> broken);
 
         /** What it all comes to. */

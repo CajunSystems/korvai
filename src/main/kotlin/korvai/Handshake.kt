@@ -36,7 +36,7 @@ internal class Hello(val purpose: Purpose, val cluster: String, val id: NodeId, 
     }
 
     companion object {
-        private const val PROTOCOL = 0x4b4f5256_00000006 // "KORV", version 6
+        private const val PROTOCOL = 0x4b4f5256_00000007 // "KORV", version 7
 
         fun read(bytes: ByteArray) = Input(bytes).run {
             if (fixed() != PROTOCOL) throw Refused("it runs an incompatible version of Korvai", report = true)

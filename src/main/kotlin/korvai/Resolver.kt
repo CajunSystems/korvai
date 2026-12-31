@@ -31,6 +31,10 @@ class Module(
     /** Calls of constructors with rules whose arguments are all constants. The compiler checks these, see [Constants]. */
     val constants = LinkedHashSet<Call>()
 
+    /** The types of the program that some rule or `toError` gives as an error, and those that something asks an `Invalid` for, with how and where. */
+    val given = HashSet<TypeDecl>()
+    val asked = ArrayList<Triple<TypeDecl, String, Pos>>()
+
     val lowered by lazy { Lower(this).also { it.lower() } }
 
     /** Built-in methods by receiver type and name. */
@@ -249,7 +253,7 @@ class Resolver(private val module: Module) {
     private fun name(e: Name, s: Scope, isCall: Boolean) {
         // Only the parser can write these, see [CtorDecl.make].
         if (e.name[0] == '$') {
-            e.target = module.ctors[e.name.drop(1)]?.let { DeclTarget(it) } ?: used(module.parent!!.values.getValue(e.name.drop(1)))
+            e.target = module.ctors[e.name.drop(1)]?.let { DeclTarget(it) } ?: used((module.parent ?: module).values.getValue(e.name.drop(1)))
             return
         }
         fun global() = global(e.name) { error(e.pos, it) }

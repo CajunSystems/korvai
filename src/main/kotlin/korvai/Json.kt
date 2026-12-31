@@ -21,8 +21,8 @@ private fun StringBuilder.quote(s: String) {
     append('"')
 }
 
-/** A text that is not JSON, or not the JSON that was expected. Each of [problems] is where it is and what. */
-class JsonProblems(val problems: List<Pair<String, String>>) : RuntimeException(null, null, false, false)
+/** A text that is not JSON, or not the JSON that was expected. Each of [problems] is where it is and an `AnyError`. */
+class JsonProblems(val problems: List<Pair<String, Any?>>) : RuntimeException(null, null, false, false)
 
 /** Text, values of the prelude's type `Json`, and values of the types that a [JsonShape] describes. [constructor] finds one by its type and name. */
 class Jsons(private val library: Library, private val constructor: (String, String) -> Ctor?) {
@@ -77,7 +77,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
         private fun fail(message: String, at: Int = i): Nothing {
             val before = text.substring(0, at)
-            throw JsonProblems(listOf("line ${before.count { it == '\n' } + 1}, column ${at - before.lastIndexOf('\n')}" to message))
+            throw JsonProblems(listOf("line ${before.count { it == '\n' } + 1}, column ${at - before.lastIndexOf('\n')}" to library.data("Unreadable", message)))
         }
 
         private fun next() = if (i == text.length) "the end of the text" else "'${text.substring(i, text.offsetByCodePoints(i, 1))}'"
@@ -198,6 +198,8 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
     private sealed interface Shape
     private enum class Plain(val shown: String) : Shape { INT("Int"), DOUBLE("Double"), STRING("String"), BOOLEAN("Boolean"), JSON("Json") }
+    /** One of the prelude's types that are a text in JSON. */
+    private enum class Dated(val type: String, val shown: String) : Shape { DATE("Date", "a date such as 2026-12-30"), TIME("Time", "a time such as 14:05:00"), INSTANT("Instant", "a time with its offset, such as 2026-12-30T14:05:00Z") }
     private class ListOf(val item: Shape) : Shape
     private class MapOf(val value: Shape) : Shape
     private class OptionOf(val value: Shape) : Shape
@@ -218,6 +220,9 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             's' -> Plain.STRING
             'b' -> Plain.BOOLEAN
             'j' -> Plain.JSON
+            'D' -> Dated.DATE
+            'T' -> Dated.TIME
+            'I' -> Dated.INSTANT
             'l' -> ListOf(shape(code.drop(1)))
             'm' -> MapOf(shape(code.drop(1)))
             'o' -> OptionOf(shape(code.drop(1)))
@@ -255,7 +260,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
         /** How many problems there were before each step. */
         private val before = ArrayList<Int>()
-        private val problems = ArrayList<Pair<String, String>>()
+        private val problems = ArrayList<Pair<String, Any?>>()
         internal var found = 0
             private set
         private var value: Any? = null
@@ -270,8 +275,8 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             value = v
         }
 
-        internal fun wrong(at: Place?, message: String) {
-            steps += at?.toString().orEmpty() to message
+        internal fun wrong(at: Place?, error: DataV) {
+            steps += at?.toString().orEmpty() to error
             if (++found == MAX_PROBLEMS) throw Enough
         }
 
@@ -288,15 +293,15 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
                         ask = s
                         return true
                     }
-                    else -> @Suppress("UNCHECKED_CAST") problems.add(s as Pair<String, String>)
+                    else -> @Suppress("UNCHECKED_CAST") problems.add(s as Pair<String, Any?>)
                 }
             }
             return false
         }
 
         /** The record that was asked last breaks a rule. */
-        fun problem(message: String) {
-            if (problems.size < MAX_PROBLEMS) problems += ask!!.at?.toString().orEmpty() to message
+        fun problem(error: Any?) {
+            if (problems.size < MAX_PROBLEMS) problems += ask!!.at?.toString().orEmpty() to error
         }
 
         /** Throws [JsonProblems] if there are any. */
@@ -319,18 +324,19 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     private fun read(json: DataV, shape: Shape, at: Place?, depth: Int, to: Reading): Any? {
         val kind = json.ctor.name
         val from = to.step
-        fun problem(message: String, where: Place? = at): Any? {
-            to.wrong(where, message)
+        fun problem(error: DataV, where: Place? = at): Any? {
+            to.wrong(where, error)
             return null
         }
-        fun wrong(expected: String) = problem("expected $expected, found ${found(json)}")
-        if (depth > MAX_DEPTH) return problem(DEEP)
+        fun wrong(expected: String) = problem(library.data("Expected", expected, found(json)))
+        if (depth > MAX_DEPTH) return problem(library.data("Unreadable", DEEP))
         return when (shape) {
             Plain.JSON -> json
             Plain.INT -> if (kind == "JsonInt") json[0] else wrong("Int")
             Plain.DOUBLE -> if (kind == "JsonInt") (json[0] as Long).toDouble() else if (kind == "JsonDouble") json[0] else wrong("Double")
             Plain.STRING -> if (kind == "JsonText") json[0] else wrong("String")
             Plain.BOOLEAN -> if (kind == "JsonBool") json[0] else wrong("Boolean")
+            is Dated -> (if (kind == "JsonText") library.dates.read(shape.type, json[0] as String) else null) ?: wrong(shape.shown)
             is ListOf -> if (kind != "JsonList") wrong("a list")
             else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1, to) }.toPersistentList()
             is MapOf -> if (kind != "JsonObject") wrong("an object") else {
@@ -348,7 +354,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
                     val x = fields[name] as DataV?
                     if (x != null) read(x, s, Place(at, name), depth + 1, to)
                     else if (s is OptionOf) library.none
-                    else problem("this is missing", Place(at, name))
+                    else problem(library.data("MissingField"), Place(at, name))
                 } }?.also { shape.check?.let { c -> to.ask(c, it, at, from) } }
             }
         }
@@ -380,6 +386,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             Plain.DOUBLE -> library.data("JsonDouble", v)
             Plain.STRING -> library.data("JsonText", v)
             Plain.BOOLEAN -> library.data("JsonBool", v)
+            is Dated -> library.data("JsonText", Dates.text(v as DataV))
             is ListOf -> library.data("JsonList", list(v).map { json(it, shape.item, depth + 1, pos) }.toPersistentList())
             is MapOf -> obj(map(v).entries.map { (k, x) -> k to json(x, shape.value, depth + 1, pos) })
             is OptionOf -> (v as DataV).let { if (it.size == 0) nothing else json(it[0], shape.value, depth, pos) }

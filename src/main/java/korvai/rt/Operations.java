@@ -94,7 +94,7 @@ public final class Operations {
         if (h != null) return h.perform(cx, "now", pos);
         return perform(cx, "now", pos, c -> {
             c.check();
-            return new DurationV(Clocks.now(c));
+            return host(c).data("Instant", new DurationV(Clocks.now(c)));
         });
     }
 

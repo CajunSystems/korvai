@@ -159,6 +159,7 @@ private class Printer(private val out: StringBuilder, private val limit: Int) {
         when (v) {
             is TupleV -> all(v.items.asIterable(), "(", ")")
             is DataV -> {
+                Dates.text(v)?.let { out.append(it); return }
                 out.append(v.ctor.name)
                 if (v.fields.isNotEmpty()) all(v.fields.asIterable(), "(", ")")
             }

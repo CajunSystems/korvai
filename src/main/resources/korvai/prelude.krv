@@ -29,11 +29,14 @@ extern fun Int.second(n: Int): Duration
 extern fun Int.seconds(n: Int): Duration
 extern fun Int.minute(n: Int): Duration
 extern fun Int.minutes(n: Int): Duration
+extern fun Int.hour(n: Int): Duration
+extern fun Int.hours(n: Int): Duration
 extern fun Double.toInt(x: Double): Int
 
-extern fun Duration.toMillis(d: Duration): Int   // whole ones, as for the next two: the rest is cut off
+extern fun Duration.toMillis(d: Duration): Int   // whole ones, as for the next three: the rest is cut off
 extern fun Duration.toSeconds(d: Duration): Int
 extern fun Duration.toMinutes(d: Duration): Int
+extern fun Duration.toHours(d: Duration): Int
 
 extern fun Double.abs(x: Double): Double
 extern fun Double.floor(x: Double): Double   // the next whole number that is not above it
@@ -58,6 +61,16 @@ extern fun String.replace(s: String, old: String, new: String): String   // ever
 extern fun String.split(s: String, separator: String): List[String]      // keeps empty parts; "" splits into characters
 extern fun String.toInt(s: String): Option[Int]                          // digits, with a sign or without
 extern fun String.toDouble(s: String): Option[Double]                    // also what `toString` makes of any Double
+
+extern fun String.toLower(s: String): String   // the same in every country, as for the next one
+extern fun String.toUpper(s: String): String
+
+// Checks for rules, as in `value Sku(text: String) where text.matches("[A-Z]{2}-[0-9]{4}")`. A pattern has to match all of the text. It can have
+// . [a-z] [^a-z] \d \w \s ( ) | ? * + {3} {2,5} {2,}, and takes time in proportion to the text, whatever the two are.
+extern fun String.matches(s: String, pattern: String): Boolean   // panics if the pattern makes no sense
+extern fun String.isEmail(s: String): Boolean                    // as browsers check it: whether the address exists only a message shows
+extern fun String.isUrl(s: String): Boolean                      // a whole http or https URL
+extern fun String.isUuid(s: String): Boolean
 
 extern fun String.toBytes(s: String): Bytes   // in UTF-8
 
@@ -126,19 +139,77 @@ pub type Json =
 
 // What is wrong with some input. `at` is where: a line and column of a text that is not JSON, or a place in the JSON such as
 // orders[2].price. It is empty if it is all of it.
-pub record Problem(at: String, message: String)
+pub record Problem(at: String, error: AnyError)
 pub record Invalid(problems: List[Problem])
 
-extern fun Invalid.message(e: Invalid): String   // one line for each problem, for people to read
+// An error of any type that has constructors, no type parameters and no functions in it. A `match` needs the type again:
+//   e.errors[EmailError].forEach { x -> match x { NotAnEmail -> ...; TooLong(n) -> ... } }
+pub extern type AnyError
+extern fun Any.toError[E](x: E): AnyError
+extern fun AnyError.to[E](error: AnyError): Option[E]                                 // None if it is of another type
+extern fun Invalid.errors[E](e: Invalid): List[E]                                     // those of this type, in the order of the problems
+extern fun Invalid.describe[E, e](e: Invalid, text: (E) -> String / e): Invalid / e   // with a text for people for each error of this type
 
-// What a constructor with rules gives: `x`, or a failure with the messages of those that are broken.
-fun made[A](broken: List[List[String]], x: A): A / {Fail[Invalid]} =
-  match broken.flatMap({ messages -> messages }) {
+pub type RuleError = Broken(rule: String)   // of a rule without `else`
+pub type JsonError =
+  | MissingField
+  | Expected(what: String, found: String)
+  | Unreadable(reason: String)   // what is no JSON, or no text
+pub type DateError = NoSuchDay | NoSuchTime
+pub record Described(text: String)   // what `describe` makes of an error
+
+// For people to read, as `describe` says it, or else as the error is printed. The first has a line for each problem.
+extern fun Invalid.message(e: Invalid): String
+extern fun Problem.message(p: Problem): String
+extern fun AnyError.message(error: AnyError): String
+
+extern fun asError[E](x: E): AnyError
+extern fun brokenRule(rule: String): AnyError
+
+// What a constructor with rules gives: `x`, or a failure with the errors of those that are broken.
+fun made[A](broken: List[List[AnyError]], x: A): A / {Fail[Invalid]} =
+  match broken.flatMap({ errors -> errors }) {
     [] -> x
-    messages -> fail(Invalid(messages.map { message -> Problem("", message) }))
+    errors -> fail(Invalid(errors.map { error -> Problem("", error) }))
   }
 
-// These work for Int, Double, String, Boolean, Json, lists, maps with String keys, records and Option, where null and what is
+// ---- Dates ----
+
+// Each is written as in ISO 8601, by toString and in JSON: 2026-12-30, 14:05:00 and 2026-12-30T13:05:00Z. The earlier one is less, so <, > and sort work.
+pub record Date(year: Int, month: Int, day: Int)
+  where isDay(year, month, day) else NoSuchDay
+
+pub record Time(hour: Int, minute: Int, second: Int = 0, nano: Int = 0)
+  where hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && nano >= 0 && nano < 1000000000 else NoSuchTime
+
+// A moment, the same everywhere. `instant + 2.hours` is another one, and `instant - other` is a Duration. They go from 1677 to 2262.
+pub value Instant(sinceEpoch: Duration)
+
+pub type Weekday = Monday | Tuesday | Wednesday | Thursday | Friday | Saturday | Sunday
+
+extern fun isDay(year: Int, month: Int, day: Int): Boolean   // in the years from 0 to 9999
+
+// A pattern can have yyyy, MM, M, dd and d, where M and d have one digit or two, and signs between them: "MM/dd/yyyy".
+extern fun String.toDate(s: String, pattern: String = "yyyy-MM-dd"): Option[Date]
+extern fun String.toTime(s: String): Option[Time]         // the seconds can be missing
+extern fun String.toInstant(s: String): Option[Instant]   // with Z or an offset such as +02:00
+extern fun Date.format(date: Date, pattern: String): String
+
+extern fun Date.plusDays(date: Date, days: Int): Date
+extern fun Date.plusMonths(date: Date, months: Int): Date   // the last day of a month that is too short: January 31 and one month is February 28
+extern fun Date.plusYears(date: Date, years: Int): Date
+extern fun Date.daysUntil(date: Date, other: Date): Int   // negative if `other` is earlier
+extern fun Date.weekday(date: Date): Weekday
+
+// A zone is a name such as "Europe/Paris", "UTC" or an offset. One that does not exist is a panic, so ask isTimeZone about input.
+extern fun String.isTimeZone(s: String): Boolean
+extern fun Instant.toDate(instant: Instant, zone: String): Date
+extern fun Instant.toTime(instant: Instant, zone: String): Time
+extern fun Date.at(date: Date, time: Time, zone: String): Instant   // when clocks go forward, a time that they skip is as much later; when back, the first of two
+
+// ---- JSON of any type ----
+
+// These work for Int, Double, String, Boolean, Date, Time, Instant, Json, lists, maps with String keys, records and Option, where null and what is
 // missing are None. The type has to be known where they are called: text.parseJson[Order]
 // All that is wrong with the JSON is reported, up to 20 problems.
 extern fun String.parseJson[A](text: String): A / {Fail[Invalid]}
@@ -158,7 +229,7 @@ pub effect Fail[E] {
 }
 
 pub effect Clock {
-  now(): Duration   // time since the epoch
+  now(): Instant
   sleep(d: Duration): Unit
 }
 
@@ -679,10 +750,10 @@ pub fun supervise[e](strategy: Strategy, children: List[ChildSpec[e]], backoff: 
   superviseLoop(strategy, backoff, children.map { c -> Child(c, startChild(c.name, c.boot)) }, [], [])
 
 // Children that are halted until it is time to start them again.
-record Pending[e](due: Duration, children: List[Child[e]])
+record Pending[e](due: Instant, children: List[Child[e]])
 
 fun superviseLoop[e](
-  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]]
+  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Instant], pending: List[Pending[e]]
 ): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
   if pending.isEmpty {
     supervised(receive(), strategy, backoff, children, restarts, pending)
@@ -698,7 +769,7 @@ fun superviseLoop[e](
   }
 
 fun supervised[e](
-  msg: SupervisorMsg, strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]]
+  msg: SupervisorMsg, strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Instant], pending: List[Pending[e]]
 ): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
   match msg {
     LookupChild(key, replyTo) -> {
@@ -720,7 +791,7 @@ fun isPending[e](pending: List[Pending[e]], ref: AnyRef): Boolean =
   (pending.find { p -> (p.children.find { c -> c.ref == ref }) != None }) != None
 
 fun childDown[e](
-  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]],
+  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Instant], pending: List[Pending[e]],
   child: Child[e], reason: Reason
 ): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} = {
   val directive = match reason {

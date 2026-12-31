@@ -55,6 +55,14 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "HttpError.message" to Native { _, a, _ -> (a[0] as DataV).let { "${it[0]}: ${httpProblem(it[1] as DataV)}" } },
         "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
         "Invalid.message" to Native { _, a, _ -> lines(a[0] as DataV).joinToString("\n") },
+        "Problem.message" to Native { _, a, _ -> errorText((a[0] as DataV)[1]) },
+        "Invalid.describe" to Native { cx, a, pos ->
+            val type = a[2]
+            Lists.describe(
+                cx, (a[0] as DataV)[0], { p -> library.isError((p as DataV)[1], type) }, a[1],
+                { p, text -> library.data("Problem", (p as DataV)[0], library.data("Described", text)) }, { ps -> library.data("Invalid", ps) }, pos,
+            )
+        },
         "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
@@ -79,7 +87,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         override fun next() = reading.next()
         override fun check() = checks[reading.check] as Fn
         override fun fields() = reading.record.fields
-        override fun answer(broken: List<*>) = broken.forEach { ms -> (ms as List<*>).forEach { reading.problem(it as String) } }
+        override fun answer(broken: List<*>) = broken.forEach { ms -> (ms as List<*>).forEach { reading.problem(it) } }
         override fun end(cx: Ctx) = try {
             reading.value()
         } catch (e: JsonProblems) {
@@ -87,10 +95,10 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         }
     }
 
-    private fun invalid(e: JsonProblems) = library.data("Invalid", e.problems.map { (at, message) -> library.data("Problem", at, message) }.toPersistentList())
+    private fun invalid(e: JsonProblems) = library.data("Invalid", e.problems.map { (at, error) -> library.data("Problem", at, error) }.toPersistentList())
     private fun invalid(@Suppress("unused") args: Array<Any?>, e: JsonProblems) = invalid(e)
 
-    private fun lines(invalid: DataV) = list(invalid[0]).map { p -> (p as DataV).let { if (it[0] == "") it[1] as String else "${it[0]}: ${it[1]}" } }
+    private fun lines(invalid: DataV) = list(invalid[0]).map { p -> (p as DataV).let { if (it[0] == "") errorText(it[1]) else "${it[0]}: ${errorText(it[1])}" } }
 
     // ---- HTTP ----
 
@@ -107,12 +115,12 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         val charset = try {
             Charset.forName(encoding)
         } catch (_: IllegalArgumentException) {
-            throw JsonProblems(listOf("" to "the body has the unknown encoding $encoding"))
+            throw JsonProblems(listOf("" to library.data("Unreadable", "the body has the unknown encoding $encoding")))
         }
         return try {
             charset.newDecoder().decode((response[2] as BytesV).buffer()).toString().removePrefix("\uFEFF")
         } catch (_: CharacterCodingException) {
-            throw JsonProblems(listOf("" to "the body is no text in $encoding"))
+            throw JsonProblems(listOf("" to library.data("Unreadable", "the body is no text in $encoding")))
         }
     }
 

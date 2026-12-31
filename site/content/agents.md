@@ -62,7 +62,7 @@ ok    runs out of coffee
 | `xs[0]`, `xs[i]` | `xs.first`, `xs.get(i)`, which are an `Option` | `[ ]` is for types and list literals |
 | `x :: rest`, `[x, *rest]`, `[x, ...rest]` | `[x, ..rest]` | In patterns only, and the rest comes last. To build a list, use `rest.prepend(x)` |
 | `xs + ys`, `[x] + xs` | `xs.concat(ys)`, `xs.prepend(x)` | `+` is not for lists |
-| `xs.sortWith { a, b -> ... }`, `sortByDescending` | `xs.sortBy { x -> (x.day, -x.size) }` | The key is an `Int`, `Double`, `String` or `Duration`, or a tuple of these |
+| `xs.sortWith { a, b -> ... }`, `sortByDescending` | `xs.sortBy { x -> (x.day, -x.size) }` | The key is an `Int`, `Double`, `String`, `Duration`, `Date`, `Time` or `Instant`, or a tuple of these |
 | `fun Point.up(): Point` | `fun up(p: Point): Point`, and then `p.up()` | Every function can be called as a method of its first argument |
 | `for`, `while` | `xs.forEach { x -> ... }`, `fold`, or tail recursion | There are no loops |
 | `try { } catch { }` | `recover({ ... }) { err -> ... }` | Failure is the effect `Fail` |
@@ -99,7 +99,9 @@ ok    runs out of coffee
 - `fork` only works inside `scope { }`, which must not end with the `Task`: join it, or end with `()`.
 - A `var` can't be used in the body of `fork` or `spawn`. Copy it to a `val` first, or keep the state in an actor's arguments.
 - An actor loops by calling itself with its new state: `Inc(k) -> counter(n + k)`.
-- Durations are methods of `Int`: `100.millis`, `1.second`, `30.minutes`.
+- Durations are methods of `Int`: `100.millis`, `1.second`, `30.minutes`, `2.hours`. There are no days: `date.plusDays(1)`.
+- `Clock.now()` is an `Instant`: `now - start` is a `Duration`, `now.toDate("Europe/Paris")` a `Date`, and `now.sinceEpoch.toMillis` an `Int`. The time zone is always written.
+- `Date(2026, 12, 30)`, `Time(14, 5)`, `"2026-12-30".toDate` (an `Option`), `date.format("MM/dd/yyyy")`, `date.plusMonths(1)`, `date.daysUntil(other)`. `<` and `sort` work.
 - `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[AskError]` in the row.
 - `ask` fails with `TimedOut` or `Gone(reason)`; `sendWithin` fails with `Timeout`. `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`.
 - `timeout(d) { ... }` gives an `Option` and doesn't fail. `race([{ ... }, { ... }])` goes to the first function to end, also if it fails.
@@ -134,13 +136,14 @@ ok    every message counts
 ## JSON
 
 - `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
-- It works for `Int`, `Double`, `String`, `Boolean`, `List`, `Map[String, A]`, `Option`, records and values of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
+- It works for `Int`, `Double`, `String`, `Boolean`, `Date`, `Time`, `Instant`, `List`, `Map[String, A]`, `Option`, records and values of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
 - The type has to be known at the call, so a function with a type parameter can't do it for its `A`. `type_` is the field `type` of the JSON.
 
 ## Rules
 
-- Say what a good value is where its type is declared, and don't write functions such as `validate`: `value Email(text: String) where text.contains("@") else "not an email address"`. A record can have several `where`.
+- Say what a good value is where its type is declared, and don't write functions such as `validate`: `value Email(text: String) where text.isEmail else NotAnEmail`, with `type EmailError = NotAnEmail`. After `else` comes a value of a type of yours, never a string, and all rules of a record give the same type. Without `else` the error is `Broken(rule)`. A record can have several `where`. `text.matches("[A-Z]{2}-[0-9]{4}")` checks any other form, always against all of the text.
 - `Email(input)`, `e.copy(...)` and `parseJson` then perform `Fail[Invalid]`. `Email("a@b.c")` with only constants does not, as the compiler checks it.
+- An `Invalid` has errors of many types: `e.errors[EmailError]` is a `List[EmailError]` to `match` on, and `e.describe { x: EmailError -> "a text" }.message` is for people.
 - A `value` has exactly one field and is just that field in JSON. Use one for each kind of id: `value UserId(id: Int)`.
 - All rules are asked, so one that counts on another says so itself: `where n != 0 && 10 / n > 2`. Rules are pure and only look at the fields.
 

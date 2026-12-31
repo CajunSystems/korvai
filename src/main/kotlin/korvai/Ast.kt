@@ -60,7 +60,10 @@ class CtorDecl(override val name: String, val params: List<Param>, val isRecord:
     /** Its rules as they are written, for nodes to compare. */
     var rules = emptyList<String>()
 
-    /** If it has [rules], takes the fields and gives a list for each rule, with a message in it if that is broken. The [Parser] makes it, as all the rest here. */
+    /** For each of [rules] what comes after its `else`, or null, and where. */
+    var errors = emptyList<Pair<Expr?, Pos>>()
+
+    /** If it has [rules], takes the fields and gives a list for each rule, with an error in it if that is broken. The [Parser] makes it, as all the rest here. */
     var check: FunDecl? = null
 
     /** What the program calls to make one, unless the compiler has checked already that this one is good. It fails if a rule is broken. */

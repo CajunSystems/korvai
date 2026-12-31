@@ -138,7 +138,8 @@ Before 7 to 9, the runtime got simpler inside, as the bugs that `CancellationTes
   the same, and only blocks its thread where others leave it.
 - **Only a `Region` knows what is cancelled.** Deterministic runs kept a note of their own.
 
-Next come checks such as `isEmail`, types for dates, and [formats of its own](rules.md#later-formats) for a type.
+Checks for rules, such as `text.isEmail` and `text.matches("[A-Z]{2}-[0-9]{4}")`, are there, and so are `Date`, `Time` and `Instant`, and [errors of your own](rules.md#what-it-fails-with) after `else`. `read` and `write` for a type wait until a program needs
+them, see [`formats.md`](formats.md#not-in-this-round).
 
 ### Mixed workloads
 

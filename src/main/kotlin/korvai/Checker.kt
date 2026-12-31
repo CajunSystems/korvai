@@ -198,7 +198,7 @@ class Checker {
         d as FunDecl
         d.ruled?.let { c ->
             val s = ctors.getValue(c)
-            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("String"))), REmpty)
+            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("AnyError"))), REmpty)
             else TFun(s.type.params, s.type.result, invalid())
             funs[d] = Scheme(s.vars, type, d.params)
             return true
@@ -241,6 +241,7 @@ class Checker {
             if (d.body != null) body(d, d.body, s.type, scopeOf(s.vars))
             // It can send to whatever it is given, as `ask` does.
             else any(s.type) { t -> if (isCon(t, "Ref")) checkSendable((t as TCon).args[0], d.pos); false }
+            d.ruled?.let { if (it.check === d) later += { errorsOf(it) } }
         }
         finish()
     }
@@ -1104,7 +1105,7 @@ class Checker {
         fun on(methods: Map<String, Int>) = methods.entries.firstOrNull { prelude.methods["List.${it.key}"] === decl }?.let { map.getValue(vars[it.value]) }
         on(SORTING)?.let { t ->
             later += {
-                unordered(t)?.let { error(pos, "'$name' needs values that have an order, but ${TypePrinter().show(it)} has none", "use sortBy, with a function that gives an Int, Double, String or Duration, or a tuple of these") }
+                unordered(t)?.let { error(pos, "'$name' needs values that have an order, but ${TypePrinter().show(it)} has none", "use sortBy, with a function that gives an Int, Double, String, Duration, Date, Time or Instant, or a tuple of these") }
             }
         }
         on(MATCHING)?.let { t -> later += { if (any(t) { it is TFun }) error(pos, "functions cannot be compared") } }
@@ -1114,7 +1115,7 @@ class Checker {
     private fun unordered(t: Ty): Ty? = when (val p = prune(t)) {
         is Var -> null
         is TTuple -> p.items.firstNotNullOfOrNull(::unordered)
-        else -> p.takeIf { listOf("Int", "Double", "String", "Duration", "Nothing").none { isCon(p, it) } }
+        else -> p.takeIf { ORDERED.none { isCon(p, it) } && !isCon(p, "Nothing") }
     }
 
     private fun binary(e: Binary, env: Env, at: Allowed): Ty {
@@ -1130,11 +1131,18 @@ class Checker {
             if (!unify(r, int)) error(e.pos, "'${e.op}' takes a Duration and an Int, but found ${p.show(t)} and ${p.show(r)}")
             return t
         }
+        if (isCon(t, "Instant") && (e.op == "+" || e.op == "-")) {
+            val duration = con("Duration")
+            if (e.op == "-" && !isCon(r, "Duration") && unify(r, t)) return duration
+            if (!unify(r, duration)) error(e.pos, "'${e.op}' takes an Instant and a Duration${if (e.op == "-") " or another Instant" else ""}, but found ${p.show(t)} and ${p.show(r)}")
+            return t
+        }
         val message = "'${e.op}' needs both sides to have the same type, but found ${p.show(t)} and ${p.show(r)}"
         if (!unify(t, r)) {
             error(e.pos, message, when {
                 isCon(t, "String") || isCon(r, "String") -> "convert one side; .toString() makes a String"
                 e.op == "*" && isCon(t, "Int") && isCon(r, "Duration") -> "put the Duration first"
+                e.op == "+" && isCon(t, "Duration") && isCon(r, "Instant") -> "put the Instant first"
                 else -> null
             })
             return if (e.op in setOf("+", "-", "*", "/", "%")) t else bool
@@ -1144,7 +1152,7 @@ class Checker {
                 later += { if (any(t) { it is TFun }) error(e.pos, "functions cannot be compared") }
                 bool
             }
-            "<", ">", "<=", ">=" -> bool.also { operands(t, setOf("Int", "Double", "String", "Duration"), e.op, e.pos) }
+            "<", ">", "<=", ">=" -> bool.also { operands(t, ORDERED, e.op, e.pos) }
             "+" -> t.also { operands(t, setOf("Int", "Double", "String", "Duration"), "+", e.pos) }
             "-" -> t.also { operands(t, setOf("Int", "Double", "Duration"), "-", e.pos) }
             else -> t.also { operands(t, setOf("Int", "Double"), e.op, e.pos) }
@@ -1190,7 +1198,7 @@ class Checker {
         is ListExpr -> e.items.all(::isConstant)
         is TupleExpr -> e.items.all(::isConstant)
         // Without parentheses it is a built-in method, such as 5.seconds.
-        is Select -> e.target?.let(::isConstant) == true && JSON.none { it.endsWith(".${e.name}") }
+        is Select -> e.target?.let(::isConstant) == true && (JSON + ERRORS).none { it.endsWith(".${e.name}") }
         is Name -> ctorOf(e)?.params?.isEmpty() == true
         is Call -> ctorOf(e.fn)?.let { c ->
             val inOrder = e.args.count { it.name == null }
@@ -1274,9 +1282,46 @@ class Checker {
         val (type, c) = callee(target, e.name, e.typeArgs, env, at, e.pos)
         e.vars = c?.vars
         if (c != null && JSON.any { prelude.methods[it] === c.decl }) later += { shape(e, c.vars!!.values.single()) }
+        if (c != null && ERRORS.any { prelude.methods[it] === c.decl }) later += { errorType(e, c.vars!!.values.first()) }
         if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)
         return (prune(type!!) as? TFun)?.let { Callee(e.name, it, null, null, self) }
             ?: null.also { error(e.pos, "'${e.name}' is not a function") }
+    }
+
+    /** Says which type of errors the method [e] is for, which is [t]. */
+    private fun errorType(e: Select, t: Ty) {
+        val p = prune(t)
+        if (p is Var) return error(e.pos, "${e.name} needs a type that is known here", "write it, as in ${e.name}[EmailError]")
+        val why = noError(p)
+        if (why != null) return error(e.pos, why)
+        val d = (p as TCon).decl
+        e.shape = d.id
+        if (prelude.types[d.name] !== d) if (e.name == "toError") module.given += d else module.asked += Triple(d, e.name, e.pos)
+    }
+
+    /** Why a value of type [t] cannot be an error in an `Invalid`, or null. */
+    private fun noError(t: Ty): String? {
+        val shown = TypePrinter().show(t)
+        return when {
+            t !is TCon || t.decl.ctors.isEmpty() -> "$shown is no type for an error"
+            t.args.isNotEmpty() -> "$shown is no type for an error, as it has type parameters"
+            else -> unsendable(t)?.let { "$shown is no type for an error: it contains ${it.substringAfter("it contains ")}" }
+        }
+    }
+
+    /** All rules of [c] have to give errors of one type, so that a `match` on that covers all that can be wrong with a [c]. */
+    private fun errorsOf(c: CtorDecl) {
+        val (first, at) = c.errors.firstOrNull { it.first != null } ?: return
+        val type = prune(first!!.ty!!)
+        if (type is Var) return
+        val shown = TypePrinter().show(type)
+        noError(type)?.let { return error(at, it, "declare a type for the errors of ${c.name}, or leave out the else: then the error is the rule itself") }
+        for ((e, pos) in c.errors) when {
+            e == null -> error(pos, "this rule of ${c.name} needs an else that gives $shown too, as another one has it")
+            prune(e.ty!!).let { it is TCon && it.decl !== (type as TCon).decl } ->
+                error(pos, "this gives ${TypePrinter().show(prune(e.ty!!))}, but another rule of ${c.name} gives $shown", "use one type for all errors of ${c.name}")
+        }
+        module.given += (type as TCon).decl
     }
 
     /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. */
@@ -1293,6 +1338,23 @@ class Checker {
                 else -> "${TypePrinter().show(t)} has no JSON: it is or contains ${p.what}"
             }
             error(e.pos, message, p.fix)
+        }
+    }
+
+    /** Finds mistakes in a pattern or time zone that is written in the call [e] of [method]. */
+    private fun written(e: Call, method: Any?) {
+        val name = WRITTEN.keys.firstOrNull { prelude.methods[it] === method } ?: return
+        val parameter = WRITTEN.getValue(name)
+        val text = (e.args.firstOrNull { it.name == parameter } ?: e.args.lastOrNull { it.name == null })?.value as? Lit ?: return
+        val value = text.value as? String ?: return
+        try {
+            when {
+                parameter == "zone" -> if (Dates.zone(value) == null) error(text.pos, Dates.noZone(value), "write one such as \"Europe/Paris\" or \"UTC\"")
+                name == "String.matches" -> TextPattern.of(value)
+                else -> DatePattern.of(value, name == "String.toDate")
+            }
+        } catch (p: BadPattern) {
+            error(text.pos, "this pattern makes no sense: ${p.message}")
         }
     }
 
@@ -1324,6 +1386,7 @@ class Checker {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
         }
+        written(e, c.decl)
         if (c.decl === prelude.values["entry"] && denied.isNotEmpty()) {
             val (body, mailbox) = c.type.params
             val row = without(denied, (body as TFun).row)
@@ -1469,6 +1532,16 @@ class Checker {
         /** The methods that read or make JSON. Each has one type parameter, which says for what. */
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 
+        /** The methods whose first type parameter is a type of errors. */
+        val ERRORS = listOf("Any.toError", "AnyError.to", "Invalid.errors", "Invalid.describe")
+
+        /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
+        val WRITTEN = mapOf(
+            "String.matches" to "pattern", "String.toDate" to "pattern", "Date.format" to "pattern", "Instant.toDate" to "zone", "Instant.toTime" to "zone", "Date.at" to "zone",
+        )
+
+        /** The types that have an order. */
+        val ORDERED = setOf("Int", "Double", "String", "Duration", "Date", "Time", "Instant")
         val SORTING = mapOf("sort" to 0, "sortBy" to 1)
         val MATCHING = mapOf("contains" to 0, "distinct" to 0, "groupBy" to 1)
 

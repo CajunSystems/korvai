@@ -156,28 +156,35 @@ class Parser(private val toks: List<Token>) {
         return TypeDecl(name, tps, listOf(c), pos, pub)
     }
 
-    /** `where condition else message`, any number of times. */
+    /** `where condition else error`, any number of times. */
     private fun rules(c: CtorDecl) {
         val texts = ArrayList<String>()
         val broken = ArrayList<Expr>()
+        val errors = ArrayList<Pair<Expr?, Pos>>()
         while (atWhere()) {
             next()
             val from = p
             val condition = bodyExpr()
             val text = written(from, p)
-            val message = if (accept("else")) bodyExpr() else Lit("does not meet $text", condition.pos)
+            val error = if (accept("else")) bodyExpr() else null
+            val at = error?.pos ?: condition.pos
+            errors += error to at
+            val made = if (error != null) hidden("asError", at, error) else hidden("brokenRule", at, Lit(text, at))
             texts += written(from, p)
-            broken += If(condition, ListExpr(emptyList(), condition.pos), ListExpr(listOf(message), message.pos), condition.pos)
+            broken += If(condition, ListExpr(emptyList(), condition.pos), ListExpr(listOf(made), at), condition.pos)
         }
         c.rules = texts
+        c.errors = errors
         c.check = made("${c.name}\$check", c, c.params.map { Param(it.name, it.type, null, it.pos) }, ListExpr(broken, c.pos))
     }
 
     private fun make(c: CtorDecl, params: List<Param>) {
-        fun call(name: String, vararg args: Expr) = Call(Name(name, c.pos), args.map { Arg(null, it) }, c.pos)
         fun fields() = params.map { Name(it.name, it.pos) }.toTypedArray()
-        c.make = made("${c.name}\$new", c, params, call("\$made", call(c.check!!.name, *fields()), call("\$${c.name}", *fields())))
+        c.make = made("${c.name}\$new", c, params, hidden("made", c.pos, Call(Name(c.check!!.name, c.pos), fields().map { Arg(null, it) }, c.pos), hidden(c.name, c.pos, *fields())))
     }
+
+    /** Calls what this module or the prelude has by this [name], whatever is called so around it. */
+    private fun hidden(name: String, pos: Pos, vararg args: Expr) = Call(Name("$$name", pos), args.map { Arg(null, it) }, pos)
 
     /** Nobody can write its [name]. */
     private fun made(name: String, c: CtorDecl, params: List<Param>, body: Expr) =

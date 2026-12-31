@@ -69,6 +69,8 @@ class CodecTest {
                 Unit, true, false, 0L, -1L, Long.MIN_VALUE, Long.MAX_VALUE, 300L, 1.5, Double.NaN, -0.0, "", "h\u00e9 \uD83D\uDE00\u0000", DurationV(-5),
                 korvai.BytesV(byteArrayOf()), korvai.BytesV(byteArrayOf(0, -1, 7, 9)).part(1, 3),
                 persistentListOf<Any?>(1L, 2L), persistentMapOf<Any?, Any?>("k" to dot, "l" to persistentListOf<Any?>()),
+                DataV(n.constructor("prelude.Date", "Date")!!, arrayOf(2026L, 12L, 30L)),
+                DataV(n.constructor("prelude.Instant", "Instant")!!, arrayOf(korvai.DurationV(5))),
                 DataV(n.constructor("prelude.HttpResponse", "HttpResponse")!!, arrayOf(200L, persistentListOf<Any?>(TupleV(arrayOf<Any?>("a", "b"))), korvai.BytesV(byteArrayOf(1)), "u")),
                 box(1, box(2, dot)), RemoteRef(NodeId("b", -7), 9, "x"), ActorNameV("n", "00ff"),
             ),
@@ -83,6 +85,20 @@ class CodecTest {
         assertEquals(show(v), show(back.value()))
         assertTrue(back.atEnd())
         assertEquals(v, Decoder(encode(v, n), node(shapes, "b")).value().let { Decoder(encode(it, n), n).value() })
+    }
+
+    @Test
+    fun `an error of a type that a node does not have arrives as its text`() {
+        fun problem(n: ClusterNode, error: Any?) = DataV(n.constructor("prelude.Problem", "Problem")!!, arrayOf("a.b", error))
+        val n = node(shapes)
+        fun box(w: Long) = DataV(n.constructor("Shape", "Box")!!, arrayOf(w, DataV(n.constructor("prelude.Option", "None")!!, emptyArray())))
+        val day = DataV(n.constructor("prelude.DateError", "NoSuchDay")!!, emptyArray())
+        val v = DataV(n.constructor("prelude.Invalid", "Invalid")!!, arrayOf(persistentListOf<Any?>(problem(n, box(1)), problem(n, day), problem(n, box(2)))))
+        fun read(by: ClusterNode) = Decoder(encode(TupleV(arrayOf(v, 7L)), n), by).let { d -> show(d.value()).also { assertTrue(d.atEnd()) } }
+        assertEquals("(Invalid([Problem(\"a.b\", Box(1, None)), Problem(\"a.b\", NoSuchDay), Problem(\"a.b\", Box(2, None))]), 7)", read(node(shapes, "b")))
+        val text = "(Invalid([Problem(\"a.b\", Described(\"Box(1, None)\")), Problem(\"a.b\", NoSuchDay), Problem(\"a.b\", Described(\"Box(2, None)\"))]), 7)"
+        assertEquals(text, read(node("fun main() = ()", "b")))
+        assertEquals(text, read(node("type Shape = Box(w: Int, inner: Option[Int])\nfun main() = ()", "b")))
     }
 
     @Test
@@ -122,6 +138,20 @@ class CodecTest {
             val wrong = encode(DataN(mixed, fields), n)
             assertContains(assertFailsWith<Undecodable> { Decoder(wrong, n).value() }.message!!, "a field of Mixed has a value of the wrong type")
         }
+    }
+
+    @Test
+    fun `a date that does not exist is not taken`() {
+        val n = node(shapes)
+        fun fields(vararg n: Long) = n.toList()
+        fun sent(type: String, fields: List<Long>) = encode(DataV(n.constructor("prelude.$type", type)!!, arrayOf<Any?>(*fields.toTypedArray())), n)
+        assertEquals("2028-02-29", show(Decoder(sent("Date", fields(2028, 2, 29)), n).value()))
+        assertEquals("23:59:59.999999999", show(Decoder(sent("Time", fields(23, 59, 59, 999_999_999)), n).value()))
+        val wrong = listOf(
+            sent("Date", fields(2026, 13, 45)), sent("Date", fields(2026, 2, 29)), sent("Date", fields(1L.shl(32), 1, 1)),
+            sent("Time", fields(24, 0, 0, 0)), sent("Time", fields(0, -1, 0, 0)), sent("Time", fields(0, 0, 0, 1_000_000_000)),
+        )
+        for (w in wrong) assertContains(assertFailsWith<Undecodable> { show(Decoder(w, n).value()) }.message!!, "that does not exist")
     }
 
     @Test

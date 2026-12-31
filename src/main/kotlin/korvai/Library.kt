@@ -13,9 +13,12 @@ fun interface Simple {
 /** The values of the prelude's types, whose constructors are [prelude], and its [Simple] functions. */
 class Library(prelude: List<Ctor>) {
     private val ctors = prelude.associateBy { it.name }
+    val dates = Dates(this)
 
     fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
     fun some(v: Any?) = data("Some", v)
+
+    fun isError(error: Any?, type: Any?) = (error as DataV).ctor.type == type
     val none get() = data("None")
 
     /** [v] as an `Option`, where null is `None`. */
@@ -41,6 +44,13 @@ class Library(prelude: List<Ctor>) {
     /** By name, or by `Type.method`. */
     val functions: Map<String, Simple> = mapOf(
         "Any.toString" to Simple { a, _ -> show(a[0]) },
+        // An error is itself: what its type is, it knows. After the arguments comes the type that is asked for.
+        "Any.toError" to Simple { a, _ -> a[0] },
+        "asError" to Simple { a, _ -> a[0] },
+        "brokenRule" to Simple { a, _ -> data("Broken", a[0]) },
+        "AnyError.to" to Simple { a, _ -> if (isError(a[0], a[1])) some(a[0]) else none },
+        "AnyError.message" to Simple { a, _ -> errorText(a[0]) },
+        "Invalid.errors" to Simple { a, _ -> list((a[0] as DataV)[0]).map { (it as DataV)[1] }.filter { isError(it, a[1]) }.toPersistentList() },
 
         "Int.toDouble" to Simple { a, pos -> int(a[0], pos).toDouble() },
         "Int.millis" to duration(1_000_000),
@@ -48,6 +58,8 @@ class Library(prelude: List<Ctor>) {
         "Int.seconds" to duration(1_000_000_000),
         "Int.minute" to duration(60_000_000_000),
         "Int.minutes" to duration(60_000_000_000),
+        "Int.hour" to duration(3_600_000_000_000),
+        "Int.hours" to duration(3_600_000_000_000),
         "Double.toInt" to Simple { a, _ -> (a[0] as Double).toLong() },
         "Double.abs" to maths(Math::abs),
         "Double.floor" to maths(Math::floor),
@@ -63,6 +75,7 @@ class Library(prelude: List<Ctor>) {
         "Duration.toMillis" to Simple { a, pos -> duration(a[0], pos).nanos / 1_000_000 },
         "Duration.toSeconds" to Simple { a, pos -> duration(a[0], pos).nanos / 1_000_000_000 },
         "Duration.toMinutes" to Simple { a, pos -> duration(a[0], pos).nanos / 60_000_000_000 },
+        "Duration.toHours" to Simple { a, pos -> duration(a[0], pos).nanos / 3_600_000_000_000 },
         "String.size" to Simple { a, pos -> string(a[0], pos).length.toLong() },
         "String.isEmpty" to Simple { a, pos -> string(a[0], pos).isEmpty() },
         "String.contains" to Simple { a, pos -> string(a[1], pos) in string(a[0], pos) },
@@ -84,6 +97,20 @@ class Library(prelude: List<Ctor>) {
             // The JVM would also take white space, hexadecimal digits and "1.0f".
             string(a[0], pos).takeIf(DOUBLE::matches)?.let { some(oneZero(it.toDouble())) } ?: none
         },
+
+        "String.toLower" to Simple { a, pos -> string(a[0], pos).lowercase() },
+        "String.toUpper" to Simple { a, pos -> string(a[0], pos).uppercase() },
+        "String.matches" to Simple { a, pos ->
+            val pattern = string(a[1], pos)
+            try {
+                TextPattern.of(pattern).matches(string(a[0], pos))
+            } catch (e: BadPattern) {
+                throw Panic("the pattern ${brief(pattern, true)} makes no sense: ${e.message}", pos)
+            }
+        },
+        "String.isEmail" to Simple { a, pos -> string(a[0], pos).let { it.length <= 254 && EMAIL.matches(it) } },
+        "String.isUrl" to Simple { a, pos -> isUrl(string(a[0], pos)) },
+        "String.isUuid" to Simple { a, pos -> UUID.matches(string(a[0], pos)) },
 
         "String.toBytes" to Simple { a, pos -> BytesV(string(a[0], pos).toByteArray()) },
 
@@ -136,9 +163,19 @@ class Library(prelude: List<Ctor>) {
         // These two only change the static type.
         "ChildKey.any" to Simple { a, _ -> a[0] },
         "ChildKey.claim" to Simple { a, _ -> a[1] },
-    )
+    ) + dates.natives()
 
     private companion object {
+        /** What the HTML standard has for `<input type="email">`. */
+        private val EMAIL = "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?".let { TextPattern.of("[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@$it([.]$it)*") }
+        private val UUID = TextPattern.of("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+        private fun isUrl(s: String) = try {
+            java.net.URI(s).let { u -> u.scheme?.lowercase().let { it == "http" || it == "https" } && !u.host.isNullOrEmpty() && u.port <= 65535 }
+        } catch (_: java.net.URISyntaxException) {
+            false
+        }
+
         /** What `String.toDouble` takes: decimal digits, and all that a Double is printed as. */
         private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|Infinity)|NaN")
     }
@@ -158,3 +195,16 @@ internal fun list(v: Any?) = v as PersistentList<Any?>
 
 @Suppress("UNCHECKED_CAST")
 internal fun map(v: Any?) = v as PersistentMap<Any?, Any?>
+
+/** What an `AnyError` tells people. */
+fun errorText(error: Any?): String = (error as DataV).let { e ->
+    when (if (e.ctor.type.startsWith("prelude.")) e.ctor.name else "") {
+        "Broken" -> "does not meet ${e[0]}"
+        "MissingField" -> "this is missing"
+        "Expected" -> "expected ${e[0]}, found ${e[1]}"
+        "Unreadable", "Described" -> e[0] as String
+        "NoSuchDay" -> "there is no such day"
+        "NoSuchTime" -> "there is no such time"
+        else -> show(e)
+    }
+}

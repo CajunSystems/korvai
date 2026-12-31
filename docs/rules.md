@@ -1,15 +1,20 @@
 # Rules on records
 
-Item 8 of [Everyday data](roadmap.md#everyday-data). `value` and `where` are there; [formats](#later-formats) are still a plan.
+Item 8 of [Everyday data](roadmap.md#everyday-data). `value` and `where` are there. For helpers and dates see [`formats.md`](formats.md).
 
 ## What a program looks like
 
 ```korvai
-pub value Email(text: String) where text.contains("@") else "not an email address"
+pub type EmailError = NotAnEmail | Blocked(domain: String)
+pub type StayError = Backwards | TooLong(nights: Int)
+
+pub value Email(text: String)
+  where text.isEmail else NotAnEmail
+  where !text.endsWith("@spam.com") else Blocked("spam.com")
 
 pub record Stay(from: Int, to: Int)
-  where from < to else "ends before it starts"
-  where to - from <= 30 else "is longer than 30 nights"
+  where from < to else Backwards
+  where to - from <= 30 else TooLong(to - from)
 
 record Signup(email: Email, stay: Stay)
 
@@ -19,21 +24,24 @@ fun signup(body: String): Signup / {Fail[Invalid]} = body.parseJson[Signup]
 For `{"email": "ann", "stay": {"from": 5, "to": 2}}` this fails with both problems:
 
 ```
-email: not an email address
-stay: ends before it starts
+email: NotAnEmail
+stay: Backwards
 ```
 
 Whoever has a `Signup` has a good one. No function that takes one checks it again.
 
 ## Rules
 
-- **`where condition else message`** comes after the fields and can use them. There can be several, and all that are broken are reported.
-- **The message can be left out.** It is then the rule itself: `does not meet from < to`. It can use the fields too: `else "${to} is before ${from}"`.
+- **`where condition else error`** comes after the fields and can use them. There can be several, and all that are broken are reported.
+- **An error is a value of a type of the program,** and can use the fields: a `type`, `record` or `value` without type parameters and without functions in it. A text is none: nobody
+  could tell whose it is, and a program that reacts to one would have to compare texts.
+- **`else` can be left out.** The error is then the rule itself, `Broken("from < to")`, and for people `does not meet from < to`.
+- **All rules of one record or value give the same type,** and if one has an `else`, all have. Records inside have their own.
 - **A rule is pure.** It cannot print, wait, fail or ask a server, and the checker says so if it tries. "This address is not taken yet" is
   no rule, as it can be true now and false in a second.
 - **All rules are asked, whatever the others say.** One that counts on another has to say so itself: `where n != 0 && 10 / n > 2`. In JSON, a record is only
   asked if all that is inside it is good.
-- **Ready-made rules are ordinary functions:** `where text.size <= 80`, `where age.isBetween(18, 120)`.
+- **Ready-made rules are ordinary functions:** `where text.size <= 80`, `where text.isEmail`, or one of your own.
 - **`where` and `value` are no new keywords.** A field can still have those names.
 
 ## Where it is checked
@@ -59,11 +67,51 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 
 ## What it fails with
 
-`Invalid(problems)`, as `parseJson` does. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems.
+```korvai
+record Problem(at: String, error: AnyError)
+record Invalid(problems: List[Problem])
+
+type RuleError = Broken(rule: String)          // a rule without else
+type JsonError = MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
+type DateError = NoSuchDay | NoSuchTime
+```
+
+`parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place. An `AnyError` is an error of
+any type, and is only taken out by its type:
+
+```korvai
+recover({ register(signup(body)) }) { e ->
+  e.errors[EmailError].forEach { x -> match x {
+    NotAnEmail -> askAgain()
+    Blocked(domain) -> report(domain)
+  } }
+}
+```
+
+| | |
+| --- | --- |
+| `e.errors[EmailError]` | All errors of this type, in the order of the problems, as a `List[EmailError]` |
+| `problem.error.to[EmailError]` | The one of a single problem, as an `Option`. `problem.at` has its place |
+| `e.message`, `problem.message` | For people. An error of the program is printed as it is: `stay: Backwards` |
+| `e.describe { x: EmailError -> ... }` | The same `Invalid`, with a text of the program for each of these errors, which `message` then has. The others stay as they are. One with a text is no longer an `EmailError`, so do this last |
+| `fail(Invalid([Problem("email", Taken.toError)]))` | An error that no rule finds, in the same list |
+
+- **The type has to be known at the call,** as for `parseJson`.
+- **Asking for a type that nothing gives does not compile,** if the program has a `main`. `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
+- **A `match` on an `EmailError` is complete,** as every `match`. As all rules of `Email` give one, it covers all that its rules can find, and a new case shows every place that has to
+  handle it.
+- **Across types nothing is complete.** The compiler does not say that somebody forgot to ask for a `StayError`. It is not lost, as `e.problems` and `e.message` have it.
+- **Between nodes** an error goes along with its `Invalid`. Where the other node does not have its type, or another version of it, the text of it arrives, as a `Described(text)`.
+
+### Why the row does not say which errors
+
+`Fail[Invalid[EmailError]]` works for a single type. A record with an `Email` and a `Stay` has errors of two types, and `parseJson` has some of its own. The compiler could work out the
+set for each record, and then a `match` would have to cover all of it. But it would also be in the row of every function that calls one of them, and change there with each new field.
+What it adds is small: a new type of errors in a record shows with its plain text until somebody describes it, instead of not compiling.
 
 ## How it works
 
-- **The parser** makes two functions of the rules, which no program can name. One takes the fields and gives the messages of what is broken. The other calls it and then makes
+- **The parser** makes two functions of the rules, which no program can name. One takes the fields and gives the errors of what is broken. The other calls it and then makes
   the record, or fails. So the rest of the compiler and the runtime see ordinary functions.
 - **The checker** lets the program call the second one, and so adds `Fail[Invalid]` to the constructor unless all arguments are constants: literals, and
   lists and records of them.
@@ -77,34 +125,9 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 
 - An `Option` as the field of a `value` has no JSON: whether `null` is the value or none would be anybody's guess
 - Rules that the compiler proves for values that are no constants, see [below](#later-rules-that-the-compiler-proves)
-- Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see `read` below
+- Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see [`formats.md`](formats.md#not-in-this-round)
 - Rules on types with several constructors
 - Making random good values in `forAllSeeds`
-
-## Later: formats
-
-`where` says yes or no. Three things need more than that, in this order:
-
-1. **Ready-made checks,** as ordinary functions: `where text.isEmail`, `where text.matches("[A-Z]{2}-[0-9]{4}")`, URLs and UUIDs. Nothing of `where` changes for them.
-2. **Dates are types and not checked text:** `Date`, `Time` and `Instant`, over `java.time`, in JSON as ISO 8601 has them. Whoever has a `Date` can compare it, and `where from < to` works.
-3. **`read` and `write`,** for an API with a format of its own:
-
-```korvai
-pub value UsDate(date: Date)
-  read text -> text.toDate("MM/dd/yyyy")
-  write date.format("MM/dd/yyyy")
-
-pub value Email(text: String)
-  read text -> Some(text.trim.toLower)
-  where text.isEmail else "not an email address"
-```
-
-The format belongs to the type, so every field of that type has it. `read` gives an `Option`, and `None` is a problem like any other. The type of what it is given says what the JSON has, such as an `Int` for
-seconds since 1970. It is pure, as rules are.
-
-To settle then: whether `Email("  A@B.C ")` in a program uses `read` too, and how to be sure that `read` understands what `write` gives.
-
-[HTTP](http.md) came before formats, and its `response.json[A]()` has the rules.
 
 ## Later: rules that the compiler proves
 
