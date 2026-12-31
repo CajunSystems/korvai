@@ -221,8 +221,8 @@ class Lower(private val module: Module) {
     private fun shapeOf(e: Select) = listOfNotNull(e.shape?.let(::IConst), e.checks.takeIf { it.isNotEmpty() }?.let { fs -> IListOf(fs.map { value(irFun(it)) }) })
 
     private fun list(e: ListExpr): Ir {
-        // Each call that pauses has code that saves all items before it.
-        val max = if (fn.mayPause && !e.items.all(::isPlain)) MAX_PAUSING_ITEMS else MAX_ITEMS
+        // Each call that pauses has code that saves all items before it. Whether this is part of a recursion is not known yet.
+        val max = if (!e.items.all(::isPlain)) MAX_PAUSING_ITEMS else MAX_ITEMS
         if (e.items.size <= max) return IListOf(e.items.map(::expr))
         val size = generateSequence(max) { it * max }.first { it.toLong() * max >= e.items.size }
         return IConcat(e.items.chunked(size).map { lambda(emptyList(), emptyList(), ListExpr(it, it[0].pos)) }, e.pos)
@@ -258,10 +258,10 @@ class Lower(private val module: Module) {
             f.typeTag?.takeIf { f.entryName == null }?.let { return IActorName(args[0], it) }
         }
         val target = if (f is Name) f.target else if (f is Select && f.target == null) f.resolved else null
-        if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos, (f as? Name)?.entryName?.let { listOf(IConst(it), IConst(f.typeTag!!)) }.orEmpty(), rowOf(f))
+        if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos, (f as? Name)?.entryName?.let { listOf(IConst(it), IConst(f.typeTag!!)) }.orEmpty())
         if (f is Select) (f.member as? CopyMember)?.let { return copy(it, expr(f.target!!), args, e.pos) }
         if (f is Select) (f.member as? FunMember)?.let { return callKnown(it.target, listOf(expr(f.target!!)) + args, e.slots, true, f.name, e.pos, shapeOf(f)) }
-        return ICallValue(expr(f), args, e.pos, rowOf(f))
+        return ICallValue(expr(f), args, e.pos)
     }
 
     private fun copy(m: CopyMember, record: Ir, args: List<Ir>, pos: Pos): Ir {
@@ -274,7 +274,7 @@ class Lower(private val module: Module) {
 
     /** Calls what a name refers to. [args] are in the order written and [slots] say which parameters they are for. [extra] go after all others. */
     private fun callKnown(
-        t: Target, args: List<Ir>, slots: IntArray?, hasSelf: Boolean, name: String, pos: Pos, extra: List<Ir> = emptyList(), pausing: Boolean = true,
+        t: Target, args: List<Ir>, slots: IntArray?, hasSelf: Boolean, name: String, pos: Pos, extra: List<Ir> = emptyList(),
     ): Ir {
         val params = when (t) {
             LocalTarget -> null
@@ -289,8 +289,7 @@ class Lower(private val module: Module) {
                 else -> INew(d as CtorDecl, home(d).name, args)
             }
         }
-        // What `resume` goes on with pauses the clause, whatever that does by its type.
-        if (params == null) return ICallValue(value(t, name, pos), args, pos, pausing || name == "resume")
+        if (params == null) return ICallValue(value(t, name, pos), args, pos)
         if (slots == null && args.size == params.size) return make(args)
 
         // Arguments are evaluated as written, then the defaults, which may use the parameters before them.

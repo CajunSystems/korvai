@@ -11,6 +11,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 
+private const val DEEP = 200_000
+
 /** Functions that go on after they have waited, which means that they return and come back (Pause.kt). */
 class PauseTest : KorvaiTest() {
     @Test
@@ -30,7 +32,101 @@ class PauseTest : KorvaiTest() {
         for (call in listOf("f(0)", "g({ 1 })", "g({ Clock.sleep(1.millis); 1 })", "pure(0)")) assertContains(panic("println($call.toString)", decls), "stack overflow")
     }
 
-    /** The fiber blocks its thread for the run, and runs the clause meanwhile for the one that asks. */
+    /** How deep these get must not depend on what the JIT has compiled. */
+    @Test
+    fun `recursion without effects goes as deep, whatever it goes through`() {
+        val decls = """
+            type Rose = Rose(n: Int, kids: List[Rose])
+            record Box(f: (Int) -> Int)
+            val direct = Box({ n -> 1 + viaDirect(n - 1) })
+            val mapped = Box({ n -> 1 + viaMapped(n - 1) })
+            fun open(b: Box, n: Int): Int = if n == 0 { 0 } else { b.f(n) }
+            fun viaDirect(n: Int): Int = open(direct, n)
+            fun viaMapped(n: Int): Int = if n == 0 { 0 } else { [n].map(mapped.f).fold(0) { a, x -> a + x } }
+            fun make(step: (Int, Box) -> Int): Box = Box({ k -> step(k, make(step)) })
+            fun up(n: Int): Int = if n == 0 { 0 } else { 1 + up(n - 1) }
+            fun even(n: Int): Int = if n == 0 { 0 } else { 1 + odd(n - 1) }
+            fun odd(n: Int): Int = if n == 0 { 0 } else { 1 + even(n - 1) }
+            fun apply(f: (Int) -> Int, n: Int): Int = f(n) + 1
+            fun through(n: Int): Int = if n == 0 { 0 } else { apply({ m -> through(m) }, n - 1) }
+            fun rose(n: Int, r: Rose): Rose = if n == 0 { r } else { rose(n - 1, Rose(1, [r])) }
+            fun sum(r: Rose): Int = match r { Rose(n, kids) -> kids.map({ k -> sum(k) }).fold(n) { a, x -> a + x } }
+            fun option(n: Int): Int = if n == 0 { 0 } else { match Some(n).map({ x -> 1 + option(x - 1) }) { Some(x) -> x; None -> 0 } }
+            fun tried(n: Int): Int = if n == 0 { 0 } else { 1 + (try { tried(n - 1) } finally { () }) }
+            fun handled(n: Int): Int = if n == 0 { 0 } else { 1 + recover({ if n < 0 { fail("no") } else { handled(n - 1) } }) { _ -> 0 } }
+            // A pause saves all items before it.
+            fun items(n: Int): List[Int] = if n == 0 { [] } else { [${(1..600).joinToString { "items(n - 1).size + $it" }}].take(1) }
+        """
+        val calls = listOf("up($DEEP)", "even($DEEP)", "through($DEEP)", "sum(rose($DEEP, Rose(0, [])))", "viaDirect($DEEP)", "viaMapped($DEEP)",
+            "make({ k, b -> if k == 0 { 0 } else { 1 + b.f(k - 1) } }).f($DEEP)", "option($DEEP)", "tried($DEEP)", "handled($DEEP)")
+        assertEquals(calls.joinToString("\n") { "$DEEP" } + "\n[1]", main(calls.joinToString("\n") { "println(($it).toString)" } + "\nprintln(items(1).toString)", decls))
+    }
+
+    @Test
+    fun `recursion without an end is a panic, whatever it goes through`() {
+        val decls = """
+            // The runtime's own frames count as well, or this would fill the memory first.
+            fun waits(n: Int): Int / {Clock} = [n].map({ x -> { Clock.now(); 1 + waits(x + 1) } }).size + 0
+            fun tried(n: Int): Int / {Clock} = 1 + (try { tried(n + 1) } finally { Clock.now(); () })
+            fun handled(n: Int): Int = 1 + recover({ if n < 0 { fail("no") } else { handled(n + 1) } }) { _ -> 0 }
+            record Box(f: (Int) -> Int)
+            val box = Box({ n -> 1 + boxed(n + 1) })
+            fun boxed(n: Int): Int = [n].map(box.f).size + 0
+            fun ping(n: Int): Int = 1 + pong(n + 1)
+            fun pong(n: Int): Int = 1 + ping(n + 1)
+            fun apply(f: (Int) -> Int, n: Int): Int = f(n) + 1
+            fun through(n: Int): Int = apply({ m -> through(m) }, n + 1)
+        """
+        for (call in listOf("boxed(0)", "ping(0)", "through(0)", "waits(0)", "tried(0)", "handled(0)")) assertContains(panic("println($call.toString)", decls), "stack overflow", message = call)
+    }
+
+    @Test
+    fun `values nested deeper than any stack`() {
+        val decls = """
+            type T = L | N(l: T, v: Int, r: T)
+            type Rose = Rose(n: Int, kids: List[Rose], more: Map[Int, (Rose, Int)])
+            fun left(n: Int, t: T): T = if n == 0 { t } else { left(n - 1, N(t, n, L)) }
+            fun right(n: Int, t: T): T = if n == 0 { t } else { right(n - 1, N(L, n, t)) }
+            fun rose(n: Int, r: Rose): Rose =
+              if n == 0 { r } else { rose(n - 1, if n % 2 == 0 { Rose(n, [r], emptyMap()) } else { Rose(n, [], emptyMap().put(1, (r, 2))) }) }
+            fun same[A](make: (Int) -> A): String = {
+              val m = emptyMap().put(make(1), "one").put(make(2), "two")
+              "${'$'}{make(1) == make(1)} ${'$'}{make(1) == make(2)} ${'$'}{[make(1)] == [make(1)]} ${'$'}{m.get(make(1))} ${'$'}{m.get(make(2))} ${'$'}{m.get(make(3))}"
+            }
+        """
+        val same = "true false true Some(\"one\") Some(\"two\") None"
+        assertEquals(
+            "$same\n$same\n$same\n${"N(".repeat(DEEP)}L${(1..DEEP).reversed().joinToString("") { ", $it, L)" }}".hashCode().toString(),
+            main(
+                """
+                println(same({ k -> left($DEEP, N(L, k, L)) }))
+                println(same({ k -> right($DEEP, N(L, k, L)) }))
+                println(same({ k -> rose($DEEP, Rose(k, [], emptyMap())) }))
+                println(left($DEEP, L).toString)
+                """,
+                decls,
+            ).hashCode().toString(),
+        )
+    }
+
+    @Test
+    fun `values with other values inside them are equal, or not`() = assertEquals(
+        "true false true false false true true false false\ntrue false false false false\nMap((1, \"a\") -> [Some(1), None], (2, \"b\") -> []) [] () Map()",
+        main(
+            """
+            val m = emptyMap().put((1, "a"), [Some(1), None]).put((2, "b"), [])
+            val n = emptyMap().put((2, "b"), []).put((1, "a"), [Some(1), None])
+            println("${'$'}{m == n} ${'$'}{m == n.put((2, "b"), [None])} ${'$'}{Some([1, 2]) == Some([1, 2])} ${'$'}{Some([1, 2]) == Some([1])} ${'$'}{Some([1]) == None} ${'$'}{(1, 2.5) == (1, 2.5)} ${'$'}{emptyMap().put(m, 1).get(n) == Some(1)} ${'$'}{m == m.put((3, "c"), [])} ${'$'}{m.put((3, "c"), []) == m.put((4, "c"), [])}")
+            val one = Some(emptyMap().put(1, 2))
+            println("${'$'}{one == Some(emptyMap().put(1, 2))} ${'$'}{one == Some(emptyMap().put(1, 3))} ${'$'}{one == Some(emptyMap().put(2, 2))} ${'$'}{Some((1, 2)) == Some((1, 3))} ${'$'}{Some([1, 2]) == Some([1, 3])}")
+            val none: List[Int] = []
+            val empty: Map[Int, Int] = emptyMap()
+            println("${'$'}{m} ${'$'}{none} ${'$'}{()} ${'$'}{empty}")
+            """,
+        ),
+    )
+
+    /** The fiber that has the handler runs the clause for the one that asks. */
     @Test
     fun `recursion without an end in a clause for somebody else`() {
         val decls = """

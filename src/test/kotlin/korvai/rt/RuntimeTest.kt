@@ -16,6 +16,7 @@ import korvai.rt.OnFull.DROP_OLDEST
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -1141,6 +1142,16 @@ class RuntimeSchedulerTest : RuntimeTest() {
             }
             return v as Int + 1
         }
+    }
+
+    /** Whoever joins the second fiber that fails would take its failure for a bug of their own otherwise. */
+    @Test
+    fun `a scope is cancelled for all that see its second failure, even if the first has not come to that yet`() {
+        val region = Region(null, null)
+        val group = Group(region, null, true, null)
+        Group::class.java.getDeclaredField("outcome").apply { isAccessible = true }.set(group, Panic("the first", null))
+        assertFalse(group.fail(Panic("the second", null), null))
+        assertTrue(region.cancelled)
     }
 
     @Test

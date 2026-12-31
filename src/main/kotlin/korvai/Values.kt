@@ -73,8 +73,8 @@ class TheseErrors(private val ids: Set<String>) {
 // ---- Data ----
 
 class TupleV(@JvmField val items: Array<Any?>) {
-    override fun equals(other: Any?) = other is TupleV && items.contentEquals(other.items)
-    override fun hashCode() = items.contentHashCode()
+    override fun equals(other: Any?) = other is TupleV && same(this, other)
+    override fun hashCode() = hash(this, 0)
 }
 
 data class DurationV(val nanos: Long)
@@ -91,17 +91,70 @@ abstract class DataV {
     /** All of them, maybe as a copy. */
     open val fields: Array<Any?> get() = Array(size, ::get)
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is DataV || ctor !== other.ctor) return false
-        for (i in 0 until size) if (this[i] != other[i]) return false
+    override fun equals(other: Any?) = other is DataV && same(this, other)
+    override fun hashCode() = hash(this, 0)
+}
+
+/** Whether two values of the same type are equal. However deeply they are nested, this takes no more of the stack. */
+private fun same(l: Any?, r: Any?): Boolean {
+    var todo: ArrayList<Any?>? = null   // pairs of values with others in them
+    /** False if they are not the same. Otherwise they are, or it is known later. */
+    fun compare(a: Any?, b: Any?): Boolean {
+        if (a === b) return true
+        if (a !is DataV && a !is TupleV && a !is PersistentList<*> && a !is PersistentMap<*, *>) return a == b
+        val all = todo ?: ArrayList<Any?>().also { todo = it }
+        all += a
+        all += b
         return true
     }
+    var a = l
+    var b = r
+    while (true) {
+        when (a) {
+            is DataV -> {
+                if (b !is DataV || a.ctor !== b.ctor) return false
+                for (i in 0 until a.size) if (!compare(a[i], b[i])) return false
+            }
+            is TupleV -> {
+                if (b !is TupleV || a.items.size != b.items.size) return false
+                for (i in a.items.indices) if (!compare(a.items[i], b.items[i])) return false
+            }
+            is PersistentList<*> -> {
+                if (b !is PersistentList<*> || a.size != b.size) return false
+                val others = b.iterator()
+                for (x in a) if (!compare(x, others.next())) return false
+            }
+            is PersistentMap<*, *> -> {
+                if (b !is PersistentMap<*, *> || a.size != b.size) return false
+                for ((k, x) in a) if (!b.containsKey(k) || !compare(x, b[k])) return false
+            }
+        }
+        val rest = todo
+        if (rest.isNullOrEmpty()) return true
+        b = rest.removeLast()
+        a = rest.removeLast()
+    }
+}
 
-    override fun hashCode(): Int {
-        var h = 1
-        for (i in 0 until size) h = 31 * h + this[i].hashCode()
-        return 31 * ctor.name.hashCode() + h
+/** What is nested deeper than this has no part in a hash. That is as right for values that are equal, and takes little of the stack. */
+private const val HASHED = 200
+
+private fun hash(value: Any?, depth: Int): Int {
+    if (depth > HASHED) return 0
+    var v = value
+    var h = 1
+    // The last field is not nested deeper, as a long list is made of those.
+    while (v is DataV) {
+        h = 31 * h + v.ctor.name.hashCode()
+        if (v.size == 0) return h
+        for (i in 0 until v.size - 1) h = 31 * h + hash(v[i], depth + 1)
+        v = v[v.size - 1]
+    }
+    return 31 * h + when (v) {
+        is TupleV -> v.items.fold(1) { all, x -> 31 * all + hash(x, depth + 1) }
+        is PersistentList<*> -> v.fold(1) { all, x -> 31 * all + hash(x, depth + 1) }
+        is PersistentMap<*, *> -> v.entries.sumOf { (k, x) -> hash(k, depth + 1) xor hash(x, depth + 1) }
+        else -> v.hashCode()
     }
 }
 
@@ -145,45 +198,48 @@ fun listOf(items: Array<Any?>): Any = persistentListOf(*items)
 
 // ---- Printing ----
 
-fun show(v: Any?, nested: Boolean = false): String = StringBuilder().also { Printer(it, Int.MAX_VALUE).print(v, nested) }.toString()
+fun show(v: Any?, nested: Boolean = false): String = StringBuilder().also { print(v, nested, it, Int.MAX_VALUE) }.toString()
 
-/** The start of what [show] gives. However deeply [v] is nested, this does not run out of stack. */
+/** The start of what [show] gives. */
 fun brief(v: Any?, nested: Boolean = false, limit: Int = 1_000): String {
     val out = StringBuilder()
-    Printer(out, limit).print(v, nested)
+    print(v, nested, out, limit)
     return if (out.length < limit) out.toString() else out.take(limit).toString() + "..."
 }
 
-/** Stops soon after [limit] characters, and with that also limits the depth, as every level prints something. */
-private class Printer(private val out: StringBuilder, private val limit: Int) {
-    private fun all(vs: Iterable<Any?>, start: String, end: String, each: (Any?) -> Unit = { print(it, true) }) {
-        out.append(start)
-        var first = true
-        for (v in vs) {
-            if (out.length >= limit) return
-            if (!first) out.append(", ")
-            first = false
-            each(v)
-        }
-        out.append(end)
-    }
+/** What is still to be printed of a value: its [items], and then [end]. Those of a map are its keys and values in turn. */
+private class Open(val items: Iterator<Any?>, val end: String, val isMap: Boolean = false) {
+    var printed = 0
+}
 
-    fun print(v: Any?, nested: Boolean) {
+/** Stops soon after [limit] characters. However deeply [v] is nested, this takes no more of the stack. */
+private fun print(v: Any?, nested: Boolean, out: StringBuilder, limit: Int) {
+    val open = ArrayList<Open>()
+    fun start(text: String, items: Iterator<Any?>, end: String, isMap: Boolean = false) {
+        out.append(text)
+        open += Open(items, end, isMap)
+    }
+    fun value(v: Any?, nested: Boolean) {
         when (v) {
-            is TupleV -> all(v.items.asIterable(), "(", ")")
-            is DataV -> {
-                Dates.text(v)?.let { out.append(it); return }
+            is TupleV -> start("(", v.items.iterator(), ")")
+            is DataV -> Dates.text(v)?.let { out.append(it) } ?: run {
                 out.append(v.ctor.name)
-                if (v.fields.isNotEmpty()) all(if (v.ctor.type == INVALID) listOf(v[0]) else v.fields.asIterable(), "(", ")")
+                if (v.size > 0) start("(", if (v.ctor.type == INVALID) listOf(v[0]).iterator() else v.fields.iterator(), ")")
             }
-            is PersistentList<*> -> all(v, "[", "]")
-            is PersistentMap<*, *> -> all(v.entries, "Map(", ")") {
-                it as Map.Entry<*, *>
-                print(it.key, true)
-                out.append(" -> ")
-                print(it.value, true)
-            }
+            is PersistentList<*> -> start("[", v.iterator(), "]")
+            is PersistentMap<*, *> -> start("Map(", v.entries.flatMap { listOf(it.key, it.value) }.iterator(), ")", isMap = true)
             else -> out.append(plain(v, nested))
+        }
+    }
+    value(v, nested)
+    while (open.isNotEmpty() && out.length < limit) {
+        val o = open.last()
+        if (o.items.hasNext()) {
+            if (o.printed++ > 0) out.append(if (o.isMap && o.printed % 2 == 0) " -> " else ", ")
+            value(o.items.next(), true)
+        } else {
+            out.append(o.end)
+            open.removeLast()
         }
     }
 }

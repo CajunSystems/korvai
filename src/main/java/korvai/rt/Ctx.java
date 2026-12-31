@@ -36,8 +36,8 @@ public final class Ctx {
 
     /** The frames. */
     Chain chain = new Chain();
-    /** About how many have been added since they were last counted. */
-    int grown;
+    /** How many have been added since they were last counted. */
+    private int grown;
     /** Unwinding only up to the {@code handle} of this one, for an operation. */
     Handler target;
     /** Unwinding only to go on with other frames, which get one of these. */
@@ -51,7 +51,10 @@ public final class Ctx {
 
     Ctx(Fiber fiber) { this.fiber = fiber; }
 
-    public void push(Frame f) { chain.push(f); }
+    public void push(Frame f) {
+        grown++;
+        chain.push(f);
+    }
 
     // ---- Operations ----
 
@@ -176,11 +179,10 @@ public final class Ctx {
     }
 
     /**
-     * After each time that the stack was left: null, or a panic to go on with if there are too many frames. It counts them only now
-     * and then, as {@link #depth} says about how many have been added.
+     * After each time that the stack was left: null, or a panic to go on with if there are too many frames. It counts them only when that many
+     * have been added, as most of those are gone by then.
      */
     Exit overflow() {
-        grown += depth;
         if (grown < MAX_FRAMES) return null;
         grown = 0;
         return chain.isLongerThan(MAX_FRAMES) ? Exits.panic("stack overflow") : null;

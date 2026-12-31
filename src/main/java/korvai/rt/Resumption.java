@@ -76,7 +76,6 @@ final class Resumption implements Fn {
     }
 
     private Object resume(Ctx cx, Object v) {
-        cx.grown++;   // for a clause that goes on after this
         Handler h = handler;
         if (h.owner != cx.fiber) h.moveTo(cx.fiber, frames);
         by = cx.fiber;
