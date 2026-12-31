@@ -40,7 +40,7 @@ Ordinary functions. `where` does not change for them, and they work everywhere e
 ```korvai
 record Date(year: Int, month: Int, day: Int)              // in the prelude, with the rule that there is such a day
 record Time(hour: Int, minute: Int, second: Int = 0, nano: Int = 0)
-value Instant(sinceEpoch: Duration)                       // a moment, wherever one is
+record Instant(epochSecond: Int, nano: Int = 0)           // a moment, wherever one is
 ```
 
 They are records with rules like those of a program, so nothing about them is new:
@@ -63,7 +63,9 @@ In JSON they are texts as in ISO 8601. An `Instant` is read with any offset and 
 - **A month that is too short** ends sooner: January 31 and one month is the last day of February.
 - **When clocks change,** `date.at` takes a time that they skip as much later, and the first one of a time that comes twice.
 - **A pattern or time zone that is written in the program is checked with it.** For input there is `text.isTimeZone`, as `at` and `toDate` panic without such a zone.
-- **Years go from 0 to 9999, and an `Instant` from 1677 to 2262,** as it counts nanoseconds. Some APIs send the year 9999 for "never", which is a problem in JSON; take a `String` there.
+- **Years go from 0 to 9999, for an `Instant` too.** Many APIs send 9999-12-31 for "never", and `until.at(Time(0, 0), "UTC") > Clock.now()` is right with it.
+- **What would be past an end is that end:** `Date(9999, 12, 31).plusDays(1)` is still that day. A panic would come from the input of somebody else, and an `Option` would be in the way in every other program.
+- **A `Duration` is up to 292 years long,** and what would be longer is the longest one. So a limit never turns negative: `2_000_000.hours + 2_000_000.hours` waits for as long as there is. This also goes for `later - earlier`.
 - **There is `2.hours`, but no `2.days`.** A day can have 23 or 25 hours, so `plusDays` belongs to `Date`.
 - **A program can have a `Date` of its own,** and then that is the one it means.
 

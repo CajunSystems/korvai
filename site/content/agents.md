@@ -112,6 +112,8 @@ ok    runs out of coffee
 - An actor loops by calling itself with its new state: `Inc(k) -> counter(n + k)`.
 - Durations are methods of `Int`: `100.millis`, `1.second`, `30.minutes`, `2.hours`. There are no days: `date.plusDays(1)`.
 - `Clock.now()` is an `Instant`: `now - start` is a `Duration`, `now.toDate("Europe/Paris")` a `Date`, and `now.sinceEpoch.toMillis` an `Int`. The time zone is always written.
+- `readLine()` gives an `Option`, and `None` at the end of the input. `loop { readLine() }` would never end there.
+- Durations, dates and instants stop at their longest, first or last value and do not panic. `Int` wraps around. `"NaN".toDouble` and `"1e999".toDouble` are `None`; for a `Double` that you have computed, ask `x.isFinite` before you put it into JSON.
 - `Date(2026, 12, 30)`, `Time(14, 5)`, `"2026-12-30".toDate` (an `Option`), `date.format("MM/dd/yyyy")`, `date.plusMonths(1)`, `date.daysUntil(other)`. `<` and `sort` work.
 - `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[AskError]` in the row.
 - `ask` fails with `TimedOut` or `Gone(reason)`; `sendWithin` fails with `Timeout`. `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`.

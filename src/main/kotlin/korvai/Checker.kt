@@ -1943,6 +1943,11 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             return Var(false)
         }
         written(e, c.decl)
+        // A function can be called from a scope. These two are not, and what they pass to others is a function.
+        prelude.effects["Fiber"]?.let { fiber ->
+            if (c!!.decl === fiber.op("fork") && fiber !in at.handled && (at.owner == "'main'" || at.owner == "a test"))
+                error(e.pos, "fork can only be used inside a scope, which waits for the fiber", "write scope { ... } around it and what uses it")
+        }
         if (c.decl === prelude.values["entry"] && denied.isNotEmpty()) {
             val (body, mailbox) = c.type.params
             val row = without(denied, (body as TFun).row)

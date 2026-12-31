@@ -526,7 +526,7 @@ record Order(id: Int, item: String, price: Double, note: Option[String])
 fun total(text: String): Double / {Fail[Invalid[List[Order]]]} =
   text.parseJson[List[Order]].fold(0.0, { sum, o -> sum + o.price })
 
-fun main() = recover({ println(total(readLine()).toString) }) { e -> println(e.message) }
+fun main() = recover({ println(total(readLine().orElse { "[]" }).toString) }) { e -> println(e.message) }
 
 test "adds up the prices" {
   val orders = [Order(1, "tea", 4.5, None), Order(2, "milk", 2.0, Some("cold"))]

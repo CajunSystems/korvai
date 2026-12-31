@@ -19,7 +19,7 @@ class JsonTest : KorvaiTest() {
 
     /** What `readLine().parseJson[type]` gives for each of [texts], or where and why it fails. */
     private fun read(type: String, vararg texts: String) = run(
-        "$decls\nfun all(n: Int): Unit / {Console} = if n > 0 { { val s = readLine(); println(told { s.parseJson[$type] }) }; all(n - 1) }\nfun main() = all(${texts.size})",
+        "$decls\nfun all(n: Int): Unit / {Console} = if n > 0 { { val s = readLine().orElse { \"\" }; println(told { s.parseJson[$type] }) }; all(n - 1) }\nfun main() = all(${texts.size})",
         texts.toList(),
     ).split("\n")
 
@@ -131,7 +131,7 @@ class JsonTest : KorvaiTest() {
             read("Event", """{"type": "", "tags": {"a": "", "b": 1.5}}""").sortedByDescending { it.startsWith("tags") },
         )
         // Not without an end, as someone else may have written the text.
-        assertEquals(listOf("20"), run("fun main() = { val s = readLine(); println(recover({ s.parseJson[List[Int]].size }) { e -> e.problems.size }.toString) }", listOf("[true${",true".repeat(100_000)}]")).split("\n"))
+        assertEquals(listOf("20"), run("fun main() = { val s = readLine().orElse { \"\" }; println(recover({ s.parseJson[List[Int]].size }) { e -> e.problems.size }.toString) }", listOf("[true${",true".repeat(100_000)}]")).split("\n"))
         assertEquals("Invalid([Problem(\"\", Expected(\"Int\", \"null\"))])", main("println(recover({ \"null\".parseJson[Int].toString }) { e -> e.toString })"))
     }
 
@@ -302,7 +302,7 @@ class JsonTest : KorvaiTest() {
                   val j = s.parseJson[Json]
                   if j.toText.parseJson[Json] == j { "ok" } else { "changed" }
                 }) { e -> if e.message.startsWith("line 1, column ") { "ok" } else { e.toString } } + recover({ s.parseJson[Order]; "" }) { _ -> "" }
-                fun all(n: Int): Unit / {Console} = if n > 0 { println(once(readLine())); all(n - 1) }
+                fun all(n: Int): Unit / {Console} = if n > 0 { println(once(readLine().orElse { "" })); all(n - 1) }
                 fun main() = all(${texts.size})
                 """,
                 texts,

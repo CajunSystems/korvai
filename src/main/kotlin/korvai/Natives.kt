@@ -227,9 +227,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     override fun env(name: String): Any = library.option(host.env(name))
     override fun args(): Any = host.args.toPersistentList()
 
-    override fun readLine(): String {
+    override fun readLine(): Any {
         val line = ArrayBlockingQueue<List<String?>>(1)
-        return host.readLine({ line.add(listOf(it)) }) { line.take().single() } ?: ""
+        return host.readLine({ line.add(listOf(it)) }) { line.take().single() }.let(library::option)
     }
 
     override fun report(actor: String, exit: Exit) = report("actor '$actor' crashed: ${describe(exit)}")

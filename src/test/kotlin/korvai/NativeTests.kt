@@ -88,7 +88,7 @@ class NativeBuild {
             }
             fun schedules(): String = [1, 2, 3, 4, 5].map({ n -> Runtime.deterministic(n).run { scenario() } }).toString
             fun main() = {
-              println("h${"\u00e9"} " + readLine() + " " + twice(21).toString)
+              println("h${"\u00e9"} " + readLine().toString + " " + twice(21).toString)
               println(handle { gen(10000); 0 } with Gen { yield(n) -> { val r = resume(()); r + n } }.toString)
               println(handle { gen(100); 0 } with Gen { yield(n) -> { val k = ({ resume(()) }); k() + n } }.toString)
               println(par([1, 2, 3]) { n -> Clock.sleep(1.millis); n * 2 }.toString)
@@ -108,7 +108,7 @@ class NativeBuild {
         val out = execute(app, input = "\u20ac\n")
         val (schedules, others) = out.lines().filter { it != "actor 'w' crashed: uncaught failure: \"boom\"" }.partition { it.startsWith("[([") }
         assertEquals(1, schedules.size, out)
-        assertEquals("h\u00e9 \u20ac 42\n50005000\n5050\n[2, 4, 6]\n[Some(2), Some(2)]\ncaught\nhttp://localhost:1/: no connection\nkorvai: stack overflow 1", others.joinToString("\n").replace(Regex(" \\(at .*\\)"), ""))
+        assertEquals("h\u00e9 Some(\"\u20ac\") 42\n50005000\n5050\n[2, 4, 6]\n[Some(2), Some(2)]\ncaught\nhttp://localhost:1/: no connection\nkorvai: stack overflow 1", others.joinToString("\n").replace(Regex(" \\(at .*\\)"), ""))
         // The two engines agree here as well, schedules included.
         assertEquals(out.substringBefore("korvai:"), execute(NATIVE_KORVAI, "run", source.path, input = "\u20ac\n").substringBefore("korvai:"))
         assertEquals("korvai: this program takes no arguments, but got --nonsense 1", execute(app, "--nonsense"))

@@ -33,7 +33,7 @@ public interface Host {
 
     void println(String line);
     /** Waits until there is one. Stops if it is interrupted. */
-    String readLine() throws InterruptedException;
+    Object readLine() throws InterruptedException;
 
     /** Does what an operation of {@code Files} means, and gives its result. It may block, and stops if it is interrupted. */
     Object disk(String operation, Object[] args);

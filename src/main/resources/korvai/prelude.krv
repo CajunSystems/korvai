@@ -29,6 +29,7 @@ fun Option.flatMap[A, B, e](o: Option[A], f: (A) -> Option[B] / e): Option[B] / 
 extern fun Any.toString[A](x: A): String
 
 extern fun Int.toDouble(n: Int): Double
+// The longest one has 292 years, and what would be longer is that one, also for +, - and *. So a limit can be too long, but never turns negative.
 extern fun Int.millis(n: Int): Duration
 extern fun Int.second(n: Int): Duration
 extern fun Int.seconds(n: Int): Duration
@@ -36,6 +37,7 @@ extern fun Int.minute(n: Int): Duration
 extern fun Int.minutes(n: Int): Duration
 extern fun Int.hour(n: Int): Duration
 extern fun Int.hours(n: Int): Duration
+extern fun Double.isFinite(x: Double): Boolean   // not for NaN and the two infinities, which JSON does not have either
 extern fun Double.toInt(x: Double): Int
 
 extern fun Duration.toMillis(d: Duration): Int   // whole ones, as for the next three: the rest is cut off
@@ -65,7 +67,7 @@ extern fun String.substring(s: String, start: Int, end: Int): String     // from
 extern fun String.replace(s: String, old: String, new: String): String   // every `old`
 extern fun String.split(s: String, separator: String): List[String]      // keeps empty parts; "" splits into characters
 extern fun String.toInt(s: String): Option[Int]                          // digits, with a sign or without
-extern fun String.toDouble(s: String): Option[Double]                    // also what `toString` makes of any Double
+extern fun String.toDouble(s: String): Option[Double]                    // None for "NaN", and for "1e999", which is too large
 
 extern fun String.toLower(s: String): String   // the same in every country, as for the next one
 extern fun String.toUpper(s: String): String
@@ -192,8 +194,9 @@ pub record Date(year: Int, month: Int, day: Int)
 pub record Time(hour: Int, minute: Int, second: Int = 0, nano: Int = 0)
   where hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && nano >= 0 && nano < 1000000000 else Expected("a time that exists", "${hour}:${minute}:${second}" + if nano == 0 { "" } else { ".${nano}" })
 
-// A moment, the same everywhere. `instant + 2.hours` is another one, and `instant - other` is a Duration. They go from 1677 to 2262.
-pub value Instant(sinceEpoch: Duration)
+// A moment, the same everywhere. `instant + 2.hours` is another one, and `instant - other` is a Duration. They have the same years as dates.
+pub record Instant(epochSecond: Int, nano: Int = 0)
+  where epochSecond >= -62167219200 && epochSecond <= 253402300799 && nano >= 0 && nano < 1000000000 else Expected("an instant from the year 0 to 9999", "${epochSecond}" + if nano == 0 { "" } else { ".${nano}" })
 
 pub type Weekday = Monday | Tuesday | Wednesday | Thursday | Friday | Saturday | Sunday
 
@@ -205,6 +208,7 @@ extern fun String.toTime(s: String): Option[Time]         // the seconds can be 
 extern fun String.toInstant(s: String): Option[Instant]   // with Z or an offset such as +02:00
 extern fun Date.format(date: Date, pattern: String): String
 
+// No date is before 0000-01-01 or after 9999-12-31, and what would be is that one. The same goes for `at` and for an instant and a duration.
 extern fun Date.plusDays(date: Date, days: Int): Date
 extern fun Date.plusMonths(date: Date, months: Int): Date   // the last day of a month that is too short: January 31 and one month is February 28
 extern fun Date.plusYears(date: Date, years: Int): Date
@@ -213,6 +217,7 @@ extern fun Date.weekday(date: Date): Weekday
 
 // A zone is a name such as "Europe/Paris", "UTC" or an offset. One that does not exist is a panic, so ask isTimeZone about input.
 extern fun String.isTimeZone(s: String): Boolean
+extern fun Instant.sinceEpoch(instant: Instant): Duration   // since 1970, up to 292 years
 extern fun Instant.toDate(instant: Instant, zone: String): Date
 extern fun Instant.toTime(instant: Instant, zone: String): Time
 extern fun Date.at(date: Date, time: Time, zone: String): Instant   // when clocks go forward, a time that they skip is as much later; when back, the first of two
@@ -231,7 +236,7 @@ extern fun Json.toText(json: Json): String   // a panic for a Double that is not
 
 pub effect Console {
   println(s: String): Unit
-  readLine(): String
+  readLine(): Option[String]   // None at the end of the input, as when there is no terminal
 }
 
 pub effect Fail[E] {

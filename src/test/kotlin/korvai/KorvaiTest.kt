@@ -415,14 +415,19 @@ class HandlerTest : KorvaiTest() {
     fun `strings become numbers`() = assertEquals(
         """
         [Some(42), Some(-7), Some(7), Some(9223372036854775807), None, None, None, None, None, None, None]
-        [Some(1.5), Some(3.0), Some(-200.0), Some(0.0), Some(Infinity), None, None, None, None, None, None, None]
+        [Some(1.5), Some(3.0), Some(-200.0), Some(0.0), None, None, None, None, None, None, None, None]
+        [None, None, None, None]
+        [false, false, false, true, true]
         true
         """.trimIndent(),
         main(
             """
             println(["42", "-7", "+7", "9223372036854775807", "9223372036854775808", "", "-", " 1", "1.0", "1_000", "٣"].map({ s -> s.toInt }).toString)
             println(["1.5", "3", "-2e2", "-0.0", "1e999", "", ".5", "1.", " 1.0", "1.0f", "0x1p3", "٣"].map({ s -> s.toDouble }).toString)
-            val xs = [0.1, 1.0 / 3.0, -1.0 / 0.0, 1.0 / 0.0, 0.000000000123, 123456789012.125]
+            val largest = "1.7976931348623157E308".toDouble.orElse { 0.0 }
+            val xs = [0.1, 1.0 / 3.0, 0.000000000123, 123456789012.125, largest]
+            println(["NaN", "Infinity", "-Infinity", "-1e999"].map({ s -> s.toDouble }).toString)
+            println([0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 0.0, largest].map({ x -> x.isFinite }).toString)
             println((xs.map({ x -> x.toString.toDouble }) == xs.map({ x -> Some(x) })).toString)
             """,
         ),
@@ -430,7 +435,31 @@ class HandlerTest : KorvaiTest() {
 
     @Test
     fun `standard input`() {
-        assertEquals("a|b|", run("fun main() = println(readLine() + \"|\" + readLine() + \"|\" + readLine())", listOf("a", "b")))
+        // The end is no empty line, and stays the end.
+        assertEquals("[Some(\"a\"), Some(\"\"), Some(\"b\"), None, None]", run("fun main() = println([1, 2, 3, 4, 5].map({ _ -> readLine() }).toString)", listOf("a", "", "b")))
+    }
+
+    /** What a program that prints its lines says if [input] is its standard input. */
+    private fun reads(dir: File, input: File): Pair<String, String> {
+        val err = File(dir, "err")
+        val source = File(dir, "a.krv").also { it.writeText("fun lines(n: Int): Int / {Console} = match readLine() { Some(l) -> { println(\"[\" + l + \"]\"); lines(n + 1) }; None -> n }\nfun main() = println(lines(0).toString)") }
+        val command = if (isNative) listOf(NATIVE_KORVAI) else listOf(System.getProperty("java.home") + "/bin/java", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", System.getProperty("java.class.path"), "korvai.MainKt")
+        val p = ProcessBuilder(listOf("sh", "-c", "exec \"\$@\" < '$input'", "sh") + command + listOf("run", source.path)).redirectError(err).start()
+        val out = try {
+            assertTrue(p.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), "it waits for ever")
+            p.inputStream.readBytes().decodeToString().trim()
+        } finally {
+            p.destroyForcibly()
+        }
+        return out to err.readLines().filter { !it.startsWith("Picked up") }.joinToString("\n")
+    }
+
+    @Test
+    fun `an input that is no text, or cannot be read, does not stop a program for ever`(@org.junit.jupiter.api.io.TempDir dir: File) {
+        val input = File(dir, "in").also { it.writeBytes("ok\ncaf".toByteArray() + byteArrayOf(0xe9.toByte(), 10, 0xff.toByte(), 0xfe.toByte()) + "\nend".toByteArray()) }
+        assertEquals("[ok]\n[caf\uFFFD]\n[\uFFFD\uFFFD]\n[end]\n4" to "", reads(dir, input))
+        assertEquals("0" to "", reads(dir, File("/dev/null")))
+        assertEquals("0" to "cannot read the input: Is a directory", reads(dir, dir))
     }
 }
 
@@ -1169,7 +1198,14 @@ class FiberTest : KorvaiTest() {
     }
 
     @Test
-    fun `fork needs a scope`() = assertEquals("fork can only be used inside a scope", panic("fork { 1 }"))
+    fun `fork needs a scope`() {
+        // Where nobody can have called it from one, the compiler says so. Everywhere else it is a panic.
+        val wrong = "fork can only be used inside a scope, which waits for the fiber"
+        for (source in listOf("fun main() = { fork { 1 }; () }", "fun main() = if 1 < 2 { val t = fork { 1 }; join(t); () }", "test \"a\" { fork { 1 }; () }", "effect L { l(): Unit }\nfun main() = { handle { fork { 1 }; () } with L { l() -> () } }"))
+            assertEquals(listOf(wrong), errors(source).map { it.substringAfter(" ") }, source)
+        assertEquals("fork can only be used inside a scope", panic("f(); ()", "fun f(): Task[Int] / {Fiber} = fork { 1 }"))
+        assertEquals("1 2 3", main("val a = scope { join(fork { 1 }) }\nval b = scope { f() }\nval c = timeout(1.minute) { join(fork { 3 }) }.orElse { 0 }\nprintln(\"\${a} \${b} \${c}\")", "fun f(): Int / {Fiber} = join(fork { 2 })"))
+    }
 
     @Test
     fun `handler state shared by fibers does not race`() = assertEquals(
@@ -1353,7 +1389,7 @@ class RaceTest : KorvaiTest() {
     @Test
     fun `the clock of a timeout is the one around it`() = assertEquals(
         "None",
-        main("println(handle timeout(1.minute) { stuck() }.toString with Clock { now() -> resume(Instant(0.seconds)); sleep(d) -> resume(()) })", "fun stuck(): Unit / {Fiber} = { yield(); stuck() }"),
+        main("println(handle timeout(1.minute) { stuck() }.toString with Clock { now() -> resume(Instant(0)); sleep(d) -> resume(()) })", "fun stuck(): Unit / {Fiber} = { yield(); stuck() }"),
     )
 }
 
@@ -1454,14 +1490,14 @@ class ActorTest : KorvaiTest() {
             fun main() = {
               scope { val t = fork { readLine() }; sleep(50.millis); cancel(t) }
               println("ready")
-              println(readLine() + readLine())
+              println(readLine().toString + readLine().toString)
             }
         """)
         val runner = kotlin.concurrent.thread(isDaemon = true) { program(module, Host(PrintStream(out, true)) { typed.take() }).runMain() }
         while ("ready" !in out.toString()) Thread.sleep(5)
         typed += listOf("one", "two")
         runner.join(10_000)
-        assertEquals("ready\nonetwo", out.toString().trimEnd())
+        assertEquals("ready\nSome(\"one\")Some(\"two\")", out.toString().trimEnd())
     }
 
     @Test
@@ -1759,12 +1795,12 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `a denied effect can be handled`() {
-        val fixed = "fun fixed(body) = handle body() with Clock { now() -> resume(Instant(1.second)); sleep(d) -> resume(()) }\n"
+        val fixed = "fun fixed(body) = handle body() with Clock { now() -> resume(Instant(1)); sleep(d) -> resume(()) }\n"
         assertEquals(emptyList(), denied(fixed + "fun late() = Clock.now()\nfun main() = fixed({ println(late().toString) })", "Clock"))
-        assertEquals(emptyList(), denied("fun main() = handle Clock.sleep(1.second) with Clock { now() -> resume(Instant(1.second)); sleep(d) -> resume(()) }", "Clock"))
+        assertEquals(emptyList(), denied("fun main() = handle Clock.sleep(1.second) with Clock { now() -> resume(Instant(1)); sleep(d) -> resume(()) }", "Clock"))
         assertEquals(
             listOf("test 3:23 Clock.sleep performs Clock"),
-            denied("fun main(): Unit / {Clock} = handle Clock.sleep(1.second) with Clock {\n  now() -> resume(Instant(1.second))\n  sleep(d) -> { Clock.sleep(d); resume(()) }\n}", "Clock"),
+            denied("fun main(): Unit / {Clock} = handle Clock.sleep(1.second) with Clock {\n  now() -> resume(Instant(1))\n  sleep(d) -> { Clock.sleep(d); resume(()) }\n}", "Clock"),
         )
     }
 
@@ -1800,11 +1836,11 @@ class CheckerTest : KorvaiTest() {
 
     @Test
     fun `why stops where an effect is handled`() {
-        val source = "fun fixed(body) = handle body() with Clock { now() -> resume(Instant(1.second)); sleep(d) -> { println(\"x\"); resume(()) } }\n" +
+        val source = "fun fixed(body) = handle body() with Clock { now() -> resume(Instant(1)); sleep(d) -> { println(\"x\"); resume(()) } }\n" +
             "fun main() = fixed({ Clock.sleep(1.second) })"
         assertEquals("nothing performs Clock, or the program handles it", why(source, "Clock"))
         assertEquals("'fixed' does not perform Clock", why(source, "Clock", "fixed"))
-        assertEquals("'main' performs Console:\n  test.krv:2:14: 'main' calls fixed\n  test.krv:1:96: 'fixed' calls Console.println", why(source, "Console"))
+        assertEquals("'main' performs Console:\n  test.krv:2:14: 'main' calls fixed\n  test.krv:1:89: 'fixed' calls Console.println", why(source, "Console"))
     }
 
     @Test
@@ -2196,7 +2232,7 @@ class CheckerTest : KorvaiTest() {
         assertEquals("Runtime.live.run at test.krv:1:33 performs Clock:\n  test.krv:1:45: the function calls Clock.sleep", why(stamp, "Clock"))
         // Simulated time is no clock, and what the program handles around the run is handled.
         assertEquals(emptyList(), denied(stamp.replace("live", "deterministic(1)"), "Clock"))
-        val handled = "fun main(): Unit / {} = handle Runtime.live.run { println(\"a\") } with Console { println(s) -> resume(()); readLine() -> resume(\"\") }"
+        val handled = "fun main(): Unit / {} = handle Runtime.live.run { println(\"a\") } with Console { println(s) -> resume(()); readLine() -> resume(None) }"
         assertEquals(emptyList(), denied(handled, "Console", "Clock"))
     }
 
@@ -4418,9 +4454,13 @@ class DataTest : KorvaiTest() {
         )
         fun problem(body: String) = assertFailsWith<Exception> { main("println(($body).toString)") }.let { (it as? CompileErrors)?.errors?.single()?.msg ?: it.message!! }
         assertContains(problem("1.minute / 0"), "division by zero")
-        assertContains(problem("1_000_000.minutes * 1_000_000"), "duration out of range")
-        // The lowest one there is.
-        assertContains(problem("((-9_223_372_036_854).millis - 1.millis * 775_808 / 1_000_000) / -1"), "duration out of range")
+        // What would be longer than the longest one is that one, in both directions, and none turns around.
+        val longest = "9223372036854775807ns"
+        val lowest = "-9223372036854775808ns"
+        for (long in listOf("1_000_000.minutes * 1_000_000", "(-1_000_000).minutes * -1_000_000", "9_999_999.hours", "2_000_000.hours + 2_000_000.hours", "2_000_000.hours - (-2_000_000).hours", "(-9_999_999).hours / -1", "-((-9_999_999).hours)", "0.hours - (-9_999_999).hours"))
+            assertEquals(longest, main("println(($long).toString)"), long)
+        for (low in listOf("1_000_000.minutes * -1_000_000", "(-9_999_999).hours", "(-2_000_000).hours - 2_000_000.hours", "(-2_000_000).hours + (-2_000_000).hours")) assertEquals(lowest, main("println(($low).toString)"), low)
+        assertEquals("true -1ns 0s", main("val a = 9_999_999.hours\nprintln(\"${'$'}{a - 1.hour < a} ${'$'}{(-9_999_999).hours + a} ${'$'}{a - a}\")"))
         assertEquals("'*' takes a Duration and an Int, but found Duration and Double", problem("1.minute * 1.5"))
         assertEquals("'*' needs both sides to have the same type, but found Int and Duration", problem("3 * 1.minute"))
         assertEquals("'%' does not work on Duration", problem("1.minute % 1.minute"))

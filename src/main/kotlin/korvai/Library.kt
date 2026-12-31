@@ -24,13 +24,7 @@ class Library(prelude: List<Ctor>) {
     /** [v] as an `Option`, where null is `None`. */
     fun option(v: Any?) = if (v == null) none else some(v)
 
-    private fun duration(nanos: Long) = Simple { a, pos ->
-        try {
-            DurationV(Math.multiplyExact(int(a[0], pos), nanos))
-        } catch (_: ArithmeticException) {
-            throw Panic("duration out of range", pos)
-        }
-    }
+    private fun duration(nanos: Long) = Simple { a, pos -> DurationV(times(int(a[0], pos), nanos)) }
 
     /** Those of `StrictMath` give the same on every computer, so a deterministic run does too. The ones of `Math` that are used here do as well. */
     private fun maths(f: (Double) -> Double) = Simple { a, _ -> oneZero(f(a[0] as Double)) }
@@ -54,6 +48,7 @@ class Library(prelude: List<Ctor>) {
         "RuleError.message" to Simple { a, _ -> errorText(a[0]) },
         "Invalid.errors" to Simple { a, _ -> list((a[0] as DataV)[0]).map { (it as DataV)[1] }.filter { isError(it, a[1]) }.toPersistentList() },
 
+        "Double.isFinite" to Simple { a, _ -> (a[0] as Double).isFinite() },
         "Int.toDouble" to Simple { a, pos -> int(a[0], pos).toDouble() },
         "Int.millis" to duration(1_000_000),
         "Int.second" to duration(1_000_000_000),
@@ -97,7 +92,7 @@ class Library(prelude: List<Ctor>) {
         },
         "String.toDouble" to Simple { a, pos ->
             // The JVM would also take white space, hexadecimal digits and "1.0f".
-            string(a[0], pos).takeIf(DOUBLE::matches)?.let { some(oneZero(it.toDouble())) } ?: none
+            string(a[0], pos).takeIf(DOUBLE::matches)?.toDouble()?.takeIf(Double::isFinite)?.let { some(oneZero(it)) } ?: none
         },
 
         "String.toLower" to Simple { a, pos -> string(a[0], pos).lowercase() },
@@ -178,8 +173,8 @@ class Library(prelude: List<Ctor>) {
             false
         }
 
-        /** What `String.toDouble` takes: decimal digits, and all that a Double is printed as. */
-        private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?|Infinity)|NaN")
+        /** What `String.toDouble` takes. */
+        private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?)")
     }
 }
 

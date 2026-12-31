@@ -50,7 +50,7 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 - **A server that is not there** is `withHttpAnswers({ _ -> fail(NoConnection) }) { ... }` in a test, and the same goes for each other `HttpProblem`. Any other error of the answer is one of the test.
 - **A deterministic run** panics without a handler, as with files.
 - **Headers are a list of pairs,** as one name may come several times. `httpPostJson` sets `Content-Type`, unless the program gives one.
-- **Whole bodies**, up to a limit of 100 MB. Streams come later, for files and HTTP together.
+- **Whole bodies**, up to a limit of 100 MB, or a quarter of the memory that the JVM may use if that is less. Streams come later, for files and HTTP together.
 - **30 seconds for a request**, from connecting to the last byte, and then `TookTooLong`. `timeLimit = 5.minutes` sets another one. The first design had no limit, but a
   program that forgets one would wait for ever for a server that does not answer. Connecting has 10 seconds of it, and then it is `NoConnection`. `timeout` around
   several requests works too. A handler of a test gets the `timeLimit` with the request, but nobody measures it there: it can answer `HttpFailed(TookTooLong)`.

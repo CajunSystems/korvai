@@ -30,7 +30,7 @@ fun negate(v: Any?): Any = when (v) {
     is Boolean -> !v
     is Long -> -v
     is Double -> oneZero(-v)
-    else -> DurationV(-(v as DurationV).nanos)
+    else -> DurationV(negated((v as DurationV).nanos))
 }
 
 fun divide(l: Long, r: Long, pos: Pos): Long = if (r == 0L) throw Panic("division by zero", pos) else l / r
@@ -51,27 +51,25 @@ fun binary(op: String, l: Any?, r: Any?, pos: Pos): Any = when (op) {
             else -> remainder(l, r, pos)
         }
         l is Double && r is Double -> when (op) { "+" -> l + r; "-" -> l - r; "*" -> oneZero(l * r); "/" -> oneZero(l / r); else -> oneZero(l % r) }
-        l is DurationV && r is DurationV -> DurationV(if (op == "+") l.nanos + r.nanos else l.nanos - r.nanos)
-        l is DataV -> if (r is DurationV) Dates.later(l, if (op == "+") r.nanos else negated(r.nanos, pos), pos) else between(l, r as DataV, pos)
+        l is DurationV && r is DurationV -> DurationV(sum(l.nanos, if (op == "+") r.nanos else negated(r.nanos)))
+        l is DataV -> if (r is DurationV) Dates.later(l, if (op == "+") r.nanos else negated(r.nanos)) else Dates.between(l, r as DataV)
         l is DurationV -> scaled(op, l.nanos, r as Long, pos)
         else -> l as String + r as String
     }
 }
 
-private fun negated(nanos: Long, pos: Pos) = if (nanos == Long.MIN_VALUE) throw Panic("duration out of range", pos) else -nanos
+// A duration that would be longer than the longest one is the longest: 292 years, for a limit as good as any. An error would come up only
+// with numbers that nobody has tried, and an overflow would turn a long wait into none.
 
-/** From the instant [r] to [l]. */
-private fun between(l: DataV, r: DataV, pos: Pos) = try {
-    DurationV(Math.subtractExact((l[0] as DurationV).nanos, (r[0] as DurationV).nanos))
-} catch (_: ArithmeticException) {
-    throw Panic("duration out of range", pos)
-}
+private fun negated(nanos: Long) = if (nanos == Long.MIN_VALUE) Long.MAX_VALUE else -nanos
 
-private fun scaled(op: String, nanos: Long, by: Long, pos: Pos): DurationV = try {
-    DurationV(if (op == "*") Math.multiplyExact(nanos, by) else if (by == -1L) Math.negateExact(nanos) else divide(nanos, by, pos))
-} catch (_: ArithmeticException) {
-    throw Panic("duration out of range", pos)
-}
+private fun sum(a: Long, b: Long): Long = (a + b).let { if ((a xor it) and (b xor it) < 0) (if (a < 0) Long.MIN_VALUE else Long.MAX_VALUE) else it }
+
+fun times(nanos: Long, by: Long): Long =
+    if (Math.multiplyHigh(nanos, by) == (nanos * by shr 63)) nanos * by else if ((nanos < 0) == (by < 0)) Long.MAX_VALUE else Long.MIN_VALUE
+
+private fun scaled(op: String, nanos: Long, by: Long, pos: Pos) =
+    DurationV(if (op == "*") times(nanos, by) else if (by == -1L) negated(nanos) else divide(nanos, by, pos))
 
 /** What lists are sorted by: as [compare], and also Doubles, where NaN comes last, and tuples. */
 fun order(l: Any?, r: Any?): Int = when (l) {

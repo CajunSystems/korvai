@@ -50,6 +50,9 @@ class Disk(private val library: Library) {
             failed(at, e)
         } catch (e: InvalidPathException) {
             failed(at, e)
+        } catch (_: OutOfMemoryError) {
+            // All of it was for this file, so there is room again.
+            failed(at, IOException("it does not fit into the memory"))
         } catch (e: SecurityException) {
             failed(at, e)
         }
