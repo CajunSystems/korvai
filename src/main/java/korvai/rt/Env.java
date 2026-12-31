@@ -21,7 +21,7 @@ record Env(
     }
 
     /** A new region each time, as a scope or a time limit inside it can be cancelled. */
-    Env masked(Fiber f) { return new Env(new Region(null, f), group, actor, ownsMailbox, true, handlers, within); }
+    Env masked(Fiber f) { return new Env(Region.apart(region, f), group, actor, ownsMailbox, true, handlers, within); }
 
     Env with(Node h) { return new Env(region, group, actor, ownsMailbox, masked, h, within); }
 

@@ -85,7 +85,7 @@ public final class Ctx {
     Object defer(Body op) { return defer(null, at, op); }
 
     void check() {
-        if (env.region().cancelled) throw new Unwind();
+        if (env.region().cancelled) throw Left.cancelled(env.region());
     }
 
     Object pause(Wait w) {

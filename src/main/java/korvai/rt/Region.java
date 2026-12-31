@@ -3,6 +3,7 @@ package korvai.rt;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.ArrayDeque;
+import java.util.function.Predicate;
 
 /**
  * What can be cancelled as one: the whole of a fiber, or the part of it in a scope or under a time limit, with everything that
@@ -15,14 +16,32 @@ import java.util.ArrayDeque;
 public final class Region extends Member {
     private final Region parent;
     private final Fiber fiber;
+    /** What this is in without being cancelled with it: for a {@code finally} block, and for a deterministic run. */
+    private Region around;
+    private boolean isApart;
+    /** For the body of a handler: is in the region that has resumed it, if that is another one than the handler is in. */
+    private volatile Region resumer;
+    /** What this is the {@link #resumer} of. */
+    private Region body;
     volatile boolean cancelled;
     private volatile Members children;
 
-    /** Belongs to {@code fiber}. Without a {@code parent} nothing outside can cancel it, as in a {@code finally} block. */
+    /** Belongs to {@code fiber}. Without a {@code parent} nothing outside can cancel it. */
     Region(Region parent, Fiber fiber) {
         this.parent = parent;
         this.fiber = fiber;
     }
+
+    /** For a {@code finally} block in {@code around}. */
+    static Region apart(Region around, Fiber fiber) {
+        Region r = new Region(null, fiber);
+        r.around = around;
+        r.isApart = true;
+        return r;
+    }
+
+    /** For a deterministic run, which sees to it by itself that it is cancelled with {@code r}. */
+    void around(Region r) { around = r; }
 
     /**
      * From now on it is cancelled with its parent, if it has one, which can wake the fiber at once. So a new fiber has to be
@@ -46,13 +65,68 @@ public final class Region extends Member {
     /** It is over, and cancelling the parent need not come here any more. */
     void close() {
         if (parent != null) parent.children.remove(this);
+        Region r = resumer;
+        if (r != null) r.close();
+    }
+
+    /**
+     * This is the body of a handler, and {@code r} is where a clause resumes it. That can be in a scope or under a limit of the clause, which
+     * then cancels this too.
+     */
+    void resumedIn(Region r, Fiber f, Worker from) {
+        Region old = resumer;
+        if (old != null) {
+            if (old.parent == r) return;
+            old.close();
+            resumer = null;
+        }
+        // The clause itself is where the handler is, but apart from that if it does something for a `finally` block.
+        if (r == parent || r.isApart && r.around == parent) return;
+        Region link = new Region(r, f);
+        link.body = this;
+        resumer = link;
+        if (link.link().cancelled) cancel(from);
+    }
+
+    /** What {@link #any} takes for around this: what cancels it, also what a deterministic run is in, or also what a {@code finally} block is in. */
+    private enum Far { CANCELS, RUNS, ALL }
+
+    /** Calls {@code f} for this and all around it, until that gives true. */
+    private boolean any(Far far, Predicate<Region> f) {
+        for (Region r = this; r != null; ) {
+            if (f.test(r)) return true;
+            Region by = r.resumer, up = r.parent;
+            // Usually the clause is in what the handler is in, so that this comes there anyway.
+            if (by != null && (up == null || by.reaches(up))) up = by;
+            else if (by != null && by.any(far, f)) return true;
+            r = up != null || far == Far.CANCELS || r.isApart && far == Far.RUNS ? up : r.around;
+        }
+        return false;
+    }
+
+    private boolean reaches(Region other) {
+        for (Region r = this; r != null; r = r.parent) if (r == other) return true;
+        return false;
     }
 
     /** The same as {@link #cancelled}, but true from the moment that one around it is. */
-    boolean isBeingCancelled() {
-        for (Region r = this; r != null; r = r.parent) if (r.cancelled) return true;
-        return false;
+    boolean isBeingCancelled() { return cancelled || any(Far.CANCELS, r -> r.cancelled); }
+
+    /** What the outermost one around this that is cancelled is in, or null. */
+    Region aroundCancelled() {
+        Region[] out = {this};
+        any(Far.CANCELS, r -> {
+            if (r.cancelled && r.body == null) out[0] = r;
+            return false;
+        });
+        Region r = out[0];
+        return r.resumer != null ? r.resumer.parent : r.parent != null ? r.parent : r.around;
     }
+
+    boolean isInside(Region other) { return any(Far.ALL, r -> r == other); }
+
+    /** The same, but not for what is in a {@code finally} block in there, and goes on if {@code other} is cancelled. */
+    boolean isPartOf(Region other) { return any(Far.RUNS, r -> r == other); }
 
     boolean isOf(Fiber f) { return fiber == f; }
 
@@ -64,6 +138,10 @@ public final class Region extends Member {
             r.fiber.wake(from);
             Blocking.Here call = r.fiber.call;
             if (call != null) call.stop();
+            if (r.body != null) {
+                if (rest == null) rest = new ArrayDeque<>();
+                rest.add(r.body);
+            }
             Members cs = r.children;
             if (cs == null) continue;
             for (Member m = cs.first(); m != null; m = Members.after(m)) {
