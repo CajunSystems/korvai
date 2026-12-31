@@ -20,7 +20,7 @@ public final class Regions {
     private Regions() { }
 
     /** How a region ended: with a result, or with the exit that came first. */
-    private record End(Object result, Exit exit) { }
+    private record End(Object result, Exit exit, /** That is one of the body, and not of a fiber. */ boolean isOwn) { }
 
     public static Object scope(Ctx cx, Body body) { return new Scope(body, null, Join.ALL, true, true).start(cx); }
 
@@ -66,12 +66,15 @@ public final class Regions {
     }
 
     /** Goes on in the fiber's present region with how one inside it ended. */
-    private static Object leave(Ctx cx, Object result, Exit exit) {
-        // A bug counts even if nobody waits for the result any more.
-        if (exit instanceof Panic) throw exit;
+    private static Object leave(Ctx cx, Object result, Exit exit) { return leave(cx, result, exit, false); }
+
+    private static Object leave(Ctx cx, Object result, Exit exit, boolean isOwn) {
+        // A bug counts even if nobody waits for the result any more. What has a place to go on has decided already. An error that nothing in
+        // this fiber handles was there first, unless all of the fiber is cancelled.
+        if (exit instanceof Panic || exit instanceof Left || isOwn && exit instanceof Failure && Left.isFurther(cx, exit, Left.cancelled(cx.env.region()))) throw exit;
         cx.check();
         // A task's failure becomes the scope's own, so handlers around the scope get to see it.
-        if (exit instanceof Failure f) throw Operations.failure(cx, f.getError(), f.getPos());
+        if (exit instanceof Failure f) throw Operations.failure(cx, f.getError(), f.getPos(), f.getPast());
         if (exit != null) throw exit;
         return result;
     }
@@ -135,7 +138,7 @@ public final class Regions {
                     result = v;
                     at = 2;
                     if (x != null || join == Join.NONE || join == Join.REST && group.isIdle()) continue;
-                    if (group.region.cancelled) x = new Unwind();
+                    if (group.region.cancelled) x = Left.cancelled(group.region);
                     else if (!group.isIdle()) return pause(cx, group.idle);
                 }
                 case 2 -> {   // so have its fibers, or it was cut off
@@ -177,7 +180,7 @@ public final class Regions {
                     group.region.close();
                     Exit first = group.outcome() instanceof Exit e ? e : exit;
                     if (exit != first) Group.unheard(cx.fiber.rt.host, exit);
-                    return leaves ? leave(cx, result, first) : new End(result, first);
+                    return leaves ? leave(cx, result, first, first == exit) : new End(result, first, first == exit);
                 }
             }
         }
@@ -247,10 +250,10 @@ public final class Regions {
             if (x instanceof Aborted a) throw a.keepWith(cx, this);
             if (x != null) throw x;
             End around = (End) v;
-            if (around.exit() != null) return leave(cx, null, around.exit());
+            if (around.exit() != null) return leave(cx, null, around.exit(), around.isOwn());
             End inside = (End) around.result();
             // Only the timer cancels the body and nothing around it. Any other exit is the body's own, whenever it came.
-            return inside.exit() instanceof Unwind ? leave(cx, TIME_UP, null) : leave(cx, inside.result(), inside.exit());
+            return inside.exit() instanceof Left l && !l.ends(cx.env.region()) ? leave(cx, TIME_UP, null) : leave(cx, inside.result(), inside.exit(), inside.isOwn());
         }
 
         private final class Limited extends Machine {
@@ -352,6 +355,7 @@ public final class Regions {
                 if (x != null) throw x;
                 return result;
             }
+            if (Left.isFurther(cx, x, exit)) throw x;
             // The first problem is the one that counts, but nobody else would hear of this one.
             if (x instanceof Panic || x instanceof Failure) {
                 Host h = cx.fiber.rt.host;
@@ -416,6 +420,7 @@ public final class Regions {
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
                 sim.start(outer.handlers(), body);
+                sim.root().region().around(outer.region());
                 // Its tasks need the whole stack.
                 cx.push(this);
                 return cx.goOn(null, null);

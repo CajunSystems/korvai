@@ -82,10 +82,22 @@ final class Resumption implements Fn {
         by = cx.fiber;
         cx.chain.append(frames);
         cx.push(h);
-        if (cx.env != h.outer()) {
-            // A clause for an operation in a `finally` block is not where the next one will be.
-            if (cx.env == clause) cx.push(new Restore(cx.env)); else h.outer(cx.env);
+        Env here = cx.env, o = h.outer();
+        if (here != o) {
+            if (clause == o) h.outer(here);
+            else {
+                // The clause is for an operation in a `finally` block, which is not where the next one will be. So what cancels that has to
+                // cancel the next one too, besides what is between this and the clause.
+                Region joint = null;
+                if (here.region() != clause.region()) {
+                    joint = new Region(o.region(), cx.fiber).link();
+                    joint.resumedIn(here.region(), cx.fiber, cx.worker);
+                }
+                cx.push(new Restore(here, joint));
+                if (here != clause) h.outer(new Env(joint == null ? o.region() : joint, here.group(), here.actor(), here.ownsMailbox(), o.masked(), here.handlers(), here.within()));
+            }
         }
+        h.resumedIn(h.outer().region(), cx);
         cx.env = env;
         servesAgain(cx.fiber);
         if (request == null) return cx.goOn(v, null);
@@ -101,15 +113,25 @@ final class Resumption implements Fn {
     /** Sets back where the code after a call is. */
     static final class Restore extends Frame {
         private final Env env;
-        Restore(Env env) { this.env = env; }
+        /** Is over then, or null. */
+        private final Region region;
+
+        Restore(Env env) { this(env, null); }
+
+        Restore(Env env, Region region) {
+            this.env = env;
+            this.region = region;
+        }
 
         @Override public Object resume(Ctx cx, Object v) {
             cx.env = env;
+            if (region != null) region.close();
             return v;
         }
 
         @Override public Object resumeThrow(Ctx cx, Throwable t) {
             cx.env = env;
+            if (region != null) region.close();
             throw Ctx.sneaky(t);
         }
     }

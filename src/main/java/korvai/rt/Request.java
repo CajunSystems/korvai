@@ -19,8 +19,8 @@ final class Request extends Wait {
     private final Fiber by;
     final int op;
     final Object[] args;
-    /** Performed in a {@code finally} block. */
-    final boolean masked;
+    /** Where the fiber is. */
+    final Region region;
     /** For {@link Kind#RAISE}. */
     final Exit raised;
 
@@ -35,7 +35,7 @@ final class Request extends Wait {
         by = cx.fiber;
         this.op = op;
         this.args = args;
-        masked = cx.env.masked();
+        region = cx.env.region();
         this.raised = raised;
     }
 

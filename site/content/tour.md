@@ -222,6 +222,33 @@ counted to 1000
 - `return a -> ...` transforms the result when the body finishes. It's optional.
 - A handler has to cover every operation of its effect.
 
+### Whose is it?
+
+A handler takes what its own code performs, and what the type of a callback names. All else that a callback does goes to its caller:
+
+```korvai run
+effect Log { log(line: String): Unit }
+
+// Its own lines are its own business. Those of f are not
+fun quiet[A, e](f: () -> A / e): A / e =
+  handle { log("starting"); f() } with Log { log(_) -> resume(()) }
+
+// This one is about the lines of f, and the type says so
+fun loud[A, e](f: () -> A / {Log | e}): A / {Console | e} =
+  handle f() with Log { log(line) -> { println("LOUD ${line}"); resume(()) } }
+
+fun main() =
+  handle { quiet({ log("from main") }); loud({ log("for loud") }) }
+  with Log { log(line) -> { println(line); resume(()) } }
+```
+
+```output
+from main
+LOUD for loud
+```
+
+So nobody has to know which effects a function uses inside, and an error of yours is never taken by a library that happens to have one of the same type. A handler that gets nothing for that reason does not compile.
+
 ## Errors
 
 Failure is an effect too, and `recover` is a handler for it that comes with Korvai:

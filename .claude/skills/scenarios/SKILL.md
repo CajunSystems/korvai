@@ -21,6 +21,7 @@ something else, and whether it is likely in a **`finally` block**.
 | --- | --- | --- |
 | `CancellationTest` | Every end of every wait with every cleanup, in deterministic runs and live | An entry in `waits` if it can wait, in `ends` if it can cut something off, in `cleanups` if it takes time. Often in more than one |
 | `EndingHandlersTest` | Random programs whose handlers end while fibers need them, also around a run | A case in `part` if fibers can do it, in `clauses` if clauses can |
+| `ContinuationsTest` | Random programs against a model of `docs/semantics.md`: `resume`, giving up, errors, limits and `finally` blocks | A new rule about what ends or goes on belongs into its `Model`, and what programs can do into `Programs` |
 | `RandomHandlersTest` | Random programs whose result is known | The same, if it has a known result |
 | `FilesTest` | Random operations on the disk and in memory give the same | Every operation of `Files`, and each way it can fail |
 | `CheckerTest` | What does not compile, and the message | Each new error, and a program that is right and looks almost like it |

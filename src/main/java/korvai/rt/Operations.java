@@ -63,8 +63,18 @@ public final class Operations {
 
     /** For the handler that it goes to, or if there is none, what the fiber ends with. */
     static Exit failure(Ctx cx, Object error, Pos pos) {
-        Handler h = Node.ofFailure(cx.env.handlers(), error);
-        return h == null ? new Failure(error, pos) : new Aborted(h, error, pos, cx.env.masked());
+        return failure(cx, error, pos, null);
+    }
+
+    /** The same for one that has come from another fiber, and has to go {@code past} a handler. */
+    static Exit failure(Ctx cx, Object error, Pos pos, Object past) {
+        Node n = cx.env.handlers();
+        if (past != null && Node.has(n, (Node) past)) {
+            if (Node.edgeBetween(n, (Node) past)) return new Failure(error, pos, past);
+            n = ((Node) past).next;
+        }
+        Handler h = Node.ofFailure(n, error);
+        return h == null ? new Failure(error, pos, Node.leftToPass(n)) : new Aborted(h, error, pos, cx.env.region());
     }
 
     // ---- Console, Clock and Random ----

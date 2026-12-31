@@ -178,6 +178,7 @@ internal class Lifetimes(private val modules: List<Module>) {
 
     private fun expr(e: Expr, s: Scope) {
         when (e) {
+            is Itself -> error("only made after this")
             is Lit -> Unit
             is Name -> use(e.target!!, e.name, e.vars, e.pos, s)
             is Select -> {

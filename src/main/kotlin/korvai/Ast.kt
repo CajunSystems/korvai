@@ -140,6 +140,14 @@ sealed class Expr {
 
     /** Filled in by the [Checker]. */
     var ty: Ty? = null
+
+    /** What to run in place of this, such as a [Handle] for a `recover` that only takes some types. Filled in by the [Checker]. */
+    var instead: Expr? = null
+}
+
+/** [of], but not what is [instead] of it. Made by the [Checker]. */
+class Itself(val of: Expr) : Expr() {
+    override val pos get() = of.pos
 }
 
 class Lit(val value: Any, override val pos: Pos) : Expr()
@@ -169,8 +177,6 @@ class Call(val fn: Expr, val args: List<Arg>, override val pos: Pos) : Expr() {
     /** Which parameter each argument is for, `value` in `value.name(...)` not counted. Set if it is not the obvious one. */
     var slots: IntArray? = null
 
-    /** What to run in place of a `recover` that only takes some types: a [Handle] that says which. Filled in by the [Checker]. */
-    var instead: Expr? = null
 }
 
 /**
@@ -234,6 +240,12 @@ class Handle(
     /** See [HandlerDef.takes]. */
     var only: String? = null
 
+    /** Runs first in the body. */
+    var mark: Let? = null
+
+    /** What to run as the body. */
+    val inner get() = mark?.let { Block(listOf(it, ExprStmt(body)), body.pos).also { b -> b.ty = body.ty } } ?: body
+
     val def by lazy {
         HandlerDef(decl.tag, serial, decl.ops.map { op ->
             val c = clauses.first { it.op == op.name }
@@ -244,6 +256,7 @@ class Handle(
 
 /** Whether [e] certainly neither blocks nor performs an effect. Only known once [e] is checked. */
 private fun isSimple(e: Expr): Boolean = when (e) {
+    is Itself -> false
     is Lit, is Name, is Lambda -> true
     is Select -> e.target?.let(::isSimple) == true && isSimple(e.member)
     is Call -> e.args.all { isSimple(it.value) } && when (val f = e.fn) {

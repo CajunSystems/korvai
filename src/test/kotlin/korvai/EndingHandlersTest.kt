@@ -90,6 +90,8 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
             ${(0 until layers).joinToString("\n") { "effect E$it { p$it(): Int; f$it(): Int }" }}
             fun sum(xs: List[Int]): Int = xs.fold(0) { a, b -> a + b }
             type Other = Other
+            ${(0 until layers).joinToString("\n") { "fun past$it[e](f: () -> Int / e): Int / e = handle { p$it(); val r = f(); if r > ${random.nextInt(1, 6)} { p$it() } else { r } } with E$it { p$it() -> { n = n + 1; if n > 1 { 4 } else { resume(0) } }; f$it() -> resume(0) }".replace("= handle", "= { var n = 0; handle") + " }" }}
+            fun caught[e](f: () -> Int / e): Int / e = recover({ val r = f(); if r > 2 { fail("lib") } else { r } }) { _: String -> 6 }
             record Seen(result: String, open: Int, late: Int, ticks: Int)
             fun once(seed: Int): Seen / $row = {
               var open = 0
@@ -142,7 +144,10 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
         val i = random.nextInt(layers)
         if (depth == 0) return "p$i()"
         fun inner() = part(depth - 1)
-        return when (random.nextInt(14)) {
+        return when (random.nextInt(16)) {
+            // Handlers that what is inside them goes past.
+            13 -> "past$i({ ${inner()} })"
+            14 -> "caught({ ${inner()} })"
             0, 1 -> "p$i()"
             2, 3 -> "(${inner()} + ${inner()})"
             4 -> "sum(par([1, 2]) { _ -> ${inner()} })"

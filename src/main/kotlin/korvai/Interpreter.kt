@@ -161,7 +161,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
         else -> leaf(e, env)
     }
 
-    private fun leaf(e: Expr, env: Env?): Any? = when (e) {
+    private fun leaf(e: Expr, env: Env?): Any? = if (e.instead != null) CALLS else when (e) {
         is Lit -> e.value
         is Name -> value(e.target!!, e.name, env)
         is Lambda -> Closure(e.params.map { it.name }, e.body, env)
@@ -259,16 +259,22 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
         private fun handle(e: Handle, env: Env?) {
             at = e.pos
             val clauses = Array(e.def.clauses.size) { i -> clause(e.def.clauses[i], e.clauses.first { it.op == e.def.clauses[i].op.name }, env) }
-            val v = Handler.handle(e.def, Closure(emptyList(), e.body, env), clauses, e.returnClause?.let { Closure(it.params, it.body, env) }, cx, e.pos)
+            val v = Handler.handle(e.def, Closure(emptyList(), e.inner, env), clauses, e.returnClause?.let { Closure(it.params, it.body, env) }, cx, e.pos)
             value = if (todo == null) v else Code.force(v, cx)
         }
 
         // ---- Expressions ----
 
         private fun eval(e: Expr, env: Env?) {
+            val instead = e.instead
+            if (instead != null) next(instead, env) else itself(e, env)
+        }
+
+        private fun itself(e: Expr, env: Env?) {
             when (e) {
                 is Lit, is Name, is Lambda -> error("this is plain")
-                is Call -> e.instead?.let { next(it, env) } ?: callExpr(e, env)
+                is Itself -> itself(e.of, env)
+                is Call -> callExpr(e, env)
                 is Select -> then(e.target!!, env) { self ->
                     when (val m = e.member!!) {
                         is FieldMember -> value = (self as DataV).fields[m.index]

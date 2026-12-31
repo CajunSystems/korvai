@@ -38,6 +38,11 @@ public final class Forked extends Fiber implements Opaque {
         region.link();
     }
 
+    @Override Region region() { return region; }
+
+    /** What this is started in. */
+    Region scope() { return group.region; }
+
     @Override String name() { return "fiber"; }
     @Override public String getShown() { return "Task"; }
     @Override public String getTypeName() { return "Task"; }
@@ -57,7 +62,10 @@ public final class Forked extends Fiber implements Opaque {
         // The scope would fail with an error that its row does not have, and that the handlers around it may not expect.
         if (exit instanceof Failure f && around.stream().anyMatch(h -> h.takes(f.getError())))
             exit = new Panic("a forked fiber failed inside a handler for Fail that is inside its scope: " + rt.host.describe(exit), at, List.of());
-        if (exit != null && !(exit instanceof Unwind) && !group.fail(exit, cx.worker)) Group.unheard(rt.host, exit);
+        if (exit instanceof Left l) {
+            // It was in something that ends as a whole, with the scope in it, which may have no other way to know.
+            if (!group.region.isBeingCancelled() && l.ends(group.region)) group.fail(l, cx.worker);
+        } else if (exit != null && !(exit instanceof Unwind) && !group.fail(exit, cx.worker)) Group.unheard(rt.host, exit);
         this.value = value;
         this.exit = exit;
         done = true;
@@ -121,7 +129,7 @@ public final class Forked extends Fiber implements Opaque {
             // The scope is being cancelled, and raises the failure itself. A `finally` block goes on without a value.
             if (!cancelled) cx.check();
             // The task may have been cancelled together with this fiber, and have heard of it first.
-            else if (cx.env.region().isBeingCancelled()) throw new Unwind();
+            else if (cx.env.region().isBeingCancelled()) throw Left.cancelled(cx.env.region());
             if (option) return NONE;
             throw Exits.panic("joined a task that " + (cancelled ? "was cancelled" : "has failed") + "; use joinOption");
         }

@@ -72,7 +72,7 @@ public class Actor extends Fiber implements Ref {
     @Override public String name() { return name; }
     @Override public ClusterNode node() { return node; }
     public long incarnation() { return incarnation; }
-    Region region() { return region; }
+    @Override Region region() { return region; }
 
     // ---- Requests, by anybody ----
 

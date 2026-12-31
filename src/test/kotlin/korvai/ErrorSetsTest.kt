@@ -210,20 +210,17 @@ class ErrorSetsTest {
         refused(why, "fun f(): Int / {Fiber, Fail[A | B]} = scope { recover({ fork { a() + b() }; b() }) { _: B -> 1 } }")
     }
 
-    /** An error knows the name of its type, but not of what it is. So a case for `G[Int]` must not get the `G[String]` of a function that is passed in. */
+    /** An error knows the name of its type, but not of what it is. So a case for `G[Int]` must not get the `G[String]` of a function that is passed in, and does not. */
     @Test
     fun `the errors of a function that is passed in`() {
         val over = "fun over[e](g: () -> Int / e): Int / e = recover({ g() + fail(G1(1)) }) { x: G[Int] -> match x { G1(n) -> n + 1 } }\n" +
             "fun via[e](g: () -> Int / e): Int / e = over(g)\nfun s(): Int / {Fail[G[String]]} = fail(G1(\"x\"))\n"
         accepted(over + "fun f(): Int / {Fail[A | G[Int]]} = via({ a() + fail(G1(2)) })")
-        val why = "performs Fail[G[String]], but %s runs it where Fail is Fail[G[Int]]"
-        refused(why.format("over"), over + "fun f() = over(s)")
-        refused(why.format("via"), over + "fun f() = via(s)")
-        refused("performs Fail[E], but over runs it", over + "fun f[E, e](g: () -> Int / {Fail[E] | e}): Int / {Fail[E] | e} = over(g)")
-        // One with a case lets it pass, but those around it have to be asked too.
+        // The case never gets it, so it does not matter that an error does not know which of the two it is.
+        for (f in listOf("over", "via")) accepted(over + "fun f(): Int / {Fail[G[String]]} = $f(s)")
+        accepted(over + "fun f[E, e](g: () -> Int / {Fail[E] | e}): Int / {Fail[E] | e} = over(g)")
         fun nested(case: String) = "fun f[e](g: () -> Int / e): Int / e = recover({ recover({ g() + b() }) { _: B -> 1 } + b() }) { $case -> 2 }\nfun h(): Int / {Fail[A]} = f(a)"
-        accepted(nested("_: B"))
-        for (case in listOf("_", "e")) refused("performs Fail[A], but f runs it where Fail is Fail[B]", nested(case))
+        for (case in listOf("_: B", "_", "e")) accepted(nested(case))
     }
 
     /** Whether each handler without a type gets a single one. */

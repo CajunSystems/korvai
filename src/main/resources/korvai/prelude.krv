@@ -669,6 +669,11 @@ pub fun loop[A, e](body: () -> A / e): Nothing / e = {
 pub fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
   scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } }
 
+// What the compiler puts around a call of something that belongs to the caller, inside of a function's own handlers.
+type Handlers = HandlersOf(n: Int)
+extern fun handlersHere(inside: Boolean): Handlers
+extern fun goPast[A, e](handlers: Handlers, effects: String, body: () -> A / e): A / e
+
 // Runs the functions at the same time. The first one to end decides, with its result or its failure. The others are
 // cancelled, and have ended when race returns. Each function is a scope.
 pub extern fun race[A, e](bodies: List[() -> A / e]): A / {Fiber | e}

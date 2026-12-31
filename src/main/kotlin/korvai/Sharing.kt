@@ -469,6 +469,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private fun all(es: List<Expr>, s: Scope): Set<Atom> = es.flatMapTo(HashSet()) { expr(it, s) }
 
     private fun atoms(e: Expr, s: Scope): Set<Atom> = when (e) {
+        is Itself -> error("only made after this")
         is Lit -> emptySet()
         is Name -> value(e.target!!, e.name, s, e.pos)
         is Call -> call(e, s)

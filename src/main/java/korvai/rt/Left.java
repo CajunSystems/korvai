@@ -1,0 +1,54 @@
+package korvai.rt;
+
+import korvai.Exit;
+import korvai.Failure;
+import korvai.Panic;
+import korvai.Unwind;
+
+/**
+ * What code gets that is cut off, since it was cancelled, a handler has given it up or an error has left it. All of it ends up to the
+ * place where something else goes on. A clause or a fiber that has only resumed the code can be in between, as well as {@code finally}
+ * blocks, which no region tells of this. Those must not take it for an end of their own, such as the limit of a {@code timeout}.
+ */
+final class Left extends Unwind {
+    /** Where it goes on, or null if this was cancelled. */
+    private final Region to;
+    /** This is in what was cancelled. */
+    private final Region cancelled;
+
+    /** What the clause has failed with that has given this up, or null. It goes on with that, so nothing that comes later counts more. */
+    private final Exit why;
+
+    private Left(Region to, Region cancelled, Exit why) {
+        this.to = to;
+        this.cancelled = cancelled;
+        this.why = why;
+    }
+
+    static Left to(Region r) { return to(r, null); }
+
+    static Left to(Region r, Exit why) { return new Left(r, null, why); }
+
+    static Left cancelled(Region r) { return new Left(null, r, null); }
+
+    /** Null if that is outside of everything. Only few want to know, so it is not looked for before. */
+    private Region to() { return to != null ? to : cancelled.outermostCancelled().outside(); }
+
+    private Exit why() { return cancelled == null ? why : cancelled.outermostCancelled().why; }
+
+    /** Whether {@code r} ends too. */
+    boolean ends(Region r) {
+        Region to = to();
+        return r != to && (to == null || r != null && r.isInside(to));
+    }
+
+    /** Whether {@code x} counts, although {@code first} has come before it, as that would not have ended as much. A crash always stays. */
+    static boolean isFurther(Ctx cx, Exit x, Exit first) {
+        if (first instanceof Left f && f.why() instanceof Exit why) return isFurther(cx, x, why);
+        // One that ends the fiber, as nothing in there handles it.
+        if (x instanceof Failure) return first instanceof Left f && !f.ends(cx.fiber.region());
+        if (!(x instanceof Left l)) return false;
+        if (l.why() instanceof Exit why && isFurther(cx, why, first)) return true;
+        return first instanceof Left f ? l.ends(f.to()) : first instanceof Failure && cx.fiber instanceof Forked own && l.ends(own.scope());
+    }
+}

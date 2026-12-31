@@ -129,6 +129,7 @@ class PassingErrorsTest : KorvaiTest() {
             for (i in types.indices) {
                 append("fun f$i(n: Int): Int / {Fail[${types[i]}]} = ${if (i in invalid) "{ ${made[i]}; 0 }" else "fail(${made[i]})"}\n")
                 append("fun over$i[e](g: () -> Int / e): Int / {Console | e} = recover({ g() + f$i(8) }) { x: ${types[i]} -> say(\"over \${${shown[i]}}\") }\n")
+                append("fun all$i[e](g: () -> Int / e): Int / {Console | e} = recover({ g() + f$i(8) }) { _ -> say(\"all\") }\n")
             }
         }
 
@@ -236,12 +237,13 @@ class PassingErrorsTest : KorvaiTest() {
             }
         }
 
-        /** A generic function that has a case itself, and gets the errors of what is passed to it too if they are of that type. */
+        /** A generic function that has a case itself, or one for all, which does not get the errors of what is passed to it, even if they are of that type. */
         private fun over(depth: Int): Code {
             val b = body(depth - 1)
             val t = r.nextInt(types.size)
-            return Code("over$t({ ${b.text} })", b.errors) { a ->
-                recovering(Handler(setOf(t), a) { e, _ -> out += "over ${e.n}"; 0 }) { h -> b.run(h); fail(Error(t, 8), h) }
+            val all = r.nextInt(3) == 0
+            return Code("${if (all) "all" else "over"}$t({ ${b.text} })", b.errors) { a ->
+                recovering(Handler(setOf(t), a) { e, _ -> out += if (all) "all" else "over ${e.n}"; 0 }) { h -> b.run(a); fail(Error(t, 8), h) }
             }
         }
     }

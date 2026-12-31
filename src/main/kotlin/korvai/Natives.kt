@@ -14,6 +14,7 @@ import korvai.rt.Live
 import korvai.rt.Native
 import korvai.rt.Nodes
 import korvai.rt.Operations
+import korvai.rt.Past
 import korvai.rt.Properties
 import korvai.rt.Regions
 import korvai.rt.Rules
@@ -255,6 +256,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             "List.forEach" to Native { cx, a, pos -> Lists.forEach(cx, a[0], a[1], pos) },
             "List.fold" to Native { cx, a, pos -> Lists.fold(cx, a[0], a[1], a[2], pos) },
             "scope" to Native { cx, a, pos -> Regions.scope(cx, Code.body(a[0], pos)) },
+            "handlersHere" to Native { cx, a, _ -> Past.mark(cx, a[0]) },
+            "goPast" to Native { cx, a, pos -> Past.run(cx, a[0], a[1], a[2], pos) },
             "race" to Native { cx, a, pos -> Operations.race(cx, a[0], pos) },
             "timeLimit" to Native { cx, a, pos -> Operations.timeLimit(cx, a[0], a[1], pos) },
             "RuntimeStack.run" to Native { cx, a, pos -> Regions.runtime(cx, Code.body(a[1], pos)) },

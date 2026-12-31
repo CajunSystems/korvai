@@ -95,7 +95,7 @@ fun text(p: Problem[Any]): String = match p.error { ... }    // has to cover all
 | **A generic function that makes a `Page[A]`** | `Fail[Invalid[Page[A]]]`. In it a `match` needs `_`, as nobody knows the rules of `A` |
 | **A case for `Invalid[Email]`, where the row says `Invalid[Any]`** | Allowed, and takes just those. `Invalid[Any]` stays in the row |
 | **`Invalid[Any]` before `Invalid[Email]`** | The second can never match, which is an error, as for `_` |
-| **A callback fails with an `Invalid[Email]`, and the generic function handles that too** | As for every other error: [still a weak point](failures.md#trying-to-break-it), not worse |
+| **A callback fails with an `Invalid[Email]`, and the generic function handles that too** | It goes to the caller, as [every other error](handlers.md) of a callback |
 | **A record that is a field of two others** | A bad `Zip` in a `Parcel` is in an `Invalid[Parcel]`, never in an `Invalid[Zip]`. So a case for `Invalid[Zip]` gets only those made alone |
 | **Another node** | The name of `T` goes along, with a hash of how it is declared. So one from a node with other rules for an `Email` is not taken by a case for `Invalid[Email]`, only by one for `Invalid[Any]`. An error that nothing gives over there arrives as `Unreadable(text)` |
 | **Two records with the same name** from two modules | Two types, as they have different ids |

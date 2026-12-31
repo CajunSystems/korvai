@@ -25,6 +25,9 @@ abstract class Fiber extends Task {
 
     abstract String name();
 
+    /** All of it. */
+    abstract Region region();
+
     /** Gives the next body to run, with {@link Ctx#env} set for it. If there is none, null, and {@link #resting} says why. */
     abstract Body begin();
 
@@ -153,7 +156,7 @@ abstract class Fiber extends Task {
                 }
                 if (doom != null || cx.env.region().cancelled) {
                     w.abandon(cx);
-                    thrown = doom != null ? doom : new Unwind();
+                    thrown = doom != null ? doom : Left.cancelled(cx.env.region());
                     doom = null;
                 } else try {
                     if (!w.ready()) {

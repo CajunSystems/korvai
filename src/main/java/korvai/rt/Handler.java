@@ -98,6 +98,8 @@ public final class Handler extends Frame {
         from = direct = null;
     }
 
+    void resumedIn(Region r, Ctx cx) { region.resumedIn(r, cx.fiber, cx.worker); }
+
     /** Whether another fiber could need {@code h} or one around it. Not for {@code Fail}, which stays in its fiber, unless its body has moved. */
     static boolean canBeAsked(Handler h) {
         for (; h != null; h = h.enclosing()) if (h.node.effect != FAIL || h.forward != null) return true;
@@ -161,7 +163,7 @@ public final class Handler extends Frame {
         if (x instanceof Aborted a) {
             // Fibers that the body has started may still use this while something in there has to clean up.
             boolean open = !a.kept.isEmpty();
-            if (a.to == this && open) return clause(cx, 0, new Object[] {a.error}, a.masked, new Resumption(this, a.kept, a.env, null, null));
+            if (a.to == this && open) return clause(cx, 0, new Object[] {a.error}, isApart(a.region), new Resumption(this, a.kept, a.env, null, null));
             if (open) throw a.keep(cx, this);
             over(cx.worker);
             if (a.to != this) throw a;
@@ -364,6 +366,12 @@ public final class Handler extends Frame {
 
     // ---- Clauses that run here ----
 
+    /**
+     * Whether an operation in {@code r} is one of a {@code finally} block in the body, or of what was started in one. Then nothing cancels the
+     * clause either.
+     */
+    private boolean isApart(Region r) { return !r.isPartOf(region); }
+
     /** The body, whose {@code frames} these are, has been left for an operation. */
     Object performed(Ctx cx, Chain frames) {
         Object[] a = args;
@@ -372,10 +380,10 @@ public final class Handler extends Frame {
         args = null;
         env = null;
         raised = null;
-        return x == null ? clause(cx, op, a, r.env.masked(), r) : new End(r, outer, false).go(cx, null, x);
+        return x == null ? clause(cx, op, a, isApart(r.env.region()), r) : new End(r, outer, false).go(cx, null, x);
     }
 
-    private Object clause(Ctx cx, int op, Object[] args, boolean masked, Resumption r) {
+    private Object clause(Ctx cx, int op, Object[] args, boolean isApart, Resumption r) {
         Env o = outer;
         ClauseDef c = def.getClauses()[op];
         boolean tail = c.getTailResumptive();
@@ -383,7 +391,7 @@ public final class Handler extends Frame {
             args = java.util.Arrays.copyOf(args, args.length + 1);
             args[args.length - 1] = r;
         }
-        r.clause = cx.env = masked && !o.masked() ? o.masked(cx.fiber) : o;
+        r.clause = cx.env = isApart ? o.masked(cx.fiber) : o;
         int depth = cx.depth;
         cx.depth = depth + 1;
         Object v = null;
@@ -425,22 +433,24 @@ public final class Handler extends Frame {
             if (r.close()) {
                 givenUp = true;
                 // Before the fiber that has performed the operation ends, as others in the body may wait for that one.
+                region.why = x;
+                boolean isApart = isApart(r.request != null ? r.request.region : r.env.region());
                 region.cancel(cx.worker);
-                if (r.request != null && r.request.kind != Request.Kind.STOP) r.request.answer(null, new Unwind(), cx.worker);
+                if (r.request != null && r.request.kind != Request.Kind.STOP) r.request.answer(null, Left.to(around.region()), cx.worker);
                 if (!r.frames.isEmpty() || r.wait != null) {
                     cx.chain.append(r.frames);
                     cx.push(Handler.this);
-                    cx.push(new Outcome(around, v, x));
+                    cx.push(new Outcome(around, v, x, isApart));
                     cx.env = r.env;
                     r.servesAgain(cx.fiber);
                     // Something in a `finally` block goes on waiting. It gets no result from this handler any more, though.
                     if (r.wait != null) return cx.waitAgain(r.wait);
-                    return cx.goOn(null, r.request == null ? new Unwind() : null);
+                    return cx.goOn(null, r.request == null ? Left.to(around.region(), x) : null);
                 }
                 over(cx.worker);
             } else if (!r.usedBy(cx.fiber) && !finished && owner != cx.fiber) {
                 // Another fiber has resumed the body and is not done with it, but this ends the `handle`.
-                cx.push(new Outcome(around, v, x));
+                cx.push(new Outcome(around, v, x, false));
                 Chain rest = cx.chain;
                 cx.chain = new Chain();
                 Object s = Request.send(cx, Handler.this, new Request(Request.Kind.STOP, cx, 0, null, null), pos);
@@ -459,8 +469,11 @@ public final class Handler extends Frame {
         private final Env around;
         private final Object value;
         private final Exit exit;
+        /** The clause was called for a {@code finally} block. */
+        private final boolean isCleanup;
 
-        Outcome(Env around, Object value, Exit exit) {
+        Outcome(Env around, Object value, Exit exit, boolean isCleanup) {
+            this.isCleanup = isCleanup;
             this.around = around;
             this.value = value;
             this.exit = exit;
@@ -476,8 +489,14 @@ public final class Handler extends Frame {
             Exit x = Exits.of(t);
             cx.env = around;
             if (x instanceof Aborted a) throw a.keep(cx, this);
-            // Nobody waits for how the body ends, but a crash is a bug.
             Host h = cx.fiber.rt.host;
+            // Something that ends more than the body: it did so before the clause was called, or was further out than what that has come to.
+            if (x instanceof Left l ? l.ends(around.region()) : x instanceof Failure) {
+                // Without a `finally` block, two fibers have failed at the same time, and then one of the errors is lost.
+                if (exit instanceof Panic || isCleanup && exit instanceof Failure) h.report("a 'finally' block crashed: " + h.describe(exit));
+                throw x;
+            }
+            // Nobody waits for how the body ends, but a crash is a bug.
             if (x instanceof Panic) h.report("the body of a handler that did not resume it crashed: " + h.describe(x));
             return resume(cx, null);
         }
@@ -533,10 +552,11 @@ public final class Handler extends Frame {
         return new Frame() {
             @Override public Object resume(Ctx cx, Object none) {
                 if (q.kind == Request.Kind.PERFORM) {
-                    if (!region.cancelled || q.masked) return clause(cx, q.op, q.args, q.masked, r);
+                    boolean isApart = isApart(q.region);
+                    if (!region.cancelled || isApart) return clause(cx, q.op, q.args, isApart, r);
                     // It was sent before the body was cancelled, and whoever has sent it is in there. No clause may run any more
                     // after one that has failed.
-                    q.answer(null, new Unwind(), cx.worker);
+                    q.answer(null, Left.to(outer.region()), cx.worker);
                     cx.env = outer;
                     return r.result(cx, null);
                 }
@@ -544,8 +564,8 @@ public final class Handler extends Frame {
                 Exit x = q.raised;
                 if (x == null) {
                     stop = q;
-                    x = new Unwind();
-                } else if (x instanceof Failure f) x = Operations.failure(cx, f.getError(), f.getPos());
+                    x = Left.to(q.region);
+                } else if (x instanceof Failure f) x = Operations.failure(cx, f.getError(), f.getPos(), f.getPast());
                 return new End(r, o, false).go(cx, null, x);
             }
         };

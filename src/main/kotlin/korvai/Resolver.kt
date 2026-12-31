@@ -219,6 +219,7 @@ class Resolver(private val module: Module) {
 
     private fun expr(e: Expr, s: Scope) {
         when (e) {
+            is Itself -> error("only made after this")
             is Lit -> Unit
             is Name -> name(e, s, isCall = false)
             is Call -> {

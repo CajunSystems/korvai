@@ -109,10 +109,10 @@ child.krv:3:9: error: the cases do not cover StoreError, and only recover lets a
 | Case | What has to happen |
 | --- | --- |
 | **An error passes a `recover` that is not for it** | The handler is skipped, and not run to fail again. That is a difference one can see: a handler runs before the `finally` blocks inside of it. If it failed again, those blocks would run before the outer handler, and not after |
-| **A callback fails with a type that the generic function also handles:** `fun f[e](g: () -> Int / e): Int / e = recover({ g() + fail(Full(1)) }) { x: StoreError -> 0 }` | Another type passes, which is an error today. A `StoreError` of `g` is caught by `f`, as today, and `f`'s row cannot say so. No worse than now, and still a weak point |
-| **A callback fails with the same type for something else:** `f` has a case for `Bad[Int]`, and `g` fails with a `Bad[String]` | The error only knows that it is a `Bad`, so the case would get a `String` as an `Int`. Refused where `f` is called, also through other generic functions |
+| **A callback fails with a type that the generic function also handles:** `fun f[e](g: () -> Int / e): Int / e = recover({ g() + fail(Full(1)) }) { x: StoreError -> 0 }` | It was a weak point that `f` took a `StoreError` of `g` too. Now all errors of `g` go to the caller, see [`handlers.md`](handlers.md) |
+| **A callback fails with the same type for something else:** `f` has a case for `Bad[Int]`, and `g` fails with a `Bad[String]` | The error only knows that it is a `Bad`, so the case would get a `String` as an `Int`. `f` does not get errors of `g` any more, see [`handlers.md`](handlers.md) |
 | **`resume` in a clause** | By its row it can fail with all that is allowed around the `handle`, and not just with what the body fails with. So `recover({ resume(1) }) { e -> ... }` can be refused though only one type gets there. Safe, and coarser than it has to be, and it stays: a case with a type, `x: A -> ...`, always works there, and more would change how each `handle` is checked |
-| **The same with `_` or `{ e -> ... }`** | The handler would get errors that `f` knows nothing about. Refused where `f` is called, as today |
+| **The same with `_` or `{ e -> ... }`** | The same. They are for the errors of `f` itself |
 | **`fork` inside a `recover`** | A failure goes to the scope. Refused if a case is for a type that the fiber fails with, or if there is a `_`. Other types would pass anyway, so they are fine |
 | **Two fibers fail with different types** | The first one is the failure of the scope. Both are in the set |
 | **`race`** | The functions share a row, so the set has the errors of all |

@@ -52,16 +52,23 @@ Such a function cannot reach another fiber or actor: see [who can use a `var`](c
 
 ## Handlers
 
-- **Which handler:** the innermost one around the place where the operation is *performed*, at that time. Fibers and actors
+- **Which handler:** the innermost one around the place where the operation is *performed*, at that time. But a handler does not
+  get what a function does that was passed in, unless the type of that function names the effect: `f: () -> A / {Log | e}`. With
+  `f: () -> A / e` it goes past, to whoever passed `f`. [`handlers.md`](https://github.com/CajunSystems/korvai/blob/main/docs/handlers.md) has the details. Fibers and actors
   also use the handlers around the place where they were started, except that a failure ends them and goes no further.
 - **At the same time:** clauses of one handler can run at once for different fibers, unless one of them changes a `var` or calls a
   function that may. Then all of them take turns, so handler state needs no lock.
 - **Blocking:** a clause that waits holds up the fiber that performed the operation. It also holds up others that use the
   handler if its clauses take turns.
-- **Cancelling:** a clause is cancelled with the fiber that performed the operation. Where clauses take turns it
-  runs to its end first.
+- **Cancelling:** a clause whose last step is `resume` is cancelled with the fiber that performed the operation. Where clauses take turns it
+  runs to its end first. A clause that does more after `resume`, or never calls it, is cancelled with the `handle`, so a `timeout` in the
+  body does not cut it off.
 - **Failing:** a failure in a clause is one of the whole `handle` expression, whichever fiber performed the operation.
 - **`resume`** works once. A second call is a panic.
+- **What is around `resume` is around the rest of the body.** A `timeout` there cuts off the body, and if the clause calls it in a fiber, the
+  body is cancelled with that fiber.
+- **Giving up:** a clause that ends without `resume` ends the `handle`. First the `finally` blocks in the body run. Their operations still get
+  their answers, also from this handler and in fibers.
 - **After the end:** a fiber or actor may not outlive a handler that it uses. It ends with the `scope`, actor or runtime that it was
   started in, so that has to be inside the handler. `Fail` does not count, since a failure goes no further than the actor:
 
@@ -146,6 +153,13 @@ None
 6s
 ```
 
+- **What is over stays over.** If a body is cut off, a `handle` or `recover` in there that ends with a value while it cleans up does not bring
+  it back: the `timeout` still gives `None`.
+- **The first problem counts, unless the next one ends more.** An error that is on its way out stays the reason if a `finally` block fails
+  as well, itself or in a clause that it calls. The second one is printed. But if only a part was cut off, as by a `timeout`, and an error
+  that nothing in the fiber handles comes out of its `finally` block, then that error counts, as it ends the fiber.
+- **The end of a `timeout` and a `join` are places to notice** that something further out is over, as an operation is.
+- **At the same moment** nothing says which of two limits is first.
 - **A `finally` block can `joinOption` a task that has failed**, which gives `None`. `join` is a panic there, as for one that was cancelled.
 
 ### The limits of cancelling
