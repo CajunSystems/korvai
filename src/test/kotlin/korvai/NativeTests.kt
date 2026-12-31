@@ -118,6 +118,8 @@ class NativeBuild {
         assertEquals(" 0", execute(NATIVE_KORVAI, "build", "--native", "-o", asks, source.path).takeLast(2))
         for (command in listOf(listOf(asks), listOf(NATIVE_KORVAI, "run", source.path)))
             assertEquals("[\"a b\", \"--node\", \"\u00e9\"] None false 0", execute(*command.toTypedArray(), "a b", "--node", "\u00e9"))
+        assertEquals("[\"--node\", \"x\"] None false 0", execute(asks, "--", "--node", "x"))
+        assertEquals("korvai: --node needs a value 1", execute(asks, "--node"))
     }
 
     private val java = listOf("JAVA_HOME", "GRAALVM_HOME").firstNotNullOf(System::getenv) + "/bin/java"

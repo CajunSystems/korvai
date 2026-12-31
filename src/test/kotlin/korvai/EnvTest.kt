@@ -3,10 +3,12 @@ package korvai
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
+import java.time.Duration
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import org.junit.jupiter.api.assertTimeoutPreemptively
 import org.junit.jupiter.api.io.TempDir
 
 /** The effect `Env`: arguments and environment variables. */
@@ -15,7 +17,8 @@ class EnvTest : KorvaiTest() {
     private fun started(source: String, vararg args: String): String {
         val out = ByteArrayOutputStream()
         val vars = mapOf("A" to "1", "EMPTY" to "")
-        program(Korvai.load("test.krv", source), Host(PrintStream(out, false, Charsets.UTF_8), args = args.toList(), env = vars::get)).runMain()
+        val module = Korvai.load("test.krv", source)
+        assertTimeoutPreemptively(Duration.ofSeconds(20)) { program(module, Host(PrintStream(out, false, Charsets.UTF_8), args = args.toList(), env = vars::get)).runMain() }
         return out.toString(Charsets.UTF_8).trim()
     }
 
@@ -53,6 +56,49 @@ class EnvTest : KorvaiTest() {
             "x",
         ),
     )
+
+    // To ask does not wait, but whoever does nothing else can still be cancelled.
+    @Test
+    fun `a loop that only asks can be cancelled`() {
+        for (ask in listOf("env(\"A\")", "args()")) for (with in listOf("asks()", "withEnv(emptyMap()) { asks() }")) assertEquals(
+            lines("cleaned", "None", "cleaned", "None"),
+            started(
+                """
+                fun asks(): Int / {Env} = { $ask; asks() }
+                fun main() = {
+                  println(timeout(5.millis) { try { $with } finally { println("cleaned") } }.toString)
+                  scope {
+                    val t = fork { try { $with } finally { println("cleaned") } }
+                    Clock.sleep(5.millis)
+                    cancel(t)
+                    println(joinOption(t).toString)
+                  }
+                }
+                """,
+            ),
+            "$ask $with",
+        )
+    }
+
+    @Test
+    fun `withEnv can end while other fibers ask`() {
+        val body = "scope { fork { asks() }; fork { asks() }; Clock.sleep(2.millis); fail(\"over\") }"
+        for (run in listOf("Runtime.live", "Runtime.deterministic(1)", "Runtime.deterministic(2)")) assertEquals(
+            lines("cleaned", "cleaned", "over", "[\"outside\"]"),
+            started(
+                """
+                fun asks(): Int / {Env, Clock, Console} = try { again() } finally { println(if env("A") == Some("2") { "cleaned" } else { "wrong" }) }
+                fun again(): Int / {Env, Clock} = { env("A"); Clock.sleep(1.millis); again() }
+                fun main() = {
+                  println($run.run { recover({ withEnv(emptyMap().put("A", "2")) { $body } }) { e: String -> e } })
+                  println(args().toString)
+                }
+                """,
+                "outside",
+            ),
+            run,
+        )
+    }
 
     @Test
     fun `a test says what the program is started with`() {
