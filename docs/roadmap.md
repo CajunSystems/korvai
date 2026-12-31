@@ -135,6 +135,7 @@ reach its goal: a tool that parses text still needed helper functions.
 | 11 | `orElse`, `map` and `flatMap` for `Option` | S | Done. `orElse` takes a block, so one function is for a default, for one that takes work, and for `fail`. **Breaking** for a program that calls a function of its own with one of these names as a method of an `Option` |
 | 12 | `exit(message, code)` | S | Done. It is `fail(Exit(message, code))`, and `main` is the one that need not handle it. So `finally` blocks, fibers and `recover` need nothing new, and a function that can end the program says so in its type |
 | 13 | At most so many at a time: `par(xs, f, atMost = 20)` | S | Done. With 20,000 orders to ask a server about, `par` had 12,000 connections open. The number is where the calls are, as it depends on what is called. A limit that several parts of a program share, as for one database, can be an actor or a handler of its own until a program shows what it needs |
+| 14 | Functions that take a tuple apart: `xs.zip(ys).map { (x, y) -> ... }` | S | Done. Any pattern can be in the tuple, and it has to cover all that can come |
 
 Before 7 to 9, the runtime got simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changed for programs:
 

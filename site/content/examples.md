@@ -50,6 +50,14 @@ Customers race for seats while payments fail, people give up and the seat keeper
 {{examples/booking.krv}}
 ```
 
+## fulfil.krv
+
+Reads orders as CSV, asks a server about each, no more than 20 at a time, and writes a report as JSON. What is wrong with an order goes into the report. If there can be no report, the program ends with a message and a code for the script that has started it.
+
+```korvai
+{{examples/fulfil.krv}}
+```
+
 ## links.krv
 
 Reads a file of links and asks the servers which do not work. The tests need neither the network nor a file. [Files, HTTP and databases](calling-java.md) takes it apart.

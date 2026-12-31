@@ -69,7 +69,7 @@ fun main() = {
 
 - A `type` has one or more constructors. A `record` has one, and its fields can be read with a dot. Fields of a `type` are only reached by matching.
 - `match` has to cover every case, and the error names the missing one. Guards don't count towards that.
-- Patterns are constructors, tuples, lists, literals, names and `_`.
+- Patterns are constructors, tuples, lists, literals, names and `_`. A function takes a tuple apart too: `xs.zip(ys).map { (x, y) -> x * y }`.
 - `==` compares by value. Lists, maps and records never change. `p.copy(x = 5)` gives a record like `p` with another `x`; name as many fields as you like.
 - There is no null. What may be missing is an `Option`: `Some(x)` or `None`. `o.orElse { ... }` gives what to use, or `fail`s, if nothing is there: `text.toInt.orElse { 0 }`. `map` and `flatMap` go on with what is there.
 

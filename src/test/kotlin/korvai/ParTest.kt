@@ -87,4 +87,25 @@ class ParTest : KorvaiTest() {
         // An effect of the prelude that is not for programs.
         assertContains(errors("fun main() = println(nextIndex().toString)").single(), "nextIndex")
     }
+
+    @Test
+    fun `a clause can end it while others wait for their turn`() = assertEquals(
+        // How many have begun by then is up to the threads: 1 to 4 can be done, and no more than 3 are at it.
+        "gave up at 5\ntrue true",
+        main(
+            """
+            val all = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            var begun = 0
+            var cleaned = 0
+            handle {
+              println(handle { par(all, { n -> {
+                begin()
+                try { if n == 5 { stop(n) } else { Clock.sleep(if n < 5 { 1.millis } else { 1.hour }); "" } } finally { clean() }
+              } }, atMost = 3).size.toString } with Stop { stop(n) -> "gave up at ${'$'}{n}" })
+            } with Count { begin() -> { begun = begun + 1; resume(()) }; clean() -> { cleaned = cleaned + 1; resume(()) } }
+            println("${'$'}{cleaned == begun} ${'$'}{begun <= 7}")
+            """,
+            "effect Stop { stop(n: Int): String }\neffect Count { begin(): Unit; clean(): Unit }",
+        ),
+    )
 }

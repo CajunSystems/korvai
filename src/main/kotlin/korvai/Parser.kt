@@ -360,9 +360,10 @@ class Parser(private val toks: List<Token>) {
     private fun atLambda(start: Int = p): Boolean {
         if (!toks[start].isText("{")) return false
         var q = start + 1
-        while (toks[q].type == T.LOWER) {
-            q++
-            if (toks[q].isText(":")) { // skip a type annotation up to ',' or '->' at this depth
+        while (toks[q].type == T.LOWER || toks[q].isText("(")) {
+            val isName = toks[q].type == T.LOWER
+            q = if (isName) q + 1 else afterGroup(q)
+            if (isName && toks[q].isText(":")) { // skip a type annotation up to ',' or '->' at this depth
                 var depth = 0
                 q++
                 while (toks[q].type != T.EOF) {
@@ -492,16 +493,24 @@ class Parser(private val toks: List<Token>) {
         val pos = expect("{").pos
         return nested(true) {
             val params = ArrayList<Param>()
+            val parts = ArrayList<Pair<String, Pattern>>()
             if (hasParams) {
                 do {
                     val ppos = tok.pos
+                    if (at("(")) {
+                        // No program can have a name with a space in it.
+                        val name = "the parameter ${params.size}"
+                        parts += name to (pattern() as? TuplePat ?: throw KorvaiError(ppos, "expected a parameter or a tuple of them", "leave the parentheses out: { x -> ... }, or just { ... } without parameters"))
+                        params += Param(name, null, null, ppos)
+                        continue
+                    }
                     val name = lower("a parameter name")
                     params += Param(name, if (accept(":")) type() else null, null, ppos)
                 } while (accept(","))
                 expect("->")
             }
             val typed = params.singleOrNull()?.takeIf { it.type is NamedType }
-            if (typed == null) return@nested Lambda(params, Block(stmtsUntilClose(), pos), pos)
+            if (typed == null) return@nested Lambda(params, parts.foldRight(Block(stmtsUntilClose(), pos) as Expr) { (name, p), body -> Match(Name(name, p.pos), listOf(Arm(p, null, body)), p.pos) }, pos)
             val arms = ArrayList<Arm>()
             var p: Param = typed
             while (true) {

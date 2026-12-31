@@ -71,7 +71,8 @@ ok    runs out of coffee
 | `handle { handle { ... } with A { ... } } with B { ... }` | `handle { ... } with A { ... } with B { ... }` | One `handle` can have several parts |
 | `null`, `x ?: 0`, `x.getOrElse(0)` | `Option`: `Some(x)`, `None`, and `x.orElse { 0 }`, also with `fail(...)` in it | There is no null. The block only runs for `None` |
 | `if xs.map { x -> x }.isEmpty { }` | `if (xs.map { x -> x }).isEmpty { }` | No trailing function in the head of `if` or `match` |
-| `(x) => x + 1`, `fn`, `lambda` | `{ x -> x + 1 }` | One syntax for function values |
+| `(x) => x + 1`, `fn`, `lambda`, `{ (x) -> x + 1 }` | `{ x -> x + 1 }` | One syntax for function values |
+| `pairs.map { p -> p._1 }`, `p.0`, `pairs.map { a, b -> a }` | `pairs.map { (a, _) -> a }` | Tuples have no fields. A pattern takes them apart |
 | `val f: () -> Int = { 1 }`, or `{ 1 }` as a result | `({ 1 })` | After `=` or `->` and as a statement, braces are a block. Parentheses make them a function without arguments |
 | `class`, `interface`, `object` | `record`, `value`, `type`, `effect` | There are no classes |
 | `/* ... */` | `// ...` | One kind of comment |
