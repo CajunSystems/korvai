@@ -120,7 +120,7 @@ fun text(p: Problem[Any]): String = match p.error { ... }    // has to cover all
 | --- | --- | --- |
 | 1 | A trial in the checker alone: `Invalid[T]` in sets, with the random programs. **If the result depends on the order of the lines, stop here.** Done: it does not | M |
 | 2 | The runtime, `match` for the set of a record, `Any`, and all of the table above as tests, in both engines. Done | L |
-| 3 | The guides, together with step 4 of [`failures.md`](failures.md#steps), so that they are written once | S |
+| 3 | The guides, together with step 4 of [`failures.md`](failures.md#steps), so that they are written once. Done | S |
 
 ## Other ways
 

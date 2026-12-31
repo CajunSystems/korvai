@@ -70,10 +70,15 @@ def slugify(text: str) -> str:
     return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text.lower()).strip())
 
 
+MOVING = set(re.findall(r"^  async (\w+)\(s\)", (SITE / "assets" / "motion.js").read_text(), re.M))
+
+
 def scene(name: str) -> tuple[str, str]:
     text, body = re.match(r"<!-- (.*?) -->\n(.*)", (SITE / "scenes" / f"{name}.html").read_text(), re.S).groups()
-    figure = (f'<figure class="scene" data-scene="{name}"><div class="stage" role="img" aria-label="{e(text)}">{body}</div>'
-              f'<figcaption><button type="button" hidden>Replay</button><p>{e(text, False)}</p></figcaption></figure>')
+    # Those without anything that moves are drawings.
+    kind = f'class="scene" data-scene="{name}"' if name in MOVING else f'class="drawing {name}"'
+    figure = (f'<figure {kind}><div class="stage" role="img" aria-label="{e(text)}">{body}</div>'
+              f'<figcaption>{"<button type=\"button\" hidden>Replay</button>" if name in MOVING else ""}<p>{e(text, False)}</p></figcaption></figure>')
     return text, figure
 
 
@@ -84,7 +89,7 @@ class Page:
         self.text = source(path)
         self.up = "" if self.home else "../"
         self.url = f"{SITE_URL}/" if self.home else f"{SITE_URL}/{slug}/"
-        self.heads, self.search = [], []
+        self.heads, self.search, self.moves = [], [], self.home
 
     def markdown(self) -> str:
         """For agents: no directives, only text and code."""
@@ -113,7 +118,7 @@ class Page:
                 t.attrSet("id", slug)
                 self.heads.append((int(t.tag[1]), slug, text))
                 self.search.append([text, slug if t.tag != "h1" else "", ""])
-            elif t.type in ("inline", "fence") and self.search and tokens[i - 1].type != "heading_open":
+            elif t.type in ("inline", "fence") and "{{motion" not in t.content and self.search and tokens[i - 1].type != "heading_open":
                 self.search[-1][2] += " " + ("".join(c.content or " " for c in t.children) if t.children else t.content)
             for c in t.children or []:
                 if c.type == "link_open":
@@ -124,6 +129,10 @@ class Page:
         md.add_render_rule("table_close", lambda *_: "</table></div>\n")
         if self.home:
             return self.landing(md, tokens)
+        for i, t in enumerate(tokens):
+            if t.type == "inline" and (m := re.fullmatch(r"\{\{motion (\w+)\}\}", t.content)):
+                tokens[i - 1:i + 2] = [type(t)("html_block", "", 0, content=scene(m[1])[1])]
+                self.moves |= m[1] in MOVING
         body = md.renderer.render(tokens, md.options, {})
         tools = f'<p class="tools"><a href="../{self.slug}.md">View as Markdown</a></p>'
         return body.replace("</h1>\n", f"</h1>\n{tools}\n", 1)
@@ -217,7 +226,7 @@ def shell(page: Page, body: str, version: str) -> str:
                 for rel, word, j in (("prev", "Previous", i - 1), ("next", "Next", i + 1)) if 0 <= j < len(order)]
         main = (f'<nav class="side" aria-label="Documentation">{menu(page)}</nav>'
                 f'<article class="doc">{body}<nav class="near" aria-label="Nearby pages">{"".join(near)}</nav></article>')
-    scenes = f'<script type="module" src="assets/motion.js?{version}"></script>' if page.home else ""
+    scenes = f'<script type="module" src="{up}assets/motion.js?{version}"></script>' if page.moves else ""
     return f"""<!doctype html>
 <html lang="en">
 <head>

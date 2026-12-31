@@ -44,7 +44,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 4 | `korvai check --deny <Effect>` | S | The rows hold the answer, but for entries, which run on other nodes. Allowed if the program handles the effect itself |
 | 5 | `korvai why` | M | Says where an effect comes from, call by call. Errors name only the nearest function. `korvai why <var>` shows how a `var` gets to another fiber |
 | 6 | `korvai fmt` | L | Works on tokens, so it keeps the line breaks of the author. Checks that the tokens stay the same before it writes a file |
-| 7 | A guide to layering errors with `mapFail` | S | One `Fail` per row stays: it is a decision with reasons, see [`spec-review.md`](spec-review.md). Look again if the booking example hurts |
+| 7 | A guide to layering errors with `mapFail` | S | One `Fail` per row stays, see [`spec-review.md`](spec-review.md). Since then it can have [several types](failures.md) |
 | 8 | `korvai cluster status --json` | S | What the text says, with `null` for what is not known |
 | 9 | Smaller jars | M | 1.2 MB, from 2.9. A jar has only the classes that its program can get to, so the compiler is left out without a library of its own |
 
@@ -164,8 +164,8 @@ are not settled.
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | `BadStatus(response)` instead of `BadStatus(status)` | S | Today `orBadStatus` drops the answer, so nobody can read the JSON error of a server afterwards. Also say when it is safe to try again: after `NoConnection` the server never got the request, after `Interrupted` or `TookTooLong` it may have. Check first on which side a timeout while connecting ends up |
-| 2 | Several errors in one row: `Fail[ConfigError \| StoreError]`. **In part there** | L | So that a function that calls two layers does not have to wrap one, see [`failures.md`](failures.md). `recover` has a case for each type that it takes, and the others go on. That works, also with `mapFail`, `child`, `race`, `fork` and one's own generic functions. Left are the guides |
-| 3 | `Invalid[Signup]`: an `Invalid` that says what was not valid. **There** | L | So that the broken JSON of our own file and that of a customer are two types, and a `match` has to cover the errors of one record. See [`invalid.md`](invalid.md). Left are the guides, together with those of item 2 |
+| 2 | Several errors in one row: `Fail[ConfigError \| StoreError]`. **There** | L | So that a function that calls two layers does not have to wrap one, see [`failures.md`](failures.md). `recover` has a case for each type that it takes, and the others go on. That works, also with `mapFail`, `child`, `race`, `fork` and one's own generic functions. [Layering errors](https://cajunsystems.github.io/korvai/errors/) shows it in a program with layers |
+| 3 | `Invalid[Signup]`: an `Invalid` that says what was not valid. **There** | L | So that the broken JSON of our own file and that of a customer are two types, and a `match` has to cover the errors of one record. See [`invalid.md`](invalid.md) |
 | 4 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
 
 ## At any time

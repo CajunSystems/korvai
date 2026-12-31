@@ -1,0 +1,8 @@
+<!-- Three errors start in total, at the bottom. available has a case for OrderError, which ends there. FileError and Invalid[Prices] go on through checkout, where Invalid[Order] joins them. All three end in reply, at the edge: a broken order is a 400, and the other two are a 500. -->
+<div class="floors">
+<p class="floor" data-id="reply"><b>reply</b><span>the edge</span></p><i></i><i class="ends" data-id="file-3"><b>500</b></i><i class="ends" data-id="prices-3"><b>500</b></i><i class="ends" data-id="order-3"><b>400</b></i>
+<p class="floor" data-id="checkout"><b>checkout</b><span>reads the order</span></p><i></i><i class="passes" data-id="file-2"></i><i class="passes" data-id="prices-2"></i><i class="starts" data-id="order-2"></i>
+<p class="floor" data-id="available"><b>available</b><span>skips what is sold out</span></p><i class="ends" data-id="sold-1"><b>skip</b></i><i class="passes" data-id="file-1"></i><i class="passes" data-id="prices-1"></i><i></i>
+<p class="floor" data-id="total"><b>total</b><span>adds up the prices</span></p><i class="starts" data-id="sold-0"></i><i class="starts" data-id="file-0"></i><i class="starts" data-id="prices-0"></i><i></i>
+<p></p><code>Order<wbr>Error</code><code>File<wbr>Error</code><code>Invalid<wbr>[Prices]</code><code>Invalid<wbr>[Order]</code>
+</div>
