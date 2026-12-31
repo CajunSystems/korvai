@@ -1,4 +1,4 @@
-"""Writes what failed in a nightly run as Markdown. The argument is a folder with one folder of JUnit reports for each Gradle task."""
+"""Writes what failed in a nightly run as Markdown. The argument is a folder in which each folder with JUnit reports has the name of its Gradle task."""
 import os
 import re
 import sys
@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 LONGEST, MOST = 5000, 10
 
 failed = []
-for file in sorted(Path(sys.argv[1]).glob("*/*.xml")):
+for file in sorted(Path(sys.argv[1]).rglob("*.xml")):
     for case in ElementTree.parse(file).iter("testcase"):
         for problem in [*case.findall("failure"), *case.findall("error")]:
             failed.append((file.parent.name, case.get("classname"), case.get("name").removesuffix("()"), problem.get("message") or problem.text or ""))

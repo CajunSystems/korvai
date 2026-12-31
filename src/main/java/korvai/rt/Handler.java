@@ -434,6 +434,7 @@ public final class Handler extends Frame {
                 givenUp = true;
                 // Before the fiber that has performed the operation ends, as others in the body may wait for that one.
                 region.why = x;
+                if (!region.isBeingCancelled()) region.isGivenUp = true;
                 boolean isApart = isApart(r.request != null ? r.request.region : r.env.region());
                 region.cancel(cx.worker);
                 if (r.request != null && r.request.kind != Request.Kind.STOP) r.request.answer(null, Left.to(around.region()), cx.worker);

@@ -99,6 +99,24 @@ class ContinuationsTest : KorvaiTest() {
     }
 
     @Test
+    fun `what a clause has given up stays that, also if a limit runs out while it cleans up`() {
+        val late = "finally { Clock.sleep(3.seconds); say(5); () }"
+        for (body in listOf(
+            "try { p(4) } $late",
+            "try { scope { join(fork { p(4) }) } } $late",
+            "scope { join(fork { try { p(4) } $late }) }",
+            "try { scope { fork { p(4) }; Clock.sleep(1.hour); 1 } } $late",
+            "try { scope { fork { Clock.sleep(1.millis); p(4) }; 1 } } $late",
+        )) {
+            val prints = "5 = 4 ${if ("1.millis" in body) "3001ms" else "3s"}"
+            fun give(clause: String) = "handle { $body } with O { p(n) -> $clause }"
+            check(prints, "orNone(timeout(1.second) { ${give("n")} })")
+            check(prints, "scope { val t = fork { ${give("n")} }; Clock.sleep(1.second); cancel(t); orNone(joinOption(t)) }")
+            check(prints, "recover({ orNone(timeout(1.second) { ${give("f(n)")} }) }) { e: E -> e.n }")
+        }
+    }
+
+    @Test
     fun `what is cut off is not brought back`() =
         check("= -1 3s", "orNone(timeout(1.second) { handle { try { Clock.sleep(1.hour); 1 } finally { Clock.sleep(2.seconds); p(1); () } } with O { p(n) -> 7 } })")
 
