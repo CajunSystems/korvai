@@ -48,7 +48,7 @@ They are records with rules like those of a program, so nothing about them is ne
 | | |
 | --- | --- |
 | `Date(2026, 12, 30)` | Constants, so it cannot fail. `Date(2026, 2, 30)` does not compile |
-| `Date(year, month, day)` | Performs `Fail[Invalid]` |
+| `Date(year, month, day)` | Performs `Fail[Invalid[Date]]` |
 | `date.year`, `Date(2026, m, _)` in `match` | As for every record |
 | `from < to`, `dates.sort` | The earlier one first. Records of a program have no order |
 | `"2026-12-30".toDate`, `date.toString` | ISO 8601, and an `Option` if it may be wrong. `toTime` and `toInstant` too |

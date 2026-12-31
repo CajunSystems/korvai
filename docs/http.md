@@ -27,7 +27,7 @@ No Java is declared, and the test touches no network.
 record HttpRequest(method: String, url: String, headers: List[(String, String)] = [], body: Bytes = "".toBytes, timeLimit: Duration = 30.seconds)
 record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
 record HttpError(url: String, problem: HttpProblem)
-type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | TookTooLong | BadStatus(status: Int) | BadBody(invalid: Invalid) | OtherHttpProblem(message: String)
+type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | TookTooLong | BadStatus(status: Int) | BadBody(invalid: Invalid[Any]) | OtherHttpProblem(message: String)
 
 effect Http { httpSend(request: HttpRequest): HttpResult }
 ```

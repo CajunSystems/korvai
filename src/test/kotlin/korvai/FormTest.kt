@@ -125,7 +125,7 @@ class FormTest : KorvaiTest() {
             type EmailError = NotAnEmail
             value Sku(text: String) where text.matches("[A-Z]{2}-\\d{4}")
             record Order(email: Email, sku: Sku)
-            fun told(body: () -> Order / {Fail[Invalid]}): String = recover({
+            fun told(body: () -> Order / {Fail[Invalid[Any]]}): String = recover({
               body()
               "ok"
             }) { e -> e.message }

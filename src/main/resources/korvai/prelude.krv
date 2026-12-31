@@ -139,15 +139,15 @@ pub type Json =
 
 // What is wrong with some input. `at` is where: a line and column of a text that is not JSON, or a place in the JSON such as
 // orders[2].price. It is empty if it is all of it.
-pub record Problem(at: String, error: RuleError)
-pub record Invalid(problems: List[Problem])
+pub record Problem[T](at: String, error: RuleError[T])
+pub record Invalid[T](problems: List[Problem[T]])
 
 // What comes after an `else` in a rule: of any type that has constructors, no type parameters and no functions in it. A `match` has a case for each type that
 // a rule in the program gives, or ends with _:
 //   match p.error { x: EmailError -> ...; x: BuiltinError -> p.message }
-pub extern type RuleError
-extern fun RuleError.to[E](error: RuleError): Option[E]   // None if it is of another type
-extern fun Invalid.errors[E](e: Invalid): List[E]         // those of this type, in the order of the problems
+pub extern type RuleError[T]
+extern fun RuleError.to[E, T](error: RuleError[T]): Option[E]   // None if it is of another type
+extern fun Invalid.errors[E, T](e: Invalid[T]): List[E]         // those of this type, in the order of the problems
 
 // The errors that Korvai gives itself.
 pub type BuiltinError =
@@ -156,19 +156,24 @@ pub type BuiltinError =
   | Expected(what: String, found: String)   // also a day or a time that does not exist
   | Unreadable(reason: String)              // what is no JSON or no text, or the text of an error from another node whose type is not here
 
-// For people to read. An error of the program is as it is printed. The first has a line for each problem.
-extern fun Invalid.message(e: Invalid): String
-extern fun Problem.message(p: Problem): String
-extern fun RuleError.message(error: RuleError): String
+// The same, for what takes the errors of whatever it is.
+extern fun Invalid.any[T](e: Invalid[T]): Invalid[Any]
+extern fun Problem.any[T](p: Problem[T]): Problem[Any]
 
-extern fun asError[E](x: E): RuleError
-extern fun brokenRule(rule: String): RuleError
+// For people to read. An error of the program is as it is printed. The first has a line for each problem.
+extern fun Invalid.message[T](e: Invalid[T]): String
+extern fun Problem.message[T](p: Problem[T]): String
+extern fun RuleError.message[T](error: RuleError[T]): String
+
+extern fun asError[E, T](x: E): RuleError[T]
+extern fun invalidFor[A](problems: List[Problem[A]], x: A): Invalid[A]
+extern fun brokenRule[T](rule: String): RuleError[T]
 
 // What a constructor with rules gives: `x`, or a failure with the errors of those that are broken.
-fun made[A](broken: List[List[RuleError]], x: A): A / {Fail[Invalid]} =
+fun made[A](broken: List[List[RuleError[A]]], x: A): A / {Fail[Invalid[A]]} =
   match broken.flatMap({ errors -> errors }) {
     [] -> x
-    errors -> fail(Invalid(errors.map { error -> Problem("", error) }))
+    errors -> fail(invalidFor(errors.map { error -> Problem("", error) }, x))
   }
 
 // ---- Dates ----
@@ -210,8 +215,8 @@ extern fun Date.at(date: Date, time: Time, zone: String): Instant   // when cloc
 // These work for Int, Double, String, Boolean, Date, Time, Instant, Json, lists, maps with String keys, records and Option, where null and what is
 // missing are None. The type has to be known where they are called: text.parseJson[Order]
 // All that is wrong with the JSON is reported, up to 20 problems.
-extern fun String.parseJson[A](text: String): A / {Fail[Invalid]}
-extern fun Json.to[A](json: Json): A / {Fail[Invalid]}
+extern fun String.parseJson[A](text: String): A / {Fail[Invalid[A]]}
+extern fun Json.to[A](json: Json): A / {Fail[Invalid[A]]}
 extern fun Any.toJson[A](x: A): Json
 extern fun Json.toText(json: Json): String   // a panic for a Double that is not finite
 
@@ -408,12 +413,12 @@ pub record HttpRequest(
 pub record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
 pub record HttpError(url: String, problem: HttpProblem)
 pub type HttpProblem =
-  | BadRequest(message: String)    // it cannot be sent: the URL makes no sense, or a header is not allowed
-  | NoConnection                   // the server is not there
-  | Interrupted(message: String)   // it was, but its answer did not come, or only a part of it
-  | TookTooLong                    // it was, but took longer than the timeLimit
-  | BadStatus(status: Int)         // from orBadStatus
-  | BadBody(invalid: Invalid)      // from text and json
+  | BadRequest(message: String)      // it cannot be sent: the URL makes no sense, or a header is not allowed
+  | NoConnection                     // the server is not there
+  | Interrupted(message: String)     // it was, but its answer did not come, or only a part of it
+  | TookTooLong                      // it was, but took longer than the timeLimit
+  | BadStatus(status: Int)           // from orBadStatus
+  | BadBody(invalid: Invalid[Any])   // from text and json
   | OtherHttpProblem(message: String)
 
 extern fun HttpError.message(e: HttpError): String   // for people to read

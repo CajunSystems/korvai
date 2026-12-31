@@ -81,9 +81,9 @@ class CancellationTest : KorvaiTest() {
         "the scope fails" to "recover({ scope { fork { body() }; begun(); failIn(\"s\") } }) { _: String -> () }",
         "the scope fails, past a recover" to "recover({ recover({ scope { fork { body() }; begun(); other(); failIn(\"s\") } }) { _: OtherError -> () } }) { _: String -> () }",
         "a clause fails, past a recover" to "recover({ recover({ handle scope { fork { begun(); stop() }; fork { body() }; other() } with Stop { stop() -> failIn(\"s\") } }) { _: OtherError -> () } }) { _: String -> () }",
-        "reading JSON fails" to "recover({ scope { fork { body() }; begun(); mapFail({ \"[1]\".parseJson[Json].to[Int] }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
-        "a rule is broken" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(3 * begins()) }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
-        "a copy breaks a rule" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(2).copy(n = 3 * begins()) }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
+        "reading JSON fails" to "recover({ scope { fork { body() }; begun(); mapFail({ \"[1]\".parseJson[Json].to[Int] }) { e: Invalid[Any] -> e.message }; () } }) { _: String -> () }",
+        "a rule is broken" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(3 * begins()) }) { e: Invalid[Any] -> e.message }; () } }) { _: String -> () }",
+        "a copy breaks a rule" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(2).copy(n = 3 * begins()) }) { e: Invalid[Any] -> e.message }; () } }) { _: String -> () }",
         "a clause gives up" to "handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> () }",
         "a clause that takes turns gives up" to "{ var n = 0; handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> { n = n + 1; Clock.sleep(1.millis); () } } }",
         "a clause fails" to "recover({ handle scope { fork { begun(); stop() }; fork { body() }; () } with Stop { stop() -> failIn(\"s\") } }) { _: String -> () }",
@@ -127,10 +127,10 @@ class CancellationTest : KorvaiTest() {
         "a runtime in a function that cannot pause" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
         "a request" to "withHttpAnswers({ r -> { Clock.sleep(1.millis); jsonResponse(200, r.url) } }) { recover({ val r = httpGet(\"a\").orBadStatus; if r.json[String]() != \"a\" || r.text == \"a\" { note(\"wrong\") } }) { _: HttpError -> note(\"wrong\") } }",
-        "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
-        "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
-        "a rule in JSON that leaves the stack" to "{ recover({ val d = \"[5000, 5001]\".parseJson[List[Deep]]; if d.size != 2 { note(\"wrong\") } }) { _: Invalid -> note(\"wrong\") }; () }",
-        "a copy that breaks a rule" to "{ recover({ Even(2).copy(n = 3 * begins()); note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
+        "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
+        "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
+        "a rule in JSON that leaves the stack" to "{ recover({ val d = \"[5000, 5001]\".parseJson[List[Deep]]; if d.size != 2 { note(\"wrong\") } }) { _: Invalid[Any] -> note(\"wrong\") }; () }",
+        "a copy that breaks a rule" to "{ recover({ Even(2).copy(n = 3 * begins()); note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
         "fail" to "failIn(\"cleanup\")",
     )
 
@@ -201,7 +201,7 @@ class CancellationTest : KorvaiTest() {
             value Two(n: Int) where n < 2
             value Else(n: Int) where n < 1 else Other
             record Three(b: One, a: Else, c: Two)
-            fun three(): Invalid = recover({ "{\"b\": 5, \"a\": 5, \"c\": 5}".parseJson[Three]; Invalid([]) }) { e -> e }
+            fun three(): Invalid[Three] = recover({ "{\"b\": 5, \"a\": 5, \"c\": 5}".parseJson[Three]; Invalid([]) }) { e -> e }
             value Even(n: Int) where n % 2 == 0
             value Deep(n: Int) where count(n) == n
             fun count(n: Int): Int = if n == 0 { 0 } else { 1 + count(n - 1) }

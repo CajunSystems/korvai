@@ -15,7 +15,7 @@ class RuleTest : KorvaiTest() {
           where to - from <= 30 else TooLong
         value UserId(id: Int)
         record Signup(user: UserId, email: Email, stay: Stay)
-        fun told[A, e](body: () -> A / {Fail[Invalid] | e}): String / e = recover({ body().toString }) { e -> e.message }
+        fun told[A, e](body: () -> A / {Fail[Invalid[Any]] | e}): String / e = recover({ body().toString }) { e -> e.message }
     """
 
     private fun lines(vararg s: String) = s.joinToString("\n")
@@ -51,7 +51,7 @@ class RuleTest : KorvaiTest() {
             println(told { s.copy(to = 3).copy(from = 2) })
             println(told { ["a@", "@"].map(Email) })
             println(told { ["a@", "b"].map(Email) })
-            val make: (Int, Int) -> Stay / {Fail[Invalid]} = Stay
+            val make: (Int, Int) -> Stay / {Fail[Invalid[Any]]} = Stay
             println(told { make(2, 1) })
             """,
             decls,
@@ -115,10 +115,10 @@ class RuleTest : KorvaiTest() {
             ),
             errors("$decls\nval admin: Email = Email(\"root\")\nfun f(n: Int): List[Stay] =\n            [Stay(1, 99)]\nfun g(n: Stay = Stay(9)) = Email(\"@\")".trimIndent().trimStart('\n')).sortedBy { it.substringBefore(':').toInt() },
         )
-        assertEquals(listOf("3:14 E performs Fail[Invalid], but 'f' must be pure"), errors("fun one(): Int = 1\nrecord E(n: Int = one()) where n > 0\nfun f(): E = E()"))
+        assertEquals(listOf("3:14 E performs Fail[Invalid[E]], but 'f' must be pure"), errors("fun one(): Int = 1\nrecord E(n: Int = one()) where n > 0\nfun f(): E = E()"))
         // What is no constant can fail, however clear it is to a reader.
-        assertEquals(listOf("2:27 E performs Fail[Invalid], but 'f' must be pure"), errors("record E(n: Int) where n > 0\nfun f(): E = { val n = 1; E(n) }"))
-        assertEquals(listOf("2:20 copy performs Fail[Invalid], but 'f' must be pure"), errors("record E(n: Int) where n > 0\nfun f(e: E): E = e.copy(n = 1)"))
+        assertEquals(listOf("2:27 E performs Fail[Invalid[E]], but 'f' must be pure"), errors("record E(n: Int) where n > 0\nfun f(): E = { val n = 1; E(n) }"))
+        assertEquals(listOf("2:20 copy performs Fail[Invalid[E]], but 'f' must be pure"), errors("record E(n: Int) where n > 0\nfun f(e: E): E = e.copy(n = 1)"))
     }
 
     @Test
@@ -139,7 +139,7 @@ class RuleTest : KorvaiTest() {
             "{\"user\":1,\"email\":\"@\",\"stay\":{\"from\":1,\"to\":2}}", "Signup(UserId(1), Email(\"@\"), Stay(1, 2))",
             "[UserId(1), UserId(2)]", "[1]: expected Int, found \"x\"\n[2]: expected Int, found null",
             "Tags([\"a\", \"b\"])", "Order(Tags([]), None)", "Order(Tags([]), Some(UserId(1)))", "tags: this is missing\nby: expected Int, found an object",
-            "In(Point(1, 2))", "y: this is missing", "Any(JsonNull)", "{\"a\":[[1]]}",
+            "In(Point(1, 2))", "y: this is missing", "Raw(JsonNull)", "{\"a\":[[1]]}",
         ),
         main(
             """
@@ -154,7 +154,7 @@ class RuleTest : KorvaiTest() {
             println(told { "{\"by\": {}}".parseJson[Order] })
             println(told { "{\"x\": 1, \"y\": 2}".parseJson[In] })
             println(told { "{\"x\": 1}".parseJson[In] })
-            println(told { "null".parseJson[Any] })
+            println(told { "null".parseJson[Raw] })
             println(emptyMap().put("a", Tags([Tags([1])])).toJson.toText)
             """,
             """
@@ -163,7 +163,7 @@ class RuleTest : KorvaiTest() {
             record Order(tags: Tags[Int], by: Option[UserId])
             record Point(x: Int, y: Int)
             value In(p: Point)
-            value Any(json: Json)
+            value Raw(json: Json)
             """,
         ),
     )
@@ -327,9 +327,9 @@ class RuleTest : KorvaiTest() {
         lines("EndsFirst", "EndsFirst", "Stay(1, 3)"),
         main(
             """
-            println(told { handle recover({ move(Stay(1, 2)) }) { _: Invalid -> Stay(7, 8) } with Move { move(s) -> resume(s.copy(to = 0)) } })
-            println(told { handle recover({ move(Stay(1, 2)) }) { _: Invalid -> Stay(7, 8) } with Move { move(s) -> resume(Stay(s.to, s.from)) } })
-            println(told { handle recover({ move(Stay(1, 2)) }) { _: Invalid -> Stay(7, 8) } with Move { move(s) -> resume(s.copy(to = 3)) } })
+            println(told { handle recover({ move(Stay(1, 2)) }) { _: Invalid[Any] -> Stay(7, 8) } with Move { move(s) -> resume(s.copy(to = 0)) } })
+            println(told { handle recover({ move(Stay(1, 2)) }) { _: Invalid[Any] -> Stay(7, 8) } with Move { move(s) -> resume(Stay(s.to, s.from)) } })
+            println(told { handle recover({ move(Stay(1, 2)) }) { _: Invalid[Any] -> Stay(7, 8) } with Move { move(s) -> resume(s.copy(to = 3)) } })
             """,
             "$decls\neffect Move { move(s: Stay): Stay }",
         ),
@@ -358,7 +358,7 @@ class RuleTest : KorvaiTest() {
             value D(n: Int) where deep(n) == n else Wrong where deep(n) < 90000 else TooDeep
             type DError = Wrong | TooDeep
             record Two(a: D, b: List[D])
-            fun read(s: String): Two / {Fail[Invalid]} = { val t = s.parseJson[Two]; t }
+            fun read(s: String): Two / {Fail[Invalid[Any]]} = { val t = s.parseJson[Two]; t }
             """,
         ),
     )
@@ -410,7 +410,7 @@ class RuleTest : KorvaiTest() {
         assertEquals("1:24 expected Boolean but found Int", error("record A(n: Int) where n"))
         assertEquals("1:35 Int is no type for an error", error("record A(n: Int) where n > 1 else n"))
         assertEquals("1:26 Console.println performs Console, but a rule of A must be pure", error("record A(n: Int) where { println(\"x\"); true }"))
-        assertEquals("1:24 Fail.fail performs Fail[Invalid], but a rule of A must be pure", error("record A(n: Int) where fail(Invalid([]))"))
+        assertEquals("1:24 Fail.fail performs Fail[Int], but a rule of A must be pure", error("record A(n: Int) where fail(1)"))
         assertEquals("1:24 unknown name 'm'", error("record A(n: Int) where m > 1"))
         assertEquals("1:8 a value has exactly one field; with more it is a record", error("value A(n: Int, m: Int)"))
         assertEquals("1:8 a value has exactly one field; with more it is a record", error("value A()"))

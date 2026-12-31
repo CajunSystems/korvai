@@ -64,18 +64,26 @@ object Korvai {
         given.remove(own)
         given[own] = "which Korvai gives itself"
         for (d in given.keys) d.ctors.forEach { it.tag.isError = true }
-        val cover = Exhaustive(given.keys.toList())
+        // Those of a record are known, and for `Any` they are those of all of the program.
+        val cover = Exhaustive({ p -> checker.errorsOf(p.of!!) ?: given.keys.toList() })
+        val never = modules.flatMap { it.cases }.mapNotNull { p ->
+            checker.errorsOf(p.of!!)?.takeIf { p.decl !in it && Exhaustive.Other !in it }?.let { KorvaiError(p.pos, "${TypePrinter().show(p.of!!)} never gives ${p.decl.name} as an error, so this case can never match", "take this case out") }
+        }
         val missing = modules.flatMap { it.matches }.mapNotNull { (pos, patterns) ->
             cover.missing(patterns)?.let { w ->
                 // Two modules can have a type of the same name, so it also has to be one that is not covered.
-                val d = given.keys.firstOrNull { Regex("_: ${it.name}(?!\\w)").containsMatchIn(w) && Exhaustive(listOf(it)).missing(patterns) != null }
+                val d = given.keys.firstOrNull { Regex("_: ${it.name}(?!\\w)").containsMatchIn(w) && Exhaustive({ _ -> listOf(it) }).missing(patterns) != null }
                 val what = w.removePrefix("_: ")
+                if (d == null && what == "_") return@let KorvaiError(pos, "match does not cover the errors of what a type parameter stands for", "end with _")
                 KorvaiError(pos, "match does not cover $what" + if (d == null) "" else ", ${given[d]}", ("make ${d?.name} pub, and ".takeIf { d != null && !d.isPub && d.pos.file != pos.file } ?: "") + "add a case for ${if (what == w) w else "x: $what"}, or end with _")
             }
         }
-        if ("main" !in main.values) return missing
-        return missing + modules.flatMap { it.asked }.filter { (d) -> d !in given }
-            .map { (d, method, pos) -> KorvaiError(pos, "nothing in the program gives ${d.name} as an error, so $method never finds one", "ask for the type that comes after `else`") }
+        val asked = modules.flatMap { it.asked }.mapNotNull { a ->
+            val known = checker.errorsOf(a.of)
+            if (known != null && Exhaustive.Other !in known) KorvaiError(a.pos, "${TypePrinter().show(a.of)} never gives ${a.error.name} as an error, so ${a.method} never finds one", "ask for one of ${known.joinToString { (it as TypeDecl).name }}").takeIf { a.error !in known }
+            else KorvaiError(a.pos, "nothing in the program gives ${a.error.name} as an error, so ${a.method} never finds one", "ask for the type that comes after `else`").takeIf { "main" in main.values && a.error !in given }
+        }
+        return missing + never + asked
     }
 
     private fun sharing(main: Module) = Sharing(inOrder(main, prelude), checker::fields)

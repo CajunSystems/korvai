@@ -112,17 +112,22 @@ class PassingErrorsTest : KorvaiTest() {
         var passed = 0
         private var lines = 0
 
-        private val types = listOf("E0", "E1", "G[Int]", "String", "Int")
-        private val made = listOf("D0(n)", "D1(n)", "G(n)", "\"123456789\".substring(0, n)", "n")
-        private val shown = listOf("match x { C0 -> 0; D0(n) -> n }", "match x { C1 -> 0; D1(n) -> n }", "match x { G(n) -> n }", "x.size", "x")
+        private val types = listOf("E0", "E1", "G[Int]", "String", "Int", "Invalid[V]", "Invalid[List[V]]", "Invalid[Date]")
+
+        /** Those that a case for `Invalid[Any]` takes. */
+        private val invalid = setOf(5, 6, 7)
+        private val made = listOf("D0(n)", "D1(n)", "G(n)", "\"123456789\".substring(0, n)", "n", "V(n)", "\"[1000, \${n}]\".parseJson[List[V]]", "Date(2026, 1, 100 + n)")
+        private val shown = listOf("match x { C0 -> 0; D0(n) -> n }", "match x { C1 -> 0; D1(n) -> n }", "match x { G(n) -> n }", "x.size", "x", "low(x.errors[Low])", "low(x.errors[Low])", "day(x.message)")
 
         val prefix = buildString {
             append("type E0 = C0 | D0(n: Int)\ntype E1 = C1 | D1(n: Int)\ntype G[A] = G(value: A)\neffect Op { op(): Int }\n")
+            append("type Low = Low(n: Int)\nvalue V(n: Int) where n > 100 else Low(n)\nfun low(all: List[Low]): Int = match all { [Low(n)] -> n; _ -> 0 }\n")
+            append("fun day(s: String): Int = match [1, 2, 3, 4, 5, 6, 7, 8, 9].filter({ n -> s.contains(\"2026-1-10\${n}\") }) { [n] -> n; _ -> 0 }\n")
             append("fun say(s: String): Int / {Console} = { println(s); 0 }\n")
             append("fun nap(): Int / {Clock} = { Clock.sleep(1.millis); 1 }\n")
             append("fun apply[e](g: () -> Int / e): Int / e = g()\n")
             for (i in types.indices) {
-                append("fun f$i(n: Int): Int / {Fail[${types[i]}]} = fail(${made[i]})\n")
+                append("fun f$i(n: Int): Int / {Fail[${types[i]}]} = ${if (i in invalid) "{ ${made[i]}; 0 }" else "fail(${made[i]})"}\n")
                 append("fun over$i[e](g: () -> Int / e): Int / {Console | e} = recover({ g() + f$i(8) }) { x: ${types[i]} -> say(\"over \${${shown[i]}}\") }\n")
             }
         }
@@ -196,11 +201,13 @@ class PassingErrorsTest : KorvaiTest() {
             if (b.errors.isEmpty()) return Code("apply({ ${b.text} })", b.errors, b.run)
             val rest = r.nextInt(5) == 0
             val taken = b.errors.shuffled(r).let { it.take(if (rest) r.nextInt(it.size) else r.nextInt(1, it.size + 1)) }
+            // The last case can be for each `Invalid` that is left.
+            val any = if (!rest && r.nextInt(3) == 0) (b.errors - taken.toSet()).filter { it in invalid }.toSet() else emptySet()
             val cases = taken.associateWith { part(if (r.nextInt(3) == 0) depth - 1 else 0) }
-            val text = cases.map { (t, c) -> "x: ${types[t]} -> { println(\"case \${${shown[t]}}\"); ${c.text} }" } + if (rest) listOf("_ -> say(\"rest\")") else emptyList()
-            return Code("recover({ ${b.text} }) { ${text.joinToString("\n")} }", (if (rest) emptySet() else b.errors - taken.toSet()) + cases.values.flatMap { it.errors }) { a ->
-                recovering(Handler(if (rest) types.indices.toSet() else taken.toSet(), a) { e, at ->
-                    if (e.type in cases) { out += "case ${e.n}"; cases.getValue(e.type).run(at) } else { out += "rest"; 0 }
+            val text = cases.map { (t, c) -> "x: ${types[t]} -> { println(\"case \${${shown[t]}}\"); ${c.text} }" } + (if (rest) listOf("_ -> say(\"rest\")") else emptyList()) + if (any.isEmpty()) emptyList() else listOf("x: Invalid[Any] -> say(\"any \${x.problems.size}\")")
+            return Code("recover({ ${b.text} }) { ${text.joinToString("\n")} }", (if (rest) emptySet() else b.errors - taken.toSet() - any) + cases.values.flatMap { it.errors }) { a ->
+                recovering(Handler(if (rest) types.indices.toSet() else taken.toSet() + any, a) { e, at ->
+                    if (e.type in cases) { out += "case ${e.n}"; cases.getValue(e.type).run(at) } else { out += if (rest) "rest" else "any 1"; 0 }
                 }, b.run)
             }
         }

@@ -88,15 +88,16 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         }
     }
 
-    private fun invalid(e: JsonProblems) = library.data("Invalid", e.problems.map { (at, error) -> library.data("Problem", at, error) }.toPersistentList())
-    private fun invalid(@Suppress("unused") args: Array<Any?>, e: JsonProblems) = invalid(e)
+    /** The second of [args] says of what, if it is there. */
+    private fun invalid(args: Array<Any?>, e: JsonProblems) =
+        library.data("Invalid", e.problems.map { (at, error) -> library.data("Problem", at, error) }.toPersistentList(), (args.getOrNull(1) as? String)?.substringAfter(OF) ?: "prelude.String")
 
     private fun lines(invalid: DataV) = list(invalid[0]).map { p -> (p as DataV).let { if (it[0] == "") errorText(it[1]) else "${it[0]}: ${errorText(it[1])}" } }
 
     // ---- HTTP ----
 
     /** The `HttpError` for the response that is the first argument. */
-    private fun badBody(args: Array<Any?>, e: JsonProblems) = library.data("HttpError", (args[0] as DataV)[3], library.data("BadBody", invalid(e)))
+    private fun badBody(args: Array<Any?>, e: JsonProblems) = library.data("HttpError", (args[0] as DataV)[3], library.data("BadBody", invalid(args, e)))
 
     private fun header(response: DataV, name: String): String? =
         list(response[1]).firstNotNullOfOrNull { h -> (h as TupleV).items.let { (n, value) -> (value as String).takeIf { name.equals(n as String, ignoreCase = true) } } }

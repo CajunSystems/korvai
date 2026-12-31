@@ -13,7 +13,7 @@ import kotlin.test.assertTrue
 
 /** `Date`, `Time` and `Instant`. */
 class DateTest : KorvaiTest() {
-    private val told = "fun told[A, e](body: () -> A / {Fail[Invalid] | e}): String / e = recover({ body().toString }) { e -> e.message }\n"
+    private val told = "fun told[A, e](body: () -> A / {Fail[Invalid[Any]] | e}): String / e = recover({ body().toString }) { e -> e.message }\n"
 
     private fun lines(vararg s: String) = s.joinToString("\n")
     private fun prints(vararg es: String, decls: String = "") = main(es.joinToString("\n") { "println(told { $it })" }, told + decls)
@@ -294,7 +294,7 @@ class DateTest : KorvaiTest() {
         val json = "{\"from\":\"2026-12-30\",\"to\":\"2027-01-02\",\"checkIn\":\"14:05:00\",\"booked\":[\"2026-01-01T00:00:00Z\"]}"
         assertEquals(
             json + "\ntrue",
-            main("println(told { twice(${literal(json)}.parseJson[Stay]) })", told + stay + "fun twice(s: Stay): String / {Fail[Invalid]} = \"\${s.toJson.toText}\\n\${s.toJson.to[Stay] == s}\""),
+            main("println(told { twice(${literal(json)}.parseJson[Stay]) })", told + stay + "fun twice(s: Stay): String / {Fail[Invalid[Any]]} = \"\${s.toJson.toText}\\n\${s.toJson.to[Stay] == s}\""),
         )
     }
 

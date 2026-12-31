@@ -33,7 +33,13 @@ class Module(
 
     /** The types of the program that some rule gives as an error, with whose it is, and those that something asks an `Invalid` for, with how and where. */
     val given = LinkedHashMap<TypeDecl, String>()
-    val asked = ArrayList<Triple<TypeDecl, String, Pos>>()
+    val asked = ArrayList<Asked>()
+
+    /** Somebody asks an `Invalid` or an error of [of] for errors of the type [error]. */
+    class Asked(val error: TypeDecl, val method: String, val pos: Pos, val of: Ty)
+
+    /** Each [TypePat] that is for a `RuleError`. */
+    val cases = ArrayList<TypePat>()
 
     /** The patterns without a condition of each `match` that has a [TypePat]. Whether they cover all is known when all modules are. */
     val matches = ArrayList<Pair<Pos, List<Pattern>>>()
@@ -389,8 +395,11 @@ class Resolver(private val module: Module) {
                 val c = ctor(p.name, p.pos)
                 if (c != null) p.ctor = c
                 if (c == null) error(p.pos, "unknown constructor '${p.name}'")
-                else if (c.params.size != p.args.size)
-                    error(p.pos, "${p.name} has ${c.params.size} field(s), but the pattern has ${p.args.size}")
+                else {
+                    val hidden = c.params.count { it.name == HIDDEN }
+                    if (c.params.size - hidden != p.args.size) error(p.pos, "${p.name} has ${c.params.size - hidden} field(s), but the pattern has ${p.args.size}")
+                    p.args += List(hidden) { WildPat(p.pos) }
+                }
                 p.args.forEach { pattern(it, s, mutable, names) }
             }
         }

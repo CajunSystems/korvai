@@ -396,7 +396,7 @@ A record says what its JSON looks like. `parseJson` reads it, and `toJson` makes
 ```korvai test
 record Order(id: Int, item: String, price: Double, note: Option[String])
 
-fun total(text: String): Double / {Fail[Invalid]} =
+fun total(text: String): Double / {Fail[Invalid[List[Order]]]} =
   text.parseJson[List[Order]].fold(0.0, { sum, o -> sum + o.price })
 
 fun main() = recover({ println(total(readLine()).toString) }) { e -> println(e.message) }
@@ -443,16 +443,16 @@ record Stay(from: Int, to: Int)
 
 record Signup(email: Email, stay: Stay)
 
-fun signup(text: String): Signup / {Fail[Invalid]} = text.parseJson[Signup]
+fun signup(text: String): Signup / {Fail[Invalid[Signup]]} = text.parseJson[Signup]
 
-fun longer(stay: Stay, days: Int): Stay / {Fail[Invalid]} = stay.copy(to = stay.to + days)
+fun longer(stay: Stay, days: Int): Stay / {Fail[Invalid[Stay]]} = stay.copy(to = stay.to + days)
 
 test "says all that is wrong" {
   val problems = recover({ signup("{\"email\": \"ann\", \"stay\": {\"from\": 5, \"to\": 2}}"); "" }) { e -> e.message }
   assert(problems == "email: NotAnEmail\nstay: does not meet from < to")
 }
 
-fun text(p: Problem): String = match p.error {
+fun text(p: Problem[Signup]): String = match p.error {
   x: EmailError -> match x { NotAnEmail -> "this is no email address"; TooLong(n) -> "${n} characters are too many" }
   x: BuiltinError -> p.message
 }
@@ -479,9 +479,10 @@ ok    a copy is checked too
 
 - **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure.
 - **`RuleError` is an open type.** Each `else` adds its type to it, so nobody keeps a list. `BuiltinError` is the part that Korvai gives itself: a missing field, a wrong type in JSON, a rule without `else`.
-- **An `Invalid` holds a list of them,** each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete.
-- **One `match` covers all errors of the program.** `text` has a case for each type that comes after an `else` somewhere, and one for `BuiltinError`. Without one of them it does not compile. A `match` that ends with `_` needs only the types it cares about.
-- **Making one can fail,** so `Email(input)` and `copy` have `Fail[Invalid]` in the row, as `parseJson` does.
+- **An `Invalid[Signup]` is what stopped a `Signup` from being made.** It holds a list of errors, each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete.
+- **A `match` covers all errors of its record.** `text` has a case for each type that a `Signup` or something in it can give, and one for `BuiltinError`. A new field with a new error shows this place. For a `Problem[Any]` it is each type of the program.
+- **Two records are two errors:** `Fail[Invalid[Order] | Invalid[Prices]]`, with a case for each in `recover`. So the mistake of a customer and a broken file of yours never get the same answer. `x: Invalid[Any]` takes all of them.
+- **Making one can fail,** so `Email(input)` and `copy` have a `Fail[Invalid[Email]]` in the row, as `parseJson` does.
 - **Constants cannot:** `Stay(1, 5)` is checked by the compiler and needs nothing in the row. `Stay(5, 1)` does not compile.
 - **A `value` is a record with one field,** and in JSON it is just that: `"ann@example.com"`. It is useful without rules as well, as nobody mixes up a `value UserId(id: Int)` with a `value OrderId(id: Int)`.
 

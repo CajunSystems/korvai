@@ -135,16 +135,17 @@ ok    every message counts
 
 ## JSON
 
-- `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
+- `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid[Order]]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
 - It works for `Int`, `Double`, `String`, `Boolean`, `Date`, `Time`, `Instant`, `List`, `Map[String, A]`, `Option`, records and values of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
 - The type has to be known at the call, so a function with a type parameter can't do it for its `A`. `type_` is the field `type` of the JSON.
 
 ## Rules
 
 - Say what a good value is where its type is declared, and don't write functions such as `validate`: `value Email(text: String) where text.isEmail else NotAnEmail`, with `type EmailError = NotAnEmail`. After `else` comes a value of a type of yours, never a string, and all rules of a record give the same type. Without `else` the error is `Broken(rule)`. A record can have several `where`. `text.matches("[A-Z]{2}-[0-9]{4}")` checks any other form, always against all of the text.
-- `Email(input)`, `e.copy(...)` and `parseJson` then perform `Fail[Invalid]`. `Email("a@b.c")` with only constants does not, as the compiler checks it.
+- `Email(input)`, `e.copy(...)` and `parseJson` then perform `Fail[Invalid[T]]`, where `T` is what was to be made. `Email("a@b.c")` with only constants does not, as the compiler checks it.
+- If a function reads two things, its row has both: `Fail[Invalid[Order] | Invalid[Prices]]`. Write a case for each in `recover`, as one is the mistake of the user and the other one yours; `x: Invalid[Any] -> ...` takes all that are left, and `{ e -> ... }` without a type works for one alone.
 - An `Invalid` has errors of many types: `e.errors[EmailError]` is a `List[EmailError]` to `match` on, and `e.message` has all of them for people.
-- For the whole program write one `match p.error { x: EmailError -> ...; x: BuiltinError -> p.message }` without `_`: it covers each type that comes after an `else`, or it does not compile. `RuleError` is an open type, to which each `else` adds its own; the program cannot make one. `BuiltinError` is what Korvai gives itself: `Broken(rule)` without `else`, `MissingField`, `Expected(what, found)` (also for a day or time that does not exist), `Unreadable(reason)`. Elsewhere handle the type that matters, and end with `_ -> text(p)`.
+- For a form write `fun text(p: Problem[Signup]): String = match p.error { x: EmailError -> ...; x: BuiltinError -> p.message }` without `_`: it covers each error of a `Signup` and what is in it, or it does not compile, and a case for any other type does not compile either. For all of the program take a `Problem[Any]`, which `p.any` makes. `RuleError` is an open type, to which each `else` adds its own; the program cannot make one. `BuiltinError` is what Korvai gives itself: `Broken(rule)` without `else`, `MissingField`, `Expected(what, found)` (also for a day or time that does not exist), `Unreadable(reason)`. Where only one type matters, end with `_`.
 - A `value` has exactly one field and is just that field in JSON. Use one for each kind of id: `value UserId(id: Int)`.
 - All rules are asked, so one that counts on another says so itself: `where n != 0 && 10 / n > 2`. Rules are pure and only look at the fields.
 
