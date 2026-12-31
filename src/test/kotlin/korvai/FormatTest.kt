@@ -56,6 +56,26 @@ class FormatTest {
     )
 
     @Test
+    fun `a function with cases`() = assertLayout(
+        """
+        fun f(): Int = recover({ g() }) {
+          x: Bad[Int] -> 1
+          y: List[Bad[Int]] -> 1
+          _: String -> 2
+          _ -> 3
+        }
+        """,
+        """
+        fun f(): Int = recover({ g() }) {
+        x :Bad[ Int ]->1
+           y: List[Bad[Int]] -> 1
+             _:String -> 2
+          _->3
+        }
+        """,
+    )
+
+    @Test
     fun `spaces are where they belong`() = assertLayout(
         """
         import a.{b, C}

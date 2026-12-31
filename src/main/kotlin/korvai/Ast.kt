@@ -168,6 +168,9 @@ class Arg(val name: String?, var value: Expr)
 class Call(val fn: Expr, val args: List<Arg>, override val pos: Pos) : Expr() {
     /** Which parameter each argument is for, `value` in `value.name(...)` not counted. Set if it is not the obvious one. */
     var slots: IntArray? = null
+
+    /** What to run in place of a `recover` that only takes some types: a [Handle] that says which. Filled in by the [Checker]. */
+    var instead: Expr? = null
 }
 
 /**
@@ -228,11 +231,14 @@ class Handle(
     /** `resume` is not only called by the clauses themselves, but also by functions or handled computations in them. */
     var resumeEscapes = false
 
+    /** See [HandlerDef.takes]. */
+    var only: String? = null
+
     val def by lazy {
         HandlerDef(decl.tag, serial, decl.ops.map { op ->
             val c = clauses.first { it.op == op.name }
             ClauseDef(op.tag, c.tailResumptive, c.tailResumptive && isSimple(c.body), c.pos)
-        }.toTypedArray())
+        }.toTypedArray(), only)
     }
 }
 
@@ -291,8 +297,8 @@ class LitPat(val value: Any, override val pos: Pos) : Pattern {
     /** See [CtorPat.onAny]. */
     var onAny = false
 }
-/** Of a `RuleError` that is of the type [type]. [inner] is a [VarPat] for it, or a [WildPat]. */
-class TypePat(val inner: Pattern, val type: String, override val pos: Pos) : Pattern {
+/** Of a `RuleError` that is of the type [type], or of an error in a function for `recover`, where the type is [written] in full. [inner] is a [VarPat] for it, or a [WildPat]. */
+class TypePat(val inner: Pattern, val type: String, override val pos: Pos, val written: TypeExpr? = null) : Pattern {
     /** Filled in by the [Checker]. */
     lateinit var decl: TypeDecl
 }

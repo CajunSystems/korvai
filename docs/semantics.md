@@ -10,12 +10,14 @@ This page is for looking things up. The [language tour](https://cajunsystems.git
 
 | | Comes from | Who sees it |
 | --- | --- | --- |
-| **A failure** | `fail(error)` | The nearest handler of `Fail`, such as `recover`. Without one it ends the fiber or actor. It is in the row |
+| **A failure** | `fail(error)` | The nearest handler of `Fail`, such as `recover`, that takes errors of this type. A `recover` with cases for other types is passed, as if it were not there. Without one it ends the fiber or actor. It is in the row |
 | **A panic** | A bug: division by zero, a failed `assert`, a full stack | No handler. It ends the actor, or the program if there is none. Supervisors and watchers see `Crashed(message)` |
 | **Cancellation** | `cancel`, a failing sibling, an actor's owner, a handler that does not resume | Nobody. Only `finally` blocks run |
 
 - **The first problem counts.** If a `finally` block crashes while something else is ending its fiber, the first reason stays, and
   the crash is printed on standard error. So is a crash while an actor is being stopped, or in a body that its handler has given up.
+- **The case runs first, then the `finally` blocks** that the error has left, from the inside to the outside. That is so however many
+  `recover`s it has passed. A fiber that fails ends first, with its `finally` blocks, and then its scope fails.
 - **A `fail` in a `finally` block** goes to the handlers around it like any other. If one of them is what is ending the
   block's body already, its clause runs again, and what it gives then is dropped.
 

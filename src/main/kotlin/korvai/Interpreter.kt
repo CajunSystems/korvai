@@ -268,7 +268,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
         private fun eval(e: Expr, env: Env?) {
             when (e) {
                 is Lit, is Name, is Lambda -> error("this is plain")
-                is Call -> callExpr(e, env)
+                is Call -> e.instead?.let { next(it, env) } ?: callExpr(e, env)
                 is Select -> then(e.target!!, env) { self ->
                     when (val m = e.member!!) {
                         is FieldMember -> value = (self as DataV).fields[m.index]

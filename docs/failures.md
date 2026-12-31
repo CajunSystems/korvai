@@ -1,6 +1,7 @@
 # Several errors in one row
 
-A design, and nothing of it is built. Today a row has one `Fail` with one type of error, and a function that calls two layers has to [wrap one](https://cajunsystems.github.io/korvai/errors/).
+The sets, the cases of `recover` and errors that pass one are built: steps 1 and 2 of the [list below](#steps). Before that, a row had one `Fail` with one type of error, and a function that called two layers had to
+[wrap one](https://cajunsystems.github.io/korvai/errors/).
 
 ## What it looks like
 
@@ -111,6 +112,8 @@ child.krv:3:9: error: the cases do not cover StoreError, and only recover lets a
 | --- | --- |
 | **An error passes a `recover` that is not for it** | The handler is skipped, and not run to fail again. That is a difference one can see: a handler runs before the `finally` blocks inside of it. If it failed again, those blocks would run before the outer handler, and not after |
 | **A callback fails with a type that the generic function also handles:** `fun f[e](g: () -> Int / e): Int / e = recover({ g() + fail(Full(1)) }) { x: StoreError -> 0 }` | Another type passes, which is an error today. A `StoreError` of `g` is caught by `f`, as today, and `f`'s row cannot say so. No worse than now, and still a weak point |
+| **A callback fails with the same type for something else:** `f` has a case for `Bad[Int]`, and `g` fails with a `Bad[String]` | The error only knows that it is a `Bad`, so the case would get a `String` as an `Int`. Refused where `f` is called, also through other generic functions |
+| **`resume` in a clause** | By its row it can fail with all that is allowed around the `handle`, and not just with what the body fails with. So `recover({ resume(1) }) { e -> ... }` can be refused though only one type gets there. Safe, and coarser than it has to be: to look at in step 3 |
 | **The same with `_` or `{ e -> ... }`** | The handler would get errors that `f` knows nothing about. Refused where `f` is called, as today |
 | **`fork` inside a `recover`** | A failure goes to the scope. Refused if a case is for a type that the fiber fails with, or if there is a `_`. Other types would pass anyway, so they are fine |
 | **Two fibers fail with different types** | The first one is the failure of the scope. Both are in the set |
@@ -134,8 +137,8 @@ child.krv:3:9: error: the cases do not cover StoreError, and only recover lets a
 
 | Step | | Size |
 | --- | --- | --- |
-| 1 | A trial of the set in the checker alone, with the tests that exist and random programs. **If inference turns out to depend on the order of the lines, stop here** | M |
-| 2 | `Fail[A \| B]`, cases in `recover`, and handlers with a list, in both engines | L |
+| 1 | A trial of the set in the checker alone, with the tests that exist and random programs. **If inference turns out to depend on the order of the lines, stop here.** Done: it does not | M |
+| 2 | `Fail[A \| B]`, cases in `recover`, and handlers with a list, in both engines. Done | L |
 | 3 | `mapFail`, `child`, `race`, `fork` and one's own generic functions, with all of the table above as tests | M |
 | 4 | The page about layers, the tour and the guide for agents: when a set, and when a type of one's own | S |
 | 5 | Decide about `Invalid[Signup]` or `in[Signup]`, with real programs | |

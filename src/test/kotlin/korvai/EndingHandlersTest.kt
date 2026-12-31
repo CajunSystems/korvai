@@ -74,7 +74,11 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
         if (place == Place.AROUND_LIVE) body = "Runtime.live.run { $body }"
         for (i in clauses.indices.reversed()) {
             body = "(handle $body with E$i { ${clauses[i]} })"
-            if (random.nextInt(4) == 0) body = "recover({ $body }) { e -> 5 }"
+            // The second one lets the failures of the clauses pass.
+            when (random.nextInt(5)) {
+                0 -> body = "recover({ $body }) { e -> 5 }"
+                1 -> body = "recover({ val r = $body; if r > 3 { fail(Other) } else { r } }) { _: Other -> 5 }"
+            }
         }
         val row = if (waits) "{Fiber, Clock}" else "{}"
         val runs = when (place) {
@@ -85,6 +89,7 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
             effect State { begin(): Unit; end(): Unit; tick(i: Int): Int }
             ${(0 until layers).joinToString("\n") { "effect E$it { p$it(): Int; f$it(): Int }" }}
             fun sum(xs: List[Int]): Int = xs.fold(0) { a, b -> a + b }
+            type Other = Other
             record Seen(result: String, open: Int, late: Int, ticks: Int)
             fun once(seed: Int): Seen / $row = {
               var open = 0
@@ -126,7 +131,8 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
                 waits = true
                 "{ $count if n == $last { $end } else { scope { val t = fork { resume(1) }; join(t) } } }".also { moves = true }
             } else "{ $count if n == $last { $end } else { resume(1) + 1 } }"
-            else -> "{ $count if n == $last { $end } else { recover({ resume(1) }) { e -> 6 } } }"
+            // By its row, `resume` can fail with all that the surroundings of the `handle` can.
+            else -> "{ $count if n == $last { $end } else { recover({ resume(1) }) { _ -> 6 } } }"
         }
         // It takes turns if the other one does.
         return "p$i() -> $p; f$i() -> " + listOf("resume(1)", "{ ${outer("f")}${wait()}resume(1) }").random(random)
@@ -136,7 +142,7 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
         val i = random.nextInt(layers)
         if (depth == 0) return "p$i()"
         fun inner() = part(depth - 1)
-        return when (random.nextInt(13)) {
+        return when (random.nextInt(14)) {
             0, 1 -> "p$i()"
             2, 3 -> "(${inner()} + ${inner()})"
             4 -> "sum(par([1, 2]) { _ -> ${inner()} })"
@@ -145,6 +151,7 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
             7, 8, 9 -> "(if 1 < 2 { begin(); try { ${inner()} } finally { ${if (random.nextBoolean()) "f$i(); " else ""}end() } } else { 0 })"
             10 -> "(scope { val a = fork { ${inner()} }; val b = fork { ${inner()} }; join(a) + join(b) })"
             11 -> "(race([{ ${inner()} }, { ${inner()} }]))"
+            12 -> random.nextInt(3).let { "(recover({ recover({ val r = ${inner()}; if r > $it { fail(\"own\") } else { if r == $it { fail(Other) } else { 1 } } }) { _: Other -> 8 } }) { e -> 9 })" }
             else -> "(recover({ if ${inner()} > ${random.nextInt(3)} { fail(\"own\") } else { 1 } }) { e -> 9 })"
         }
     }

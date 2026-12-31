@@ -85,6 +85,9 @@ public final class Handler extends Frame {
 
     Env outer() { return outer; }
 
+    /** Whether a failure with {@code error} is for this handler of {@code Fail}. Others go on to the next. */
+    boolean takes(Object error) { return def.takes(error); }
+
     /** Whether {@code f} is in a deterministic run and this is not. */
     boolean isOutside(Fiber f) { return owner.rt != f.rt; }
 

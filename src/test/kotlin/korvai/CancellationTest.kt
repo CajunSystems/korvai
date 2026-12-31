@@ -34,6 +34,8 @@ class CancellationTest : KorvaiTest() {
         "a call" to "{ val n = long(); n + 1 }",
         "a deep call" to "deep(3000)",
         "recover" to "recover({ long(); fail(1) }) { n: Int -> n }",
+        "recover that is for another error" to "recover({ recover({ other(); long(); fail(1) }) { _: OtherError -> 0 } }) { n: Int -> n }",
+        "a case, with a finally block of its body to come" to "recover({ recover({ try { fail(1) } finally { Clock.sleep(1.millis) }; other(); 0 }) { _: OtherError -> 0 } }) { _: Int -> long() }",
         "try" to "try { long() } finally { Clock.sleep(1.millis) }",
         "ask" to "scope { val a = idle(); recover({ ask(a, { r -> r }, 60.minutes) }) { _ -> 0 } }",
         // In a `finally` block it does not wait for room, but the body goes on to do so.
@@ -75,6 +77,8 @@ class CancellationTest : KorvaiTest() {
         "a sibling fails" to "recover({ scope { fork { body() }; fork { begun(); failIn(\"s\") }; () } }) { _: String -> () }",
         "a fiber of the scope fails" to "recover({ scope { fork { begun(); failIn(\"s\") }; body(); () } }) { _: String -> () }",
         "the scope fails" to "recover({ scope { fork { body() }; begun(); failIn(\"s\") } }) { _: String -> () }",
+        "the scope fails, past a recover" to "recover({ recover({ scope { fork { body() }; begun(); other(); failIn(\"s\") } }) { _: OtherError -> () } }) { _: String -> () }",
+        "a clause fails, past a recover" to "recover({ recover({ handle scope { fork { begun(); stop() }; fork { body() }; other() } with Stop { stop() -> failIn(\"s\") } }) { _: OtherError -> () } }) { _: String -> () }",
         "reading JSON fails" to "recover({ scope { fork { body() }; begun(); mapFail({ \"[1]\".parseJson[Json].to[Int] }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
         "a rule is broken" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(3 * begins()) }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
         "a copy breaks a rule" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(2).copy(n = 3 * begins()) }) { e: Invalid -> e.message }; () } }) { _: String -> () }",
@@ -109,6 +113,8 @@ class CancellationTest : KorvaiTest() {
         "race" to "{ race([{ long() }, { Clock.sleep(1.millis); 1 }]); () }",
         "try" to "try { Clock.sleep(1.millis) } finally { note(\"x\"); Clock.sleep(1.millis); drop(\"x\") }",
         "recover" to "recover({ Clock.sleep(1.millis); fail(1) }) { _: Int -> Clock.sleep(1.millis) }",
+        "an error that passes a recover" to
+            "recover({ recover({ try { other(); failIn(\"s\") } finally { Clock.sleep(1.millis) } }) { _: OtherError -> note(\"wrong\") } }) { _: String -> Clock.sleep(1.millis) }",
         "ask" to "scope { val a = echo(); recover({ ask(a, { r -> r }, 1.minute); () }) { _ -> note(\"wrong\") } }",
         "receive" to "{ alone { val m: Option[Int] = receiveWithin(2.millis); num(m) }; () }",
         "a handler" to "{ var n = 0; handle { par([1, 2]) { _ -> op() }; () } with Op { op() -> { n = n + 1; Clock.sleep(1.millis); resume(n) } } }",
@@ -209,6 +215,8 @@ class CancellationTest : KorvaiTest() {
             fun failIn[A](s: String): A / {Fail[String]} = fail(s)
             // The body has begun, and has had some time to wait.
             fun begun(): Unit / {Clock, Log} = if seen("in") { Clock.sleep(2.millis) } else { Clock.sleep(1.millis); begun() }
+            // It never does fail.
+            fun other(): Unit / {Fail[OtherError]} = if begins() == 0 { fail(Other) } else { () }
             fun askers(): Unit / {Fiber, Clock, Log, Stop} = { par([1, 2, 3, 4]) { _ -> begun(); stop() }; () }
             fun idle(): Ref[Ref[Int]] / {Actors, Clock} = spawn("idle") { long() }
             fun echo(): Ref[Ref[Int]] / {Actors, Clock} = spawn("echo") { val r = receive(); Clock.sleep(1.millis); send(r, 1) }

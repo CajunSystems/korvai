@@ -424,8 +424,17 @@ class Checker {
     /**
      * If the row variable has an [effect] in it, its arguments must be [args]. A function that performs its `e`
      * inside a handler for `Fail[Int]` needs this: the handler would also catch a `Fail[String]` from `e`.
+     *
+     * With [only], the handler has cases, and it is just about the errors of these types. They have type parameters, and an error
+     * does not know what those are, so the case for `Bad[Int]` would get a `Bad[String]` too.
      */
-    private class Limit(val effect: EffectDecl, val args: List<Ty>)
+    private class Limit(val effect: EffectDecl, val args: List<Ty>, val only: Set<TypeDecl>? = null)
+
+    /** Whether errors of the type [found] may get to a handler that is for [wanted], see [Limit.only]. */
+    private fun mayGet(found: Ty, wanted: Ty, only: Set<TypeDecl>): Boolean {
+        val known = errorsIn(wanted)?.first.orEmpty()
+        return prune(found) !is Rigid && errorsIn(found)?.first.orEmpty().filter { it.decl in only }.all { x -> known.firstOrNull { it.decl === x.decl }?.let { unify(x, it) } != false }
+    }
     private class Use(val name: String, val vars: Map<Rigid, Ty>, val pos: Pos)
 
     private val limits = HashMap<Rigid, ArrayList<Limit>>()
@@ -445,8 +454,8 @@ class Checker {
     private fun limit(v: Rigid, l: Limit): Boolean {
         fun print(x: Limit) = x.args.map { TypePrinter().show(it) }
         val known = limits.getOrPut(v.declared ?: v) { ArrayList() }
-        val limit = Limit(l.effect, l.args.map(::asDeclared))
-        if (known.any { it.effect === l.effect && print(it) == print(limit) }) return false
+        val limit = Limit(l.effect, l.args.map(::asDeclared), l.only)
+        if (known.any { it.effect === l.effect && it.only == l.only && print(it) == print(limit) }) return false
         return known.add(limit)
     }
 
@@ -496,8 +505,8 @@ class Checker {
                 }
                 val found = labels(row).first
                 for (f in found) {
-                    if (f.key is Rigid && found.none { it.key === l.effect }) changed = limit(f.key, Limit(l.effect, wanted)) || changed
-                    if (f.key === l.effect && !f.args.zip(wanted).all { (a, b) -> unify(a, b) }) {
+                    if (f.key is Rigid && found.none { it.key === l.effect }) changed = limit(f.key, Limit(l.effect, wanted, l.only)) || changed
+                    if (f.key === l.effect && !f.args.zip(wanted).all { (a, b) -> if (l.only != null) mayGet(a, b, l.only) else unify(a, b) }) {
                         val p = TypePrinter()
                         fun show(ts: List<Ty>) = l.effect.name + ts.joinToString(", ", "[", "]") { p.show(it) }
                         error(
@@ -859,7 +868,7 @@ class Checker {
      * outside of them. If it gets one of these effects later, that has to be the same one, or a handler would get the
      * values of another.
      */
-    private class Shadowed(val tail: Var, val by: List<RExt>, val report: (Problem) -> Unit)
+    private class Shadowed(val tail: Var, val by: List<RExt>, val only: Set<TypeDecl>?, val report: (Problem) -> Unit)
 
     private val shadowed = ArrayList<Shadowed>()
 
@@ -868,8 +877,8 @@ class Checker {
             val found = labels(s.tail).first
             s.by.any { h ->
                 val same = found.firstOrNull { it.key === h.key }
-                if (same == null) for (f in found) if (f.key is Rigid) limit(f.key, Limit(h.key as EffectDecl, h.args))
-                val clash = same?.args?.zip(h.args)?.firstOrNull { (a, b) -> if (h.key === fail) !includeErrors(a, b, s.report, again = true) else !unify(a, b) }
+                if (same == null) for (f in found) if (f.key is Rigid) limit(f.key, Limit(h.key as EffectDecl, h.args, s.only))
+                val clash = same?.args?.zip(h.args)?.firstOrNull { (a, b) -> if (s.only != null) !mayGet(a, b, s.only) else if (h.key === fail) !includeErrors(a, b, s.report, again = true) else !unify(a, b) }
                 if (clash != null) s.report(Clash(h.name, clash.first, clash.second))
                 clash != null
             }
@@ -908,7 +917,7 @@ class Checker {
         when {
             tail === REmpty -> Unit
             // Only the innermost of two for the same effect gets anything.
-            tail === end -> others.filter { it.key is EffectDecl && it.args.isNotEmpty() }.distinctBy { it.key }.let { if (it.isNotEmpty()) shadowed += Shadowed(tail as Var, it, reporting) }
+            tail === end -> others.filter { it.key is EffectDecl && it.args.isNotEmpty() }.distinctBy { it.key }.let { if (it.isNotEmpty()) shadowed += Shadowed(tail as Var, it, null, reporting) }
             tail is Var && tail.open -> ignored += Ignored(tail, into, reporting)
             // It is still being inferred. Linking the two would say that both perform the same, but one can handle some of it.
             tail is Var && isInCircle(tail) -> ignored += Ignored(tail, into, reporting)
@@ -1197,11 +1206,9 @@ class Checker {
             is TypePat -> {
                 if (errorCases) {
                     val d = module.type(p.type)
-                    val type = if (d == null) Var(false) else TCon(d, d.typeParams.map { Var(isRowName(it)) })
-                    if (d == null) error(p.pos, "unknown type '${p.type}'") else {
-                        p.decl = d
-                        takes(type as TCon, t, p.pos)
-                    }
+                    val type = if (d == null) Var(false).also { error(p.pos, "unknown type '${p.type}'") } else convert(p.written!!, env.types, p.pos, true)
+                    if (d != null) p.decl = d
+                    if (type is TCon) takes(type, t, p.pos)
                     return pattern(p.inner, type, env, mutable, value)
                 }
                 if (prune(t).let { it is TCon && !isCon(it, "RuleError") || it is TTuple || it is TFun }) error(p.pos, "a case with a type is for a RuleError, but this is a value of type ${TypePrinter().show(t)}")
@@ -1611,6 +1618,10 @@ class Checker {
             val total = c.type.params.size - offset
             if (slots.size != total || slots.withIndex().any { (i, s) -> i != s.second - offset }) e.slots = IntArray(slots.size) { slots[it].second - offset }
         }
+        recovered?.takeIf { c.decl === prelude.values["recover"] }?.let {
+            recovered = null
+            e.instead = recover(e, it, c.type)
+        }
         if (c.decl === liveRun) at.place?.let { trace?.runs?.add(e.pos to it.since(start)) }
         if (f is Name && c.decl === prelude.values["actorName"]) later += { (prune(result) as? TCon)?.let { f.typeTag = messageStructure(it.args[0], f.pos) } }
         if (f is Name && c.decl === prelude.values["entry"]) (prune(result) as? TCon)?.let { entry(e, f, it) }
@@ -1674,11 +1685,23 @@ class Checker {
         val arms = if (e.cases) (e.body as Match).arms.map { it.pattern } else emptyList()
         val one = if (e.cases) null else e.params.singleOrNull()?.type?.let { convert(it, env.types, e.params[0].pos, true) }?.takeIf { it is TCon && errorsIn(it) != null } as TCon?
         if (!e.cases && one == null) return check(e, type, env, at)
+        var taken: Set<TypeDecl>? = null
         if (arms.all { it is TypePat }) {
+            taken = if (one != null) setOf(one.decl) else arms.mapNotNullTo(HashSet()) { module.type((it as TypePat).type) }
             // It does not get what a function that was passed to this one fails with, unless that is one of these.
-            limits.values.forEach { ls -> ls.removeIf { it.effect === fail && it.args[0] === errors } }
-            shadowed.removeIf { s -> s.by.any { it.key === fail && it.args[0] === errors } }
-            val taken = if (one != null) setOf(one.decl) else arms.mapNotNullTo(HashSet()) { module.type((it as TypePat).type) }
+            val only = taken.filterTo(HashSet()) { it.typeParams.isNotEmpty() }
+            for (ls in limits.values) {
+                val own = ls.filter { it.effect === fail && it.args[0] === errors }
+                ls -= own.toSet()
+                if (only.isNotEmpty()) ls += own.map { Limit(it.effect, it.args, only) }
+            }
+            for (s in shadowed.toList()) {
+                val (own, others) = s.by.partition { it.key === fail && it.args[0] === errors }
+                if (own.isEmpty()) continue
+                shadowed -= s
+                if (others.isNotEmpty()) shadowed += Shadowed(s.tail, others, null, s.report)
+                if (only.isNotEmpty()) shadowed += Shadowed(s.tail, own, only, s.report)
+            }
             passing += Passing(errors, taken) { t -> perform(RExt(fail!!, listOf(t), REmpty), at, pos, "this recover, which has no case for ${t.decl.name},") }
         }
         mayMiss = true
@@ -1688,6 +1711,28 @@ class Checker {
             check(e, TFun(listOf(one), type.result, type.row), env, at)
         }
         mayMiss = false
+        if (taken != null) recovered = taken
+    }
+
+    /** The types that the `recover` whose handler was just checked takes, if those are not all. */
+    private var recovered: Set<TypeDecl>? = null
+
+    /** `{ val body = ...; val handler = ...; handle body() with Fail { fail(error) -> handler(error) } }`, for the types in [taken]. */
+    private fun recover(e: Call, taken: Set<TypeDecl>, type: TFun): Expr {
+        val names = listOf("the body", "the handler")
+        fun name(s: String, t: Ty) = Name(s, e.pos).also { it.target = LocalTarget; it.ty = t }
+        fun let(i: Int, value: Expr) = Let(VarPat(names[i], value.pos).also { it.ty = type.params[i] }, false, null, value, value.pos)
+        val self = (e.fn as? Select)?.target
+        val offset = if (self == null) 0 else 1
+        val lets = listOfNotNull(self?.let { let(0, it) }) + e.args.mapIndexed { i, a -> let((e.slots?.get(i) ?: i) + offset, a.value) }
+        val handler = type.params[1] as TFun
+        val error = Var(false)
+        fun call(f: Int, vararg args: Expr) = Call(name(names[f], type.params[f]), args.map { Arg(null, it) }, e.pos).also { it.ty = type.result }
+        val handle = Handle(call(0), "Fail", emptyList(), listOf(Clause("fail", listOf("error"), call(1, name("error", error)), e.pos)), null, e.pos)
+        handle.decl = fail!!
+        handle.only = taken.map { it.id }.sorted().joinToString("|")
+        handle.ty = handler.result
+        return Block(lets + ExprStmt(handle), e.pos).also { it.ty = type.result }
     }
 
     private val fail get() = prelude.effects["Fail"]

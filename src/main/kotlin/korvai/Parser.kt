@@ -504,7 +504,7 @@ class Parser(private val toks: List<Token>) {
                     endOfItem(allowComma = false)
                 }
                 val inner = if (p.name == "_") WildPat(p.pos) else VarPat(p.name, p.pos)
-                arms += Arm((p.type as? NamedType)?.let { TypePat(inner, it.name, p.pos) } ?: inner, null, Block(stmts, p.pos))
+                arms += Arm((p.type as? NamedType)?.let { TypePat(inner, it.name, p.pos, it) } ?: inner, null, Block(stmts, p.pos))
                 if (accept("}")) break
                 val at = tok.pos
                 val name = lower("a name")
@@ -517,7 +517,15 @@ class Parser(private val toks: List<Token>) {
     }
 
     /** Whether the next case of a function begins here: `x: Type ->`, or `_ ->`. */
-    private fun atCase(): Boolean = tok.type == T.LOWER && (toks[p + 1].isText(":") && toks[p + 2].type == T.UPPER && toks[p + 3].isText("->") || tok.text == "_" && toks[p + 1].isText("->"))
+    private fun atCase(): Boolean = tok.type == T.LOWER && (toks[p + 1].isText(":") && toks[p + 2].type == T.UPPER && toks[afterType(p + 2)].isText("->") || tok.text == "_" && toks[p + 1].isText("->"))
+
+    /** Where the type with a name that begins at [at] ends, with its arguments. */
+    private fun afterType(at: Int): Int {
+        if (!toks[at + 1].isText("[")) return at + 1
+        var open = 0
+        for (i in at + 1 until toks.size) if (toks[i].isText("[")) open++ else if (toks[i].isText("]") && --open == 0) return i + 1
+        return toks.size - 1
+    }
 
     private fun primary(): Expr {
         val t = tok

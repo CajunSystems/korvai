@@ -156,7 +156,26 @@ class ErrorSetsTest {
         refused("the result of result has the type of the error, which can be A | B", "fun result[E, e](g: () -> Int / {Fail[E] | e}): Option[E] / e = recover({ g(); None }) { x -> Some(x) }\nfun f() = result({ a() + b() })")
         refused("nothing here fails with B, only with A", "fun f() = recover(a) { x: B -> 1 }")
         refused("this recover, which has no case for B, performs Fail[B]", "fun f(): Int = recover({ a() + b() }) { x: A -> 1 }")
+        refused("G takes 1 type argument(s) but got 0", "fun f() = recover({ a() + fail(G1(1)) }) {\n x: A -> 1\n x: G -> 2\n}")
+        refused("this is a case for G[String], but the error is G[Int]", "fun f() = recover({ a() + fail(G1(1)) }) {\n x: A -> 1\n x: G[String] -> 2\n}")
+        accepted("fun f(): Int = recover({ a() + fail(G1(1)) }) {\n x: G[Int] -> match x { G1(n) -> n }\n x: A -> 1\n}")
         refused("'x' has no type, as it can be A | B", "fun f() = handle a() + b() with Fail { fail(x) -> 1 }")
+    }
+
+    /** An error knows the name of its type, but not of what it is. So a case for `G[Int]` must not get the `G[String]` of a function that is passed in. */
+    @Test
+    fun `the errors of a function that is passed in`() {
+        val over = "fun over[e](g: () -> Int / e): Int / e = recover({ g() + fail(G1(1)) }) { x: G[Int] -> match x { G1(n) -> n + 1 } }\n" +
+            "fun via[e](g: () -> Int / e): Int / e = over(g)\nfun s(): Int / {Fail[G[String]]} = fail(G1(\"x\"))\n"
+        accepted(over + "fun f(): Int / {Fail[A | G[Int]]} = via({ a() + fail(G1(2)) })")
+        val why = "performs Fail[G[String]], but %s runs it where Fail is Fail[G[Int]]"
+        refused(why.format("over"), over + "fun f() = over(s)")
+        refused(why.format("via"), over + "fun f() = via(s)")
+        refused("performs Fail[E], but over runs it", over + "fun f[E, e](g: () -> Int / {Fail[E] | e}): Int / {Fail[E] | e} = over(g)")
+        // One with a case lets it pass, but those around it have to be asked too.
+        fun nested(case: String) = "fun f[e](g: () -> Int / e): Int / e = recover({ recover({ g() + b() }) { _: B -> 1 } + b() }) { $case -> 2 }\nfun h(): Int / {Fail[A]} = f(a)"
+        accepted(nested("_: B"))
+        for (case in listOf("_", "e")) refused("performs Fail[A], but f runs it where Fail is Fail[B]", nested(case))
     }
 
     /** Whether each handler without a type gets a single one. */

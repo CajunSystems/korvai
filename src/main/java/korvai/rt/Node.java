@@ -1,5 +1,7 @@
 package korvai.rt;
 
+import java.util.ArrayList;
+import java.util.List;
 import korvai.Exploration;
 
 /** One of the handlers around some code, or the edge of a fiber, or where the inputs of a property come from. They are linked from the inside to the outside. */
@@ -61,15 +63,19 @@ final class Node {
         return null;
     }
 
-    /** The handler that a failure goes to, or null if it ends the fiber. */
-    static Handler ofFailure(Node n) {
-        for (; n != null && n.effect != null; n = n.next) if (n.effect == Handler.FAIL) return n.handler;
+    /** The handler that a failure with {@code error} goes to, or null if it ends the fiber. */
+    static Handler ofFailure(Node n, Object error) {
+        for (; n != null && n.effect != null; n = n.next) if (n.effect == Handler.FAIL && n.handler.takes(error)) return n.handler;
         return null;
     }
 
-    /** Whether there is a handler for {@code Fail} between {@code from} and {@code to}. */
-    static boolean failsBetween(Node from, Node to) {
-        for (Node n = from; n != null && n != to; n = n.next) if (n.effect == Handler.FAIL) return true;
-        return false;
+    /** The handlers for {@code Fail} between {@code from} and {@code to}. */
+    static List<Handler> failsBetween(Node from, Node to) {
+        List<Handler> out = List.of();
+        for (Node n = from; n != null && n != to; n = n.next) if (n.effect == Handler.FAIL) {
+            if (out.isEmpty()) out = new ArrayList<>(1);
+            out.add(n.handler);
+        }
+        return out;
     }
 }
