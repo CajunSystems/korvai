@@ -5,11 +5,16 @@ Item 8 of [Everyday data](roadmap.md#everyday-data). `value` and `where` are the
 ## What a program looks like
 
 ```korvai
-pub value Email(text: String) where text.contains("@") else "not an email address"
+pub type EmailError = NotAnEmail | Blocked(domain: String)
+pub type StayError = Backwards | TooLong(nights: Int)
+
+pub value Email(text: String)
+  where text.isEmail else NotAnEmail
+  where !text.endsWith("@spam.com") else Blocked("spam.com")
 
 pub record Stay(from: Int, to: Int)
-  where from < to else "ends before it starts"
-  where to - from <= 30 else "is longer than 30 nights"
+  where from < to else Backwards
+  where to - from <= 30 else TooLong(to - from)
 
 record Signup(email: Email, stay: Stay)
 
@@ -19,16 +24,19 @@ fun signup(body: String): Signup / {Fail[Invalid]} = body.parseJson[Signup]
 For `{"email": "ann", "stay": {"from": 5, "to": 2}}` this fails with both problems:
 
 ```
-email: not an email address
-stay: ends before it starts
+email: NotAnEmail
+stay: Backwards
 ```
 
 Whoever has a `Signup` has a good one. No function that takes one checks it again.
 
 ## Rules
 
-- **`where condition else message`** comes after the fields and can use them. There can be several, and all that are broken are reported.
-- **The message can be left out.** It is then the rule itself: `does not meet from < to`. It can use the fields too: `else "${to} is before ${from}"`.
+- **`where condition else error`** comes after the fields and can use them. There can be several, and all that are broken are reported.
+- **An error is a value of a type of the program,** and can use the fields: a `type`, `record` or `value` without type parameters and without functions in it. A text is none: nobody
+  could tell whose it is, and a program that reacts to one would have to compare texts.
+- **`else` can be left out.** The error is then the rule itself, `Broken("from < to")`, and for people `does not meet from < to`.
+- **All rules of one record or value give the same type,** and if one has an `else`, all have. Records inside have their own.
 - **A rule is pure.** It cannot print, wait, fail or ask a server, and the checker says so if it tries. "This address is not taken yet" is
   no rule, as it can be true now and false in a second.
 - **All rules are asked, whatever the others say.** One that counts on another has to say so itself: `where n != 0 && 10 / n > 2`. In JSON, a record is only
@@ -59,11 +67,51 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 
 ## What it fails with
 
-`Invalid(problems)`, as `parseJson` does. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems.
+```korvai
+record Problem(at: String, error: AnyError)
+record Invalid(problems: List[Problem])
+
+type RuleError = Broken(rule: String)          // a rule without else
+type JsonError = MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
+type DateError = NoSuchDay | NoSuchTime
+```
+
+`parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place. An `AnyError` is an error of
+any type, and is only taken out by its type:
+
+```korvai
+recover({ register(signup(body)) }) { e ->
+  e.errors[EmailError].forEach { x -> match x {
+    NotAnEmail -> askAgain()
+    Blocked(domain) -> report(domain)
+  } }
+}
+```
+
+| | |
+| --- | --- |
+| `e.errors[EmailError]` | All errors of this type, in the order of the problems, as a `List[EmailError]` |
+| `problem.error.to[EmailError]` | The one of a single problem, as an `Option`. `problem.at` has its place |
+| `e.message`, `problem.message` | For people. An error of the program is printed as it is: `stay: Backwards` |
+| `e.describe { x: EmailError -> ... }` | The same `Invalid`, with a text of the program for each of these errors, which `message` then has. The others stay as they are. One with a text is no longer an `EmailError`, so do this last |
+| `fail(Invalid([Problem("email", Taken.toError)]))` | An error that no rule finds, in the same list |
+
+- **The type has to be known at the call,** as for `parseJson`.
+- **Asking for a type that nothing gives does not compile,** if the program has a `main`. `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
+- **A `match` on an `EmailError` is complete,** as every `match`. As all rules of `Email` give one, it covers all that its rules can find, and a new case shows every place that has to
+  handle it.
+- **Across types nothing is complete.** The compiler does not say that somebody forgot to ask for a `StayError`. It is not lost, as `e.problems` and `e.message` have it.
+- **Between nodes** an error goes along with its `Invalid`. Where the other node does not have its type, or another version of it, the text of it arrives, as a `Described(text)`.
+
+### Why the row does not say which errors
+
+`Fail[Invalid[EmailError]]` works for a single type. A record with an `Email` and a `Stay` has errors of two types, and `parseJson` has some of its own. The compiler could work out the
+set for each record, and then a `match` would have to cover all of it. But it would also be in the row of every function that calls one of them, and change there with each new field.
+What it adds is small: a new type of errors in a record shows with its plain text until somebody describes it, instead of not compiling.
 
 ## How it works
 
-- **The parser** makes two functions of the rules, which no program can name. One takes the fields and gives the messages of what is broken. The other calls it and then makes
+- **The parser** makes two functions of the rules, which no program can name. One takes the fields and gives the errors of what is broken. The other calls it and then makes
   the record, or fails. So the rest of the compiler and the runtime see ordinary functions.
 - **The checker** lets the program call the second one, and so adds `Fail[Invalid]` to the constructor unless all arguments are constants: literals, and
   lists and records of them.
@@ -79,84 +127,7 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 - Rules that the compiler proves for values that are no constants, see [below](#later-rules-that-the-compiler-proves)
 - Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see [`formats.md`](formats.md#not-in-this-round)
 - Rules on types with several constructors
-- Errors of your own instead of a text, see [the next part](#next-errors-of-your-own)
 - Making random good values in `forAllSeeds`
-
-## Next: errors of your own
-
-A design. **Nothing of it is built yet.**
-
-A text is good for people, but a program that has to react to a broken rule would have to compare texts. So `else` can also give a value of a type of the program:
-
-```korvai
-type EmailError = NotAnEmail(text: String) | Blocked(domain: String)
-
-value Email(text: String)
-  where text.isEmail else NotAnEmail(text)
-  where !text.endsWith("@spam.com") else Blocked("spam.com")
-
-recover({ register(body.parseJson[Signup]) }) { e ->
-  e.errors[EmailError].forEach { x -> match x {
-    NotAnEmail(text) -> suggest(text)
-    Blocked(domain) -> report(domain)
-  } }
-}
-```
-
-### What there is
-
-| | |
-| --- | --- |
-| `else "a text"` | As now, and right for most rules |
-| `else NotAnEmail(text)` | Any `type`, `record` or `value` of the program without type parameters. Not an `Int`, a list or a tuple: nobody could tell whose it is |
-| `e.errors[EmailError]` | All errors of this type, in the order of the problems, as a `List[EmailError]` |
-| `problem.error[EmailError]` | The one of a single problem, as an `Option`. `problem.at` has its place |
-| `e.describe { x: EmailError -> ... }` | The same `Invalid`, with texts of the program for these errors. The others keep theirs |
-
-### Rules
-
-- **All rules of one record or value give the same type.** Either all give texts, or all give an `EmailError`, and then none can leave out its `else`. So a type has one kind of error, and
-  one that mixes them does not compile: `this gives a StayError, but the rule above gives an EmailError`. Records inside have their own.
-- **The row still says `Fail[Invalid]`,** whatever is inside. So an `Email`, a `Stay` and a `Date` go into one record, and `parseJson` puts what is missing into the same list.
-- **Without `describe`, the message is the value as it is printed:** `email: NotAnEmail("ann")`. That is fit for a log. For people:
-
-```korvai
-e.describe { x: EmailError -> match x {
-  NotAnEmail(text) -> "${text} is not an email address"
-  Blocked(domain) -> "we take no addresses of ${domain}"
-} }.message
-```
-
-- **The type has to be known at the call,** as for `parseJson`.
-- **Asking for a type that no rule gives does not compile.** `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
-- **A `match` on an `EmailError` has to be complete,** as every `match`. As all rules of `Email` give one, it covers all that can be wrong with an `Email`, and a new case in the type
-  shows every place that has to handle it.
-- **Across types nothing is complete.** The compiler does not say that somebody forgot to ask for `StayError`, as the row has only `Invalid`. Its problems are still in `e.problems` and in
-  `e.message`, so they are not lost, and what `parseJson` finds itself is only there.
-- **The value after `else` is as pure as the rule,** and only made if the rule is broken.
-- **Constants stay errors when compiling:** `this Email is not valid: NotAnEmail("ann")`.
-
-### Why not `Invalid[EmailError]`
-
-It says more, but only for a single type. A record with an `Email` and a `Stay` has errors of two types, and Korvai has no type for "one or the other". Each `Date` in it would add
-a third, and `parseJson` has problems of its own. So all rules of a program would end up with one large error type.
-
-### How it works
-
-- **`Problem` gets a third field,** `error: Option[AnyError] = None`. `AnyError` is an `extern` type like `AnyRef`: programs can only ask it for a type. **Breaking** for a pattern
-  `Problem(at, message)`, which needs a third part. Making one with two still works.
-- **The functions that the parser makes** give a problem for each broken rule and not a text.
-- **At run time** a value knows its type already, with its module, so `errors` compares that. Two types of the same name in different modules are different.
-- **Between nodes** the error goes along. Where the other node does not have its type, only the text arrives.
-
-### Steps
-
-1. `else` with a value, `errors` and `error`, with the message as it is printed.
-2. `describe`.
-3. The check that some rule gives the type that is asked for.
-
-Tests: errors of several types in one record, at several places and in lists; rules of one type that give different ones; types of the same name in two modules; `copy`; constants; between nodes with and without
-the type; and all of it in the compiler and the interpreter.
 
 ## Later: rules that the compiler proves
 

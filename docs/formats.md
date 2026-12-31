@@ -3,11 +3,14 @@
 What comes after [rules on records](rules.md): ready-made helpers for `where`, and types for dates. All of it is there.
 
 ```korvai
-value Email(text: String) where text.isEmail else "not an email address"
+type EmailError = NotAnEmail
+type BookingError = Backwards
+
+value Email(text: String) where text.isEmail else NotAnEmail
 value Sku(text: String) where text.matches("[A-Z]{2}-[0-9]{4}")
 
 record Booking(email: Email, from: Date, to: Date)
-  where from < to else "ends before it starts"
+  where from < to else Backwards
 ```
 
 `{"email": "a@b.c", "from": "2026-12-30", "to": "2027-01-02"}` is a `Booking`, and `"2026-02-30"` is a problem with its place, as everything else that is wrong.

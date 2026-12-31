@@ -431,10 +431,14 @@ ok    says where it is wrong
 A record can say what makes it a good one. Whoever has one then has a good one, and no function has to check again:
 
 ```korvai test
-value Email(text: String) where text.isEmail else "not an email address"
+type EmailError = NotAnEmail | TooLong(size: Int)
+
+value Email(text: String)
+  where text.isEmail else NotAnEmail
+  where text.size < 80 else TooLong(text.size)
 
 record Stay(from: Int, to: Int)
-  where from < to else "ends before it starts"
+  where from < to
   where to - from <= 30
 
 record Signup(email: Email, stay: Stay)
@@ -445,7 +449,19 @@ fun longer(stay: Stay, days: Int): Stay / {Fail[Invalid]} = stay.copy(to = stay.
 
 test "says all that is wrong" {
   val problems = recover({ signup("{\"email\": \"ann\", \"stay\": {\"from\": 5, \"to\": 2}}"); "" }) { e -> e.message }
-  assert(problems == "email: not an email address\nstay: ends before it starts")
+  assert(problems == "email: NotAnEmail\nstay: does not meet from < to")
+}
+
+fun text(x: EmailError): String = match x {
+  NotAnEmail -> "this is no email address"
+  TooLong(n) -> "${n} characters are too many"
+}
+
+test "errors have types" {
+  recover({ signup("{\"email\": \"ann\", \"stay\": {\"from\": 1, \"to\": 2}}"); assert(false) }) { e ->
+    assert(e.errors[EmailError] == [NotAnEmail])
+    assert(e.describe(text).message == "email: this is no email address")
+  }
 }
 
 test "a copy is checked too" {
@@ -456,11 +472,13 @@ test "a copy is checked too" {
 
 ```output
 ok    says all that is wrong
+ok    errors have types
 ok    a copy is checked too
-2 passed, 0 failed
+3 passed, 0 failed
 ```
 
-- **`where condition else message`** comes after the fields and can use them. Without a message it is the rule itself. A rule is pure.
+- **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure.
+- **An `Invalid` holds errors of any type,** each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete. `e.describe` gives them a text for people.
 - **Making one can fail,** so `Email(input)` and `copy` have `Fail[Invalid]` in the row, as `parseJson` does.
 - **Constants cannot:** `Stay(1, 5)` is checked by the compiler and needs nothing in the row. `Stay(5, 1)` does not compile.
 - **A `value` is a record with one field,** and in JSON it is just that: `"ann@example.com"`. It is useful without rules as well, as nobody mixes up a `value UserId(id: Int)` with a `value OrderId(id: Int)`.
@@ -469,7 +487,7 @@ ok    a copy is checked too
 
 ```korvai test
 record Booking(from: Date, to: Date, booked: Instant)
-  where from < to else "ends before it starts"
+  where from < to
 
 fun nights(b: Booking): Int = b.from.daysUntil(b.to)
 

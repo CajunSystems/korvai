@@ -141,8 +141,9 @@ ok    every message counts
 
 ## Rules
 
-- Say what a good value is where its type is declared, and don't write functions such as `validate`: `value Email(text: String) where text.isEmail else "not an email address"`. A record can have several `where`. `text.matches("[A-Z]{2}-[0-9]{4}")` checks any other form, always against all of the text.
+- Say what a good value is where its type is declared, and don't write functions such as `validate`: `value Email(text: String) where text.isEmail else NotAnEmail`, with `type EmailError = NotAnEmail`. After `else` comes a value of a type of yours, never a string, and all rules of a record give the same type. Without `else` the error is `Broken(rule)`. A record can have several `where`. `text.matches("[A-Z]{2}-[0-9]{4}")` checks any other form, always against all of the text.
 - `Email(input)`, `e.copy(...)` and `parseJson` then perform `Fail[Invalid]`. `Email("a@b.c")` with only constants does not, as the compiler checks it.
+- An `Invalid` has errors of many types: `e.errors[EmailError]` is a `List[EmailError]` to `match` on, and `e.describe { x: EmailError -> "a text" }.message` is for people.
 - A `value` has exactly one field and is just that field in JSON. Use one for each kind of id: `value UserId(id: Int)`.
 - All rules are asked, so one that counts on another says so itself: `where n != 0 && 10 / n > 2`. Rules are pure and only look at the fields.
 

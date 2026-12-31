@@ -41,11 +41,14 @@ fun handled(e: Event): String / {Fail[Invalid]} = match e.type_ {
 ## What it fails with
 
 ```korvai
-record Problem(at: String, message: String)
+record Problem(at: String, error: AnyError)
 record Invalid(problems: List[Problem])
+
+type JsonError = MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
 ```
 
-A form with three wrong fields gives all three, so nobody has to send it three times. After 20 it stops. `e.message` is a text with one line for each. A text that is
+A form with three wrong fields gives all three, so nobody has to send it three times. After 20 it stops. `e.message` is a text with one line for each, and `e.errors[JsonError]` has them
+as values, see [what a rule fails with](rules.md#what-it-fails-with). A text that is
 no JSON has one problem, as what comes after it means little.
 
 The name does not say JSON, as [rules on records](rules.md) fail with the same type. A row can have only one `Fail`, so with two types every function that does both would have to
