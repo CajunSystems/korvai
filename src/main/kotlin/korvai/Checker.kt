@@ -701,7 +701,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val traced get() = place?.items?.size ?: 0
     }
 
-    /** A handler for `Fail`. If it has cases, [taken] says for which types, which is not known before all of the body is checked. */
+    /** A handler for `Fail`. If it has cases, or the function says which errors it is about, [taken] says for which types. For cases that is not known before all of the body is checked. */
     private class Catcher { var taken: Set<Any>? = null }
 
     // ---- Unification and inclusion ----
@@ -2132,7 +2132,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             inside.any { it.key === prelude.effects["Fiber"] || it.key === prelude.effects["Actor"] } -> emptyList()
             error == null -> at.catches
             d.body == null -> emptyList()
-            labels(type.row).first.none { it.key === fail && prune(it.args[0]) === prune(error.args[0]) } -> at.catches + Catcher()
+            labels(type.row).first.none { it.key === fail && prune(it.args[0]) === prune(error.args[0]) } ->
+                at.catches + Catcher().also { if (namesErrors(error)) it.taken = idsOf(error.args[0]) }
             else -> at.catches
         }
     }

@@ -155,7 +155,8 @@ private sealed class Do {
         /** The clause does nothing after `resume`. Then it runs where the operation is, and limits around that count for it. */
         val isDirect = clause.endsInResume()
     }
-    class Recover(val type: Int, val body: Do, val case: Do) : Do()
+    /** With [isNamed] it is in a function whose handlers are for all types and an effect, and that names only [type] in the type of the body. */
+    class Recover(val type: Int, val body: Do, val case: Do, val isNamed: Boolean = false) : Do()
     class Sleep(val ms: Int) : Do()
     class Timeout(val ms: Int, val body: Do) : Do()
     /** In a fiber of its own, that is waited for. */
@@ -178,6 +179,11 @@ private class Programs(seed: Int) {
         return body to """
             ${(0 until EFFECTS).joinToString("\n") { "effect O$it { p$it(n: Int): Int }" }}
             ${(0 until TYPES).joinToString("\n") { "record E$it(n: Int)\nfun f$it(n: Int): Int / {Fail[E$it]} = if n < 0 { 0 } else { fail(E$it(n)) }" }}
+            ${(0 until TYPES).joinToString("\n") { t ->
+                // It never performs its own operation: that would notice a limit before the body begins.
+                val (o, e) = (t + 1) % TYPES to t % EFFECTS
+                "fun named$t[e](f: () -> Int / {Fail[E$t] | e}, or: (Int) -> Int / e): Int / e =\n  handle { if f$o(0 - 1) > 0 { p$e(0); () }; f() } with x: E$t -> or(x.n) with _: E$o -> 7777 with O$e { p$e(_) -> resume(8888) }"
+            }}
             fun say(n: Int): Int / {Console} = { println(n.toString); n }
             fun sleep(n: Int): Int / {Clock} = { Clock.sleep(n.millis); 0 }
             fun second(a: Int, b: Int): Int = b
@@ -199,7 +205,7 @@ private class Programs(seed: Int) {
             // Not `resume` in the block itself: nothing says what a body does that is resumed while all around it ends.
             4, 5, 6, 7 -> Do.Try(part(resumes), part())
             8, 9, 10, 11 -> Do.Handle(random.nextInt(EFFECTS), part(resumes), clause(depth - 1), if (random.nextInt(3) == 0) Do.Both(say(), Do.Sum(Do.Given, leaf())) else null)
-            12, 13 -> Do.Recover(random.nextInt(TYPES), part(resumes), Do.Both(say(), if (random.nextBoolean()) Do.Given else part()))
+            12, 13 -> Do.Recover(random.nextInt(TYPES), part(resumes), Do.Both(say(), if (random.nextBoolean()) Do.Given else part()), random.nextBoolean())
             14, 15 -> Do.Timeout(1000 * random.nextInt(4) + random.nextInt(1, 1000), part(resumes))
             16 -> Do.Forked(part(resumes))
             else -> if (resumes) resume() else leaf()
@@ -241,7 +247,7 @@ private class Programs(seed: Int) {
         is Do.Try -> "(try { ${show(d.body)} } finally { ${show(d.cleanup)}; () })"
         is Do.Handle -> "(handle { ${show(d.body)} } with O${d.effect} { p${d.effect}(n) -> ${if (d.isDirect) steps(d.clause) else show(d.clause)}${d.result?.let { "; return n -> ${show(it)}" } ?: ""} })"
         // A case has to be for something that can happen.
-        is Do.Recover -> "recover({ f${d.type}(0 - 1); ${show(d.body)} }) { x: E${d.type} -> { val n = x.n; ${show(d.case)} } }"
+        is Do.Recover -> if (d.isNamed) "named${d.type}({ ${show(d.body)} }, { n -> ${show(d.case)} })" else "recover({ f${d.type}(0 - 1); ${show(d.body)} }) { x: E${d.type} -> { val n = x.n; ${show(d.case)} } }"
         is Do.Sleep -> "sleep(${d.ms})"
         is Do.Timeout -> "orNone(timeout(${d.ms}.millis) { ${show(d.body)} })"
         is Do.Forked -> "scope { join(fork { ${show(d.body)} }) }"

@@ -92,6 +92,8 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
             type Other = Other
             ${(0 until layers).joinToString("\n") { "fun past$it[e](f: () -> Int / e): Int / e = handle { p$it(); val r = f(); if r > ${random.nextInt(1, 6)} { p$it() } else { r } } with E$it { p$it() -> { n = n + 1; if n > 1 { 4 } else { resume(0) } }; f$it() -> resume(0) }".replace("= handle", "= { var n = 0; handle") + " }" }}
             fun caught[e](f: () -> Int / e): Int / e = recover({ val r = f(); if r > 2 { fail("lib") } else { r } }) { _: String -> 6 }
+            // Of `f` it takes `Other`, and no text.
+            fun named[e](f: () -> Int / {Fail[Other] | e}): Int / e = handle { val r = f(); if r > 2 { fail("lib") } else { r } } with _: Other -> 6 with _: String -> 7
             record Seen(result: String, open: Int, late: Int, ticks: Int)
             fun once(seed: Int): Seen / $row = {
               var open = 0
@@ -144,9 +146,12 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
         val i = random.nextInt(layers)
         if (depth == 0) return "p$i()"
         fun inner() = part(depth - 1)
-        return when (random.nextInt(16)) {
+        return when (random.nextInt(19)) {
             // Handlers that what is inside them goes past.
             13 -> "past$i({ ${inner()} })"
+            16 -> random.nextInt(3).let { "(recover({ named({ sum(par([1, 2, 3]) { _ -> val r = ${inner()}; if r > $it { fail(\"own\") } else { if r == $it { fail(Other) } else { 1 } } }) }) }) { _: String -> 9 })" }
+            17 -> "(recover({ named({ if ${inner()} > ${random.nextInt(3)} { fail(\"own\") } else { 1 } }) }) { _: String -> 9 })"
+            18 -> "(recover({ scope { named({ if ${inner()} > 5 { fail(Other) }; fork { fail(\"own\") }; ${inner()} }) } }) { _: String -> 9 })"
             14 -> "caught({ ${inner()} })"
             0, 1 -> "p$i()"
             2, 3 -> "(${inner()} + ${inner()})"

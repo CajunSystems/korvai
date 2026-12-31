@@ -123,6 +123,17 @@ class WithTest : KorvaiTest() {
     }
 
     @Test
+    fun `a fiber in a callback can fail with what the function does not name`() {
+        val named = "$errors\nfun one[e](f: () -> Int / {Fail[Bad] | e}): Int / e = handle f() with x: Bad -> -x.n"
+        assertEquals("full", main("println(handle (scope { one({ fork { fail(Full(\"full\")) }; 2 }) }).toString with x: Full -> x.at)", named))
+        // Its handler is for a Bad, and could not get that one.
+        for (fails in listOf("fail(Bad(1))", "save(2)")) assertContains(
+            assertFailsWith<CompileErrors>(fails) { main("println(handle (scope { one({ fork { $fails }; 2 }) }).toString with _ -> \"\")", named) }.message!!,
+            "past the handler for Fail that is around the fork", message = fails,
+        )
+    }
+
+    @Test
     fun `what a callback cannot do`() {
         for ((body, error) in listOf(
             "println(one({ save(2) }).toString)" to "nothing handles Full,",
@@ -193,6 +204,11 @@ class WithTest : KorvaiTest() {
         assertContains(errors("$errors\nfun main() = handle println(save(1).toString) with x: Bad -> ()").single(), "nothing handles Full")
         assertContains(assertFailsWith<CompileErrors> { run("$errors\nfun main() = println(save(1).toString)") }.errors.single().fix!!, "fun main(): Unit / {Fail[Bad | Full], Console}")
         assertEquals("Bad(1)", brief(assertFailsWith<Failure> { run("$errors\nfun main(): Unit / {Fail[Bad | Full], Console} = println(save(1).toString)") }.error))
+        // A function that handles a part of them leaves the rest, which is right if that is what the type says, or if there is a case.
+        val part = "$errors\nfun part(n: Int): Int / {Fail[Full]} = handle save(n) with x: Bad -> 0 - x.n"
+        assertContains(errors("$part\nfun main() = println(part(2).toString)").single(), "nothing handles Full, which 'main' can fail with")
+        assertEquals("-1", run("$part\nfun main(): Unit / {Fail[Full], Console} = println(part(1).toString)").trim())
+        assertEquals("-1", run("$part\nfun main() = handle println(part(1).toString) with _: Full -> ()").trim())
         // One that is written has to be right, as ever.
         assertContains(errors("$errors\nfun main(): Unit / {Console} = println(save(1).toString)").single(), "Fail")
     }

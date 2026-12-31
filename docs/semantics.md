@@ -103,7 +103,7 @@ demo.krv:9:17: error: this actor can outlive the handler for Log, which it uses
 - **A scope ends when all of its fibers have.** None is left behind, whether the scope succeeds, fails or is cancelled.
 - **One failure cancels the rest.** The scope then fails with the first one. If two fibers fail at the same time, the other failure is lost.
 - **A failure goes to the scope, not to where the `fork` stands.** A `recover` between the two could not catch it, so the checker rejects
-  a `fork` there that can fail with an error that the `recover` takes. One with cases for other types is passed. Where it cannot see that, as when another function does the forking, the failure is a panic. Put a
+  a `fork` there that can fail with an error that the `recover` takes. One with cases for other types is passed, and so is a function that names other errors in the type of its callback. Where it cannot see that, as when another function does the forking, the failure is a panic. Put a
   `scope` inside the `recover`, or `recover` inside the `fork`.
 - **Cancelling is cooperative.** A fiber notices at its next effect operation, or at once if it is waiting in one. `recover`
   does not catch it. A call of Java is interrupted, and what it returns or throws then does not count.
