@@ -20,6 +20,7 @@ No function says which field goes where. The type does.
 | `text.parseJson[A]` | Fails with an `Invalid[A]` if the text is not JSON, or not that of an `A` |
 | `json.to[A]` | The same for a `Json` |
 | `x.toJson` | The `Json` of any value that has one |
+| `texts.toRecord[A]()` | A record from a `Map[String, String]` with one text for each field, see [below](#records-from-texts) |
 | `json.toText` | On one line. A panic for `NaN` and `Infinity`, which JSON does not have |
 
 The type can come from where the value goes, as in `val order: Order = text.parseJson`.
@@ -70,6 +71,31 @@ Anything else is an error when checking, with the field that has it: `Order has 
 - **Durations** are numbers or strings in JSON, and only the program knows which. `Date`, `Time` and `Instant` are texts as in ISO 8601, see [`formats.md`](formats.md#dates).
 - **A field called `type`** cannot be written in Korvai, as that is a keyword. `type_` stands for it, and so for every keyword.
 
+## Records from texts
+
+A line of CSV has a text for each field, and so do forms and what comes after the `?` in a URL. `toRecord` makes a record of them and reports all that is wrong, as `parseJson` does:
+
+```korvai
+record Order(sku: Sku, quantity: Int, day: Date, note: Option[String])
+
+fun order(names: List[String], cells: List[String]): Order / {Fail[Invalid[Order]]} =
+  names.zip(cells).fold(emptyMap(), { all, (name, cell) -> all.put(name, cell) }).toRecord[Order]()
+```
+
+```text
+sku: BadSku
+quantity: expected Int, found "two"
+day: expected a date such as 2026-12-30, found "2026-13-01"
+```
+
+- **A text is what the field needs:** `"3"` is an `Int`, a `Double` or a `String`. What counts as a number is as for `toInt` and `toDouble`, and a `Boolean` is `true` or `false`. JSON is as strict
+  as before, since `"3"` for a number is a mistake there.
+- **An empty text is `None` for an `Option`,** as an empty cell is all that CSV has for "nothing". It stays `""` for a `String`.
+- **Each field has to be one text:** a number, a text, a date, a `value` of one of these, or an `Option`. A list or another record is an error when checking.
+- Spaces are not removed. `trim` does that, where they mean nothing.
+
+**Why no `Order(Sku(a), Quantity(b))` that collects by itself?** An error ends what is going on everywhere else, and would not in this one place. `toRecord` also knows the name of the field.
+
 ## What is promised
 
 - **Whole numbers are exact** from -2^63 to 2^63-1. Many parsers make a `Double` of each number, which silently changes an id above 2^53. Larger ones are a `JsonDouble`.
@@ -89,7 +115,7 @@ a native binary.
 
 ## What breaks
 
-A function of the program called `parseJson` that is called as a method of a `String` now means the built-in one. A type or a function with one of the other names goes on working, as those of a
+A function of the program called `parseJson` that is called as a method of a `String`, or `toRecord` as one of a `Map`, now means the built-in one. A type or a function with one of the other names goes on working, as those of a
 program come before built-in ones.
 
 ## Not in the first version

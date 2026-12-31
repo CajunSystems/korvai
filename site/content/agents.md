@@ -150,6 +150,7 @@ ok    every message counts
 ## JSON
 
 - `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid[Order]]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
+- `names.zip(cells).fold(emptyMap(), { m, (k, v) -> m.put(k, v) }).toRecord[Order]()` does the same for texts, such as a line of CSV: `"3"` becomes an `Int`, `""` a `None`, and all that is wrong comes at once, with its field.
 - It works for `Int`, `Double`, `String`, `Boolean`, `Date`, `Time`, `Instant`, `List`, `Map[String, A]`, `Option`, records and values of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
 - The type has to be known at the call, so a function with a type parameter can't do it for its `A`. `type_` is the field `type` of the JSON.
 

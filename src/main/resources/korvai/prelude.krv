@@ -230,6 +230,9 @@ extern fun Date.at(date: Date, time: Time, zone: String): Instant   // when cloc
 extern fun String.parseJson[A](text: String): A / {Fail[Invalid[A]]}
 extern fun Json.to[A](json: Json): A / {Fail[Invalid[A]]}
 extern fun Any.toJson[A](x: A): Json
+
+// The same for a record of which there is one text for each field, as in a line of CSV: "3" is an Int then, and "" is None for an Option.
+extern fun Map.toRecord[A](fields: Map[String, String]): A / {Fail[Invalid[A]]}
 extern fun Json.toText(json: Json): String   // a panic for a Double that is not finite
 
 // ---- Built-in effects; `main` and tests have default handlers for them ----

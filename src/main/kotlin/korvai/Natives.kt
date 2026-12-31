@@ -40,6 +40,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "networkHttpSend" to Native { cx, a, pos -> Operations.network(cx, pos, a[0]) },
         "String.parseJson" to json(::invalid) { a, pos -> jsons.parse(string(a[0], pos)) },
         "Json.to" to json(::invalid) { a, _ -> a[0] as DataV },
+        "Map.toRecord" to reading(::invalid) { a, _ -> jsons.readTexts(map(a[0]), a[1] as String) },
         "HttpResponse.json" to json(::badBody) { a, _ -> jsons.parse(text(a[0] as DataV)) },
         "HttpResponse.text" to Native { cx, a, pos ->
             try {
@@ -70,9 +71,12 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
      * Reads the JSON that [of] gives. The arguments after the first are its [JsonShape] and what checks the types with rules in it. If
      * something is wrong, it fails with what [error] makes of that and of the arguments.
      */
-    private fun json(error: (Array<Any?>, JsonProblems) -> DataV, of: (Array<Any?>, Pos) -> DataV) = Native { cx, a, pos ->
+    private fun json(error: (Array<Any?>, JsonProblems) -> DataV, of: (Array<Any?>, Pos) -> DataV) =
+        reading(error) { a, pos -> jsons.read(of(a, pos), a[1] as String) }
+
+    private fun reading(error: (Array<Any?>, JsonProblems) -> DataV, of: (Array<Any?>, Pos) -> Jsons.Reading) = Native { cx, a, pos ->
         try {
-            val reading = jsons.read(of(a, pos), a[1] as String)
+            val reading = of(a, pos)
             if (reading.isDone) reading.value() else Rules.ask(cx, questions(reading, a[2] as List<*>, pos) { error(a, it) }, pos)
         } catch (e: JsonProblems) {
             Operations.fail(cx, error(a, e), pos)

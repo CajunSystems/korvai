@@ -87,12 +87,10 @@ class Library(prelude: List<Ctor>) {
         "String.replace" to Simple { a, pos -> string(a[0], pos).replace(string(a[1], pos), string(a[2], pos)) },
         "String.split" to Simple { a, pos -> split(string(a[0], pos), string(a[1], pos)).toPersistentList() },
         "String.toInt" to Simple { a, pos ->
-            // Kotlin would take the digits of other scripts too.
-            string(a[0], pos).takeIf { s -> s.all { it in '0'..'9' || it == '-' || it == '+' } }?.toLongOrNull()?.let(::some) ?: none
+            option(whole(string(a[0], pos)))
         },
         "String.toDouble" to Simple { a, pos ->
-            // The JVM would also take white space, hexadecimal digits and "1.0f".
-            string(a[0], pos).takeIf(DOUBLE::matches)?.toDouble()?.takeIf(Double::isFinite)?.let { some(oneZero(it)) } ?: none
+            option(decimal(string(a[0], pos)))
         },
 
         "String.toLower" to Simple { a, pos -> string(a[0], pos).lowercase() },
@@ -172,9 +170,6 @@ class Library(prelude: List<Ctor>) {
         } catch (_: java.net.URISyntaxException) {
             false
         }
-
-        /** What `String.toDouble` takes. */
-        private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?)")
     }
 }
 
@@ -203,3 +198,11 @@ fun errorText(error: Any?): String = (error as DataV).let { e ->
         else -> show(e)
     }
 }
+
+private val DOUBLE = Regex("[+-]?([0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?)")
+
+/** What `String.toInt` gives, or null. Kotlin would take the digits of other scripts too. */
+internal fun whole(s: String): Long? = s.takeIf { it.all { c -> c in '0'..'9' || c == '-' || c == '+' } }?.toLongOrNull()
+
+/** What `String.toDouble` gives, or null. The JVM would also take white space, hexadecimal digits and "1.0f". */
+internal fun decimal(s: String): Double? = s.takeIf(DOUBLE::matches)?.toDouble()?.takeIf(Double::isFinite)?.let(::oneZero)

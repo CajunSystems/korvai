@@ -21,6 +21,25 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
     /** Throws a [Problem] if [t] or something in it has no JSON. */
     fun of(t: Ty): String = (listOf(code(t)) + records).joinToString(";")
 
+    /** The same for a record that is made from one text for each field. Throws a [Problem] if [t] is something else. */
+    fun ofTexts(t: Ty): String {
+        val shape = of(t)
+        if (shape[0] != 'r' || isValue(0)) throw Problem("no record with fields", "make a record that has a field for each text")
+        for (f in fieldsOf(0)) {
+            var code = f.substringAfter(':').removePrefix("o")
+            while (code[0] == 'r' && isValue(number(code))) code = fieldsOf(number(code)).single().substringAfter(':')
+            if (code[0] in "lmjr") throw Problem(
+                "a field that needs more than one text (in ${(prune(t) as TCon).decl.name}.${f.substringBefore(':')})",
+                "each field has to be an Int, a Double, a String, a Boolean, a Date, a Time, an Instant, a value of one of these, or an Option",
+            )
+        }
+        return shape
+    }
+
+    private fun number(code: String) = code.substring(1, code.length - 1).toInt()
+    private fun isValue(record: Int) = records[record].split(',')[2][0] == 'v'
+    private fun fieldsOf(record: Int) = records[record].split(',').drop(3)
+
     private fun code(t: Ty): String = when (val p = prune(t)) {
         is TFun -> throw Problem("a function", null)
         is TTuple -> throw Problem("a tuple", "use a record, whose fields have names")

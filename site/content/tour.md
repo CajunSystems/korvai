@@ -550,6 +550,7 @@ ok    says where it is wrong
 - **All that is wrong is reported,** one line for each problem in `e.message`, and as a list in `e.problems`.
 - **What can be JSON:** numbers, strings, booleans, lists, maps with `String` keys and records of these. An `Option` is `None` if the JSON has `null` or nothing. Everything else is an error when checking.
 - **For JSON without a fixed form** there is the type `Json`: `text.parseJson[Json]`, and then `match`. A field can have it too, and `json.to[Order]()` goes on from there.
+- **For texts,** such as the cells of a CSV file, there is `toRecord`: `texts.toRecord[Order]()` on a `Map[String, String]` makes numbers and dates of them, and reports all that is wrong. [`fulfil.krv`](examples.md#fulfilkrv) uses it.
 - The type has to be known at the call: written there, or from where the value goes, as in `val order: Order = text.parseJson`.
 - For a name that is a keyword, write `_` after it: the field `type_` is `type` in JSON.
 
