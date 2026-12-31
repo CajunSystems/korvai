@@ -423,7 +423,7 @@ class RuleTest : KorvaiTest() {
     @Test
     fun `value and where are ordinary names too`() = assertEquals(
         "A(3, 7) 8 Nope",
-        main(
+        handled("Invalid[A]", 
             "val value = 3\nval where = 7\nprintln(\"${'$'}{A(value, 7)} ${'$'}{next(where)} ${'$'}{recover({ A(where, where).toString }) { e -> e.message }}\")",
             "record A(value: Int, where: Int) where where > value else Nope\ntype AError = Nope\nfun next(value: Int): Int = value + 1",
         ),

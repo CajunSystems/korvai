@@ -213,7 +213,8 @@ class OwnHandlersTest : KorvaiTest() {
         record Twice(n: Int, to: Ref[Int])
         fun twice(): Unit / {Actor[Twice], Actors} = { val m = receive(); send(m.to, m.n * 2); twice() }
         fun own[e](f: () -> Unit / e): Unit / e = handle { log("own"); f(); f() } with Log { log(_) -> resume(()) }
-        fun main() = Runtime.deterministic(1).run { scope {
+        fun main() = handle all() with e: AskError -> println(e.toString)
+        fun all() = Runtime.deterministic(1).run { scope {
           val a = spawn("twice") { twice() }
           var n = 0
           handle { own({ n = n + 1; val k = n; log("mine " + ask(a, { r -> Twice(k, r) }, 1.second).toString) }) } with Log { log(s) -> { println(s); resume(()) } }

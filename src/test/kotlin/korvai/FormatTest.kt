@@ -76,6 +76,62 @@ class FormatTest {
     )
 
     @Test
+    fun `several with parts`() = assertLayout(
+        """
+        fun a(): Int =
+          handle {
+            val x = f()
+            g(x)
+          }
+          with x: A               -> 1
+          with yy: Invalid[Order] -> { log("a"); 2 }
+          with Log { log(s) -> resume(()) }
+        fun b() = {
+          val r = handle f()
+          with x: A ->
+            long(1,
+              2)
+          with x: B -> {
+            two()
+            3
+          }
+          with _ -> 4
+          r
+        }
+        fun c() = match x {
+          1 -> handle f() with x: A -> 1 with x: B -> 2
+          22 -> 3
+        }
+        """,
+        """
+        fun a(): Int =
+          handle {
+               val x = f()
+           g(x)
+           }
+              with x: A    ->   1
+          with yy: Invalid[ Order ]->{ log("a");2 }
+            with Log{ log(s)->resume(()) }
+        fun b() = {
+          val r = handle f()
+            with x: A ->
+              long(1,
+                2)
+            with x: B ->{
+             two()
+             3
+             }
+            with _->4
+          r
+        }
+        fun c() = match x {
+          1 -> handle f() with x :A->1 with x: B -> 2
+          22 -> 3
+        }
+        """,
+    )
+
+    @Test
     fun `spaces are where they belong`() = assertLayout(
         """
         import a.{b, C}

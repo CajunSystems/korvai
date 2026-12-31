@@ -60,9 +60,14 @@ class HandlerDef(
     /** For a handler of `Fail` that only takes errors of some types: their ids, with `|` between them. All others pass it. */
     val only: String? = null,
 ) {
-    private val types = only?.split('|')?.toSet()
+    private val types = only?.let { TheseErrors(it.split('|').toSet()) }
 
-    fun takes(error: Any?) = types == null || typeId(error) in types || ANY_INVALID in types && isOf(error, ANY_INVALID)
+    fun takes(error: Any?) = types == null || types.has(error)
+}
+
+/** Errors of the types with these [ids]. */
+class TheseErrors(private val ids: Set<String>) {
+    fun has(error: Any?) = typeId(error) in ids || ANY_INVALID in ids && isOf(error, ANY_INVALID)
 }
 
 // ---- Data ----

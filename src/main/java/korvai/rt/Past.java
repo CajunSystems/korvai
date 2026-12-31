@@ -1,6 +1,5 @@
 package korvai.rt;
 
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import korvai.Exit;
 import korvai.Pos;
@@ -30,7 +29,7 @@ public final class Past extends Machine {
     private record Last(Env from, String effects, Env to) { }
 
     /** For each text that is in a program. */
-    private static final ConcurrentHashMap<String, Set<String>> SETS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Node.Effects> SETS = new ConcurrentHashMap<>();
 
     private final Env inner;
     private final Fn body;
@@ -45,7 +44,7 @@ public final class Past extends Machine {
 
     public static Object mark(Ctx cx, Object inside) { return new Mark(cx.env.handlers(), (Boolean) inside); }
 
-    /** {@code effects} are their names, with a {@code |} between. */
+    /** {@code effects} is what {@link Node.Effects#of} reads. */
     public static Object run(Ctx cx, Object mark, Object effects, Object body, Pos pos) {
         Mark m = (Mark) mark;
         Env env = cx.env;
@@ -53,8 +52,8 @@ public final class Past extends Machine {
         if (first != null && first.isPast(m.node, m.inside, effects)) return Code.call(cx, (Fn) body, pos);
         Last last = m.last;
         if (last != null && last.from == env && last.effects == effects) return new Past(last.to, (Fn) body, pos).start(cx);
-        Set<String> names = SETS.get(effects);
-        if (names == null) names = SETS.computeIfAbsent((String) effects, e -> Set.of(e.split("\\|")));
+        Node.Effects names = SETS.get(effects);
+        if (names == null) names = SETS.computeIfAbsent((String) effects, Node.Effects::of);
         boolean any = false;
         for (Node n = first; n != null; n = n.next) {
             if (!m.inside && n == m.node) break;

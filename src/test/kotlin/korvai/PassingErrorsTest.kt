@@ -17,10 +17,11 @@ class PassingErrorsTest : KorvaiTest() {
     fun `an error gets to the innermost case that takes it`() {
         val first = Integer.getInteger("korvai.first", 0)
         var passed = 0
+        var past = 0
         for (seed in first until first + Integer.getInteger("korvai.programs", 300)) {
             val model = Model(Random(seed))
-            val functions = List(3) { model.body(4) }
-            val source = model.prefix + functions.mapIndexed { i, f -> "fun p$i() = { ${f.text} }\n" }.joinToString("") +
+            val functions = List(3) { model.start(4) }
+            val source = model.prefix + model.own.joinToString("") + functions.mapIndexed { i, f -> "fun p$i() = { ${f.text} }\n" }.joinToString("") +
                 functions.mapIndexed { i, f -> "  println(${model.all(i, f.errors)}.toString)\n" }.joinToString("", "fun main() = {\n", "}\n")
             val expected = functions.joinToString("") { f ->
                 model.out.clear()
@@ -40,8 +41,9 @@ class PassingErrorsTest : KorvaiTest() {
             }
             if (bytes.toString() != expected) throw AssertionError("seed $seed prints\n$bytes\ninstead of\n$expected\n$source")
             passed += model.passed
+            past += model.past
         }
-        println("errors that passed a recover: $passed")
+        println("errors that passed a recover: $passed, and of a callback: $past")
     }
 
     private val two = "record A(n: Int)\ntype B = B\nfun a(): Int / {Fail[A]} = fail(A(4))\nfun b(): Int / {Fail[B]} = fail(B)"
@@ -103,14 +105,25 @@ class PassingErrorsTest : KorvaiTest() {
 
     /** The `recover` [to] has a result. */
     private class Jump(val to: Handler, val value: Int) : Exception()
-    private class Ended(val edge: Edge, val error: Error) : Exception()
+    /** With [to], the error still has to go past the handlers up to there. */
+    private class Ended(val edge: Edge, val error: Error, val to: Around?) : Exception()
+
+    /** A callback runs in here. Its errors that are not [named] go past the handlers up to [to], which is what is around the function that it was passed to. */
+    private class Past(val named: Set<Int>, val to: Around?, override val next: Around?) : Around()
 
     private class Code(val text: String, val errors: Set<Int>, val run: (Around?) -> Int)
 
     private class Model(val r: Random) {
         val out = ArrayList<String>()
         var passed = 0
+        var past = 0
         private var lines = 0
+
+        /** Functions that take a callback. */
+        val own = ArrayList<String>()
+
+        /** The callback of the function that is being made, if it has one. */
+        private var callback: Code? = null
 
         private val types = listOf("E0", "E1", "G[Int]", "String", "Int", "Invalid[V]", "Invalid[List[V]]", "Invalid[Date]")
 
@@ -139,17 +152,20 @@ class PassingErrorsTest : KorvaiTest() {
         fun all(function: Int, errors: Set<Int>) =
             if (errors.isEmpty()) "p$function()" else "recover({ p$function() }) { ${errors.joinToString("\n") { "x: ${types[it]} -> ${1000 * it} + (${shown[it]})" }} }"
 
-        private fun fail(e: Error, at: Around?): Nothing {
+        private fun fail(e: Error, at: Around?, upTo: Around? = null): Nothing {
             val left = ArrayList<Finally>()
             var a = at
+            var to = upTo
             while (true) {
+                if (a === to) to = null
                 when (a) {
+                    is Past -> if (to == null && e.type !in a.named) to = a.to
                     is Finally -> left += a
                     is Edge -> {
                         left.forEach { it.run(it.next) }
-                        throw Ended(a, e)
+                        throw Ended(a, e, to)
                     }
-                    is Handler -> if (e.type in a.takes) break else passed++
+                    is Handler -> if (to != null) past++ else if (e.type in a.takes) break else passed++
                     null -> error("nothing takes it")
                 }
                 a = a.next
@@ -164,11 +180,14 @@ class PassingErrorsTest : KorvaiTest() {
 
         private fun say(): Code = "${lines++}".let { s -> Code("say(\"$s\")", emptySet()) { out += s; 0 } }
 
-        private fun part(depth: Int): Code = when (r.nextInt(if (depth == 0) 5 else 20)) {
+        private fun part(depth: Int): Code = when (r.nextInt(if (depth == 0) if (callback == null) 5 else 7 else 24)) {
             0 -> say()
             1 -> Code("nap()", emptySet()) { 1 }
             2, 3, 4 -> { val t = r.nextInt(types.size); val n = r.nextInt(1, 9); Code("f$t($n)", setOf(t)) { fail(Error(t, n), it) } }
-            5, 6, 7, 8 -> recover(depth)
+            5, 6 -> callback ?: if (depth == 0) say() else recover(depth)
+            7, 8 -> recover(depth)
+            20, 21 -> parts(depth)
+            22 -> if (callback == null) own(depth) else parts(depth)
             9, 10 -> { val b = body(depth - 1); val c = quiet(); Code("try { ${b.text} } finally { ${c.text}; () }", b.errors) { a -> b.run(Finally(a) { c.run(it) }).also { c.run(a) } } }
             11 -> body(depth - 1).let { b -> Code("apply({ ${b.text} })", b.errors, b.run) }
             12 -> over(depth)
@@ -176,7 +195,7 @@ class PassingErrorsTest : KorvaiTest() {
             14 -> body(depth - 1).let { b -> Code("scope { ${b.text} }", b.errors, b.run) }
             15 -> body(depth - 1).let { b -> Code("race([{ ${b.text} }, { Clock.sleep(1.minute); 5 }])", b.errors) { a ->
                 val edge = Edge(a)
-                try { b.run(edge) } catch (e: Ended) { if (e.edge === edge) fail(e.error, a) else throw e }
+                try { b.run(edge) } catch (e: Ended) { if (e.edge === edge) fail(e.error, a, e.to) else throw e }
             } }
             16 -> body(depth - 1).let { b -> Code("(handle { op() + apply({ ${b.text} }) } with Op { op() -> resume(2) })", b.errors) { a -> 2 + b.run(a) } }
             17, 18 -> forked(depth)
@@ -213,6 +232,64 @@ class PassingErrorsTest : KorvaiTest() {
             }
         }
 
+        /** Some `with` parts. Each gets what those above it fail with too. */
+        private fun parts(depth: Int, inside: Code = body(depth - 1)): Code {
+            var c = inside
+            if (c.errors.isEmpty()) return c.let { Code("apply({ ${it.text} })", it.errors, it.run) }
+            val ops = r.nextInt(3) == 0
+            val first = c
+            if (ops) c = Code(first.text, first.errors) { a -> 1 + first.run(a) }
+            val text = StringBuilder(if (ops) "(handle { op() + apply({ ${first.text} }) }" else "(handle { ${first.text} }")
+            var asks = ops
+            for (i in 0..r.nextInt(3)) {
+                val inner = c
+                if (inner.errors.isEmpty()) break
+                if (asks && r.nextInt(3) == 0) {
+                    text.append("\nwith Op { op() -> resume(1) }")
+                    asks = false
+                }
+                val rest = r.nextInt(6) == 0
+                val t = inner.errors.random(r)
+                val case = part(if (r.nextInt(3) == 0) depth - 1 else 0)
+                val explicit = r.nextInt(4) == 0
+                val answer = if (rest) "{ println(\"rest\"); ${case.text} }" else "{ println(\"part \${${shown[t]}}\"); ${case.text} }"
+                text.append(if (rest) "\nwith _ -> $answer" else if (explicit) "\nwith Fail[${types[t]}] { fail(x) -> $answer }" else "\nwith x: ${types[t]} -> $answer")
+                c = Code("", (if (rest) emptySet() else inner.errors - t) + case.errors) { a ->
+                    recovering(Handler(if (rest) types.indices.toSet() else setOf(t), a) { e, at -> out += if (rest) "rest" else "part ${e.n}"; case.run(at) }, inner.run)
+                }
+            }
+            if (asks) text.append("\nwith Op { op() -> resume(1) }")
+            return Code("$text)", c.errors, c.run)
+        }
+
+        /** Half of all programs begin with such a function, as the first error is what ends most of them. */
+        fun start(depth: Int): Code = if (r.nextBoolean()) own(depth) else body(depth)
+
+        /** Something that calls [g] inside of some handlers, or [body]. */
+        private fun around(g: Code, depth: Int): Code {
+            if (r.nextInt(4) == 0) return body(depth)
+            val b = part(0).let { p -> if (r.nextBoolean()) Code("${g.text}; ${p.text}", g.errors + p.errors) { a -> g.run(a); p.run(a) } else Code("${p.text}; ${g.text}", g.errors + p.errors) { a -> p.run(a); g.run(a) } }
+            return parts(depth, parts(depth, b))
+        }
+
+        /** A function of its own with a callback that names some of its errors, which its handlers get, while all others go to whoever calls it. */
+        private fun own(depth: Int): Code {
+            val b = body(depth - 1)
+            val named = types.indices.filterTo(HashSet()) { r.nextInt(if (it in b.errors) 2 else 8) == 0 }
+            var outside: Around? = null
+            callback = Code("g()", named) { at -> b.run(Past(named, outside, at)) }
+            val f = around(callback!!, depth)
+            callback = null
+            val name = "own${own.size}"
+            own += "fun $name[e](g: () -> Int / ${if (named.isEmpty()) "e" else "{Fail[${named.joinToString(" | ") { types[it] }}] | e}"}) = { ${f.text} }\n"
+            // If it never calls it, its type says so.
+            return Code("$name({ ${b.text} })", f.errors + if ("g()" in f.text) b.errors - named else emptySet()) { a ->
+                val before = outside
+                outside = a
+                try { f.run(a) } finally { outside = before }
+            }
+        }
+
         /** A fiber whose errors go to its scope, past a `recover` in between that is for another type. */
         private fun forked(depth: Int): Code {
             val b = body(depth - 1)
@@ -229,7 +306,7 @@ class PassingErrorsTest : KorvaiTest() {
                         // First what waits for it is cancelled.
                         s.run(inside)
                         passed++
-                        fail(e.error, a)
+                        fail(e.error, a, e.to)
                     }
                     s.run(inside)
                     fail(Error(t, 7), inside)

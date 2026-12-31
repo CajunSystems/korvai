@@ -48,7 +48,8 @@ fun sold(cups: Int, customers: List[String]) = {
 }
 
 fun main() =
-  println("sold ${sold(2, ["ann", "bob", "cem"])} cups to 3 customers")
+  handle println("sold ${sold(2, ["ann", "bob", "cem"])} cups to 3 customers")
+  with e: AskError -> println("the shop does not answer: ${e}")
 
 property "never sells a cup that is not there" {
   forAllSeeds(1_000) { seed ->

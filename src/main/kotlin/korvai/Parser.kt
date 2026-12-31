@@ -675,9 +675,31 @@ class Parser(private val toks: List<Token>) {
     }
 
     private fun handle(pos: Pos): Expr {
-        val body = if (at("{")) block() else nested(true) { expr() }
-        expect("with")
-        val effect = upper("an effect name")
+        val inner = at("handle")
+        var e = if (at("{")) block() else nested(true) { expr() }
+        if (!at("with")) {
+            if (inner) throw KorvaiError(tok.pos, "expected 'with', as those above belong to the inner 'handle'", "write one 'handle', which can have several 'with' parts")
+            fail("expected 'with'")
+        }
+        // Each is around all that is above it.
+        var at = pos
+        while (accept("with")) {
+            e = if (tok.type == T.LOWER) errorPart(e, at) else effectPart(e, at)
+            at = tok.pos
+        }
+        return e
+    }
+
+    /** `with x: A -> ...` is `recover` for one case. */
+    private fun errorPart(body: Expr, pos: Pos): Expr {
+        val name = tok.pos
+        val param = Param(lower("a name for the error"), if (accept(":")) type() else null, null, name)
+        expect("->")
+        return Call(Name("\$recover", pos), listOf(Lambda(emptyList(), body, body.pos), Lambda(listOf(param), bodyExpr(), name)).map { Arg(null, it) }, pos)
+    }
+
+    private fun effectPart(body: Expr, pos: Pos): Expr {
+        val effect = upper("an effect name, or a name for an error, as in: with x: NotFound -> ...")
         val args = if (at("[")) typeArgs() else emptyList()
         expect("{")
         val clauses = ArrayList<Clause>()

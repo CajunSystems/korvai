@@ -119,7 +119,7 @@ class LibrariesTest {
         // The tests do without.
         val m = load(source)
         m.tests.forEach(program(m)::runTest)
-        assertContains(brief(assertFailsWith<Failure> { run(source) }.error), "No suitable driver")
+        run(source).let { assertTrue(it.startsWith("no database: ") && "No suitable driver" in it, it) }
     }
 
     @Test

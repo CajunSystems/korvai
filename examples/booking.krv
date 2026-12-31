@@ -121,11 +121,13 @@ fun evening(bad: Boolean): Evening / {Actors, Fiber, Clock, Random, Supervision,
   Evening(outcomes, held, paid, sold)
 }
 
-fun main() = {
-  val e = evening(bad = false)
-  e.outcomes.forEach { o -> { val (who, outcome) = o; println("${who}: ${outcome}") } }
-  println("sold: ${e.sold}")
-}
+fun main() =
+  handle {
+    val e = evening(bad = false)
+    e.outcomes.forEach { o -> { val (who, outcome) = o; println("${who}: ${outcome}") } }
+    println("sold: ${e.sold}")
+  }
+  with e: AskError -> println("the box office does not answer: ${e}")
 
 property "no seat is sold twice, held for ever or paid for in vain" {
   forAllSeeds(2_000) { seed -> {

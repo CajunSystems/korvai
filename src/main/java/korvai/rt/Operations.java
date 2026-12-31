@@ -74,7 +74,7 @@ public final class Operations {
             n = ((Node) past).next;
         }
         Handler h = Node.ofFailure(n, error);
-        return h == null ? new Failure(error, pos, Node.leftToPass(n)) : new Aborted(h, error, pos, cx.env.region());
+        return h == null ? new Failure(error, pos, Node.leftToPass(n, error)) : new Aborted(h, error, pos, cx.env.region());
     }
 
     // ---- Console, Clock and Random ----

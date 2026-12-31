@@ -1,11 +1,13 @@
 // Three customers want tea, and the database has two cups left.
 // Run it with the jar of a database: --class-path h2.jar. The tests need none.
 
-fun main() = withStock("jdbc:h2:mem:shop;DB_CLOSE_DELAY=-1") {
-  add("tea", 2)
-  val said = par(["ann", "bob", "cem"]) { who -> serve(who, "tea") }
-  said.forEach { s -> println(s) }
-}
+fun main() =
+  handle withStock("jdbc:h2:mem:shop;DB_CLOSE_DELAY=-1") {
+    add("tea", 2)
+    val said = par(["ann", "bob", "cem"]) { who -> serve(who, "tea") }
+    said.forEach { s -> println(s) }
+  }
+  with e: JavaError -> println("no database: ${e}")
 
 fun serve(who: String, item: String): String / {Stock} =
   if take(item) { "${who} gets ${item}" } else { "sorry ${who}, no ${item} left" }

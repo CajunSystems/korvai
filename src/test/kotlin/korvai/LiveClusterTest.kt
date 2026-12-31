@@ -399,10 +399,10 @@ class LiveClusterTest : KorvaiTest() {
               match receive() { End(Down(Failed(_))) -> println("failed"); End(Down(Crashed(s))) -> println("crashed"); _ -> println("?") }
             }
             fun wait(n: Int): Unit / {Cluster, Clock} = if nodes().size < n { sleep(20.millis); wait(n) }
-            fun main() = {
+            fun main() = handle {
               wait(2)
               if node() == Node("a") { end(true); end(false) } else { sleep(4.seconds) }
-            }
+            } with e: SpawnError -> println(e.toString)
         """
         val b = start(source, config("b", home))
         val a = start(source, config("a", home))
@@ -540,7 +540,7 @@ class LiveClusterTest : KorvaiTest() {
                 fun twice(s: String, n: Int): String = if n == 0 { s } else { twice(s + s, n - 1) }
                 fun many(to: Ref[Msg], text: String, n: Int): Unit / {Actors} = if n > 0 { send(to, Data(text)); many(to, text, n - 1) }
                 fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(1.millis); await(n) }
-                fun main() = {
+                fun main() = handle {
                   await(2)
                   if node() == Node("a") { await(1) } else {
                     val s = spawnOn(Node("a"), sink, 0)
@@ -548,7 +548,7 @@ class LiveClusterTest : KorvaiTest() {
                     scope { [1, 2, 3, 4].forEach { _ -> fork { many(s, text, 50) } } }
                     println(recover({ ask(s, { to -> Total(to) }, 15.seconds).toString }) { t -> t.toString })
                   }
-                }
+                } with e: SpawnError -> println(e.toString)
             """
             val a = start(source, config("a", home))
             val b = start(source, config("b", home))
@@ -568,7 +568,7 @@ class LiveClusterTest : KorvaiTest() {
             fun twice(s: String, n: Int): String = if n == 0 { s } else { twice(s + s, n - 1) }
             fun many(to: Ref[String], text: String, end: Instant): Unit / {Actors, Clock} = if Clock.now() < end { send(to, text); many(to, text, end) }
             fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(1.millis); await(n) }
-            fun main() = {
+            fun main() = handle {
               await(2)
               if node() == Node("a") { await(1) } else {
                 val s = spawnOn(Node("a"), sink, 0)
@@ -577,7 +577,7 @@ class LiveClusterTest : KorvaiTest() {
                 scope { [1, 2, 3, 4].forEach { _ -> fork { many(s, text, end) } } }
                 println(nodes().size.toString)
               }
-            }
+            } with e: SpawnError -> println(e.toString)
         """
         val a = start(source, config("a", home))
         val b = start(source, config("b", home))
