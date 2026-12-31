@@ -40,6 +40,8 @@ Whoever has a `Signup` has a good one. No function that takes one checks it agai
 - **A rule is pure.** It cannot print, wait, fail or ask a server, and the checker says so if it tries. "This address is not taken yet" is
   no rule, as it can be true now and false in a second.
 - **All rules are asked, whatever the others say.** In JSON, a record is only asked if all that is inside it is good.
+- **Making values by hand stops at the first one that is not valid.** `Signup(Email(a), Stay(b, c))` is three calls, and an error of the first ends all that comes after it, as everywhere. The same goes for
+  `inputs.map(Email)`. It has all broken rules of that one value, and nothing about the others. `parseJson` and `to` go through all of the JSON and have the problems of every value in it, 20 at most.
 - **A rule that panics is broken.** The fields often come from outside, and no request may end a server. So one rule can count on another:
 
   ```korvai
@@ -122,7 +124,7 @@ type BuiltinError =
 
 | | When | `message` |
 | --- | --- | --- |
-| `Broken("id > 0")` | A rule without `else` is broken | `does not meet id > 0` |
+| `Broken("id > 0")` | A rule without `else` is broken, or one that panics, and then with the reason | `does not meet id > 0` |
 | `MissingField` | JSON has no such field, and it is no `Option` | `this is missing` |
 | `Expected("Int", "\"x\"")` | JSON has something else there, or the program makes a `Date(y, m, d)` or a `Time(h, m)` that does not exist | `expected Int, found "x"`, `expected a day that exists, found 2026-2-30` |
 | `Unreadable(...)` | The text is no JSON at all, or the bytes are no text. Also an error from another node whose type is not here | What is wrong with it, or the text of that error |
@@ -133,7 +135,7 @@ They have good texts already, so most programs need one case for all: `x: Builti
 x: BuiltinError -> match x { MissingField -> "please fill this in"; _ -> p.message }
 ```
 
-A rule with an `else` never gives a `Broken`. Whoever wants no text of Korvai for a rule gives it an `else`.
+A rule with an `else` gives a `Broken` only if it [panics](#rules) and no other rule says what is wrong. Whoever wants no text of Korvai for a rule gives it an `else`, and a condition that cannot panic.
 
 ### Taking errors out by their type
 
@@ -210,6 +212,22 @@ fun formText(p: Problem[Signup]): String = match p.error {
 
 `Fail[Invalid[EmailError | StayError]]` would change in every function that calls one of them, with each new field. `Fail[Invalid[Signup]]` says the same to the compiler and stays as it is.
 
+### What a new rule changes for others
+
+For whoever uses a `pub` record or value of a library, a new rule is not always the same kind of change:
+
+| The new rule | What does not compile any more |
+| --- | --- |
+| **The first one of its type** | Calls of the constructor and of `copy`, where nothing handles or names the `Fail[Invalid[T]]` that they have now. Rows with `parseJson` had it already and stay |
+| **Its error has a type that the record did not give before,** also through a new field | Each `match` on an error of the record, or of one that contains it, without `_` |
+| **Its error is a new constructor of a type that was there** | Each `match` on that type without `_` |
+| **Its error was there already,** or it has no `else`, as the other rules | Nothing in rows and cases |
+
+- **Constants that break the rule do not compile** in any of these cases. That is a mistake found, and not one made.
+- **While it runs, less is valid,** whatever compiles: JSON that was good before may not be read any more, and nodes with other rules [refuse each other's messages](#where-it-is-checked) of this type.
+- **Who wants to be told of a new error leaves out the `_`,** and who wants to go on compiling writes one.
+- **A library that wants to stay free to change its rules** keeps the `Invalid` inside, and fails with [one type of its own](https://cajunsystems.github.io/korvai/errors/#one-type-for-a-library), which `mapFail` makes of it.
+
 ## How it works
 
 - **The parser** makes two functions of the rules, which no program can name. One takes the fields and gives the errors of what is broken. The other calls it and then makes
@@ -241,7 +259,7 @@ fun report(total: Int, count: Int): String =
   if count > 0 { average(total, count).toString } else { "none" }
 ```
 
-In `report` nothing can fail, so nothing is in its row. Without the `if`, `average` would perform `Fail[Invalid[Email]]`, as `Email(input)` does. In this order, each useful alone:
+In `report` nothing can fail, so nothing is in its row. Without the `if`, `average` would have a `Fail` in its row, as `Email(input)` does. In this order, each useful alone:
 
 1. **Rules on parameters.** `where` after the types, checked at the call as for a record, and by the compiler for constants. No proofs yet.
 2. **What the program has asked already.** After `if n > 0`, a `match` or a rule of the value's own type, the compiler knows it, and a call that needs just that has no `Fail`.

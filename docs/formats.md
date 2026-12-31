@@ -25,6 +25,7 @@ Ordinary functions. `where` does not change for them, and they work everywhere e
 | `text.isEmail` | As browsers check `<input type="email">`. Only a message to it shows whether an address exists |
 | `text.isUrl` | A whole `http` or `https` URL with a host |
 | `text.isUuid` | `8-4-4-4-12` hexadecimal digits, in any case |
+| `text.isTimeZone` | Whether `date.at` and `instant.toDate` know such a zone: `Europe/Paris`, `UTC`, `+02:00` |
 | `text.toLower`, `text.toUpper` | The same in every country, so never with the rules for Turkish |
 
 - **A pattern takes time in proportion to the text.** The engine of Java can take hours for 40 characters that somebody has chosen well, and checks are for what
