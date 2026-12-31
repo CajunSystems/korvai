@@ -6,10 +6,18 @@ import korvai.Pos;
 import korvai.Unwind;
 
 /**
- * Calls of Java that may block. Each gets a virtual thread of its own, while its fiber pauses and the worker does something else. But
- * if there is nothing else to do, a method of Java blocks the worker's thread, as waking two others takes longer than most calls.
+ * Calls of Java that may block. Each gets a thread of its own, a virtual one on a JVM, while its fiber pauses and the worker does
+ * something else. But if there is nothing else to do, a method of Java blocks the worker's thread, as waking two others takes longer
+ * than most calls.
  */
 public final class Blocking {
+    /**
+     * In a native executable a virtual thread that was interrupted and has to wait for a {@code synchronized} block never lets go of
+     * its carrier: GraalVM 25 parks it again and again without clearing the interrupt, so that it returns at once. As many of them as
+     * there are processors keep all others from running, among them the one whose turn it is to have the lock, for good.
+     */
+    private static final boolean VIRTUAL = System.getProperty("org.graalvm.nativeimage.imagecode") == null;
+
     private Blocking() { }
 
     /** Gives what {@code call} does, or throws what it throws. If this is cancelled, that is interrupted, and this waits for its end. */
@@ -107,7 +115,12 @@ public final class Blocking {
         @Override Object go(Ctx cx, Object v, Exit x) {
             switch (at++) {
                 case 0 -> {
-                    thread = Thread.startVirtualThread(this);
+                    if (VIRTUAL) thread = Thread.startVirtualThread(this);
+                    else {
+                        thread = new Thread(null, this, "blocking call");
+                        thread.setDaemon(true);
+                        thread.start();
+                    }
                     return pause(cx, end);
                 }
                 case 1 -> {

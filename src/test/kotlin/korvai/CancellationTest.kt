@@ -2,11 +2,16 @@ package korvai
 
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
-import java.time.Duration
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+
+/** Begins a line that says what the test is at, for when it does not end. */
+private const val STEP = "at: "
 
 /**
  * Ends a computation in every way, while it waits for everything that a fiber can wait for, with everything in its `finally` block
@@ -261,15 +266,32 @@ class CancellationTest : KorvaiTest() {
         val bytes = ByteArrayOutputStream()
         val out = PrintStream(bytes, true)
         val module = Korvai.load("test.krv", source)
-        val e = try {
-            // What a `finally` block fails with that nobody waits for goes to the other stream.
-            assertTimeoutPreemptively(Duration.ofSeconds(seconds)) { program(module, Host(out, PrintStream(ByteArrayOutputStream()))).runMain() }
-            ""
-        } catch (e: Throwable) {
-            if (e is Exit) Natives.describe(e) else e.toString()
+        val (steps, said) = { bytes.toString().lines().partition { it.startsWith(STEP) } }.let { read ->
+            val program = FutureTask {
+                // What a `finally` block fails with that nobody waits for goes to the other stream.
+                program(module, Host(out, PrintStream(ByteArrayOutputStream()))).runMain()
+            }
+            val thread = Thread.ofPlatform().daemon().name("test-program").start(program)
+            try {
+                program.get(seconds, TimeUnit.SECONDS)
+            } catch (e: ExecutionException) {
+                out.println((e.cause as? Exit)?.let { Natives.describe(it) } ?: e.cause.toString())
+            } catch (_: TimeoutException) {
+                val at = threads()
+                thread.interrupt()
+                thread.join(10_000)
+                // To the log, as an executable shows only the beginning of what a test fails with.
+                println("not done after $seconds seconds, in ${read().first.lastOrNull()}, ${if (thread.isAlive) "and still running 10 seconds after it was cancelled" else "but it could be cancelled"}\n$at")
+                out.println("not done after $seconds seconds, in ${read().first.lastOrNull()}; the log has all threads")
+            }
+            read()
         }
-        assertEquals("done\n", bytes.toString().lines().let { l -> if (l.size > 60) l.take(60) + "and ${l.size - 60} more" else l }.joinToString("\n") + e)
+        assertEquals("done\n", said.let { l -> if (l.size > 60) l.take(60) + "and ${l.size - 60} more" else l }.joinToString("\n"), steps.lastOrNull())
     }
+
+    /** Where all threads are that are not virtual, those at the same place together. */
+    private fun threads() = Thread.getAllStackTraces().entries.groupBy({ (t, at) -> "${t.state}\n" + at.take(25).joinToString("\n") { "    $it" } }, { it.key.name })
+        .entries.joinToString("\n") { (at, names) -> "${names.size} threads, ${names.take(8).joinToString()}: $at" }
 
     @Test
     fun `every end of every wait runs every finally block`() = run(
@@ -297,6 +319,7 @@ class CancellationTest : KorvaiTest() {
             fun main() = {
               val alone = ${(liveWaits + liveEnds + liveCleanups).keys.joinToString(", ", "[", "]") { "\"$it\"" }}
               waits().forEach { y -> val (wait, w) = y
+                println("$STEP${'$'}{wait}")
                 par(ends()) { x -> val (end, by) = x; par(cleanups()) { z -> val (cleanup, c) = z; val apart = [end, wait, cleanup].filter { s -> alone.contains(s) }.size < 2; if apart { check(end, wait, cleanup, cell(by, w, c)) } } }
               }
               println("done")
