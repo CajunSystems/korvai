@@ -495,6 +495,7 @@ class LiveClusterTest : KorvaiTest() {
             fun main() = {
               await(2)
               if node() == Node("a") { await(1) } else {
+                Clock.sleep(200.millis) // long enough to be noticed
                 val told = recover({
                   val s = spawnOn(Node("a"), remote, 0)
                   [broken("a", 5), broken("ab", 1)].map({ e -> ask(s, { to -> Broken(e, to) }, 5.seconds) }).toString
