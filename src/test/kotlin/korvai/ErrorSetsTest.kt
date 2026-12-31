@@ -179,6 +179,7 @@ class ErrorSetsTest {
                 val lines = functions.mapIndexed { i, f -> "fun p$i() = { ${text(f, r)} }" }
                 val written = known.mapIndexed { i, e -> "fun q$i(): Int${row(e, r)} = p$i()" }
                 val source = prefix + (lines + written).shuffled(r).joinToString("\n") + "\nfun main() = ()\n"
+                System.getenv("KORVAI_TRACE")?.let { java.io.File(it).writeText("// $seed\n$source") }
                 val found = mistakes(source)
                 if (found.isEmpty() != right) fail("seed $seed: right is $right, but $found\n$source")
                 val i = known.indices.filter { known[it].isNotEmpty() }.randomOrNull(r)
