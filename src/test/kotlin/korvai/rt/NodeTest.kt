@@ -93,7 +93,7 @@ class CodecTest {
         fun problem(n: ClusterNode, error: Any?) = DataV(n.constructor("prelude.Problem", "Problem")!!, arrayOf("a.b", error))
         val n = node(shapes)
         fun box(w: Long) = DataV(n.constructor("Shape", "Box")!!, arrayOf(w, DataV(n.constructor("prelude.Option", "None")!!, emptyArray())))
-        val day = DataV(n.constructor("prelude.RuleError", "NoSuchDay")!!, emptyArray())
+        val day = DataV(n.constructor("prelude.BuiltinError", "NoSuchDay")!!, emptyArray())
         val v = DataV(n.constructor("prelude.Invalid", "Invalid")!!, arrayOf(persistentListOf<Any?>(problem(n, box(1)), problem(n, day), problem(n, box(2)))))
         fun read(by: ClusterNode) = Decoder(encode(TupleV(arrayOf(v, 7L)), n), by).let { d -> show(d.value()).also { assertTrue(d.atEnd()) } }
         assertEquals("(Invalid([Problem(\"a.b\", Box(1, None)), Problem(\"a.b\", NoSuchDay), Problem(\"a.b\", Box(2, None))]), 7)", read(node(shapes, "b")))

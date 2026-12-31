@@ -68,17 +68,17 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 ## What it fails with
 
 ```korvai
-record Problem(at: String, error: AnyError)
+record Problem(at: String, error: RuleError)
 record Invalid(problems: List[Problem])
 
-type RuleError =                               // what Korvai gives itself
+type BuiltinError =                            // what Korvai gives itself
   | Broken(rule: String)                       // a rule without else
   | MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
   | NoSuchDay | NoSuchTime
   | Described(text: String)
 ```
 
-`parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place. An `AnyError` is an error of
+`parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place. A `RuleError` is an error of
 any type, and is only taken out by its type:
 
 ```korvai
@@ -103,18 +103,18 @@ recover({ register(signup(body)) }) { e ->
   handle it.
 - **Taking out one type says nothing about the others.** Whoever only asks for `EmailError` does not see a `StayError`. Pass on what is left, or say `e.message`, which has all of them.
 - **Between nodes** an error goes along in its `Problem`. Where the other node does not have its type, has another version of it, or has nothing that gives it as an error, its text arrives, as
-  a `Described(text)`. An `AnyError` by itself cannot be sent.
+  a `Described(text)`. A `RuleError` by itself cannot be sent.
 
 ### One match for all errors
 
-An `AnyError` can be of any type that something in the program gives as an error. The compiler knows them all, so a `match` has to cover them:
+A `RuleError` can be of any type that something in the program gives as an error. The compiler knows them all, so a `match` has to cover them:
 
 ```korvai
 // Once for the whole program: complete, no _
 fun text(p: Problem): String = match p.error {
-  x: EmailError -> match x { NotAnEmail -> "this is no email address"; Blocked(d) -> "we take no addresses of ${d}" }
-  x: StayError  -> match x { Backwards -> "this ends before it starts"; TooLong(n) -> "${n} nights are too many" }
-  x: RuleError  -> p.message
+  x: EmailError   -> match x { NotAnEmail -> "this is no email address"; Blocked(d) -> "we take no addresses of ${d}" }
+  x: StayError    -> match x { Backwards -> "this ends before it starts"; TooLong(n) -> "${n} nights are too many" }
+  x: BuiltinError -> p.message
 }
 
 // Where one type matters: the rest goes on to the function above
@@ -131,7 +131,7 @@ errors.krv:2:32: error: match does not cover PhoneError, which Phone gives (sign
    = fix: add a case for x: PhoneError, or end with _
 ```
 
-- **Nobody declares the set.** It is every type after an `else`, and `RuleError`. The row stays `Fail[Invalid]`.
+- **Nobody declares the set.** It is every type after an `else`, and `BuiltinError`. The row stays `Fail[Invalid]`.
 - **A case with an `if` does not count,** as everywhere. Such a case can also be inside of others: `Problem("email", x: EmailError) -> ...`.
 - **A case for a type that nothing gives is allowed.** A test or a second program can load less of the same code. `e.errors[Type]` is an error there, as it can only be a mistake.
 - **An error type of a `pub` record or value is `pub` too.** Otherwise the one `match` could not name it.

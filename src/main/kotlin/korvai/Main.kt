@@ -52,7 +52,7 @@ object Korvai {
         }
 
     /**
-     * What is wrong with the errors that an `AnyError` can be, which are only known now that all modules are: a `match` without a
+     * What is wrong with the errors that a `RuleError` can be, which are only known now that all modules are: a `match` without a
      * case for one, or a question for a type that nothing gives. Without a `main`, somebody else may give that.
      */
     private fun errors(main: Module): List<KorvaiError> {
@@ -60,7 +60,7 @@ object Korvai {
         val given = LinkedHashMap<TypeDecl, String>()
         for (m in modules) m.given.forEach(given::putIfAbsent)
         // Every program can get these from JSON or from another node. They come last, so that a type of the program is missed first.
-        val own = prelude.types.getValue("RuleError")
+        val own = prelude.types.getValue("BuiltinError")
         given.remove(own)
         given[own] = "which Korvai gives itself"
         for (d in given.keys) d.ctors.forEach { it.tag.isError = true }

@@ -1,6 +1,6 @@
 package korvai
 
-/** Pattern-match coverage (Maranget's usefulness check). [errors] are all types that an `AnyError` can have, or null if they are not known yet. */
+/** Pattern-match coverage (Maranget's usefulness check). [errors] are all types that a `RuleError` can have, or null if they are not known yet. */
 class Exhaustive(private val errors: List<TypeDecl>? = null) {
     /** An example value that no row of [rows] matches, or null if there is none. */
     fun missing(rows: List<Pattern>): String? = witness(rows.map { listOf(it) }, 1)?.single()

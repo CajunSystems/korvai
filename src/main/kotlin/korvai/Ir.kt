@@ -83,7 +83,7 @@ class IrArm(val steps: List<Step>, val guard: Ir?, val body: Ir)
 sealed class Step
 class TestCtor(val value: Local, val ctor: CtorDecl, val owner: String) : Step()
 
-/** That an `AnyError` is of the type with the id [type]. */
+/** That a `RuleError` is of the type with the id [type]. */
 class TestType(val value: Local, val type: String) : Step()
 class TestLit(val value: Local, val literal: Any) : Step()
 

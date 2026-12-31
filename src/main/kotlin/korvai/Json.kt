@@ -21,7 +21,7 @@ private fun StringBuilder.quote(s: String) {
     append('"')
 }
 
-/** A text that is not JSON, or not the JSON that was expected. Each of [problems] is where it is and an `AnyError`. */
+/** A text that is not JSON, or not the JSON that was expected. Each of [problems] is where it is and a `RuleError`. */
 class JsonProblems(val problems: List<Pair<String, Any?>>) : RuntimeException(null, null, false, false)
 
 /** Text, values of the prelude's type `Json`, and values of the types that a [JsonShape] describes. [constructor] finds one by its type and name. */

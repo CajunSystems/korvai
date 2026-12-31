@@ -198,7 +198,7 @@ class Checker {
         d as FunDecl
         d.ruled?.let { c ->
             val s = ctors.getValue(c)
-            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("AnyError"))), REmpty)
+            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("RuleError"))), REmpty)
             else TFun(s.type.params, s.type.result, invalid())
             funs[d] = Scheme(s.vars, type, d.params)
             return true
@@ -533,7 +533,7 @@ class Checker {
             is TCon -> when {
                 // It takes the text of its error along, for nodes that do not know the type.
                 isCon(p, "Problem") -> null
-                isCon(p, "AnyError") -> "an AnyError by itself, which can only be sent in a Problem"
+                isCon(p, "RuleError") -> "a RuleError by itself, which can only be sent in a Problem"
                 isCon(p, "Task") -> "a Task, which belongs to its scope"
                 else -> p.args.firstNotNullOfOrNull { problem(it, inField) } ?: if (!seen.add(p.decl)) null else p.decl.ctors.firstNotNullOfOrNull { c ->
                     ctors.getValue(c).type.params.zip(c.params).firstNotNullOfOrNull { (ft, f) -> problem(ft, true)?.let { "$it (in ${c.name}.${f.name})" } }
@@ -1028,8 +1028,8 @@ class Checker {
             }
             is LitPat -> if (isCon(t, "Any")) p.onAny = true else expect(literal(p.value), t, p.pos)
             is TypePat -> {
-                if (prune(t).let { it is TCon && !isCon(it, "AnyError") || it is TTuple || it is TFun }) error(p.pos, "a case with a type is for an AnyError, but this is a value of type ${TypePrinter().show(t)}")
-                else expect(con("AnyError"), t, p.pos)
+                if (prune(t).let { it is TCon && !isCon(it, "RuleError") || it is TTuple || it is TFun }) error(p.pos, "a case with a type is for a RuleError, but this is a value of type ${TypePrinter().show(t)}")
+                else expect(con("RuleError"), t, p.pos)
                 val d = module.type(p.type)
                 val type = if (d == null) Var(false) else TCon(d, d.typeParams.map { Var(isRowName(it)) })
                 val why = if (d == null) "unknown type '${p.type}'" else if (d.typeParams.isEmpty()) noError(type) else "${p.type} is no type for an error, as it has type parameters"
@@ -1326,7 +1326,7 @@ class Checker {
         return when {
             t !is TCon || t.decl.ctors.isEmpty() -> "$shown is no type for an error"
             t.args.isNotEmpty() -> "$shown is no type for an error, as it has type parameters"
-            t.decl.pos.file == Natives.PRELUDE && t.decl.name != "RuleError" -> "$shown is no type for an error, as it is Korvai's own; put it into a type of the program"
+            t.decl.pos.file == Natives.PRELUDE && t.decl.name != "BuiltinError" -> "$shown is no type for an error, as it is Korvai's own; put it into a type of the program"
             else -> unsendable(t)?.let { "$shown is no type for an error: it contains ${it.substringAfter("it contains ")}" }
         }
     }
@@ -1557,7 +1557,7 @@ class Checker {
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 
         /** The methods whose first type parameter is a type of errors. */
-        val ERRORS = listOf("AnyError.to", "Invalid.errors", "Invalid.describe")
+        val ERRORS = listOf("RuleError.to", "Invalid.errors", "Invalid.describe")
 
         /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
         val WRITTEN = mapOf(
