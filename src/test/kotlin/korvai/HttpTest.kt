@@ -108,6 +108,8 @@ internal class TestServer : AutoCloseable {
             "/moved" -> reply("", "302 Found", "Location: /hello\r\n")
             "/to" -> reply("", "307 Temporary Redirect", "Location: ${path.substringAfter('?')}\r\n")
             "/answer" -> path.substringAfter('?').split(' ', '&', limit = 2).let { (status, to) -> reply("", "$status X", "Location: $to\r\n") }
+            // So many redirects more, and then one to an address.
+            "/chain" -> path.substringAfter('?').split('&', limit = 2).let { (n, to) -> reply("", "302 Found", "Location: ${if (n == "0") to else "/chain?${n.toInt() - 1}&$to"}\r\n") }
             "/slowly" -> {
                 Thread.sleep(300)
                 reply("", "302 Found", "Location: /slowly\r\n")
@@ -232,6 +234,17 @@ class HttpTest : KorvaiTest() {
         for (n in BAD_ADDRESSES.indices)
             assertContains(live("recover({ httpGet(at(\"/bad?$n\")).status.toString }) { e -> e.problem.toString }"), "OtherHttpProblem(\"the server's answer makes no sense", message = BAD_ADDRESSES[n])
         assertContains(live("recover({ httpGet(at(\"/nowhere\")).status.toString }) { e -> e.problem.toString }"), "OtherHttpProblem(\"the server's answer makes no sense")
+    }
+
+    @Test
+    fun `five redirects are followed, and the sixth is the response, whatever its address`() {
+        fun sent(n: Int, to: String) = live("recover({ val r = httpGet(at(\"/chain?$n&$to\")); \"${'$'}{r.status} ${'$'}{r.text}\" }) { e -> e.problem.toString }")
+        assertEquals("200 hello", sent(4, "/hello"))
+        assertEquals("302", sent(5, "/hello"))
+        for (to in listOf("/nowhere") + BAD_ADDRESSES.indices.map { "/bad?$it" }) {
+            assertContains(sent(3, to), "OtherHttpProblem(\"the server's answer makes no sense", message = to)
+            assertEquals("302", sent(4, to), to)
+        }
     }
 
     /** So a program can try again after NoConnection, and nothing is ordered twice. */

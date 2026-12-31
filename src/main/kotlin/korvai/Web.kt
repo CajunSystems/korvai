@@ -55,7 +55,7 @@ class Web(private val library: Library) {
                 sent.cancel(true)
             }
             try {
-                step = step.next(answer).takeIf { redirects < MAX_REDIRECTS } ?: return library.data("HttpOk", response(answer))
+                step = (if (redirects < MAX_REDIRECTS) step.next(answer) else null) ?: return library.data("HttpOk", response(answer))
                 made = make(step)
             } catch (e: IllegalArgumentException) {
                 return failed("OtherHttpProblem", "$NONSENSE: ${e.message}")
