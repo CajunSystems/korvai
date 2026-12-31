@@ -34,6 +34,8 @@ class ExitTest : KorvaiTest() {
         assertEquals("|no|2", ends("fun main() = fail(Exit(\"no\", 2))"))
         assertEquals("|no|1", ends("fun main(): Unit / {Fail[Exit]} = exit(\"no\")"))
         for (code in listOf(-1, 256)) assertEquals("|korvai: an exit code is from 0 to 255, but this is $code|1", ends("fun main() = exit(\"no\", $code)"))
+        // Whoever makes one without `exit` does not get a 0 out of it either.
+        for (code in listOf(-1, 256, 300, 4294967296)) assertEquals("|no\nkorvai: an exit code is from 0 to 255, but this is $code|1", ends("fun main() = fail(Exit(\"no\", $code))"))
     }
 
     @Test

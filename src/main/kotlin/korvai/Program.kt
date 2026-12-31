@@ -113,7 +113,9 @@ fun exitCode(program: () -> Unit): Int {
         val asked = ((e as? Failure)?.error as? DataV)?.takeIf { it.ctor.type == "prelude.Exit" }
         val message = if (asked != null) asked[0] as String else "korvai: ${Natives.describe(e)}"
         if (message != "") System.err.println(message)
-        if (asked != null) (asked[1] as Long).toInt() else 1
+        val asks = if (asked != null) asked[1] as Long else 1
+        // `exit` has looked at it, but a program can make an `Exit` itself. A shell would see 256 as 0, so as if all went well.
+        if (asks in 0..255) asks.toInt() else 1.also { System.err.println("korvai: an exit code is from 0 to 255, but this is $asks") }
     }
     System.out.flush()
     return code
