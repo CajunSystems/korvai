@@ -163,9 +163,10 @@ are not settled.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Several errors in one row: `Fail[ConfigError \| StoreError]`. **Designed** | L | So that a function that calls two layers does not have to wrap one, see [`failures.md`](failures.md). `recover` has a case for each type that it takes, and the others go on. A trial of the inference comes first |
-| 2 | `p.error.in[Signup]`: a `match` that is complete for the errors of one record | M | Today it is complete for [all of the program](rules.md#one-match-for-all-errors). The compiler works out the set from the fields, so neither rows nor subtyping are needed, see [`rules.md`](rules.md#next-one-match-for-the-errors-of-a-record) |
-| 3 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
+| 1 | A smaller `BuiltinError`, with four constructors: `Broken`, `MissingField`, `Expected`, `Unreadable` | S | Right after the trial for several errors. `describe` goes, and `Described` with it, as [one `match`](rules.md#one-match-for-all-errors) gives the texts. A day or time that does not exist is an `Expected`. An error from a node whose type is not here needs a new home, perhaps `Unreadable`. `else` stays optional |
+| 2 | Several errors in one row: `Fail[ConfigError \| StoreError]`. **Designed** | L | So that a function that calls two layers does not have to wrap one, see [`failures.md`](failures.md). `recover` has a case for each type that it takes, and the others go on. A trial of the inference comes first |
+| 3 | `p.error.in[Signup]`: a `match` that is complete for the errors of one record | M | Today it is complete for [all of the program](rules.md#one-match-for-all-errors). The compiler works out the set from the fields, so neither rows nor subtyping are needed, see [`rules.md`](rules.md#next-one-match-for-the-errors-of-a-record) |
+| 4 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
 
 ## At any time
 
