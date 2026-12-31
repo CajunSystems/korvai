@@ -32,7 +32,9 @@ final class Left extends Unwind {
     static Left cancelled(Region r) { return new Left(null, r, null); }
 
     /** Null if that is outside of everything. Only few want to know, so it is not looked for before. */
-    private Region to() { return to != null ? to : cancelled.aroundCancelled(); }
+    private Region to() { return to != null ? to : cancelled.outermostCancelled().outside(); }
+
+    private Exit why() { return cancelled == null ? why : cancelled.outermostCancelled().why; }
 
     /** Whether {@code r} ends too. */
     boolean ends(Region r) {
@@ -42,11 +44,11 @@ final class Left extends Unwind {
 
     /** Whether {@code x} counts, although {@code first} has come before it, as that would not have ended as much. A crash always stays. */
     static boolean isFurther(Ctx cx, Exit x, Exit first) {
-        if (first instanceof Left f && f.why != null) return isFurther(cx, x, f.why);
+        if (first instanceof Left f && f.why() instanceof Exit why) return isFurther(cx, x, why);
         // One that ends the fiber, as nothing in there handles it.
         if (x instanceof Failure) return first instanceof Left f && !f.ends(cx.fiber.region());
         if (!(x instanceof Left l)) return false;
-        if (l.why != null && isFurther(cx, l.why, first)) return true;
+        if (l.why() instanceof Exit why && isFurther(cx, why, first)) return true;
         return first instanceof Left f ? l.ends(f.to()) : first instanceof Failure && cx.fiber instanceof Forked own && l.ends(own.scope());
     }
 }

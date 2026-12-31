@@ -172,4 +172,51 @@ class OwnHandlersTest : KorvaiTest() {
                 assertEquals(expected, run("fun say(n: Int): Unit / {Console} = println(\"lib ${'$'}{n}\")\nfun lib[e](f: () -> Unit / e): Unit / {Console, Fiber, Clock | e} = $body\n" +
                     "fun main() = Runtime.deterministic(1).run { recover({ recover({ lib({ if [1].size == 1 { $fails } }); if [1].size == 2 { fail(1) }; if [1].size == 2 { fail(\"\") } }) { n: Int -> println(\"caller ${'$'}{n}\") } }) { s: String -> println(\"caller ${'$'}{s}\") } }").trim(), "$body with $fails")
     }
+
+    /** `own` calls its callback at each place where something else could get in between, and its handler must only get its own line. */
+    @Test
+    fun `a callback goes past the handler wherever it is called`() {
+        for ((where, times) in listOf(
+            "f()" to 1, "{ f(); f() }" to 2, "inner({ f() })" to 1, "inner({ inner(f); f() })" to 2,
+            "{ timeout(1.second) { f() }; () }" to 1,
+            "{ timeout(1.second) { try { Clock.sleep(1.hour) } finally { f() } }; () }" to 1,
+            "race([{ f() }, { Clock.sleep(1.hour) }])" to 1,
+            "race([{ try { Clock.sleep(1.hour) } finally { f() } }, { Clock.sleep(1.second); f() }])" to 2,
+            "try { f() } finally { f() }" to 2,
+            "scope { val a = fork { f() }; val b = fork { f() }; join(a); join(b) }" to 2,
+        )) for (clause in listOf("{ println(s); resume(()) }", "{ val r = resume(()); println(s); r }", "{ Clock.sleep(1.millis); println(s); resume(()) }")) {
+            val out = run("""
+                effect Log { log(s: String): Unit }
+                fun own[e](f: () -> Unit / e): Unit / {Fiber, Clock, Console | e} = handle { log("own"); $where; log("own") } with Log { log(s) -> { if s != "own" { println("own took " + s) }; resume(()) } }
+                fun inner[e](f: () -> Unit / e): Unit / {Console | e} = handle { log("inner"); f() } with Log { log(s) -> { if s != "inner" { println("inner took " + s) }; resume(()) } }
+                fun main() = Runtime.deterministic(1).run { handle { own({ log("mine") }); log("end") } with Log { log(s) -> $clause } }
+            """).trim().lines()
+            assertEquals(List(times) { "mine" } + "end", out.sortedDescending(), "$where with $clause")
+        }
+    }
+
+    @Test
+    fun `an error of a callback goes past the recover of a function, and its cleanup runs`() {
+        for (where in listOf(
+            "f()", "inner({ f() })", "{ timeout(1.second) { f() }; () }", "race([{ f() }, { Clock.sleep(1.hour) }])", "scope { join(fork { f() }) }",
+            "{ timeout(1.second) { try { Clock.sleep(1.hour) } finally { f() } }; () }", "try { () } finally { f() }",
+        )) assertEquals("cleanup\ncaller", run("""
+            fun own[e](f: () -> Unit / e): Unit / {Fiber, Clock, Console | e} = recover({ if 1 > 2 { fail("own") } else { () }; $where }) { _: String -> println("own") }
+            fun inner[e](f: () -> Unit / e): Unit / {Console | e} = recover({ if 1 > 2 { fail("inner") } else { () }; f() }) { _: String -> println("inner") }
+            fun main() = Runtime.deterministic(1).run { recover({ try { own({ fail("mine") }) } finally { println("cleanup") } }) { _: String -> println("caller") } }
+        """).trim().lines().sortedByDescending { it }.joinToString("\n"), where)
+    }
+
+    @Test
+    fun `a callback that asks an actor goes past the handler`() = assertEquals("mine 2\nmine 4", run("""
+        effect Log { log(s: String): Unit }
+        record Twice(n: Int, to: Ref[Int])
+        fun twice(): Unit / {Actor[Twice], Actors} = { val m = receive(); send(m.to, m.n * 2); twice() }
+        fun own[e](f: () -> Unit / e): Unit / e = handle { log("own"); f(); f() } with Log { log(_) -> resume(()) }
+        fun main() = Runtime.deterministic(1).run { scope {
+          val a = spawn("twice") { twice() }
+          var n = 0
+          handle { own({ n = n + 1; val k = n; log("mine " + ask(a, { r -> Twice(k, r) }, 1.second).toString) }) } with Log { log(s) -> { println(s); resume(()) } }
+        } }
+    """).trim())
 }

@@ -433,12 +433,14 @@ public final class Handler extends Frame {
             if (r.close()) {
                 givenUp = true;
                 // Before the fiber that has performed the operation ends, as others in the body may wait for that one.
+                region.why = x;
+                boolean isApart = isApart(r.request != null ? r.request.region : r.env.region());
                 region.cancel(cx.worker);
                 if (r.request != null && r.request.kind != Request.Kind.STOP) r.request.answer(null, Left.to(around.region()), cx.worker);
                 if (!r.frames.isEmpty() || r.wait != null) {
                     cx.chain.append(r.frames);
                     cx.push(Handler.this);
-                    cx.push(new Outcome(around, v, x));
+                    cx.push(new Outcome(around, v, x, isApart));
                     cx.env = r.env;
                     r.servesAgain(cx.fiber);
                     // Something in a `finally` block goes on waiting. It gets no result from this handler any more, though.
@@ -448,7 +450,7 @@ public final class Handler extends Frame {
                 over(cx.worker);
             } else if (!r.usedBy(cx.fiber) && !finished && owner != cx.fiber) {
                 // Another fiber has resumed the body and is not done with it, but this ends the `handle`.
-                cx.push(new Outcome(around, v, x));
+                cx.push(new Outcome(around, v, x, false));
                 Chain rest = cx.chain;
                 cx.chain = new Chain();
                 Object s = Request.send(cx, Handler.this, new Request(Request.Kind.STOP, cx, 0, null, null), pos);
@@ -467,8 +469,11 @@ public final class Handler extends Frame {
         private final Env around;
         private final Object value;
         private final Exit exit;
+        /** The clause was called for a {@code finally} block. */
+        private final boolean isCleanup;
 
-        Outcome(Env around, Object value, Exit exit) {
+        Outcome(Env around, Object value, Exit exit, boolean isCleanup) {
+            this.isCleanup = isCleanup;
             this.around = around;
             this.value = value;
             this.exit = exit;
@@ -487,7 +492,8 @@ public final class Handler extends Frame {
             Host h = cx.fiber.rt.host;
             // Something that ends more than the body: it did so before the clause was called, or was further out than what that has come to.
             if (x instanceof Left l ? l.ends(around.region()) : x instanceof Failure) {
-                if (exit instanceof Panic || exit instanceof Failure) h.report("a 'finally' block crashed: " + h.describe(exit));
+                // Without a `finally` block, two fibers have failed at the same time, and then one of the errors is lost.
+                if (exit instanceof Panic || isCleanup && exit instanceof Failure) h.report("a 'finally' block crashed: " + h.describe(exit));
                 throw x;
             }
             // Nobody waits for how the body ends, but a crash is a bug.

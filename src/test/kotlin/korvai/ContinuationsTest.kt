@@ -120,6 +120,24 @@ class ContinuationsTest : KorvaiTest() {
             fun main() = Runtime.deterministic(1).run { println(recover({ body(); "none" }) { _: First -> "the first"; s: String -> s }) }
         """).trim())
     }
+
+    @Test
+    fun `the first error counts, also if the clause was for another fiber`() {
+        val late = "finally { fail(\"late\"); () }"
+        val waits = "Clock.sleep(1.hour); 1"
+        for (clause in listOf("fail(First(1))", "{ fail(First(1)); resume(n) }", "{ val r = resume(fail(First(1))); r }")) for (body in listOf(
+            "try { p(1) } $late",
+            "scope { fork { try { p(1) } $late }; $waits }",
+            "scope { fork { p(1) }; try { $waits } $late }",
+            "scope { fork { try { p(1) } $late }; try { $waits } $late }",
+            "scope { fork { p(1) }; fork { try { $waits } $late }; $waits }",
+        )) assertEquals("the first", run("""
+            effect O { p(n: Int): Int }
+            record First(n: Int)
+            fun body(): Int / {Fiber, Clock, Fail[First | String]} = scope { join(fork { handle { $body } with O { p(n) -> $clause } }) }
+            fun main() = Runtime.deterministic(1).run { println(recover({ body(); "none" }) { _: First -> "the first"; s: String -> s }) }
+        """).trim(), "$body with $clause")
+    }
 }
 
 private sealed class Do {

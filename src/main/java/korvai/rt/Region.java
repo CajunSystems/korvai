@@ -4,6 +4,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.ArrayDeque;
 import java.util.function.Predicate;
+import korvai.Exit;
 
 /**
  * What can be cancelled as one: the whole of a fiber, or the part of it in a scope or under a time limit, with everything that
@@ -24,6 +25,8 @@ public final class Region extends Member {
     /** What this is the {@link #resumer} of. */
     private Region body;
     volatile boolean cancelled;
+    /** For the body of a handler: what the clause has failed with that gave it up, or null. Set before it is cancelled. */
+    Exit why;
     private volatile Members children;
 
     /** Belongs to {@code fiber}. Without a {@code parent} nothing outside can cancel it. */
@@ -112,16 +115,18 @@ public final class Region extends Member {
     /** The same as {@link #cancelled}, but true from the moment that one around it is. */
     boolean isBeingCancelled() { return cancelled || any(Far.CANCELS, r -> r.cancelled); }
 
-    /** What the outermost one around this that is cancelled is in, or null. */
-    Region aroundCancelled() {
+    /** The outermost one around this that is cancelled, or this. */
+    Region outermostCancelled() {
         Region[] out = {this};
         any(Far.CANCELS, r -> {
             if (r.cancelled && r.body == null) out[0] = r;
             return false;
         });
-        Region r = out[0];
-        return r.resumer != null ? r.resumer.parent : r.parent != null ? r.parent : r.around;
+        return out[0];
     }
+
+    /** What this is in, or null. */
+    Region outside() { return resumer != null ? resumer.parent : parent != null ? parent : around; }
 
     boolean isInside(Region other) { return any(Far.ALL, r -> r == other); }
 
