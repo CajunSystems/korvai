@@ -386,7 +386,7 @@ fun main(args: Array<String>) {
     requireJdk()
     if (args.take(2) == listOf("cluster", "status")) {
         var well = false
-        reportingExit { well = ClusterStatus.main(args.drop(2)) }
+        exitCode { well = ClusterStatus.main(args.drop(2)) }
         exitProcess(if (well) 0 else 1)
     }
     if (args.firstOrNull() == "fmt") exitProcess(fmt(args.drop(1)))
@@ -427,7 +427,7 @@ fun main(args: Array<String>) {
         }
         val module = Korvai.load(options.file, source, options.deny, options.libraries, sources)
         when (options.command) {
-            "run" -> reportingExit {
+            "run" -> exitProcess(exitCode {
                 // Before it has done half of its work. In tests the calls may well be handled, so there each says it for itself.
                 if (isNative) inOrder(module, Korvai.prelude).firstNotNullOfOrNull { m -> m.decls.firstNotNullOfOrNull { (it as? FunDecl)?.java?.call } }?.let {
                     throw Panic("${it.unloaded}; build the program with korvai build, or run it with a korvai that runs on a JVM", null)
@@ -435,7 +435,7 @@ fun main(args: Array<String>) {
                 val reads = inOrder(module, Korvai.prelude).any { it.readsArgs }
                 val host = Host(cluster = options.cluster.config(file.nameWithoutExtension), args = arguments(options.args, reads, "; options of korvai itself come before the file"))
                 Korvai.program(module, host, options.interpret).runMain()
-            }
+            })
             // What is left to find is code that is too large for the JVM.
             "check" -> {
                 val modules = inOrder(module, Korvai.prelude)
@@ -451,7 +451,7 @@ fun main(args: Array<String>) {
             "build" -> build(module, options, read + options.libraries.jars)
             else -> {
                 var passed = false
-                reportingExit { passed = runTests(module, options) } && passed
+                exitCode { passed = runTests(module, options) } == 0 && passed
             }
         }
     } catch (e: CompileErrors) {

@@ -243,7 +243,7 @@ demo.krv:5:1: error: nothing handles StoreError, which 'main' can fail with
    = fix: add a case: handle { ... } with x: StoreError -> ..., or write fun main(): Unit / {Fail[StoreError], Console} to end the program with it
 ```
 
-In a small script it can be fine to just end. Then say so in the type of `main`, and the program ends with `uncaught failure: Full(100)`. In a `test` there is nothing to write: an error that nobody handles fails the test.
+To end the program because of an error, `exit("there is no room for more")` in a case of `main` says so on the error stream and [gives a code that is not 0](tour.md#arguments-and-environment-variables). For a small script it can do to name the error in the type of `main`. The program then ends with `uncaught failure: Full(100)`. In a `test` there is nothing to write: an error that nobody handles fails the test.
 
 ## Functions that take a function
 

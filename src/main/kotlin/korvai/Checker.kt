@@ -119,7 +119,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     )
 
     /** The effects that tests have default handlers for. For `main` there is also Cluster, since a program can be a node, and what a test [HAS_TO_ASK] for. */
-    private fun defaults(): Ty = prelude.effects.values.filter { it.name !in NO_DEFAULT && it.name !in HAS_TO_ASK }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
+    private fun defaults(): Ty = prelude.effects.values.filter { it.isPub && it.name !in NO_DEFAULT && it.name !in HAS_TO_ASK }.fold(REmpty as Ty) { r, e -> RExt(e, e.typeParams.map { Var(isRowName(it)) }, r) }
 
     // ---- Types as written ----
 
@@ -424,8 +424,12 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         // Whoever writes it wants the program to end with it.
         if (d.row == null) ls.firstOrNull { it.key === fail }?.let { l ->
             val p = TypePrinter()
-            val one = errorsIn(l.args[0])?.first?.firstOrNull()?.let(p::show) ?: p.show(l.args[0])
-            error(d.pos, "nothing handles ${p.show(l.args[0])}, which 'main' can fail with", "add a case: handle { ... } with x: $one -> ..., or write fun main(): ${p.show(type.result)} / ${p.show(type.row)} to end the program with it")
+            val all = errorsIn(l.args[0])?.first
+            val open = all?.filter { !isCon(it, "Exit") }
+            if (open?.isEmpty() == true) return@let
+            val one = open?.first()?.let(p::show) ?: p.show(l.args[0])
+            val what = if (open == null) one else open.joinToString(" | ", transform = p::show)
+            error(d.pos, "nothing handles $what, which 'main' can fail with", "add a case: handle { ... } with x: $one -> ..., or write fun main(): ${if (prune(type.result) is Var) "Unit" else p.show(type.result)} / ${p.show(type.row)} to end the program with it")
         }
     }
 

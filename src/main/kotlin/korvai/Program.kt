@@ -49,20 +49,19 @@ object Standalone {
         requireJdk()
         if (asksStatus) {
             var well = false
-            reportingExit { well = ClusterStatus.main(args.drop(2)) }
+            exitCode { well = ClusterStatus.main(args.drop(2)) }
             exitProcess(if (well) 0 else 1)
         }
         fun resource(name: String) = Standalone::class.java.getResource("/$name")!!.readText()
         exitProcess(
-            if (reportingExit {
-                    val cluster = ClusterOptions()
-                    var i = 0
-                    while (i < args.size && cluster.take(args[i], args.getOrNull(i + 1))) i += 2
-                    if (args.getOrNull(i) == "--") i++
-                    val given = arguments(args.drop(i), Standalone::class.java.getResource("/$ARGS") != null)
-                    run(resource(MODULES).lines().map { Class.forName(it) }, Host(cluster = cluster.config(resource(NAME)), args = given))
-                }
-            ) 0 else 1,
+            exitCode {
+                val cluster = ClusterOptions()
+                var i = 0
+                while (i < args.size && cluster.take(args[i], args.getOrNull(i + 1))) i += 2
+                if (args.getOrNull(i) == "--") i++
+                val given = arguments(args.drop(i), Standalone::class.java.getResource("/$ARGS") != null)
+                run(resource(MODULES).lines().map { Class.forName(it) }, Host(cluster = cluster.config(resource(NAME)), args = given))
+            },
         )
     }
 
@@ -103,17 +102,23 @@ internal fun requireJdk() {
 internal fun arguments(args: List<String>, reads: Boolean, help: String = ""): List<String> =
     if (reads || args.isEmpty()) args else throw Panic("this program takes no arguments, but got ${args.joinToString(" ")}$help", null)
 
-/** Runs [program] and prints why it failed, if it did. */
-fun reportingExit(program: () -> Unit): Boolean {
-    val ok = try {
+/** Runs [program] and prints why it failed, if it did. Gives the code for the process to end with. */
+fun exitCode(program: () -> Unit): Int {
+    val code = try {
         program()
-        true
+        0
     } catch (e: Exit) {
-        System.err.println("korvai: ${Natives.describe(e)}")
-        false
+        // What it has printed comes before why it ends.
+        System.out.flush()
+        val asked = ((e as? Failure)?.error as? DataV)?.takeIf { it.ctor.type == "prelude.Exit" }
+        val message = if (asked != null) asked[0] as String else "korvai: ${Natives.describe(e)}"
+        if (message != "") System.err.println(message)
+        val asks = if (asked != null) asked[1] as Long else 1
+        // `exit` has looked at it, but a program can make an `Exit` itself. A shell would see 256 as 0, so as if all went well.
+        if (asks in 0..255) asks.toInt() else 1.also { System.err.println("korvai: an exit code is from 0 to 255, but this is $asks") }
     }
     System.out.flush()
-    return ok
+    return code
 }
 
 /** [modules] starts with the prelude. */

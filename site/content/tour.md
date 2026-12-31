@@ -363,6 +363,7 @@ waiting
 4
 ```
 
+- `par(urls, { u -> load(u) }, atMost = 20)` has no more than 20 at it at the same time, so that a server or database is not asked by thousands at once.
 - `scope` waits for every fiber forked in it. If one fails, the others are cancelled and the scope fails with its error.
 - A `Task` can't leave its scope, so nothing leaks. End the scope with `()` if you don't need the result.
 - Fibers never share a `var`. The checker rejects it, so there are no locks.
@@ -447,7 +448,7 @@ The strategy says who is started again when one child fails: only that one with 
 ```korvai test
 fun main() = match args() {
   ["--loud", ..names] -> names.forEach { n -> println(greeting(n) + "!") }
-  [] -> println("usage: hello [--loud] <name>...")
+  [] -> exit("usage: hello [--loud] <name>...", 2)
   names -> names.forEach { n -> println(greeting(n)) }
 }
 
@@ -477,6 +478,8 @@ Hey, Ada!
 - **All that comes after the file is for the program.** Options of `korvai` itself, such as `--node`, come before it. A program that never asks for its arguments takes none, so a misplaced option is an error.
 - **A test has to say what it is started with,** as it would depend on the computer otherwise. `withEnv(variables, args = [...]) { ... }` has just these.
 
+`exit(message, code)` ends the program: the message goes to the error stream, and the code to the shell or whatever else has started it. The code is 1 if you give none, so scripts notice that something went wrong. It is an error like any other, `Fail[Exit]`, so `finally` blocks run and a test can `recover` it. The only special thing is that `main` need not handle it.
+
 ## Files
 
 `readText`, `writeText`, `appendText`, `listFolder` and the like need no import and no Java. They have the effects `Files` and `Fail[FileError]`:
@@ -487,7 +490,7 @@ fun convert(from: String, to: String): Unit / {Files, Fail[FileError]} = {
   writeText(to, lines.map { l -> l.split(",").join(" ") }.join("\n"))
 }
 
-fun main() = recover({ convert("orders.csv", "report.txt") }) { e -> println(e.message) }
+fun main() = recover({ convert("orders.csv", "report.txt") }) { e -> exit(e.message) }
 
 test "writes a report" {
   withFilesInMemory(emptyMap().put("orders.csv", "tea,2\nmilk,1".toBytes)) {

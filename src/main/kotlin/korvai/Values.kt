@@ -28,7 +28,7 @@ fun interface Maker {
     fun make(index: Int, args: Array<Any?>): DataV
 }
 
-/** [builtin] effects are those of the prelude, which may have default handlers. */
+/** [builtin] effects are those that the prelude has for programs, which may have default handlers. */
 class EffectTag(val name: String, val builtin: Boolean)
 
 /** An operation; [index] is its place in the effect's declaration. */

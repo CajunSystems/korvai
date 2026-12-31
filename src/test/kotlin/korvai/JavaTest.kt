@@ -96,8 +96,8 @@ class JavaTest : KorvaiTest() {
             threads.shutdown()
             file.delete()
         }
-        assertEquals("${file.invariantSeparatorsPath}: it is not there, or its folder is not", run(source))
-        assertEquals("usage: korvai run links.krv <file>", run(example))
+        assertEquals("${file.invariantSeparatorsPath}: it is not there, or its folder is not", assertFailsWith<Failure> { run(source) }.let { (it.error as DataV)[0] })
+        assertEquals("usage: korvai run links.krv <file>", assertFailsWith<Failure> { run(example) }.let { (it.error as DataV)[0] })
     }
 
     // ---- Calls ----

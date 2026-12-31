@@ -34,6 +34,7 @@ class CancellationTest : KorvaiTest() {
         "joinOption" to "scope { val t = fork { long() }; num(joinOption(t)) }",
         "the end of a scope" to "scope { fork { long() }; 1 }",
         "par" to "par([1, 2, 3]) { _ -> long() }.size",
+        "a few at a time" to "par([1, 2, 3, 4, 5], { _ -> long() }, atMost = 2).size",
         "race" to "race([{ long() }, { long() + 1 }])",
         "timeout" to "num(timeout(120.minutes) { long() })",
         "a call" to "{ val n = long(); n + 1 }",
@@ -92,6 +93,7 @@ class CancellationTest : KorvaiTest() {
         "cancel" to "scope { val t = fork { body() }; begun(); cancel(t); joinOption(t); () }",
         "cancel, and no join" to "scope { val t = fork { body() }; begun(); cancel(t) }",
         "cancel twice" to "{ timeout(6.millis) { scope { val t = fork { body() }; begun(); cancel(t); Clock.sleep(1.millis); cancel(t) } }; () }",
+        "one of a few at a time fails" to "recover({ par([1, 2, 3], { i -> { if i == 1 { body(); () } else { begun(); failIn(\"s\") } } }, atMost = 2); () }) { _: String -> () }",
         "a sibling fails" to "recover({ scope { fork { body() }; fork { begun(); failIn(\"s\") }; () } }) { _: String -> () }",
         "a fiber of the scope fails" to "recover({ scope { fork { begun(); failIn(\"s\") }; body(); () } }) { _: String -> () }",
         "a fiber fails, past the recover around the others" to
@@ -203,6 +205,7 @@ class CancellationTest : KorvaiTest() {
         "ends in the operation of Http, as `httpGet` does" to "httpSend httpRequest httpDelete httpPost httpPut httpPostJson httpPutJson",
         "what `supervise` performs" to "startChild restartChild haltChild releaseChild",
         "only asks: `ask` is there" to "findChild",
+        "is a `fail`" to "exit",
     )
 
     @Test
@@ -210,7 +213,7 @@ class CancellationTest : KorvaiTest() {
         val decls = Korvai.prelude.decls
         val pure = setOf("Fail", "Mutation")
         fun Row?.waits() = this != null && effects.any { it.name !in pure }
-        val names = decls.filterIsInstance<EffectDecl>().flatMap { e -> e.ops.map { it.name } } + decls.filterIsInstance<FunDecl>()
+        val names = decls.filterIsInstance<EffectDecl>().filter { it.isPub }.flatMap { e -> e.ops.map { it.name } } + decls.filterIsInstance<FunDecl>()
             .filter { f -> (f.isPub || f.receiver != null) && (f.row.waits() || f.row?.effects?.isNotEmpty() == true || f.params.any { p -> (p.type as? FunType)?.row.waits() }) }.map { it.fullName }
         val said = elsewhere.values.flatMap { it.split(' ') }
         val code = listOf(waits, ends, cleanups, liveWaits, liveEnds, liveCleanups).flatMap { it.values }.joinToString("\n")
