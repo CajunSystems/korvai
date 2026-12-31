@@ -29,7 +29,7 @@ fun show(): String =
   }
 ```
 
-There are three things to learn, and the second is the pattern that a `match` on a [`RuleError`](rules.md#one-match-for-all-errors) has already:
+There are three things to learn, and the second is the pattern that a `match` on a [`RuleError`](rules.md#a-match-for-the-errors-of-a-record) has already:
 
 1. **`Fail[A | B]`** is one `Fail` that can be an `A` or a `B`. The order does not matter.
 2. **`x: A -> ...`** in the function for `recover` takes the errors of type `A`. There can be several such cases.
@@ -57,17 +57,17 @@ This is no subtyping. A set is only ever inside `Fail[...]`, and no value has su
 - **`{ e -> ... }`, without a type, works if there is just one type,** which is every program of today. If there are two, the compiler asks for cases. It does not choose.
 - **Other functions that get an error**, such as `mapFail`, `child` and one's own `retry[E]`, take all of the set. A function with cases that is given to one of them has to cover all: only `recover` lets errors pass.
 - **In a set are types with a name:** those of the program and of Korvai, `String` and `Int`. A tuple, a function or a type parameter can only be the one type of a `Fail`, as now.
-- **Each name is there once.** `Fail[Bad[Int] | Bad[String]]` does not compile, as the error knows that it is a `Bad`, and not of what.
+- **Each name is there once.** `Fail[Bad[Int] | Bad[String]]` does not compile, as the error knows that it is a `Bad`, and not of what. Only [`Invalid`](invalid.md) can be there for several records.
 - **`pub` functions write their set.** A new type of error is a change of their signature, and the compiler shows everyone who calls them.
 
 ## Rules and ordinary failures
 
-They stay apart, now in the row too. `Invalid` is one type in the set, and a `RuleError` is still only inside of it:
+They stay apart, now in the row too. `Invalid[Signup]` is one type in the set, and a `RuleError` is still only inside of it:
 
 ```korvai
 type SignupError = Taken | CardDeclined
 
-fun signup(body: String): Account / {Db, Http, Fail[Invalid | SignupError | HttpError]} = {
+fun signup(body: String): Account / {Db, Http, Fail[Invalid[Signup] | SignupError | HttpError]} = {
   val s = body.parseJson[Signup]
   if isTaken(s.email) { fail(Taken) }
   charge(s.card)
@@ -76,16 +76,16 @@ fun signup(body: String): Account / {Db, Http, Fail[Invalid | SignupError | Http
 
 fun answer(body: String): Answer / {Db, Http} =
   recover({ Done(signup(body)) }) {
-    x: Invalid     -> Form(x.problems.map({ p -> (p.at, text(p)) }))
+    x: Invalid[Signup] -> Form(x.problems.map({ p -> (p.at, text(p)) }))
     x: SignupError -> match x { Taken -> Form([("email", "is in use")]); CardDeclined -> Sorry("the card was declined") }
     x: HttpError   -> Sorry("please try again later")
   }
 ```
 
-Two things are not solved by this:
+An `Invalid` says [which record it is about](invalid.md), so one of a file of ours is another type in the set, with a case of its own.
 
-- **Which record an `Invalid` is about.** The JSON of the user and the JSON of a server both give an `Invalid`. An [`Invalid[Signup]`](invalid.md) is designed for that, and not built. Until then `HttpResponse.json` puts
-  the `Invalid` into an `HttpError`, which keeps those two apart.
+One thing is not solved by this:
+
 - **Layers.** `Fail[ConfigError | StoreError]` tells the callers of a library how it works inside. One type for the library, and `mapFail`, stays the better choice there. The set is for code in between, where a wrapper says nothing new.
 
 ## What people see
@@ -139,7 +139,7 @@ child.krv:3:9: error: the cases do not cover StoreError, and only recover lets a
 | 2 | `Fail[A \| B]`, cases in `recover`, and handlers with a list, in both engines. Done | L |
 | 3 | `mapFail`, `child`, `race`, `fork` and one's own generic functions, with all of the table above as tests. Done | M |
 | 4 | The page about layers, the tour and the guide for agents: when a set, and when a type of one's own | S |
-| 5 | `Invalid[Signup]`, instead of `in[Signup]`. Designed in [`invalid.md`](invalid.md), and to be built before step 4 | L |
+| 5 | `Invalid[Signup]`, instead of `in[Signup]`. See [`invalid.md`](invalid.md). Done | L |
 
 ## Other ways
 

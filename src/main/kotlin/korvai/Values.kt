@@ -62,7 +62,7 @@ class HandlerDef(
 ) {
     private val types = only?.split('|')?.toSet()
 
-    fun takes(error: Any?) = types == null || typeId(error) in types
+    fun takes(error: Any?) = types == null || typeId(error) in types || ANY_INVALID in types && isOf(error, ANY_INVALID)
 }
 
 // ---- Data ----
@@ -169,7 +169,7 @@ private class Printer(private val out: StringBuilder, private val limit: Int) {
             is DataV -> {
                 Dates.text(v)?.let { out.append(it); return }
                 out.append(v.ctor.name)
-                if (v.fields.isNotEmpty()) all(v.fields.asIterable(), "(", ")")
+                if (v.fields.isNotEmpty()) all(if (v.ctor.type == INVALID) listOf(v[0]) else v.fields.asIterable(), "(", ")")
             }
             is PersistentList<*> -> all(v, "[", "]")
             is PersistentMap<*, *> -> all(v.entries, "Map(", ")") {

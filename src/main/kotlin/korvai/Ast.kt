@@ -301,12 +301,21 @@ class LitPat(val value: Any, override val pos: Pos) : Pattern {
 class TypePat(val inner: Pattern, val type: String, override val pos: Pos, val written: TypeExpr? = null) : Pattern {
     /** Filled in by the [Checker]. */
     lateinit var decl: TypeDecl
+
+    /** What tells it from others in a set of errors, see [idOf]. */
+    var id: Any? = null
+
+    /** What [isOf] compares. */
+    val typeId get() = (id as? InvalidId)?.id ?: decl.id
+
+    /** For a `RuleError[T]`, the `T`. */
+    var of: Ty? = null
 }
 class TuplePat(val items: List<Pattern>, override val pos: Pos) : Pattern
 
 /** Of a list with exactly these [items], or with these at its start if there is a [rest]: a [VarPat] for all others, or a [WildPat]. */
 class ListPat(val items: List<Pattern>, val rest: Pattern?, override val pos: Pos) : Pattern
-class CtorPat(val name: String, val args: List<Pattern>, override val pos: Pos) : Pattern {
+class CtorPat(val name: String, var args: List<Pattern>, override val pos: Pos) : Pattern {
     lateinit var ctor: CtorDecl
 
     /** The value matched has type `Any`, so no set of constructors is exhaustive. */

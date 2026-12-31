@@ -21,6 +21,7 @@ import korvai.Undecodable
 import korvai.inOrder
 import korvai.nativesFor
 import korvai.show
+import korvai.typeId
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -94,8 +95,9 @@ class CodecTest {
         val n = node(shapes)
         fun box(w: Long) = DataV(n.constructor("Shape", "Box")!!, arrayOf(w, DataV(n.constructor("prelude.Option", "None")!!, emptyArray())))
         val day = DataV(n.constructor("prelude.BuiltinError", "MissingField")!!, emptyArray())
-        val v = DataV(n.constructor("prelude.Invalid", "Invalid")!!, arrayOf(persistentListOf<Any?>(problem(n, box(1)), problem(n, day), problem(n, box(2)))))
+        val v = DataV(n.constructor("prelude.Invalid", "Invalid")!!, arrayOf(persistentListOf<Any?>(problem(n, box(1)), problem(n, day), problem(n, box(2))), "Give"))
         fun read(by: ClusterNode) = Decoder(encode(TupleV(arrayOf(v, 7L)), n), by).let { d -> show(d.value()).also { assertTrue(d.atEnd()) } }
+        assertEquals("prelude.Invalid[Give]", typeId((Decoder(encode(TupleV(arrayOf(v)), n), node("fun main() = ()", "b")).value() as TupleV).items[0]))
         assertEquals("(Invalid([Problem(\"a.b\", Box(1, None)), Problem(\"a.b\", MissingField), Problem(\"a.b\", Box(2, None))]), 7)", read(node(shapes, "b")))
         val text = "(Invalid([Problem(\"a.b\", Unreadable(\"Box(1, None)\")), Problem(\"a.b\", MissingField), Problem(\"a.b\", Unreadable(\"Box(2, None)\"))]), 7)"
         assertEquals(text, read(node("fun main() = ()", "b")))

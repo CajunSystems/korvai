@@ -28,7 +28,7 @@ internal fun match(p: Pattern, v: Any?, env: Env?): Any? = when (p) {
     is WildPat -> env
     is VarPat -> Env(p.name, v, env)
     is LitPat -> if (p.value == v) env else NO_MATCH
-    is TypePat -> if (isOf(v, p.decl.id)) match(p.inner, v, env) else NO_MATCH
+    is TypePat -> if (isOf(v, p.typeId)) match(p.inner, v, env) else NO_MATCH
     is TuplePat -> if (v is TupleV && v.items.size == p.items.size) matchAll(p.items, v.items, env) else NO_MATCH
     is ListPat ->
         if (!Suffix.fits(v, p.items.size, p.rest != null)) NO_MATCH

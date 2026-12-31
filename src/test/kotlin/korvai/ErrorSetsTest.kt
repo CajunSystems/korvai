@@ -8,7 +8,9 @@ import kotlin.test.fail
 /** Random functions that fail in several ways, for which a model knows the set of errors. The checker has to find the same one, whatever the order of the lines. */
 class ErrorSetsTest {
     private val prefix = buildString {
-        for (i in 0 until TYPES) append("type E$i = C$i | D$i(n: Int)\nfun f$i(): Int / {Fail[E$i]} = fail(C$i)\n")
+        for (i in 0 until 3) append("type E$i = C$i | D$i(n: Int)\nfun f$i(): Int / {Fail[E$i]} = fail(C$i)\nfun c$i(): E$i = C$i\n")
+        for (i in 3 until TYPES) append("${if (i == 5) "" else "record R$i(n: Int) where n > $i\n"}fun f$i() = \"1\".parseJson[${of(i)}].toString.size\nfun c$i(): ${name(i)} = Invalid([])\nfun use$i(r: ${of(i)}): Int = 1\n")
+        append("fun no(): Nothing = no()\nfun f0OrNot(n: Int): Int = n\n")
         append("fun apply[e](g: () -> Int / e): Int / e = g()\n")
         append("fun given[A, e](g: (A) -> Int / e, x: A): Int / e = g(x)\n")
         append("fun swapped[E, e](h: (E) -> Int / e, g: () -> Int / {Fail[E] | e}): Int / e = recover(g, h)\n")
@@ -18,7 +20,7 @@ class ErrorSetsTest {
     private class Code(val text: String, val errors: Set<Int>)
 
     private class Programs(val r: Random, val functions: List<Set<Int>>, val recursive: Boolean = false) {
-        fun part(depth: Int): Code = when (r.nextInt(if (depth == 0) 4 else 16)) {
+        fun part(depth: Int): Code = when (r.nextInt(if (depth == 0) 4 else 19)) {
             0 -> Code("1", emptySet())
             1, 2 -> r.nextInt(TYPES).let { Code("f$it()", setOf(it)) }
             3 -> if (functions.isEmpty()) part(depth) else functions.indices.random(r).let { Code("p$it()", functions[it]) }
@@ -26,15 +28,30 @@ class ErrorSetsTest {
             6 -> body(depth).let { b -> Code("apply({ val g = ({ ${b.text} }); g() + g() })", b.errors) }
             7, 8, 9 -> recover(depth, "recover")
             10 -> recover(depth, "mapFail")
-            11 -> r.nextInt(TYPES).let { Code(if (r.nextBoolean()) "given({ x -> fail(x) }, C$it)" else "given(x = C$it, g = { x -> fail(x) })", setOf(it)) }
+            11 -> r.nextInt(TYPES).let { Code(if (r.nextBoolean()) "given({ x -> fail(x) }, c$it())" else "given(x = c$it(), g = { x -> fail(x) })", setOf(it)) }
             12 -> { val a = body(depth - 1); val b = body(depth - 1); Code("race([{ ${a.text} }, { ${b.text} }])", a.errors + b.errors) }
             13 -> { val a = body(depth - 1); val b = body(depth - 1); Code("(if ${if (r.nextBoolean()) "1 < 2" else "2 < 1"} { ${a.text} } else { ${b.text} })", a.errors + b.errors) }
             14 -> { val a = part(depth - 1); val b = part(depth - 1); Code("(${a.text} + ${b.text})", a.errors + b.errors) }
+            15 -> swapped(depth)
+            16 -> any(depth)
+            // What was to be read is only known after the cases.
+            17 -> r.nextInt(3, TYPES).let { t -> body(depth).let { b -> Code("apply({ val l = recover({ ${b.text}; \"1\".parseJson }) { x: ${name(t)} -> no() }; f0(); use$t(l) })", b.errors - t + 0) } }
             else -> swapped(depth)
+        }
+
+        /** With one case for whatever is invalid. */
+        private fun any(depth: Int): Code {
+            val b = body(depth).let { b -> if (b.errors.any { it >= 3 }) b else r.nextInt(3, TYPES).let { t -> Code("${b.text}; f$t()", b.errors + t) } }
+            val (all, others) = b.errors.partition { it >= 3 }
+            val first = all.shuffled(r).take(r.nextInt(all.size))
+            val cases = (first.map { "x: ${name(it)} -> 1" } + "x: Invalid[Any] -> 2").joinToString("\n", "{ ", " }")
+            return Code("recover({ ${b.text} }) $cases", others.toSet())
         }
 
         fun body(depth: Int): Code {
             val parts = List(r.nextInt(1, 4)) { part(maxOf(depth - 1, 0)) }
+            // The type that is read is only known at the end.
+            if (r.nextInt(4) == 0) r.nextInt(3, TYPES).let { t -> return Code("val l = \"1\".parseJson; ${parts.joinToString("; ") { it.text }}; use$t(l)", parts.flatMapTo(HashSet()) { it.errors } + t) }
             return Code(parts.joinToString("; ") { it.text }, parts.flatMapTo(HashSet()) { it.errors })
         }
 
@@ -47,13 +64,13 @@ class ErrorSetsTest {
             val taken = b.errors.shuffled(r).let { if (all) it else it.take(r.nextInt(1, it.size + 1)) }
             var out = if (all || rest) emptySet() else b.errors - taken.toSet()
             val cases = taken.map { t ->
-                if (by == "mapFail") return@map "x: E$t -> C0"
+                if (by == "mapFail") return@map "x: ${name(t)} -> C0"
                 val c = if (r.nextInt(3) == 0) part(0) else Code("2", emptySet())
                 out = out + c.errors
-                "x: E$t -> ${c.text}"
+                "x: ${name(t)} -> ${c.text}"
             } + if (rest) listOf("_ -> 3") else emptyList()
             // One type can also have a name without a type.
-            val text = if (b.errors.size == 1 && by == "recover" && r.nextBoolean()) "{ x -> match x { C${taken[0]} -> ${cases[0].substringAfter("-> ")}; D${taken[0]}(n) -> n } }" else cases.joinToString("\n", "{ ", " }")
+            val text = if (b.errors.size == 1 && by == "recover" && taken[0] < 3 && r.nextBoolean()) "{ x -> match x { C${taken[0]} -> ${cases[0].substringAfter("-> ")}; D${taken[0]}(n) -> n } }" else cases.joinToString("\n", "{ ", " }")
             return Code("$by({ ${b.text} }) $text", if (by == "mapFail") setOf(0) else out)
         }
 
@@ -61,11 +78,11 @@ class ErrorSetsTest {
         private fun swapped(depth: Int): Code {
             val b = body(depth)
             if (b.errors.isEmpty()) return b.let { Code("apply({ ${it.text} })", it.errors) }
-            return Code("swapped({ ${b.errors.shuffled(r).joinToString("\n") { "x: E$it -> 1" }} }) { ${b.text} }", emptySet())
+            return Code("swapped({ ${b.errors.shuffled(r).joinToString("\n") { "x: ${name(it)} -> 1" }} }) { ${b.text} }", emptySet())
         }
     }
 
-    private fun row(errors: Set<Int>, r: Random) = if (errors.isEmpty()) " / {Fiber}" else errors.shuffled(r).joinToString(" | ", " / {Fiber, Fail[", "]}") { "E$it" }
+    private fun row(errors: Set<Int>, r: Random) = if (errors.isEmpty()) " / {Fiber}" else errors.shuffled(r).joinToString(" | ", " / {Fiber, Fail[", "]}") { name(it) }
 
     private fun mistakes(source: String) = try {
         Korvai.load("test.krv", source)
@@ -127,13 +144,13 @@ class ErrorSetsTest {
 
     private fun text(ps: List<Part>, r: Random): String = ps.shuffled(r).joinToString("; ") { p ->
         when (p) {
-            is Leaf -> "f${p.error}()"
+            is Leaf -> if (p.error >= 3 && r.nextBoolean()) "apply({ val l = \"1\".parseJson; f0OrNot(1); use${p.error}(l) })" else "f${p.error}()"
             is ToFunction -> "p${p.index}()"
             is Around -> if (p.taken == null) "apply({ ${text(p.parts, r)} })" else if ((p.taken == ALL || p.taken == ONLY) && r.nextBoolean()) "(handle { ${text(p.parts, r)} } with Fail { fail(${if (p.taken == ALL) "_" else "x"}) -> 1 })"
             else "recover({ ${text(p.parts, r)} }) " + when (p.taken) {
                 ALL -> "{ _ -> 1 }"
                 ONLY -> "{ x -> 1 }"
-                else -> "{ x: E${p.taken} -> 1 }"
+                else -> "{ x: ${name(p.taken)} -> 1 }"
             }
         }
     }
@@ -242,5 +259,9 @@ class ErrorSetsTest {
         println("sizes of the sets: accepted and not ${verdicts.toList()}")
     }
 
-    private companion object { const val TYPES = 5; const val ALL = -1; const val ONLY = -2 }
+    private companion object {
+        /** The last three are each an `Invalid` of something else. */
+        fun name(i: Int) = if (i < 3) "E$i" else "Invalid[${of(i)}]"
+        fun of(i: Int) = if (i == 5) "List[R4]" else "R$i"
+        const val TYPES = 6; const val ALL = -1; const val ONLY = -2 }
 }

@@ -1,7 +1,10 @@
 package korvai
 
-/** Pattern-match coverage (Maranget's usefulness check). [errors] are all types that a `RuleError` can have, or null if they are not known yet. */
-class Exhaustive(private val errors: List<TypeDecl>? = null) {
+/** Pattern-match coverage (Maranget's usefulness check). [errors] gives all types that a `RuleError` can have, or null if they are not known yet. */
+class Exhaustive(private val errors: (TypePat) -> List<Any>? = { null }) {
+    /** An error that no case with a type can be for. */
+    object Other
+
     /** An example value that no row of [rows] matches, or null if there is none. */
     fun missing(rows: List<Pattern>): String? = witness(rows.map { listOf(it) }, 1)?.single()
 
@@ -14,7 +17,7 @@ class Exhaustive(private val errors: List<TypeDecl>? = null) {
     /** The constructor at the head of a pattern: a [CtorDecl], a tuple size or a literal; null for a variable. A [TypePat] has its [TypeDecl]. Lists have none, see [cases]. */
     private fun head(p: Pattern): Any? = when (p) {
         is CtorPat -> p.ctor
-        is TypePat -> p.decl
+        is TypePat -> p.id ?: p.decl
         is TuplePat -> p.items.size
         is LitPat -> listOf(p.value)
         else -> null
@@ -29,6 +32,7 @@ class Exhaustive(private val errors: List<TypeDecl>? = null) {
             val more = (h as Length).size - p.items.size
             if (if (p.rest == null) h.more || more != 0 else more < 0) null else p.items + List(more) { WildPat(p.pos) }
         }
+        p is TypePat && p.id != null && covers(p.id!!, h) -> emptyList()
         head(p) != h -> null
         p is CtorPat -> p.args
         p is TuplePat -> p.items
@@ -51,7 +55,7 @@ class Exhaustive(private val errors: List<TypeDecl>? = null) {
         val p = rows.map { it[0] }.firstOrNull { !isOpen(it) } ?: return null
         return when (p) {
             is CtorPat -> if (rows.any { (it[0] as? CtorPat)?.onAny == true }) null else p.ctor.type.ctors
-            is TypePat -> errors
+            is TypePat -> errors(p)
             is TuplePat -> listOf(p.items.size)
             is ListPat -> {
                 // From here on no pattern asks for an exact length, or for more items.
@@ -68,8 +72,10 @@ class Exhaustive(private val errors: List<TypeDecl>? = null) {
     }
 
     private fun describe(h: Any, args: List<String>) = when (h) {
-        is CtorDecl -> h.name + if (args.isEmpty()) "" else args.joinToString(", ", "(", ")")
+        is CtorDecl -> h.name + args.filterIndexed { i, _ -> h.params[i].name != HIDDEN }.let { if (it.isEmpty()) "" else it.joinToString(", ", "(", ")") }
+        Other -> "_"
         is TypeDecl -> "_: ${h.name}"
+        is InvalidId -> "_: ${h.text}"
         is Int -> args.joinToString(", ", "(", ")")
         is Length -> (if (h.more) args + ".." else args).joinToString(", ", "[", "]")
         else -> show((h as List<*>)[0], true)

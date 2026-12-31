@@ -3,7 +3,7 @@ package korvai
 /**
  * What JSON a type of the program stands for. The checker knows the types, and at run time values are read by the text of this:
  * a [code] for the type itself, and after each `;` one of the [records] that codes refer to by number: its type and constructor, whether it is a value or a record and which of
- * the [checks] it has, and its fields.
+ * the [checks] it has, and its fields. For what can fail, the name of the type comes last, after [OF].
  */
 class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> List<Ty>, private val vars: (CtorDecl) -> List<Rigid>) {
     /** Why a type has no JSON, and what to do about it. */
