@@ -285,6 +285,11 @@ class ErrorSetsTest {
             "fun f(n: Int = b()): Int = n" to "b performs Fail[B], but a default argument must be pure => handle it here, as a default argument has no row",
             "fun f(): Int = b()" to "b performs Fail[B], but 'f' must be pure => add Fail[B] to the row of 'f', or handle it here",
         )) assertEquals(listOf(expected), fixes(source), source)
+        // What else is wrong with such a row is said once.
+        assertEquals(
+            listOf("unknown effect variable 'e'; add it to the type parameters => null", "a row can have only one Fail => write Fail[A | B]"),
+            fixes("fun f(g: () -> Int / {Fail[A], Fail[B] | e}): Int = 1").sortedByDescending { it },
+        )
         // What it says to write is right.
         accepted("fun f(): Int / {Fail[A | B]} = b()\nfun g(): Int / {Fail[A | B]} = a() + b()")
     }

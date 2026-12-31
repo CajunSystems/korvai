@@ -401,6 +401,47 @@ class RuleTest : KorvaiTest() {
         assertEquals("this Ratio is not valid: Zero", errors("$ratio\nfun main() = println(Ratio(0).toString)").single().substringAfter(' '))
     }
 
+    // The first and the third need more stack than there is at once, so the interpreter comes back to the rules from outside.
+    @Test
+    fun `rules go on after one that is deep`() {
+        val deep = "fun deep(n: Int): Int = if n == 0 { 0 } else { 1 + deep(n - 1) }"
+        val steps = "record Steps(n: Int, d: Int) where deep(n) < 0 else One where 1 / d > 0 else Zero where deep(n) < 1 else Two where d > 0 else Three\ntype StepError = One | Two | Three | Zero"
+        val panics = "record Panics(n: Int, d: Int) where deep(n) == n where 1 / d > 0 where deep(n) / d > 0 where deep(n) == n"
+        assertEquals(
+            lines(
+                "One\nTwo\nThree", "One\nTwo", "does not meet 1 / d > 0: division by zero\ndoes not meet deep(n) / d > 0: division by zero",
+                "[0]: One\n[0]: Two\n[1]: One\n[1]: Two\n[1]: Three",
+            ),
+            main(
+                """
+                val n = 5000
+                println(told { Steps(n, 0) })
+                println(told { Steps(n, 1) })
+                println(told { Panics(n, 0) })
+                println(told { "[{\"n\": 5000, \"d\": 1}, {\"n\": 5000, \"d\": 0}]".parseJson[List[Steps]] })
+                """,
+                "$decls\n$deep\n$steps\n$panics",
+            ),
+        )
+    }
+
+    @Test
+    fun `a rule that panics ends no other fiber`() {
+        val source = """
+            $decls
+            fun deep(n: Int): Int = if n == 0 { 1 / n } else { 1 + deep(n - 1) }
+            value D(n: Int) where deep(n) > 0
+            fun main() = scope {
+              val t = fork { try { Clock.sleep(1.millis); "slept" } finally { println("cleaned") } }
+              try { println(told { "[5000]".parseJson[List[D]] }) } finally { println("done") }
+              println(join(t))
+            }
+        """
+        val out = java.io.ByteArrayOutputStream()
+        program(Korvai.load("test.krv", source), Host(java.io.PrintStream(out))).runMain()
+        assertEquals(listOf("[0]: does not meet deep(n) > 0: division by zero", "cleaned", "done", "slept"), out.toString().trim().lines().sorted())
+    }
+
     @Test
     fun `nodes with other rules do not agree on the type`() {
         fun shape(rule: String) = Korvai.load("test.krv", "type E = Small\nrecord In(n: Int) $rule\nrecord Out(i: In)").ctors.getValue("Out").tag.shape

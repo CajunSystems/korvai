@@ -162,7 +162,6 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 
     private fun row(r: Row?, vars: Map<String, Ty>, pos: Pos, holes: Boolean): Ty {
         if (r == null) return REmpty
-        val tail = r.tail?.let { vars[it] ?: Var(true).also { _ -> error(pos, "unknown effect variable '${r.tail}'; add it to the type parameters") } } ?: REmpty
         val fails = r.effects.filter { module.effect(it.name) === fail && it.args.size == 1 }
         if (fails.size > 1) {
             val before = errors.size
@@ -170,6 +169,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             if (errors.size == before) error(pos, "a row can have only one Fail", "write Fail[${TypePrinter().show(all)}]")
             return extend(listOf(RExt(fail!!, listOf(all), REmpty)), row(Row(r.effects - fails.toSet(), r.tail), vars, pos, holes))
         }
+        val tail = r.tail?.let { vars[it] ?: Var(true).also { _ -> error(pos, "unknown effect variable '${r.tail}'; add it to the type parameters") } } ?: REmpty
         for ((n, es) in r.effects.groupBy { it.name }) if (es.size > 1) error(pos, "a row can have only one $n")
         return r.effects.foldRight(tail) { e, rest ->
             val d = module.effect(e.name)
