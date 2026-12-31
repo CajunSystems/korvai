@@ -85,7 +85,8 @@ The callbacks of the last three do next to nothing, so this is the worst case.
 - **`OwnHandlersTest`** writes random programs twice: with one effect for all handlers, and with one of its own for each, where nothing can go to the wrong one.
   Both have to do the same, also with the functions in another order.
 - **`PassingErrorsTest`** has a model of where each error goes, and compares random programs with it.
-
+- **`ContinuationsTest`** has a model of what ends and what goes on, for clauses that resume, do so late, in a fiber or not at all, with errors, limits
+  and `finally` blocks in between.
 - **`CancellationTest` and `EndingHandlersTest`** wait, end and clean up past a handler too.
 
 A handful of the 701 tests that there were depended on the old rule, all of them about just that. No example and nothing in the prelude did.

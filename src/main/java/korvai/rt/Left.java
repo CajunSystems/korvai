@@ -46,6 +46,7 @@ final class Left extends Unwind {
         // One that ends the fiber, as nothing in there handles it.
         if (x instanceof Failure) return first instanceof Left f && !f.ends(cx.fiber.region());
         if (!(x instanceof Left l)) return false;
+        if (l.why != null && isFurther(cx, l.why, first)) return true;
         return first instanceof Left f ? l.ends(f.to()) : first instanceof Failure && cx.fiber instanceof Forked own && l.ends(own.scope());
     }
 }

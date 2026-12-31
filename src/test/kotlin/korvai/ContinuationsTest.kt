@@ -2,6 +2,7 @@ package korvai
 
 import kotlin.random.Random
 import kotlin.test.Test
+import kotlin.test.assertEquals
 
 /**
  * Random programs in which clauses resume, do so late, in another fiber or not at all, and errors, limits of time and `finally` blocks
@@ -19,6 +20,105 @@ class ContinuationsTest : KorvaiTest() {
             if (got != expected) wrong += "seed $seed gives\n${got.lines().joinToString(" ")}\ninstead of\n${expected.lines().joinToString(" ")}\n$source"
         }
         if (wrong.isNotEmpty()) throw AssertionError("${wrong.size} are wrong\n" + wrong.sortedBy { it.length }.take(4).joinToString("\n\n"))
+    }
+
+    private val effects = """
+        effect O { p(n: Int): Int }
+        effect Q { q(n: Int): Int }
+        record E(n: Int)
+        fun f(n: Int): Int / {Fail[E]} = fail(E(n))
+        fun say(n: Int): Int / {Console} = { println(n.toString); n }
+        fun orNone(x: Option[Int]): Int = match x { Some(n) -> n; None -> -1 }
+    """
+
+    /** What is left by [end], while its `finally` block asks a handler. */
+    private class End(val before: String, val end: String, val after: String, val prints: String)
+
+    private val ends = mapOf(
+        "fails" to End("recover({", "f(1)", "}) { _: E -> say(9) }", "9 5 2 8 = 9"),
+        "is given up" to End("handle {", "q(1)", "} with Q { q(n) -> say(9) }", "9 5 2 8 = 9"),
+        "is given up by the same handler" to End("(", "p(0)", ")", "9 5 2 8 = 9"),
+        "runs out of time" to End("orNone(timeout(20.millis) {", "Clock.sleep(1.minute); 1", "})", "5 2 8 = -1"),
+        "is cancelled by another fiber" to End("recover({ scope { fork { Clock.sleep(20.millis); f(1) };", "Clock.sleep(1.minute); 1", "} }) { _: E -> say(9) }", "5 2 8 9 = 9"),
+        "is done" to End("(", "say(1)", ")", "1 5 2 8 = 1"),
+    )
+    private val clauses = mapOf(
+        "resumes last" to "resume(n)", "goes on" to "val r = resume(n); r", "has a limit" to "val r = orNone(timeout(5.minutes) { resume(n) }); r",
+        "resumes in a fiber" to "val r = scope { join(fork { resume(n) }) }; r", "waits" to "Clock.sleep(1.millis); val r = resume(n); r", "takes turns" to "k = k + 1; val r = resume(n); r",
+    )
+    private val asks = mapOf("itself" to "p(7)", "in a fiber" to "scope { join(fork { p(7) }) }", "with a limit" to "orNone(timeout(5.minutes) { p(7) })")
+
+    /** Every way to leave a body, with every kind of clause for its cleanup, and everyone who can ask for that. */
+    private fun cleanups(main: (String) -> String) {
+        val wrong = mutableListOf<String>()
+        for ((why, e) in ends) for ((how, c) in clauses) for ((who, ask) in asks) {
+            val clause = "{ ${if (why == "is given up by the same handler") "if n == 0 { say(9) } else { say(2); $c }" else "say(2); $c"} }"
+            val body = "${e.before} handle { try { ${e.end} } finally { say(5); $ask; say(8); () } } with O { p(n) -> $clause } ${e.after}"
+            val got = run("$effects\nfun body(): Int / {Console, Fiber, Clock} = { ${if (how == "takes turns") "var k = 0; " else ""}$body }\n${main("println(\"= \" + (body()).toString)")}")
+            if (got.trim().replace("\n", " ") != e.prints) wrong += "a body that $why, a clause that $how, asked by the block $who: ${got.trim().lines()}"
+        }
+        if (wrong.isNotEmpty()) throw AssertionError(wrong.joinToString("\n"))
+    }
+
+    @Test
+    fun `a finally block gets its answers in a deterministic run`() = cleanups { "fun main() = Runtime.deterministic(1).run { $it }" }
+
+    @Test
+    fun `a finally block gets its answers on the live runtime`() = cleanups { "fun main() = $it" }
+
+    /** Prints what [body] does, what it comes to and how many seconds that takes. */
+    private fun check(expected: String, body: String) = assertEquals(expected, run("""
+        $effects
+        fun body(): Int / {Console, Fiber, Clock} = $body
+        fun main() = Runtime.deterministic(1).run { val a = Clock.now(); println("= ${'$'}{body()}"); println("${'$'}{Clock.now() - a}") }
+    """).trim().replace("\n", " "), body)
+
+    @Test
+    fun `what is around resume ends the body too`() {
+        for ((around, prints) in listOf(
+            "orNone(timeout(1.second) { resume(n) })" to "3 = -1 1s",
+            "race([{ resume(n) }, { Clock.sleep(1.second); 2 }])" to "3 = 2 1s",
+            "scope { val t = fork { resume(n) }; Clock.sleep(1.second); cancel(t); joinOption(t); 4 }" to "3 = 4 1s",
+        )) check(prints, "handle { p(1); Clock.sleep(1.hour); say(5) } with O { p(n) -> { val r = $around; say(3); r } }")
+    }
+
+    @Test
+    fun `a clause for a finally block leaves the next ones as they were`() {
+        for (c in listOf(
+            "resume(n)", "orNone(timeout(2.hours) { resume(n) })", "handle { resume(n) } with Q { q(n) -> resume(n) }", "scope { join(fork { resume(n) }) }",
+        )) check(
+            "= -1 1s",
+            "orNone(timeout(1.second) { handle { try { 1 } finally { p(7); () }; p(8); 2 } with O { p(n) -> { if n == 8 { Clock.sleep(1.hour); say(3); () }; val r = $c; r } } })",
+        )
+    }
+
+    @Test
+    fun `a limit in the body is one for a clause that resumes last, but not for others`() {
+        check("= -1 1s", "handle { orNone(timeout(1.second) { p(1) }) } with O { p(n) -> { Clock.sleep(1.hour); say(3); resume(n) } }")
+        check("3 = 1 3600s", "handle { orNone(timeout(1.second) { p(1) }) } with O { p(n) -> { Clock.sleep(1.hour); say(3); val r = resume(n); r } }")
+    }
+
+    @Test
+    fun `what is cut off is not brought back`() =
+        check("= -1 3s", "orNone(timeout(1.second) { handle { try { Clock.sleep(1.hour); 1 } finally { Clock.sleep(2.seconds); p(1); () } } with O { p(n) -> 7 } })")
+
+    @Test
+    fun `an error of a finally block counts if only a part was cut off`() {
+        fun late(body: String, clause: String) =
+            check("9 = 9 3s", "recover({ scope { join(fork { orNone(timeout(1.second) { handle { try { Clock.sleep(3.seconds); 1 } finally { Clock.sleep(2.seconds); $body; () } } with O { p(n) -> $clause } }) }) } }) { _: E -> say(9) }")
+        late("if 1 > 2 { p(1) } else { f(1) }", "resume(n)")
+        late("p(1)", "f(1)")
+        late("p(1)", "try { 1 } finally { f(1); () }")
+    }
+
+    @Test
+    fun `the first error counts, also if a clause for the cleanup fails`() {
+        for (clause in listOf("fail(\"second\")", "{ val r = resume(fail(\"second\")); r }")) assertEquals("the first", run("""
+            effect O { p(n: Int): Int }
+            record First(n: Int)
+            fun body(): Int / {Fiber, Fail[First | String]} = scope { join(fork { handle { try { fail(First(1)) } finally { p(1); () } } with O { p(n) -> $clause } }) }
+            fun main() = Runtime.deterministic(1).run { println(recover({ body(); "none" }) { _: First -> "the first"; s: String -> s }) }
+        """).trim())
     }
 }
 
@@ -242,7 +342,12 @@ private class Model {
     private fun leave(why: Exit): Any {
         while (true) {
             when (val f = stack.removeLast()) {
-                why.to -> return if (why.type < 0) why.value else noticing { fail(why.type, why.value) }
+                why.to -> return when {
+                    why.type >= 0 -> noticing { fail(why.type, why.value) }
+                    // The same as at the end of one that has not run out.
+                    f is Frame.Limit -> noticing { why.value }
+                    else -> why.value
+                }
                 is Frame.Cleanup -> { stack += Frame.Leaving(why); return then { eval(f.block, f.given) } }
                 is Frame.Clause -> if (!f.body.isUsed) { f.body.isUsed = true; stack += f.body.frames }
                 // The block itself is left. What was the reason for that block counts, unless this goes further.

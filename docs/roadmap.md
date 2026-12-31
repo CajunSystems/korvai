@@ -159,6 +159,20 @@ are not settled.
 | 2 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
 | 3 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
 
+## Finding what nobody thought of
+
+[`semantics.md`](semantics.md) says what is right, deterministic runs make a failure repeatable, and `ContinuationsTest` compares random programs with a
+[model](handlers.md#how-it-is-tested) of the rules. That found bugs which every other suite had missed. These steps make it find more:
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | New seeds every night, in CI | S | Each check runs the same seeds, so it sees when an old bug comes back but finds no new one. A seed that fails becomes a test of its own |
+| 2 | A wider model: `race`, fibers that run at once, actors and supervision | L | It has handlers, `resume`, errors, `timeout`, `finally` and one fiber at a time. With several at once there is more than one right result, so it has to say which ones are |
+| 3 | Real threads: a tool such as OpenJDK's `jcstress`, and long runs under load | M | A deterministic run does one thing at a time, so it cannot see a race inside the scheduler. For mailboxes, waking, and a body that moves to another fiber |
+| 4 | More faults in clusters | L | The same as [the first item of v0.6](#v06-clusters-in-production) |
+
+A new rule goes into `semantics.md` first, then into the model, and then into the runtime.
+
 ## After that
 
 | | Item | Size | Notes |
@@ -168,7 +182,7 @@ are not settled.
 | 3 | `Invalid[Signup]`: an `Invalid` that says what was not valid. **There** | L | So that the broken JSON of our own file and that of a customer are two types, and a `match` has to cover the errors of one record. See [`invalid.md`](invalid.md) |
 | 4 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
 | 5 | A handler takes only what is meant for it. **There. Breaking** | L | What a callback does goes to its caller, unless its type names the effect, for errors and all others. So a library cannot take an error or a log line by accident, see [`handlers.md`](handlers.md) |
-| 6 | Several `with` parts on one `handle`, for errors too, and `main` refuses an error that nobody handles unless its type names it. **Breaking** | L | One way to handle everything, see [`handlers.md`](handlers.md#next). `recover` stays, as the short way for errors |
+| 6 | Several `with` parts on one `handle`, for errors too, and `main` refuses an error that nobody handles unless its type names it. **Breaking** | L | One way to handle everything, see [`handlers.md`](handlers.md#next). `recover` stays, as the short way for errors. The guide [Layering errors](https://cajunsystems.github.io/korvai/errors/) gets a section on `with` for errors, next to `recover`, and what `main` refuses |
 
 ## At any time
 
