@@ -76,6 +76,8 @@ class CancellationTest : KorvaiTest() {
         "cancel twice" to "{ timeout(6.millis) { scope { val t = fork { body() }; begun(); cancel(t); Clock.sleep(1.millis); cancel(t) } }; () }",
         "a sibling fails" to "recover({ scope { fork { body() }; fork { begun(); failIn(\"s\") }; () } }) { _: String -> () }",
         "a fiber of the scope fails" to "recover({ scope { fork { begun(); failIn(\"s\") }; body(); () } }) { _: String -> () }",
+        "a fiber fails, past the recover around the others" to
+            "recover({ scope { recover({ fork { begun(); failIn(\"s\") }; body(); other() }) { _: OtherError -> () } } }) { _: String -> () }",
         "the scope fails" to "recover({ scope { fork { body() }; begun(); failIn(\"s\") } }) { _: String -> () }",
         "the scope fails, past a recover" to "recover({ recover({ scope { fork { body() }; begun(); other(); failIn(\"s\") } }) { _: OtherError -> () } }) { _: String -> () }",
         "a clause fails, past a recover" to "recover({ recover({ handle scope { fork { begun(); stop() }; fork { body() }; other() } with Stop { stop() -> failIn(\"s\") } }) { _: OtherError -> () } }) { _: String -> () }",
