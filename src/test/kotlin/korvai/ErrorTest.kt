@@ -210,7 +210,7 @@ class ErrorTest : KorvaiTest() {
         fun load(source: String, texts: String, lib: String) = assertProblems {
             Korvai.load("test.krv", source) { path -> when (path.single()) { "lib" -> "lib.krv" to lib; "texts" -> "texts.krv" to texts; else -> null } }
         }
-        val main = "import texts.{text}\nfun main() = recover({ Date(2026, [13].size + 12, 1); () }) { e: Invalid -> e.problems.forEach { p -> println(text(p.error)) } }"
+        val main = "import texts.{text}\nfun main() = recover({ \"[\".parseJson[Int]; () }) { e: Invalid -> e.problems.forEach { p -> println(text(p.error)) } }"
         assertEquals("texts.krv:2:37: match does not cover PhoneError, which Phone gives (lib.krv:2)", load(main, texts, lib))
         assertEquals("", load(main, texts.replace("{one}", "{one, PhoneError}").replace("x: RuleError", "_: PhoneError -> \"p\"; x: RuleError"), lib))
         assertEquals("", load(main, texts, lib.replace(" where text.startsWith(\"+\") else NoPrefix", "")))
