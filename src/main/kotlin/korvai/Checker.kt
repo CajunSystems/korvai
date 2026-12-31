@@ -76,8 +76,19 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         for (d in m.decls) if (d is FunDecl) checkDenied(d)
         checkLimits()
         for (d in m.decls) if (d is TypeDecl) d.shape = structure(TCon(d, emptyList())).first
-        if (errors.isEmpty()) lastly.forEach { it() }
+        if (errors.isEmpty()) {
+            lastly.forEach { it() }
+            pasts.forEach { it() }
+            checkBarriers()
+        }
         lastly.clear()
+        pasts.clear()
+        barriers.clear()
+        handledHere.clear()
+        performedHere.clear()
+        reopened.clear()
+        receivers.clear()
+        receiving.clear()
         for (d in m.decls) if (d is FunDecl) d.signature = funs.getValue(d).type
         return errors.distinctBy { it.pos to it.msg }.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
     }
@@ -425,8 +436,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     // ---- Effects behind a row variable ----
 
     /**
-     * If the row variable has an [effect] in it, its arguments must be [args]. A function that performs its `e`
-     * inside a handler for `Fail[Int]` needs this: the handler would also catch a `Fail[String]` from `e`.
+     * If the row variable has an [effect] in it, its arguments must be [args]. A function that has `Fail[Int]` and `e` in its own
+     * row needs this: whoever calls it handles both as one. What it handles itself does not get there from `e`.
      *
      * With [only], the handler has cases, and it is just about the errors of these types. They have type parameters, and an error
      * does not know what those are, so the case for `Bad[Int]` would get a `Bad[String]` too.
@@ -661,13 +672,15 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private class Allowed(
         val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet(), val place: Trace.Place? = null, val handled: Set<Any> = emptySet(),
         val catches: List<Catcher> = emptyList(), val passedOn: List<Catcher> = emptyList(), val said: MutableSet<VarLabel> = HashSet(),
+        val inside: List<Barrier> = emptyList(), val coming: Barrier? = null, val calling: Ty? = null,
     ) {
         /** Where [vars] are in view, which are its own. */
         fun with(vars: List<VarLabel>) =
-            Allowed(vars.fold(row) { r, v -> RExt(v, emptyList(), r) }, owner, denied, place, handled + vars, catches, passedOn, said)
+            Allowed(vars.fold(row) { r, v -> RExt(v, emptyList(), r) }, owner, denied, place, handled + vars, catches, passedOn, said, inside, coming, calling)
 
-        /** For an argument. [catches] is what holds in it if it is a lambda. */
-        fun passing(catches: List<Catcher>) = Allowed(row, owner, denied, place, handled, this.catches, catches, said)
+        /** For an argument of a call that performs [calling]. [catches] is what holds in it if it is a lambda. */
+        fun passing(catches: List<Catcher>, coming: Barrier?, calling: Ty) = Allowed(row, owner, denied, place, handled, this.catches, catches, said, inside, coming, calling)
+        fun within(b: Barrier) = Allowed(row, owner, denied, place, handled, catches, passedOn, said, inside + b, coming, calling)
 
         /** For the lambda that comes next. */
         fun inner() = place?.let { p -> Trace.Place("the function").also { p.items += Trace.Inner(it) } }
@@ -904,7 +917,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             val found = labels(s.tail).first
             s.by.any { h ->
                 val same = found.firstOrNull { it.key === h.key }
-                if (same == null) for (f in found) if (f.key is Rigid) limit(f.key, Limit(h.key as EffectDecl, h.args, s.only))
+                if (same == null && h !in handledHere) for (f in found) if (f.key is Rigid) limit(f.key, Limit(h.key as EffectDecl, h.args, s.only))
                 val clash = same?.args?.zip(h.args)?.firstOrNull { (a, b) -> if (s.only != null) !mayGet(a, b, s.only) else if (h.key === fail) !includeErrors(a, b, s.report, again = true) else !unify(a, b) }
                 if (clash != null) s.report(Clash(h.name, clash.first, clash.second))
                 clash != null
@@ -914,7 +927,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 
     /** Limits the row variables in [variables] to the [effects] that have come into the same row from elsewhere. */
     private fun limitAll(variables: List<RExt>, effects: List<RExt>) {
-        for (v in variables) if (v.key is Rigid) for (l in effects) if (l.key is EffectDecl && l.args.isNotEmpty()) limit(v.key, Limit(l.key, l.args))
+        for (v in variables) if (v.key is Rigid) for (l in effects) if (l.key is EffectDecl && l.args.isNotEmpty() && l !in handledHere) limit(v.key, Limit(l.key, l.args))
     }
 
     private fun include(row: Ty, into: Ty): Problem? {
@@ -923,6 +936,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         for (l in ls) {
             val (have, end) = labels(into)
             val m = have.firstOrNull { it.key === l.key }
+            if (m != null && !resuming) performedHere += m
             when {
                 l.key is VarLabel && have.any { it.key === mutation } -> Unit
                 m != null && l.key === fail -> if (!includeErrors(l.args[0], m.args[0], reporting)) return Clash(l.name, l.args[0], m.args[0])
@@ -930,8 +944,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 end is Var -> {
                     if (l.args.any { a -> any(a) { it === end } }) return NotAllowed(l.key, l.name)
                     val args = if (l.key === fail) listOf<Ty>(Var(false).also { includeErrors(l.args[0], it, reporting) }) else l.args
-                    end.link = RExt(l.key, args, Var(true, end.open))
-                    limitAll(before, listOf(l))
+                    val rest = Var(true, end.open)
+                    end.link = RExt(l.key, args, rest).also { if (receiving.remove(end)) { handledHere += it; receiving += rest } else limitAll(before, listOf(l)) }
                 }
                 else -> return NotAllowed(l.key, l.name + if (l.args.isEmpty()) "" else l.args.joinToString(", ", "[", "]") { TypePrinter().show(it) })
             }
@@ -1050,6 +1064,167 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         return subst(type, map) as TFun to map
     }
 
+    // ---- What goes past a function's own handlers ----
+
+    /** Handlers for [effects] that are there from [by] on: a [Handle], or an argument whose type says that it is run inside of them. */
+    private class Barrier(var effects: Set<EffectDecl>, val by: Expr) {
+        var name: String? = null
+
+        /** What the function has to be for which this is, if it is an argument. */
+        var type: Ty? = null
+
+        /** Where to say that it gets nothing. Null for a function that names an effect, as it is there for all that can be passed to it. */
+        var at: Pos? = null
+
+        /** What it handles in the row of its body. */
+        var labels = emptyList<RExt>()
+
+        /** Whether something goes past it, and whether it gets something. */
+        var isPassed = false
+        var gets = false
+    }
+
+    /** Runs after [lastly]. */
+    private val pasts = ArrayList<() -> Unit>()
+    private val barriers = ArrayList<Barrier>()
+
+    /** Those of [Barrier.labels], and which of them something was performed for. */
+    private val handledHere: MutableSet<RExt> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+    private val performedHere: MutableSet<RExt> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+    /** Whether it is `resume` that performs something. By its type that is all that is allowed here, and says nothing about what is. */
+    private var resuming = false
+
+    private fun begin(b: Barrier, row: Ty) {
+        b.labels = labels(row).first.filter { it.key in b.effects }.distinctBy { it.key }
+        handledHere += b.labels
+        barriers += b
+    }
+
+    /** A handler gets nothing if there are just functions in it that were passed in, and do not name what it handles. */
+    private fun checkBarriers() {
+        for (b in barriers) if (b.at != null && b.isPassed && !b.gets && b.labels.none { it in performedHere }) {
+            val effect = b.effects.single()
+            error(
+                b.at!!, "this handler gets nothing: ${if (effect === fail) "the errors" else "the ${effect.name}"} of a function that is passed in go${if (effect === fail) "" else "es"} to the caller",
+                "write {${effect.name}${if (effect === fail) "[E]" else if (effect.typeParams.isEmpty()) "" else "[...]"} | e} in the type of that function to handle ${if (effect === fail) "them" else "it"} here",
+            )
+        }
+    }
+    private var marks = 0
+
+    /** The handlers that [c] can have around what is its parameter number [i], by the type of that. */
+    private fun barrier(c: Callee, i: Int, arg: Expr): Barrier? {
+        val d = c.decl
+        // Of the runtime itself, which has no handlers.
+        if (d is OpDecl && d.effect.tag.builtin || d is FunDecl && d.body == null) return null
+        val type = if (d is FunDecl) funs.getValue(d).type.params[i] else c.type.params[i]
+        val named = handled((prune(type) as? TFun ?: return null).row)
+        return if (named.isEmpty()) null else Barrier(named, arg).also { it.type = prune(c.type.params[i]) }
+    }
+
+    private fun handled(row: Ty) = labels(row).first.mapNotNullTo(LinkedHashSet()) { l -> (l.key as? EffectDecl)?.takeIf { !(it.tag.builtin && it.name in NO_HANDLERS) } }
+
+    /** For each effect that is not in [row], although it has a row variable: the outermost of the barriers [inside] of which it is. */
+    private fun passed(row: Ty, inside: List<Barrier>): List<Pair<Barrier, List<String>>> {
+        val ls = labels(row).first
+        if (inside.isEmpty() || ls.none { it.key is Rigid }) return emptyList()
+        val out = LinkedHashMap<EffectDecl, Barrier>()
+        for (b in inside) for (d in b.effects) if (ls.none { it.key === d }) {
+            b.isPassed = true
+            out.putIfAbsent(d, b)
+        }
+        return out.entries.groupBy({ it.value }, { it.key.name }).toList()
+    }
+
+    private fun native(name: String, pos: Pos, ty: Ty, vararg args: Expr): Expr =
+        Call(Name(name, pos).also { it.target = DeclTarget(prelude.values.getValue(name)) }, args.map { Arg(null, it) }, pos).also { it.ty = ty }
+
+    private fun local(name: String, pos: Pos, t: Ty?) = Name(name, pos).also { it.target = LocalTarget; it.ty = t }
+    private fun let(name: String, value: Expr) = Let(VarPat(name, value.pos).also { it.ty = value.ty }, false, null, value, value.pos)
+
+    private fun nameOf(b: Barrier) = b.name ?: "the handlers ${++marks}".also { n ->
+        b.name = n
+        val by = b.by
+        val mark = let(n, native("handlersHere", by.pos, handlers, Lit(by is Handle, by.pos).also { it.ty = bool }))
+        if (by is Handle) by.mark = mark
+        else by.instead = Block(listOf(mark, ExprStmt(by.instead ?: again(by))), by.pos).also { it.ty = by.ty }
+    }
+    private val handlers get() = TCon(prelude.types.getValue("Handlers"), emptyList())
+
+    /** The same expression, which has nothing to run [Expr.instead] yet. */
+    private fun again(e: Expr): Expr = when (e) {
+        is Lambda -> Lambda(e.params, e.body, e.pos, e.cases)
+        is Name -> Name(e.name, e.pos).also { it.typeArgs = e.typeArgs; it.target = e.target; it.vars = e.vars; it.typeTag = e.typeTag; it.entryName = e.entryName }
+        is Lit -> e
+        else -> Itself(e)
+    }.also { it.ty = e.ty }
+
+    private fun goPast(ps: List<Pair<Barrier, List<String>>>, body: Expr, row: Ty): Expr = ps.fold(body) { b, (barrier, effects) ->
+        native("goPast", body.pos, body.ty!!, local(nameOf(barrier), body.pos, handlers), Lit(effects.joinToString("|"), body.pos).also { it.ty = con("String") },
+            Lambda(emptyList(), b, body.pos).also { it.ty = TFun(emptyList(), body.ty!!, row) })
+    }
+
+    /** For lambdas before a dot, as only what comes after that says what is around them. */
+    private val receivers = java.util.IdentityHashMap<Lambda, Barrier>()
+
+    /** The ends of their rows. What gets into those may be handled by what comes after the dot, so [limitAll] waits until that is known. */
+    private val receiving: MutableSet<Ty> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
+
+    private fun receiver(e: Expr, env: Env, at: Allowed): Ty =
+        infer(e, env, if (e is Lambda) at.within(Barrier(emptySet(), e).also { receivers[e] = it }) else at)
+
+    /** What the call [e] performs that is not in its row, but in a row variable, belongs to whoever is outside. */
+    private fun called(e: Expr, row: Ty, at: Allowed) {
+        if (at.inside.isEmpty()) return
+        pasts += run@{
+            for (l in labels(row).first) at.inside.lastOrNull { l.key in it.effects }?.gets = true
+            val ps = passed(row, at.inside)
+            if (ps.isEmpty()) return@run
+            // Not so what its arguments perform.
+            val lets = ArrayList<Stmt>()
+            fun kept(x: Expr, i: Int): Expr = if (x is Lit) x else "the argument $i".let { n -> lets += let(n, x); local(n, x.pos, x.ty) }
+            val f = if (e is Call) e.fn else e
+            val fn = when {
+                f is Name -> if (f.target == LocalTarget) kept(f, -1) else f
+                f is Select && f.target == null -> f
+                f is Select && f.member !is FieldMember -> Select(kept(f.target!!, -1), f.name, f.pos).also { it.typeArgs = f.typeArgs; it.resolved = f.resolved; it.vars = f.vars; it.member = f.member; it.shape = f.shape; it.checks = f.checks; it.ty = f.ty }
+                else -> kept(f, -1)
+            }
+            val call = e.instead ?: if (e is Call) Call(fn, e.args.mapIndexed { i, a -> Arg(a.name, kept(a.value, i)) }, e.pos).also { it.slots = e.slots; it.ty = e.ty } else fn
+            e.instead = Block((if (e.instead != null) emptyList() else lets) + ExprStmt(goPast(ps, call, row)), e.pos).also { it.ty = e.ty }
+        }
+    }
+
+    /** The same for the function [e], if it is used as one that can perform more than it says itself. */
+    private fun coerced(e: Expr, found: Ty, wanted: Ty, at: Allowed) {
+        val w = prune(wanted) as? TFun ?: return
+        if (prune(found) !is TFun) return
+        at.coming?.takeIf { it.type === w && it.labels.isEmpty() }?.let { begin(it, w.row) }
+        val declared = reopened[prune(found)]
+        pasts += run@{
+            val f = declared ?: prune(found) as TFun
+            val ls = labels(f.row).first
+            if (ls.none { it.key is Rigid }) return@run
+            val named = handled(w.row).filterTo(LinkedHashSet()) { d -> ls.none { it.key === d } }
+            // What the function that gets it performs too cannot be told from that later: `helper(f)`, where `helper` has `{Log | e}`.
+            val more = named + at.calling?.let(::handled).orEmpty().filter { d -> ls.none { it.key === d } }
+            if (more.isEmpty()) return@run
+            val ps = passed(f.row, at.inside).map { (b, es) -> b to es.filter { n -> more.any { it.name == n } } }.filter { it.second.isNotEmpty() }
+            if (ps.isEmpty() && named.isEmpty()) return@run
+            val left = named.filterTo(LinkedHashSet()) { d -> ps.none { d.name in it.second } }
+            at.coming?.takeIf { it.type === w && left.isNotEmpty() }?.isPassed = true
+            val here = if (left.isEmpty()) emptyList() else listOf(Barrier(left, Lit(0L, e.pos)).also { it.name = "the handlers ${++marks}" } to left.map { it.name })
+            val self = "the function"
+            val params = f.params.indices.map { Param("the parameter $it", null, null, e.pos) }
+            params.zip(f.params) { p, t -> p.ty = t }
+            val call = Call(local(self, e.pos, f), f.params.mapIndexed { i, t -> Arg(null, local("the parameter $i", e.pos, t)) }, e.pos).also { it.ty = f.result }
+            val lambda = Lambda(params, goPast(ps + here, call, f.row), e.pos).also { it.ty = w }
+            val marks = here.map { (b, _) -> let(b.name!!, native("handlersHere", e.pos, handlers, Lit(false, e.pos).also { it.ty = bool })) }
+            e.instead = Block(marks + let(self, e.instead ?: again(e)) + ExprStmt(lambda), e.pos).also { it.ty = w }
+        }
+    }
+
     // ---- Expressions ----
 
     /** Checks [e] against a type known from its surroundings, which gives lambdas their parameter types. */
@@ -1066,14 +1241,18 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                     inner.bind(p.name, t, false)
                     p.ty = t
                 }
-                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) entryDenied else emptySet(), at.inner(), catches = at.passedOn))
+                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) entryDenied else emptySet(), at.inner(), catches = at.passedOn, inside = at.inside + listOfNotNull(at.coming?.takeIf { it.type === w }?.also { begin(it, w.row) })))
             }
             e is Block -> block(e, w, env, at)
             e is If -> ifExpr(e, w, env, at)
             e is Match -> match(e, w, env, at)
             e is ListExpr && isCon(w, "List") -> e.items.forEach { check(it, (w as TCon).args[0], env, at) }
             e is TupleExpr && w is TTuple && w.items.size == e.items.size -> e.items.zip(w.items) { i, t -> check(i, t, env, at) }
-            else -> expect(infer(e, env, at), w, e.pos)
+            else -> {
+                val t = infer(e, env, at)
+                expect(t, w, e.pos)
+                coerced(e, t, w, at)
+            }
         }
     }
 
@@ -1093,14 +1272,15 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun infer(e: Expr, env: Env, at: Allowed): Ty = typeOf(e, env, at).also { e.ty = it }
 
     private fun typeOf(e: Expr, env: Env, at: Allowed): Ty = when (e) {
+        is Itself -> error("only made after checking")
         is Lit -> literal(e.value)
         is Name -> callee(e.also(::ruled), env, at).also {
             if (it.second != null && ctorOf(e)?.type === prelude.types["Invalid"]) error(e.pos, "Invalid cannot be passed as a function", "write { problems -> Invalid(problems) }")
         }.let { it.first ?: it.second!!.type.takeIf { _ -> ctorOf(e)?.type !== prelude.types["Invalid"] } ?: Var(false) }.let(::reopen).also { used(e, e.target, env, at); mailbox(e.target, it, e.pos) }
         is Select -> if (e.target == null) reopen(callee(e, env, at).second!!.type).also { used(e, e.resolved, env, at); mailbox(e.resolved, it, e.pos) } else {
             val start = at.traced
-            val self = infer(e.target!!, env, at)
-            field(e, self) ?: method(e, self, env, at, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start) } ?: Var(false)
+            val self = receiver(e.target!!, env, at)
+            field(e, self) ?: method(e, self, env, at, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start, e, e.target) } ?: Var(false)
         }
         is Call -> call(e, env, at)
         is Lambda -> {
@@ -1110,7 +1290,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 p.ty = it
             } }
             val row = Var(true, open = true)
-            TFun(params, infer(e.body, inner, Allowed(row, "this function", place = at.inner())), row)
+            if (e in receivers) receiving += row
+            TFun(params, infer(e.body, inner, Allowed(row, "this function", place = at.inner(), inside = at.inside)), row)
         }
         is Block, is If, is Match -> Var(false).also { check(e, it, env, at) }
         is ListExpr -> {
@@ -1156,8 +1337,11 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun reopen(t: Ty): Ty {
         if (t !is TFun) return t
         val (ls, tail) = labels(t.row)
-        return if (tail === REmpty) TFun(t.params, t.result, extend(ls.map(::reopen), Var(true, open = true))) else t
+        return if (tail === REmpty) TFun(t.params, t.result, extend(ls.map(::reopen), Var(true, open = true))).also { reopened[it] = t } else t
     }
+
+    /** The types that [reopen] was given. What gets into the row later is not what the function performs. */
+    private val reopened = java.util.IdentityHashMap<TFun, TFun>()
 
     private fun ifExpr(e: If, wanted: Ty, env: Env, at: Allowed) {
         check(e.cond, bool, env, at)
@@ -1494,7 +1678,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val vars = s.vars.zip(t.args).toMap()
         // As for a constructor, lambdas go last.
         for ((a, i) in e.args.zip(fields).sortedBy { it.first.value is Lambda }) {
-            if (i < 0) infer(a.value, env, at) else check(a.value, subst(s.type.params[i], vars), env, if (a.value is Lambda) at.passing(at.catches) else at)
+            if (i < 0) infer(a.value, env, at) else check(a.value, subst(s.type.params[i], vars), env, if (a.value is Lambda) at.passing(at.catches, null, REmpty) else at)
         }
         rec.make?.let {
             val row = invalid(t)
@@ -1647,7 +1831,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         if (f is Name && ctorOf(f)?.make != null) if (isConstant(e)) module.constants += e else ruled(f)
         if (f is Name && f.target == LocalTarget) used(f, f.target, env, at)
         var c = when {
-            f is Select && f.target != null -> infer(f.target!!, env, at).let { self ->
+            f is Select && f.target != null -> receiver(f.target!!, env, at).let { self ->
                 val field = field(f, self)
                 if (field == null) copy(e, f, self, env, at, start)?.let { return it }
                 if (field != null) calleeOf(field, f.name, e.args, f.pos, null) else method(f, self, env, at, isCall = true)
@@ -1682,7 +1866,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         }
         // The type that the val is given says what the parameter of the body is.
         if (c.decl === prelude.values["entry"]) valBeingChecked?.takeIf { it.value === e }?.let { unify(c.type.result, vals.getValue(it)) }
-        val result = finishCall(c, e.args, env, at, e.pos, start) { slots ->
+        val result = finishCall(c, e.args, env, at, e.pos, start, e, (f as? Select)?.target) { slots ->
             val offset = if (c.selfType != null) 1 else 0
             val total = c.type.params.size - offset
             if (slots.size != total || slots.withIndex().any { (i, s) -> i != s.second - offset }) e.slots = IntArray(slots.size) { slots[it].second - offset }
@@ -1704,11 +1888,25 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     }
 
     private fun finishCall(
-        c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos, start: Int, arranged: (List<Pair<Expr, Int>>) -> Unit = {},
+        c: Callee, args: List<Arg>, env: Env, at: Allowed, pos: Pos, start: Int, site: Expr? = null, receiver: Expr? = null, arranged: (List<Pair<Expr, Int>>) -> Unit = {},
     ): Ty {
         val slots = arrange(c, args, pos) ?: return Var(false).also { args.forEach { infer(it.value, env, at) } }
         arranged(slots)
-        if (c.selfType != null) expect(c.selfType, c.type.params[0], pos)
+        if (c.selfType != null) {
+            expect(c.selfType, c.type.params[0], pos)
+            if (receiver is Lambda) receivers.remove(receiver)?.let { b ->
+                b.effects = barrier(c, 0, receiver)?.effects.orEmpty()
+                val row = (prune(c.selfType) as TFun).row
+                whenKnown += {
+                    receiving -= labels(row).second
+                    val others = labels(row).first.filter { it.key !in b.effects }
+                    handledHere -= others.toSet()
+                    for (l in others) if (l.key === fail) closeErrors(l.args[0])
+                    limitAll(others, others)
+                }
+            }
+            else if (receiver != null) coerced(receiver, c.selfType, c.type.params[0], at.passing(at.passedOn, barrier(c, 0, receiver)?.also { it.at = pos.takeIf { _ -> c.decl === prelude.values["recover"] } }, c.type.row))
+        }
         val op = c.decl as? OpDecl
         val startsFiber = op != null && (op === prelude.effects["Fiber"]?.op("fork") || op === prelude.effects["Actors"]?.op("spawn"))
         val inner = if (startsFiber) Env(env, fiber = env.fiber + 1) else env
@@ -1728,9 +1926,9 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 if (arg is Lambda) {
                     val around = catches(c.decl, i, at)
                     if (c.decl === prelude.values["recover"]) catcher = around.lastOrNull()
-                    if (!takesErrors(i) || !missesSome(arg, failing[0], env)) check(arg, if (takesErrors(i)) forAny(arg, c.type.params[i], failing[0], env) else c.type.params[i], inner, at.passing(around))
+                    if (!takesErrors(i) || !missesSome(arg, failing[0], env)) check(arg, if (takesErrors(i)) forAny(arg, c.type.params[i], failing[0], env) else c.type.params[i], inner, at.passing(around, barrier(c, i, arg)?.also { it.at = pos.takeIf { _ -> c.decl === prelude.values["recover"] } }, c.type.row))
                 }
-                else check(arg, c.type.params[i], env, at)
+                else check(arg, c.type.params[i], env, at.passing(at.passedOn, barrier(c, i, arg)?.also { it.at = pos.takeIf { _ -> c.decl === prelude.values["recover"] } }, c.type.row))
             }
         }
         for (v in failing) if (any(c.type.result) { it === prune(v) }) {
@@ -1739,7 +1937,10 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         }
 
         val what = op?.let { "${it.effect.name}.${it.name}" } ?: c.name
+        resuming = what == "resume" && c.decl == null
         perform(c.type.row, at, pos, what)
+        resuming = false
+        if (site != null && c.decl !is CtorDecl && !(what == "resume" && c.decl == null)) called(site, c.type.row, at)
         // What `resume` performs is what is around its handler, and is noted there.
         if (what != "resume" || c.decl != null) at.place?.let { it.items += Trace.Step(what, pos, c.decl, c.type.row, at.handled, it.since(start)) }
         if (op != null && op.name == "fork" && startsFiber) {
@@ -1894,7 +2095,10 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val d = e.decl
         val effectArgs = if (e.effectArgs.isEmpty()) d.typeParams.map { Var(isRowName(it)) } else args(d.name, d.typeParams, e.effectArgs, env.types, e.pos, true)
         if (d === fail) handled += effectArgs
-        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d, if (d === fail) at.catches + Catcher() else at.catches, said = at.said))
+        val row = RExt(d, effectArgs, at.row)
+        val barrier = Barrier(setOf(d), e).also { it.at = e.pos }
+        begin(barrier, row)
+        val bodyType = infer(e.body, env, Allowed(row, at.owner, at.denied - d, at.place, at.handled + d, if (d === fail) at.catches + Catcher() else at.catches, said = at.said, inside = at.inside + barrier))
         val result: Ty = if (e.returnClause == null) bodyType else Var(false)
         for (c in e.clauses) {
             val sig = ops.getValue(d.op(c.op)!!)
@@ -1921,6 +2125,9 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     }
 
     private companion object {
+        /** The effects for which there is something in the runtime, and no handler. */
+        val NO_HANDLERS = setOf("Fiber", "Actor", "Actors", "Supervision", "Mutation", "Gen")
+
         /** The methods that read or make JSON. Each has one type parameter, which says for what. */
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
 

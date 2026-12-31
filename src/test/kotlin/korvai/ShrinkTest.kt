@@ -84,8 +84,8 @@ class ShrinkTest {
         for (c in listOf("Main", "Korvai", "Checker", "Parser", "Interpreter", "Emit", "Format")) assertTrue("korvai/$c.class" !in names, c)
         assertTrue("korvai/MainKt.class" !in names && "korvai/prelude.krv" !in names)
         // It would be 3 MB with all in it. If this fails, something in the runtime has begun to use much more. The prelude is always there
-        // as a whole: files in memory have added 40 kB. Asking the rules of records has added 10 kB, HTTP 17 kB, patterns 18 kB, dates 27 kB, and
-        // errors with types the last few.
-        assertTrue(jar.length() < 1_700_000, "${jar.length()} bytes")
+        // as a whole: files in memory have added 40 kB. Asking the rules of records has added 10 kB, HTTP 17 kB, patterns 18 kB, dates 27 kB,
+        // and errors with types and what goes past a handler a few more.
+        assertTrue(jar.length() < 1_710_000, "${jar.length()} bytes")
     }
 }

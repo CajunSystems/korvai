@@ -39,6 +39,8 @@ class InvalidTest : KorvaiTest() {
             "page and list of page" to "fun f(s: String, n: Int): Int / {Fail[Invalid[Page[Int]] | Invalid[List[Page[Int]]]]} = Page(1, n).n + s.parseJson[List[Page[Int]]].size",
             "generic page" to "fun mk[X](x: X, n: Int): Page[X] / {Fail[Invalid[Page[X]]]} = Page(x, n)\nfun f(n: Int): Page[Int] / {Fail[Invalid[Page[Int]]]} = mk(1, n)",
             "callback other" to "fun f(): Int / {Fail[Invalid[Zip] | Invalid[Age]]} = over(1, { z(\"a\") })",
+            "callback with the same record" to "fun f(n: Int): Int / {Fail[Invalid[Page[Int]]]} = over(1, { Page(1, n).n })",
+            "callback that can fail with any" to "fun f(): Int / {Fail[Invalid[Any]]} = over(1, { any(\"a\", 1) })",
             "mapFail any" to "fun f(): Int / {Fail[A]} = mapFail({ z(\"a\") + g(1) }) { x: Invalid[Any] -> A1 }",
             "mapFail any and A" to "fun f(): Int / {Fail[Int]} = mapFail({ z(\"a\") + g(1) + a() }) {\n x: A -> 1\n x: Invalid[Any] -> 2\n }",
             "handle single" to "fun f(): String = handle { z(\"a\"); \"\" } with Fail { fail(e) -> e.message }",
@@ -68,13 +70,11 @@ class InvalidTest : KorvaiTest() {
             "never known" to "fun f(): Int = { fail(Invalid([])); 1 }",
             "never known 2" to "fun f(s: String) = { val x = s.parseJson; 1 }",
             "bare" to "fun f(): Int / {Fail[Invalid]} = 1",
-            "callback clash" to "fun f(n: Int) = over(1, { Page(1, n).n })",
             "mapFail misses" to "fun f() = mapFail({ z(\"a\") + g(1) }) { x: Invalid[Zip] -> A1 }",
             "fork any" to "fun f(): Int / {Fiber, Fail[A | Invalid[Zip]]} = scope { recover({ fork { z(\"a\") }; a() }) {\n _: A -> 1\n _: Invalid[Any] -> 2\n } }",
             "nothing gives" to "fun f() = recover({ z(\"a\") }) { x: Invalid[Age] -> 1 }",
             "mapFail any misses A" to "fun f() = mapFail({ z(\"a\") + a() }) { x: Invalid[Any] -> 1 }",
             "a case for a generic record where any can be there" to "fun f() = recover({ any(\"a\", 1); 1 }) {\n x: Invalid[Page[Int]] -> 1\n x: Invalid[Any] -> 2\n }",
-            "a callback that can fail with any of them" to "fun f() = over(1, { any(\"a\", 1) })",
             "two types that nobody can tell apart later" to "fun f[T](g: () -> Int / {Fail[Invalid[T]]}): Int = recover({ g() }) { _: Invalid[T] -> 1 }",
             "one is no other" to "fun f(e: Invalid[Zip]): Invalid[Age] = e",
             "any is not one of them" to "fun f(e: Invalid[Any]): Invalid[Age] = e",
@@ -84,6 +84,22 @@ class InvalidTest : KorvaiTest() {
         )
         assertEquals(emptyList(), all.filterValues { mistakes(decls + it).isEmpty() }.keys.toList())
     }
+
+    /** `over` recovers from an `Invalid[Page[String]]` of its own. What the callback fails with goes past that, even if it is one too. */
+    @Test
+    fun `what a callback fails with goes past a recover for the same`() = assertEquals(
+        "callback\ncallback\ncallback\n1",
+        run(decls + """
+            // Not a constant, which would not compile.
+            fun zero(): Int = [].size
+            fun main() = {
+              println(recover({ over(1, { Page(1, zero()).n }); "over" }) { _: Invalid[Page[Int]] -> "callback" })
+              println(recover({ over(1, { Page("s", zero()).n }); "over" }) { _: Invalid[Page[String]] -> "callback" })
+              println(recover({ over(1, { any("a", 1) }); "over" }) { _: Invalid[Any] -> "callback" })
+              println(over(0, { 5 }).toString)
+            }
+        """.trimIndent()),
+    )
 
     @Test
     fun `what the messages say`() {

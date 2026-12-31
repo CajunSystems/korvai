@@ -52,7 +52,9 @@ Such a function cannot reach another fiber or actor: see [who can use a `var`](c
 
 ## Handlers
 
-- **Which handler:** the innermost one around the place where the operation is *performed*, at that time. Fibers and actors
+- **Which handler:** the innermost one around the place where the operation is *performed*, at that time. But a handler does not
+  get what a function does that was passed in, unless the type of that function names the effect: `f: () -> A / {Log | e}`. With
+  `f: () -> A / e` it goes past, to whoever passed `f`. [`handlers.md`](https://github.com/CajunSystems/korvai/blob/main/docs/handlers.md) has the details. Fibers and actors
   also use the handlers around the place where they were started, except that a failure ends them and goes no further.
 - **At the same time:** clauses of one handler can run at once for different fibers, unless one of them changes a `var` or calls a
   function that may. Then all of them take turns, so handler state needs no lock.

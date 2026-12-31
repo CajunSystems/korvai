@@ -545,7 +545,7 @@ public final class Handler extends Frame {
                 if (x == null) {
                     stop = q;
                     x = new Unwind();
-                } else if (x instanceof Failure f) x = Operations.failure(cx, f.getError(), f.getPos());
+                } else if (x instanceof Failure f) x = Operations.failure(cx, f.getError(), f.getPos(), f.getPast());
                 return new End(r, o, false).go(cx, null, x);
             }
         };

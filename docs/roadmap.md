@@ -167,6 +167,8 @@ are not settled.
 | 2 | Several errors in one row: `Fail[ConfigError \| StoreError]`. **There** | L | So that a function that calls two layers does not have to wrap one, see [`failures.md`](failures.md). `recover` has a case for each type that it takes, and the others go on. That works, also with `mapFail`, `child`, `race`, `fork` and one's own generic functions. [Layering errors](https://cajunsystems.github.io/korvai/errors/) shows it in a program with layers |
 | 3 | `Invalid[Signup]`: an `Invalid` that says what was not valid. **There** | L | So that the broken JSON of our own file and that of a customer are two types, and a `match` has to cover the errors of one record. See [`invalid.md`](invalid.md) |
 | 4 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
+| 5 | A handler takes only what is meant for it. **There. Breaking** | L | What a callback does goes to its caller, unless its type names the effect, for errors and all others. So a library cannot take an error or a log line by accident, see [`handlers.md`](handlers.md) |
+| 6 | Several `with` parts on one `handle`, for errors too, and `main` refuses an error that nobody handles unless its type names it. **Breaking** | L | One way to handle everything, see [`handlers.md`](handlers.md#next). `recover` stays, as the short way for errors |
 
 ## At any time
 

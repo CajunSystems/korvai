@@ -8,7 +8,7 @@ sealed class Exit(message: String?) : RuntimeException(message, null, false, fal
 open class Unwind : Exit(null)
 
 /** `fail(error)` that no handler in the fiber caught; it ends the fiber. */
-class Failure(val error: Any?, val pos: Pos) : Exit(null)
+class Failure @JvmOverloads constructor(val error: Any?, val pos: Pos, /** A handler that it goes past, wherever it is thrown again. */ val past: Any? = null) : Exit(null)
 
 /** A bug in the program, such as a failed match. Handlers cannot catch it; supervisors see it. */
 class Panic @JvmOverloads constructor(

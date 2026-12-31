@@ -193,7 +193,10 @@ class Lower(private val module: Module) {
 
     // ---- Expressions ----
 
-    private fun expr(e: Expr): Ir = when (e) {
+    private fun expr(e: Expr): Ir = e.instead?.let(::expr) ?: itself(e)
+
+    private fun itself(e: Expr): Ir = when (e) {
+        is Itself -> itself(e.of)
         is Lit -> IConst(e.value)
         is Name -> value(e.target!!, e.name, e.pos)
         is Call -> call(e)
@@ -248,7 +251,6 @@ class Lower(private val module: Module) {
     }
 
     private fun call(e: Call): Ir {
-        e.instead?.let { return expr(it) }
         val f = e.fn
         val args = e.args.map { expr(it.value) }
         if (f is Name) {
@@ -392,7 +394,7 @@ class Lower(private val module: Module) {
 
     private fun handle(e: Handle): Ir {
         // The body can pause for the operations of the effect itself, even if nothing else around it can.
-        val body = lambda(emptyList(), emptyList(), e.body, mayPause = fn.mayPause || e.decl.canPause)
+        val body = lambda(emptyList(), emptyList(), e.inner, mayPause = fn.mayPause || e.decl.canPause)
         val clauses = e.def.clauses.map { def ->
             val c = e.clauses.first { it.op == def.op.name }
             if (def.tailResumptive) lambda(c.params, emptyList(), c.body, returns = true) else lambda(c.params + "resume", emptyList(), c.body, mayPause = true)

@@ -1858,7 +1858,7 @@ class CheckerTest : KorvaiTest() {
     fun `types that grow with each call are an error`() = rejects(
         "f is used with ever larger types",
         "fun f[A, e](x: A, n: Int, g: () -> Int / e): Int / e =\n" +
-            "  if n == 0 { g() } else { recover({ if n == 5 { fail([x]) }; g() + f([x], n - 1, g) }) { z -> 0 } }",
+            "  if n == 0 { g() } else { [{ if n == 5 { fail([x]) }; g() + f([x], n - 1, g) }].fold(0) { _, h -> recover(h) { z -> 0 } } }",
     )
 
     @Test
@@ -2307,25 +2307,45 @@ class CheckerTest : KorvaiTest() {
     @Test
     fun `a handler gets errors of its own type only, in functions with inferred rows too`() {
         val call = "\nfun main() = { val r = recover({ a({ fail(\"boom\") }) }) { s: String -> s.size }; println(\"${'$'}{r}\") }"
+        assertEquals("4", run("fun a(g) = { val x = g(); x + (handle g() + fail(1) with Fail { fail(n) -> n + 1 }) }$call"))
+        // A function that is kept has its own errors and those of g in one row, so whoever handles them gets both.
         val passed = "the function passed to a performs Fail[String], but a runs it where Fail is Fail[Int]"
-        rejects(passed, "fun a(g) = { val x = g(); x + (handle g() + fail(1) with Fail { fail(n) -> n + 1 }) }$call")
         rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() + fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
         rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() }, { fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
+        // A lambda before a dot is not kept. But if what comes after that does not handle its errors, they are in one row again.
+        assertEquals("4", run("fun a[e](g: () -> Int / e): Int / e = ({ g() + fail(1) }).recover({ n -> n + 1 })$call"))
+        rejects(passed, "fun twice[e](g: () -> Int / e): Int / e = g() + g()\nfun a[e](g: () -> Int / e): Int / {Fail[Int] | e} = ({ g() + fail(1) }).twice()$call")
         rejects(
             "'n' has no type, as it can be Int | String",
             "fun a(k: Int) = {\n  if k > 0 { handle { a(k - 1); fail(1) } with Fail { fail(n) -> println(\"${'$'}{n + 1}\") } }\n  if k == 0 { fail(\"s\") }\n}\nfun main() = recover({ a(1) }) { s -> println(s) }",
         )
         val state = "effect State[S] { get(): S }\nfun a(g) = { g(); handle { g(); println(\"${'$'}{get() + 1}\") } with State { get() -> resume(1) } }\n"
-        rejects("performs State[String], but a runs it where State is State[Int]", state + "fun main() = handle a({ println(get() + \"!\") }) with State { get() -> resume(\"s\") }")
+        assertEquals("s!\ns!\n2", run(state + "fun main() = handle a({ println(get() + \"!\") }) with State { get() -> resume(\"s\") }"))
         // The same types, or errors that the handler never sees.
         assertEquals("8", run("fun a(g) = { val x = g(); x + (handle g() + fail(1) with Fail { fail(n) -> n + 1 }) }\nfun main() = println(\"${'$'}{recover({ a({ if 1 > 0 { 6 } else { fail(3) } }) }) { n -> n }}\")"))
         assertEquals("s", run("fun h[A, e](body: () -> A / {Fail[Int] | e}, or: () -> A / e): A / e = recover(body) { _ -> or() }\nfun main() = recover({ h({ fail(1) }, { fail(\"s\") }) }) { s -> println(s) }"))
     }
 
     @Test
-    fun `a handler that does not look at the error takes any`() {
-        val ignoring = "fun quiet[e](g: () -> Unit / e): Unit / e = recover({ g() }) { _ -> () }\nfun outer[e](g: () -> Unit / e): Unit / e = quiet(g)\n"
-        assertEquals("ok", run(ignoring + "fun main() = {\n  recover({ quiet({ fail(1) }) }) { n -> println(\"${'$'}{n + 1}\") }\n  recover({ outer({ fail(\"s\") }) }) { s -> println(s + \"!\") }\n  recover({ outer({ fail(1) }) }) { n -> println(\"${'$'}{n + 1}\") }\n  println(\"ok\")\n}"))
+    fun `a handler that gets nothing`() {
+        val log = "effect Log { log(s: String): Unit }\n"
+        val rest = "fun quiet[A, e](f: () -> A / e): A / e = "
+        val nothing = "this handler gets nothing: the Log of a function that is passed in goes to the caller"
+        rejects(nothing, log + rest + "handle f() with Log { log(_) -> resume(()) }")
+        // What `resume` can perform by its type is not what is performed, and a clause is not inside of its handler.
+        rejects(nothing, log + rest + "handle { handle { State.get(); f() } with State { get() -> resume(1) } } with Log { log(_) -> resume(()) }\neffect State { get(): Int }")
+        rejects(nothing, log + rest + "handle f() with Log { log(_) -> { log(\"a\"); resume(()) } }".let { "handle { $it } with Log { log(_) -> resume(()) }".replace("handle f() ", "handle { log(\"b\"); f() } ") }.replace("log(_) -> { log(\"a\"); resume(()) }", "log(_) -> resume(())"))
+        ok(log + rest + "handle { log(\"a\"); f() } with Log { log(_) -> resume(()) }")
+        ok(log + rest + "handle { [f].map({ g -> { log(\"a\"); g() } }); f() } with Log { log(_) -> resume(()) }")
+        ok(log + rest.replace("/ e)", "/ {Log | e})") + "handle f() with Log { log(_) -> resume(()) }")
+        ok(log + "fun one() = handle { 1 } with Log { log(_) -> resume(()) }")
+        val errors = "this handler gets nothing: the errors of a function that is passed in go to the caller"
+        for (body in listOf("{ f() }", "f")) for (case in listOf("_ -> 1", "x: E -> 1")) {
+            val f = "record E(n: Int)\nfun quiet[E1, e](f: () -> Int / e): Int / e = recover($body) { $case }"
+            rejects(errors, f)
+            ok(f.replace("/ e)", "/ {Fail[${if ("E" in case) "E" else "E1"}] | e})"))
+        }
+        ok("fun quiet[e](f: () -> Int / e): Int / e = recover({ f() + fail(\"a\") }) { s -> s.size }")
     }
 
     @Test
@@ -2589,11 +2609,13 @@ class CheckerTest : KorvaiTest() {
     fun `a handler cannot catch an error of another type through an effect variable`() {
         rejects("performs e, but", "fun a[e](g: () -> Int / e): Int / e = recover({ g() + fail(1) }) { n -> n + 1 }".replace("Int / e = ", "Int = "))
         val a = "fun a[e](g: () -> Int / e): Int / e = recover({ g() + fail(1) }) { n -> n + 1 }\n"
-        val clash = "performs Fail[String], but a runs it where Fail is Fail[Int]"
-        rejects(clash, a + "fun f(): Int / {Fail[String]} = a { fail(\"x\") }")
+        ok(a + "fun f(): Int / {Fail[String]} = a { fail(\"x\") }")
+        rejects("a performs Fail[String], but 'f' ", a + "fun f(): Int = a { fail(\"x\") }")
         ok(a + "fun f(): Int / {Fail[Int], Console} = a { println(\"x\"); fail(2) }")
-        // The callee may come later in the file, and the limit passes through other generic functions.
-        rejects("performs Fail[String], but b runs it where Fail is Fail[Int]", "fun f(): Int / {Fail[String]} = b { fail(\"x\") }\nfun b[e](g: () -> Int / e): Int / e = a(g)\n" + a)
+        // Not so if both are in the same row. The callee may come later in the file, and the limit passes through other generic functions.
+        val both = "fun a[e](g: () -> Int / e): Int / {Fail[Int] | e} = g() + fail(1)\n"
+        rejects("performs Fail[String], but a runs it where Fail is Fail[Int]", both + "fun f() = a { fail(\"x\") }")
+        rejects("performs Fail[String], but b runs it where Fail is Fail[Int]", "fun f() = b { fail(\"x\") }\nfun b[e](g: () -> Int / e): Int / {Fail[Int] | e} = a(g)\n" + both)
         rejects("nothing here fails with Int, only with String", "fun f(): Int = recover({ fail(\"x\") }) { n: Int -> n }")
     }
 

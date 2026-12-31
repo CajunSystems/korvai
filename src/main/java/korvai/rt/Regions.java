@@ -71,7 +71,7 @@ public final class Regions {
         if (exit instanceof Panic) throw exit;
         cx.check();
         // A task's failure becomes the scope's own, so handlers around the scope get to see it.
-        if (exit instanceof Failure f) throw Operations.failure(cx, f.getError(), f.getPos());
+        if (exit instanceof Failure f) throw Operations.failure(cx, f.getError(), f.getPos(), f.getPast());
         if (exit != null) throw exit;
         return result;
     }
