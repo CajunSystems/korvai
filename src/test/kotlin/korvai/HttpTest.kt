@@ -107,6 +107,11 @@ internal class TestServer : AutoCloseable {
             }
             "/moved" -> reply("", "302 Found", "Location: /hello\r\n")
             "/to" -> reply("", "307 Temporary Redirect", "Location: ${path.substringAfter('?')}\r\n")
+            "/answer" -> path.substringAfter('?').split(' ', '&', limit = 2).let { (status, to) -> reply("", "$status X", "Location: $to\r\n") }
+            "/slowly" -> {
+                Thread.sleep(300)
+                reply("", "302 Found", "Location: /slowly\r\n")
+            }
             "/around" -> reply("", "302 Found", "Location: /around\r\n")
             "/bad" -> reply("", "302 Found", "Location: ${BAD_ADDRESSES[path.substringAfter('?').toInt()]}\r\n")
             "/nowhere" -> reply("", "302 Found")
@@ -229,7 +234,38 @@ class HttpTest : KorvaiTest() {
         assertContains(live("recover({ httpGet(at(\"/nowhere\")).status.toString }) { e -> e.problem.toString }"), "OtherHttpProblem(\"the server's answer makes no sense")
     }
 
-    /** The client of the JDK does that, since a version before the oldest one that Korvai takes. */
+    /** So a program can try again after NoConnection, and nothing is ordered twice. */
+    @Test
+    fun `NoConnection says that no server got the request`() {
+        val gone = TestServer().also { it.close() }.base
+        for (status in listOf(301, 302, 303, 307, 308)) {
+            val problem = live("recover({ httpPost(at(\"/answer?$status&$gone\"), \"b\".toBytes).status.toString }) { e -> e.problem.toString }")
+            assertEquals("Interrupted(\"it was sent on to localhost, and there is no connection to that\")", problem)
+            assertContains(server.last.get(), "POST /answer?$status")
+        }
+        assertEquals("NoConnection", live("recover({ httpPost(\"$gone\", \"b\".toBytes).status.toString }) { e -> e.problem.toString }"))
+        // The limit is for all of the way, on which each step takes 300 ms.
+        assertEquals("TookTooLong", live("recover({ httpGet(at(\"/slowly\"), timeLimit = 800.millis).text }) { e -> e.problem.toString }"))
+        assertEquals("TookTooLong", live("recover({ httpGet(at(\"/to?/slow\"), timeLimit = 200.millis).text }) { e -> e.problem.toString }"))
+    }
+
+    @Test
+    fun `what is sent on is what the status says`() {
+        fun sent(status: Int, method: String, body: String): String {
+            live("told { httpRequest(HttpRequest(\"$method\", at(\"/answer?$status&/b\"), [(\"Content-Type\", \"x/y\"), (\"A\", \"1\")], \"$body\".toBytes)); () }")
+            return server.last.get()
+        }
+        for (status in listOf(301, 302, 303)) assertEquals("GET /b HTTP/1.1|A: 1|", sent(status, "POST", "b"), "$status")
+        for (status in listOf(301, 302, 307, 308)) assertEquals("PUT /b HTTP/1.1|A: 1|Content-Length: 1|Content-Type: x/y|b", sent(status, "PUT", "b"), "$status")
+        for (status in listOf(307, 308)) assertEquals("POST /b HTTP/1.1|A: 1|Content-Length: 1|Content-Type: x/y|b", sent(status, "POST", "b"), "$status")
+        assertEquals("GET /b HTTP/1.1|A: 1|", sent(303, "PUT", "b"))
+        assertEquals("HEAD /b HTTP/1.1|A: 1|Content-Type: x/y|", sent(303, "HEAD", ""))
+        // These are no redirects, also with an address.
+        for (status in listOf(300, 304, 305, 306)) assertEquals("$status", live("told { httpGet(at(\"/answer?$status&/b\")).status }"))
+        // Neither is one to something that is not on the web.
+        assertEquals("302", live("told { httpGet(at(\"/answer?302&ftp://localhost/\")).status }"))
+    }
+
     @Test
     fun `a redirect to another server does not tell it who asks`() = TestServer().use { other ->
         val headers = "[(\"Authorization\", \"secret\"), (\"Cookie\", \"c\"), (\"X-Key\", \"k\")]"
@@ -259,6 +295,23 @@ class HttpTest : KorvaiTest() {
         fun answers(body: String) = live("withHttpAnswers({ _ -> HttpResponse(200, body = \"$body\".toBytes) }) { told { httpGet(\"u\").json[List[Even]]() } }")
         assertEquals("[Even(2), Even(4)]", answers("[2, 4]"))
         assertContains(answers("[2, 3]"), "u: [1]: ")
+    }
+
+    @Test
+    fun `a bad status has all that the server said`() {
+        val shop = """
+            record Reason(reason: String)
+            fun told(): String / {Http} = recover({ httpGet("shop").orBadStatus.text }) { e -> match e.problem {
+              BadStatus(r) -> [e.message, r.url, r.header("Retry-After").toString, recover({ r.json[Reason]().reason }) { no -> no.message }].join(", ")
+              p -> p.toString
+            } }
+        """
+        fun told(answer: String) = run("$shop\nfun main() = println(withHttpAnswers({ _ -> $answer }, told))")
+        assertEquals("shop: the server answered 409, shop, None, sold out", told("jsonResponse(409, Reason(\"sold out\"))"))
+        assertContains(told("HttpResponse(503, [(\"Retry-After\", \"5\")])"), Regex("^shop: the server answered 503, shop, Some\\(\"5\"\\), shop: "))
+        for (status in listOf(200, 299)) assertEquals("x", told("HttpResponse($status, body = \"x\".toBytes)"))
+        for (status in listOf(199, 300)) assertContains(told("HttpResponse($status)"), "the server answered $status")
+        assertEquals("/no: nothing here", live("recover({ httpGet(at(\"/no\")).orBadStatus.text }) { e -> match e.problem { BadStatus(r) -> \"/no: \" + recover({ r.text }) { _ -> \"\" }; p -> p.toString } }"))
     }
 
     @Test

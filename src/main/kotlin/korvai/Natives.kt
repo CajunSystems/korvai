@@ -50,7 +50,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "HttpResponse.header" to Native { _, a, pos -> library.option(header(a[0] as DataV, string(a[1], pos))) },
         "HttpResponse.orBadStatus" to Native { cx, a, pos ->
             val r = a[0] as DataV
-            if (int(r[0], pos) in 200..299) r else Operations.fail(cx, library.data("HttpError", r[3], library.data("BadStatus", r[0])), pos)
+            if (int(r[0], pos) in 200..299) r else Operations.fail(cx, library.data("HttpError", r[3], library.data("BadStatus", r)), pos)
         },
         "HttpError.message" to Native { _, a, _ -> (a[0] as DataV).let { "${it[0]}: ${httpProblem(it[1] as DataV)}" } },
         "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
@@ -123,7 +123,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "NoConnection" -> "no connection"
         "Interrupted" -> "the connection was lost: ${p[0]}"
         "TookTooLong" -> "it took longer than its timeLimit"
-        "BadStatus" -> "the server answered ${p[0]}"
+        "BadStatus" -> "the server answered ${(p[0] as DataV)[0]}"
         "BadBody" -> lines(p[0] as DataV).joinToString("; ")
         else -> p[0] as String
     }
