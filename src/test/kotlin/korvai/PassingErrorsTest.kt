@@ -55,6 +55,34 @@ class PassingErrorsTest : KorvaiTest() {
         assertEquals("done", main("println(count(100000))", "$two\nfun count(n: Int): String = recover({ if n == 0 { \"done\" } else { a().toString } }) { _: A -> count(n - 1) }"))
     }
 
+    /** What gets all of the errors of a function that is passed to it, whatever types those have. */
+    @Test
+    fun `functions that take all errors`() {
+        val decls = """
+            $two
+            record C(s: String)
+            fun ab(n: Int): Int / {Fail[A | B]} = if n > 0 { fail(A(n)) } else { b() }
+            fun retry[E, e](n: Int, g: () -> Int / {Fail[E] | e}): Int / {Fail[E] | e} = recover({ g() }) { x -> if n > 0 { retry(n - 1, g) } else { fail(x) } }
+            fun orElse[E, e](g: () -> Int / {Fail[E] | e}, h: (E) -> Int / e): Int / e = recover(g, h)
+            fun code(g: () -> Int / {Fail[A | B], Fiber, Clock, Console}): Unit / {Fiber, Clock, Console} = println(recover({ g() }) {
+              x: A -> x.n
+              _: B -> -1
+            }.toString)
+        """.trimIndent()
+        for ((n, expected) in listOf(3 to "3", 0 to "-1")) {
+            for (use in listOf("ab($n)", "retry(2, { ab($n) })", "scope { fork { ab($n) }; 1 }", "race([{ ab($n) }, { Clock.sleep(1.minute); b() }])", "par([$n]) { n -> ab(n) }.size",
+                "timeout(1.minute) { ab($n) }; 7", "scope { join(fork { retry(1, { race([{ ab($n) }]) }) }) }"))
+                assertEquals(expected, main("code({ $use })", decls), use)
+            assertEquals(expected, main("println(orElse({ ab($n) }) {\n x: A -> x.n\n _: B -> -1\n}.toString)", decls))
+            assertEquals("m$expected", main("println(recover({ mapFail({ ab($n) }) {\n x: A -> C(\"m\${x.n}\")\n _ -> C(\"m-1\")\n}.toString }) { x: C -> x.s })", decls))
+        }
+        // The child is started again after a B, and not after an A.
+        val child = "child(childKey(\"c\"), { println(\"start\"); ab(%d); () }, decide = {\n _: A -> Escalate\n _: B -> Restart\n})"
+        fun supervised(n: Int) = main("scope { recover({ supervise(OneForOne(2, 10.seconds), [${child.format(n)}]) }) { _: SupervisorGaveUp -> println(\"over\") } }", decls)
+        assertEquals("start\nover", supervised(3))
+        assertEquals("start\nstart\nstart\nover", supervised(0))
+    }
+
     /** A failure goes to the scope, so it passes what is in between, unless that has a case for it. */
     @Test
     fun `an error of a fiber`() {
@@ -130,7 +158,7 @@ class PassingErrorsTest : KorvaiTest() {
 
         private fun say(): Code = "${lines++}".let { s -> Code("say(\"$s\")", emptySet()) { out += s; 0 } }
 
-        private fun part(depth: Int): Code = when (r.nextInt(if (depth == 0) 5 else 18)) {
+        private fun part(depth: Int): Code = when (r.nextInt(if (depth == 0) 5 else 20)) {
             0 -> say()
             1 -> Code("nap()", emptySet()) { 1 }
             2, 3, 4 -> { val t = r.nextInt(types.size); val n = r.nextInt(1, 9); Code("f$t($n)", setOf(t)) { fail(Error(t, n), it) } }
@@ -145,6 +173,7 @@ class PassingErrorsTest : KorvaiTest() {
                 try { b.run(edge) } catch (e: Ended) { if (e.edge === edge) fail(e.error, a) else throw e }
             } }
             16 -> body(depth - 1).let { b -> Code("(handle { op() + apply({ ${b.text} }) } with Op { op() -> resume(2) })", b.errors) { a -> 2 + b.run(a) } }
+            17, 18 -> forked(depth)
             else -> { val a = part(depth - 1); val b = part(depth - 1); Code("(${a.text} + ${b.text})", a.errors + b.errors) { a.run(it) + b.run(it) } }
         }
 
@@ -173,6 +202,30 @@ class PassingErrorsTest : KorvaiTest() {
                 recovering(Handler(if (rest) types.indices.toSet() else taken.toSet(), a) { e, at ->
                     if (e.type in cases) { out += "case ${e.n}"; cases.getValue(e.type).run(at) } else { out += "rest"; 0 }
                 }, b.run)
+            }
+        }
+
+        /** A fiber whose errors go to its scope, past a `recover` in between that is for another type. */
+        private fun forked(depth: Int): Code {
+            val b = body(depth - 1)
+            val t = types.indices.filter { it !in b.errors }.randomOrNull(r) ?: return b.let { Code("apply({ ${it.text} })", it.errors, it.run) }
+            val s = say()
+            val case = part(0)
+            val text = "scope { recover({ nap(); try { join(fork { ${b.text} }) } finally { ${s.text}; () }; f$t(7) }) { x: ${types[t]} -> { println(\"case \${${shown[t]}}\"); ${case.text} } } }"
+            return Code(text, b.errors + case.errors) { a ->
+                val h = Handler(setOf(t), a) { e, at -> out += "case ${e.n}"; case.run(at) }
+                val fiber = Edge(h)
+                recovering(h) { inside ->
+                    try { b.run(fiber) } catch (e: Ended) {
+                        if (e.edge !== fiber) throw e
+                        // First what waits for it is cancelled.
+                        s.run(inside)
+                        passed++
+                        fail(e.error, a)
+                    }
+                    s.run(inside)
+                    fail(Error(t, 7), inside)
+                }
             }
         }
 

@@ -162,6 +162,37 @@ class ErrorSetsTest {
         refused("'x' has no type, as it can be A | B", "fun f() = handle a() + b() with Fail { fail(x) -> 1 }")
     }
 
+    @Test
+    fun `only recover lets an error pass`() {
+        val why = "the cases do not cover B, and only recover lets an error pass"
+        refused(why, "fun f() = mapFail({ a() + b() }) { x: A -> 1 }")
+        refused(why, "fun f() = mapFail({ a() + b() + fail(1) }) {\n x: A -> 1\n x: Int -> 2\n}")
+        refused(why, "fun own[E, e](g: () -> Int / {Fail[E] | e}, h: (E) -> Int / e): Int / e = recover(g, h)\nfun f() = own({ a() + b() }) { x: A -> 1 }")
+        refused(why, "fun f() = child(childKey(\"c\"), { a(); b(); () }, decide = { _: A -> Stop })")
+        accepted("fun f() = child(childKey(\"c\"), { a(); b(); () }, decide = {\n _: A -> Stop\n _ -> Restart\n})")
+        accepted("fun f() = child(childKey(\"c\"), { a(); b(); () })")
+        refused("'x' has no type, as it can be A | B", "fun f() = mapFail({ a() + b() }) { x -> 1 }")
+        refused("only a Fail can be one of several types", "fun f(x: Option[A | B]): Int = 1")
+        refused("nothing says which error this is: it can be A | B", "fun f() = recover({ a() + b() + fail(fail(A1)) }) {\n x: A -> 1\n x: B -> 2\n}")
+    }
+
+    /** Its failure goes to the scope. A handler in between must not be one that is for it, as it never gets there. */
+    @Test
+    fun `a fork inside a recover`() {
+        val why = "a failure of this fiber goes to its scope, past the handler for Fail that is around the fork"
+        fun inside(fork: String, cases: String) = "fun f(): Int / {Fiber, Fail[A]} = scope { recover({ fork { $fork }; b() }) { $cases } }"
+        accepted(inside("a()", "_: B -> 1"))
+        accepted(inside("recover({ recover({ a() + b() }) { _: B -> 1 } }) { _: A -> 2 }", "_ -> 1"))
+        accepted(inside("scope { fork { a() }; 1 }", "_: B -> 1"))
+        accepted("fun f(): Int / {Fiber, Fail[A]} = scope { recover({ recover({ fork { a() }; b() }) { _: B -> fail(1) } }) { _: Int -> 1 } }")
+        for (case in listOf("_ -> 1", "_: A -> 1\n _: B -> 2")) refused(why, inside("a()", case).replace("b() }", "a() + b() }").replace(", Fail[A]", ""))
+        // The outer one of two is asked too, and so is a `handle`.
+        refused(why, "fun f(): Int / {Fiber} = scope { recover({ recover({ fork { a() }; a() + b() }) { _: B -> 1 } }) { _: A -> 1 } }")
+        refused(why, "fun f(): Int / {Fiber, Fail[A]} = scope { handle recover({ fork { a() }; b() }) { _: B -> 1 } with Fail { fail(_) -> 1 } }")
+        // Whatever it can fail with, also if the case is only for one of it.
+        refused(why, "fun f(): Int / {Fiber, Fail[A | B]} = scope { recover({ fork { a() + b() }; b() }) { _: B -> 1 } }")
+    }
+
     /** An error knows the name of its type, but not of what it is. So a case for `G[Int]` must not get the `G[String]` of a function that is passed in. */
     @Test
     fun `the errors of a function that is passed in`() {

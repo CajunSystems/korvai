@@ -649,26 +649,29 @@ class Checker {
      * The row allowed at some place, and [owner], whose row it is. Those of [denied] are not in it, and may not get there.
      * While tracing, [place] is what the row belongs to. [handled] are the effects that do not get out of it, and the labels of its own `var`s.
      *
-     * [catches] says that there is a handler for `Fail` between here and the scope that forked fibers belong to, as far
-     * as that can be seen; what cannot be is a panic at run time. [passedOn] is the same for the lambda that comes next.
+     * [catches] are the handlers for `Fail` between here and the scope that forked fibers belong to, as far
+     * as those can be seen; what cannot be is a panic at run time. [passedOn] is the same for the lambda that comes next.
      *
      * [said] are the `var`s that there was an error about already.
      */
     private class Allowed(
         val row: Ty, val owner: String, val denied: Set<EffectDecl> = emptySet(), val place: Trace.Place? = null, val handled: Set<Any> = emptySet(),
-        val catches: Boolean = false, val passedOn: Boolean = false, val said: MutableSet<VarLabel> = HashSet(),
+        val catches: List<Catcher> = emptyList(), val passedOn: List<Catcher> = emptyList(), val said: MutableSet<VarLabel> = HashSet(),
     ) {
         /** Where [vars] are in view, which are its own. */
         fun with(vars: List<VarLabel>) =
             Allowed(vars.fold(row) { r, v -> RExt(v, emptyList(), r) }, owner, denied, place, handled + vars, catches, passedOn, said)
 
         /** For an argument. [catches] is what holds in it if it is a lambda. */
-        fun passing(catches: Boolean) = Allowed(row, owner, denied, place, handled, this.catches, catches, said)
+        fun passing(catches: List<Catcher>) = Allowed(row, owner, denied, place, handled, this.catches, catches, said)
 
         /** For the lambda that comes next. */
         fun inner() = place?.let { p -> Trace.Place("the function").also { p.items += Trace.Inner(it) } }
         val traced get() = place?.items?.size ?: 0
     }
+
+    /** A handler for `Fail`. If it has cases, [taken] says for which types, which is not known before all of the body is checked. */
+    private class Catcher { var taken: Set<TypeDecl>? = null }
 
     // ---- Unification and inclusion ----
 
@@ -1642,11 +1645,19 @@ class Checker {
         val failing = c.vars?.values?.filter { v -> c.type.params.any { p -> (prune(p) as? TFun)?.let { f -> labels(f.row).first.any { it.key === fail && it.args[0] === v } } == true } }.orEmpty()
         handled += failing
         fun takesErrors(i: Int) = (prune(c.type.params[i]) as? TFun)?.params?.any { p -> failing.any { it === p } } == true
+        var catcher: Catcher? = null
         for ((arg, i) in slots.sortedBy { if (it.first !is Lambda) 0 else if (takesErrors(it.second)) 2 else 1 }) {
-            if (arg is Lambda && c.decl === prelude.values["recover"] && takesErrors(i)) handler(arg, c.type.params[i] as TFun, failing[0], inner, at, pos)
+            if (arg is Lambda && c.decl === prelude.values["recover"] && takesErrors(i)) {
+                handler(arg, c.type.params[i] as TFun, failing[0], inner, at, pos)
+                catcher?.taken = recovered
+            }
             else {
                 if (arg !is Lambda && takesErrors(i)) failing.forEach(::closeErrors)
-                if (arg is Lambda) check(arg, c.type.params[i], inner, at.passing(catches(c.decl, i, at)))
+                if (arg is Lambda) {
+                    val around = catches(c.decl, i, at)
+                    if (c.decl === prelude.values["recover"]) catcher = around.lastOrNull()
+                    if (!takesErrors(i) || !missesSome(arg, failing[0], env)) check(arg, c.type.params[i], inner, at.passing(around))
+                }
                 else check(arg, c.type.params[i], env, at)
             }
         }
@@ -1664,8 +1675,12 @@ class Checker {
             if (labels(body.row).first.any { it.key === prelude.effects["Actor"] })
                 error(pos, "a forked fiber cannot use the actor's mailbox", "receive in the actor's own body and pass the message on")
             else forked += body.row
-            if (at.catches && labels(body.row).first.any { it.key === fail })
-                error(pos, "a failure of this fiber goes to its scope, past the handler for Fail that is around the fork", "handle the error inside the fork, or put a scope inside the handler")
+            if (at.catches.isNotEmpty()) whenKnown += {
+                val own = labels(body.row).first.firstOrNull { it.key === fail }?.args?.get(0)
+                // Those with cases for other types let it pass, so it can go to the scope.
+                fun Catcher.gets() = taken?.let { ts -> errorsIn(own!!)?.first?.any { it.decl in ts } } != false
+                if (own != null && at.catches.any { it.gets() }) error(pos, "a failure of this fiber goes to its scope, past the handler for Fail that is around the fork", "handle the error inside the fork, or put a scope inside the handler")
+            }
         }
         if (c.decl === prelude.values["race"]) {
             if (labels(c.type.row).first.any { it.key === prelude.effects["Actor"] })
@@ -1682,6 +1697,7 @@ class Checker {
 
     /** Checks [e], which gets the [errors] of the body of a `recover`. Those that it has no case for go on. */
     private fun handler(e: Lambda, type: TFun, errors: Ty, env: Env, at: Allowed, pos: Pos) {
+        recovered = null
         val arms = if (e.cases) (e.body as Match).arms.map { it.pattern } else emptyList()
         val one = if (e.cases) null else e.params.singleOrNull()?.type?.let { convert(it, env.types, e.params[0].pos, true) }?.takeIf { it is TCon && errorsIn(it) != null } as TCon?
         if (!e.cases && one == null) return check(e, type, env, at)
@@ -1714,6 +1730,16 @@ class Checker {
         if (taken != null) recovered = taken
     }
 
+    /** Whether [e], which has to take all of the [errors], just has a case for one of several. */
+    private fun missesSome(e: Lambda, errors: Ty, env: Env): Boolean {
+        val written = e.params.singleOrNull()?.type as? NamedType ?: return false
+        flow()
+        val all = errorsIn(errors)?.first?.takeIf { it.size > 1 } ?: return false
+        val missing = all.first { it.decl !== (env.types[written.name] ?: module.type(written.name)) }.decl.name
+        error(e.pos, "the cases do not cover $missing, and only recover lets an error pass", "add a case for x: $missing, or end with _")
+        return true
+    }
+
     /** The types that the `recover` whose handler was just checked takes, if those are not all. */
     private var recovered: Set<TypeDecl>? = null
 
@@ -1737,17 +1763,18 @@ class Checker {
 
     private val fail get() = prelude.effects["Fail"]
 
-    /** Whether a function that is passed to [d] as its parameter number [i] runs in a handler for `Fail` that is inside the scope of its fibers. */
-    private fun catches(d: Any?, i: Int, at: Allowed): Boolean {
-        val type = if (d is FunDecl) funs.getValue(d).type else return if (d is OpDecl) false else at.catches
+    /** The handlers for `Fail` that a function passed to [d] as its parameter number [i] runs in, and that are inside the scope of its fibers. */
+    private fun catches(d: Any?, i: Int, at: Allowed): List<Catcher> {
+        val type = if (d is FunDecl) funs.getValue(d).type else return if (d is OpDecl) emptyList() else at.catches
         val inside = labels((prune(type.params[i]) as? TFun ?: return at.catches).row).first
         val error = inside.firstOrNull { it.key === fail }
         return when {
             // Such as scope: the fibers are its own.
-            inside.any { it.key === prelude.effects["Fiber"] || it.key === prelude.effects["Actor"] } -> false
+            inside.any { it.key === prelude.effects["Fiber"] || it.key === prelude.effects["Actor"] } -> emptyList()
             error == null -> at.catches
-            d.body == null -> false
-            else -> at.catches || labels(type.row).first.none { it.key === fail && prune(it.args[0]) === prune(error.args[0]) }
+            d.body == null -> emptyList()
+            labels(type.row).first.none { it.key === fail && prune(it.args[0]) === prune(error.args[0]) } -> at.catches + Catcher()
+            else -> at.catches
         }
     }
 
@@ -1781,7 +1808,7 @@ class Checker {
         val d = e.decl
         val effectArgs = if (e.effectArgs.isEmpty()) d.typeParams.map { Var(isRowName(it)) } else args(d.name, d.typeParams, e.effectArgs, env.types, e.pos, true)
         if (d === fail) handled += effectArgs
-        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d, at.catches || d === fail, said = at.said))
+        val bodyType = infer(e.body, env, Allowed(RExt(d, effectArgs, at.row), at.owner, at.denied - d, at.place, at.handled + d, if (d === fail) at.catches + Catcher() else at.catches, said = at.said))
         val result: Ty = if (e.returnClause == null) bodyType else Var(false)
         for (c in e.clauses) {
             val sig = ops.getValue(d.op(c.op)!!)
