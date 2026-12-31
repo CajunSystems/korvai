@@ -606,6 +606,8 @@ ok    a copy is checked too
 ```
 
 - **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure, and one that panics is broken too, so no input can crash the program with it.
+- **There are checks for the usual texts:** `isEmail`, `isUrl`, `isUuid`, `isTimeZone`, and `matches("[A-Z]{2}-[0-9]{4}")` for any other form. They are ordinary functions, so for numbers and lists write `n > 0` or `items.size <= 10`, or a function of your own.
+- **JSON reports every value that is wrong, and a call only its own.** `Signup(Email(a), Stay(b, c))` ends at the first of them that is not valid, as with every error.
 - **`RuleError` is an open type.** Each `else` adds its type to it, so nobody keeps a list. `BuiltinError` is the part that Korvai gives itself: a missing field, a wrong type in JSON, a rule without `else`.
 - **An `Invalid[Signup]` is what stopped a `Signup` from being made.** It holds a list of errors, each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete.
 - **A `match` covers all errors of its record.** `text` has a case for each type that a `Signup` or something in it can give, and one for `BuiltinError`. A new field with a new error shows this place. For a `Problem[Any]` it is each type of the program.

@@ -58,7 +58,7 @@ record Invalid[T](problems: List[Problem[T]])
 record Problem[T](at: String, error: RuleError[T])
 ```
 
-- **The row names the record, and not its errors.** A new field in `Signup`, or a new rule, changes no row: it stays `Fail[Invalid[Signup]]`. That was the reason against putting
+- **The row names the record, and not its errors.** A new field in `Signup`, or one more rule, changes no row that has it: it stays `Fail[Invalid[Signup]]`. Only the very first rule of a type [adds it](rules.md#what-a-new-rule-changes-for-others) to those that call its constructor. That was the reason against putting
   [the errors into the row](rules.md#why-the-row-does-not-say-which-errors), and it does not hold for this.
 - **What can be in it** is worked out by the compiler: the errors of `T`'s own rules, those of its fields, of their fields and so on, those of type arguments such as in `List[Order]`, and `BuiltinError`. A record
   that contains itself is no problem, as each type counts once.

@@ -87,6 +87,58 @@ class RuleTest : KorvaiTest() {
         ),
     )
 
+    /** An error ends what comes after it, as everywhere. Only JSON goes on to the next value. */
+    @Test
+    fun `by hand the first value that is not valid ends it`() = assertEquals(
+        lines("Above\nOdd", "email: NotAnEmail\nstay: Above\nstay: Odd", "NotAnEmail", "[0]: NotAnEmail\n[1]: NotAnEmail"),
+        main(
+            """
+            val bad = "x"
+            println(told { Both(stay = Late(9, bad.size), email = Email(bad)) })
+            println(told { "{\"email\": \"x\", \"stay\": {\"from\": 9, \"to\": 1}}".parseJson[Both] })
+            println(told { [bad, bad].map(Email) })
+            println(told { "[\"x\", \"x\"]".parseJson[List[Email]] })
+            """,
+            """
+            $decls
+            type LateError = Above | Odd
+            record Late(from: Int, to: Int)
+              where from < to else Above
+              where to % 2 == 0 else Odd
+            record Both(email: Email, stay: Late)
+            """,
+        ),
+    )
+
+    /** What `docs/rules.md` says about a new rule in a library. */
+    @Test
+    fun `what a new rule changes for others`() {
+        val source = """
+            import lib.{Code, CodeError}
+            fun text(p: Problem[Code]): String = match p.error { x: CodeError -> kind(x); x: BuiltinError -> p.message }
+            fun kind(e: CodeError): String = match e { Short -> "short" }
+            fun read(s: String): Code / {Fail[Invalid[Code]]} = s.parseJson[Code]
+        """.trimIndent() + "\n"
+        fun wrong(lib: String, more: String = "", errors: String = "Short") =
+            assertThrows { Korvai.load("test.krv", source + more) { path -> if (path == listOf("lib")) "lib.krv" to "pub type CodeError = $errors\n$lib" else null } }.map { it.substringAfter(": ") }
+        val code = "pub value Code(text: String) where text.size > 2 else Short"
+        val make = "fun make(s: String): Code / {Fail[Invalid[Code]]} = Code(s)\nval c: Code = Code(\"abcdef\")"
+        assertEquals(emptyList(), wrong(code, make))
+        // One more with an error that was there changes nothing but for constants.
+        assertEquals(listOf("this Code is not valid: Short"), wrong("$code where text.size < 5 else Short", make))
+        assertEquals(listOf("match does not cover Long"), wrong("$code where text.size < 5 else Long", errors = "Short | Long"))
+        // An error of another type, through a field.
+        assertEquals(
+            listOf("match does not cover PartError, which Part gives (lib.krv:3)"),
+            wrong("pub type PartError = Odd\npub value Part(n: Int) where n % 2 == 0 else Odd\npub record Code(text: String, part: Part) where text.size > 2 else Short"),
+        )
+        // The first one of all. Reading JSON could fail before.
+        val plain = "import lib.{Pt}\nfun make(n: Int): Pt = Pt(n)\nfun change(p: Pt, n: Int): Pt = p.copy(x = n)\nfun read(s: String): Pt / {Fail[Invalid[Pt]]} = s.parseJson[Pt]"
+        fun first(rule: String) = assertThrows { Korvai.load("test.krv", plain) { path -> if (path == listOf("lib")) "lib.krv" to "pub record Pt(x: Int) $rule" else null } }.map { it.substringAfter(": ") }
+        assertEquals(emptyList(), first(""))
+        assertEquals(listOf("Pt performs Fail[Invalid[Pt]], but 'make' must be pure", "copy performs Fail[Invalid[Pt]], but 'change' must be pure"), first("where x > 0"))
+    }
+
     @Test
     fun `reading a good one cannot fail`() = assertEquals(
         "3 7 a@b x",

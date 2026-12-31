@@ -59,7 +59,7 @@ This is no subtyping. A set is only ever inside `Fail[...]`, and no value has su
 - **`{ e -> ... }`, without a type, works if there is just one type,** which is every program of today. If there are two, the compiler asks for cases. It does not choose.
 - **Other functions that get an error**, such as `mapFail`, `child` and one's own `retry[E]`, take all of the set. A function with cases that is given to one of them has to cover all: only `recover` lets errors pass.
 - **In a set are types with a name:** those of the program and of Korvai, `String` and `Int`. A tuple, a function or a type parameter can only be the one type of a `Fail`, as now.
-- **Each name is there once.** `Fail[Bad[Int] | Bad[String]]` does not compile, as the error knows that it is a `Bad`, and not of what. Only [`Invalid`](invalid.md) can be there for several records.
+- **Each name is there once.** Writing `Fail[A | A]` is an error. Where the compiler finds the set by itself, an `A` from two calls is one `A`. `Fail[Bad[Int] | Bad[String]]` does not compile, as the error knows that it is a `Bad`, and not of what. Only [`Invalid`](invalid.md) can be there for several records.
 - **`pub` functions write their set.** A new type of error is a change of their signature, and the compiler shows everyone who calls them.
 
 ## Rules and ordinary failures
