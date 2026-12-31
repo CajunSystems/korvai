@@ -84,7 +84,11 @@ fun isOurs(p: HttpProblem): Boolean = match p { BadStatus(r) -> r.status < 500; 
 // ---- The report ----
 
 record Shipment(id: Int, sku: Sku, email: Email)
-record Report(day: Date, ship: List[Shipment], wait: Map[String, Date], unknown: Map[String, String], bad: List[BadLine])
+record Delay(id: Int, until: Date)
+record NoAnswer(id: Int, why: String)
+
+// Lists and no maps from the id, as nobody promises that a file has each id once
+record Report(day: Date, ship: List[Shipment], wait: List[Delay], unknown: List[NoAnswer], bad: List[BadLine])
 
 fun main() = match args() {
   [from, to] -> recover({ run(env("STOCK_URL").orElse { exit("STOCK_URL is not set", 2) }, from, to) }) { e: FileError -> exit(e.message) }
@@ -102,12 +106,12 @@ fun report(server: String, csv: String): Report / {Http, Clock, Fiber} = {
   val orders = lines.flatMap { l -> match l { Good(o) -> [o]; Bad(_) -> [] } }
   val bad = lines.flatMap { l -> match l { Good(_) -> []; Bad(b) -> [b] } }
   val answers = par(orders, { o -> answer(server, o) }, atMost = 20)
-  val empty = Report(Clock.now().toDate("Europe/Berlin"), [], emptyMap(), emptyMap(), bad)
+  val empty = Report(Clock.now().toDate("Europe/Berlin"), [], [], [], bad)
   orders.zip(answers).fold(empty, { r, (o, answer) -> match answer {
     Ship -> r.copy(ship = r.ship.append(Shipment(o.id, o.sku, o.email)))
-    Wait(Some(day)) -> r.copy(wait = r.wait.put(o.id.toString, day))
-    Wait(None) -> r.copy(unknown = r.unknown.put(o.id.toString, "sold out for good"))
-    Unknown(why) -> r.copy(unknown = r.unknown.put(o.id.toString, why))
+    Wait(Some(day)) -> r.copy(wait = r.wait.append(Delay(o.id, day)))
+    Wait(None) -> r.copy(unknown = r.unknown.append(NoAnswer(o.id, "sold out for good")))
+    Unknown(why) -> r.copy(unknown = r.unknown.append(NoAnswer(o.id, why)))
   } })
 }
 
@@ -123,6 +127,7 @@ val someOrders = [
   "5,EE-0000,1,bo@b.org,2026-12-31",
   "6,AB-1234,0,bo@b.org,2026-12-31",
   "7,AB-1234,1",
+  "3,CD-0001,8,cy@c.org,2026-12-31",
 ]
 
 fun warehouse[A, e](body: () -> A / {Http | e}): A / e = withHttpAnswers({ r ->
@@ -139,9 +144,8 @@ test "a day of orders" {
     warehouse {
       val r = report("http://stock", someOrders.join("\n"))
       assert(r.ship.map({ s -> s.id }) == [1])
-      assert(r.wait.get("3") == "2027-01-04".toDate)
-      assert(r.unknown.get("4") == Some("there is no XX-0000"))
-      assert(r.unknown.get("5") == Some("http://stock/stock/EE-0000: the server answered 503"))
+      assert(r.wait.map({ d -> (d.id, d.until.toString) }) == [(3, "2027-01-04"), (3, "2027-01-04")])
+      assert(r.unknown == [NoAnswer(4, "there is no XX-0000"), NoAnswer(5, "http://stock/stock/EE-0000: the server answered 503")])
       assert(r.bad == [BadLine(4, "quantity: 'x' is no number"), BadLine(8, "NoneOrdered"), BadLine(9, "expected 5 fields, found 3")])
     }
   }

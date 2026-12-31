@@ -56,4 +56,10 @@ class TupleParamsTest : KorvaiTest() {
         "1 3",
         main("val p = (1, 2)\nval a = match p { (a, _) -> a }\nval b = match p {\n  (1, b) if b > 5 -> b\n  (a, b) -> a + b\n}\nprintln(\"${'$'}a ${'$'}b\")".replace("${'$'}a", "${'$'}{a}").replace("${'$'}b", "${'$'}{b}")),
     )
+
+    @Test
+    fun `in a finally block of a fiber that is cancelled`() = assertEquals(
+        "3\n7\nNone",
+        main("""println(timeout(1.millis) { scope { fork { try { Clock.sleep(1.hour) } finally { [(1, 2), (3, 4)].forEach { (a, b) -> { Clock.sleep(1.millis); println((a + b).toString) } } } }; () } }.toString)"""),
+    )
 }
