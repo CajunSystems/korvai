@@ -36,12 +36,12 @@ class DateTest : KorvaiTest() {
 
     @Test
     fun `days and times that there are not`() {
-        assertEquals("this Date is not valid: there is no such day", oneError("Date(2026, 2, 30)"))
-        assertEquals("this Time is not valid: there is no such time", oneError("Time(24, 0)"))
-        for (d in listOf("2025, 2, 29", "1900, 2, 29", "2026, 0, 1", "2026, 13, 1", "2026, 1, 0", "2026, 4, 31", "10000, 1, 1", "-1, 1, 1")) assertTrue("no such day" in oneError("Date($d)"), d)
-        for (t in listOf("-1, 0", "0, 60", "0, 0, 60", "0, 0, 0, 1000000000", "0, 0, 0, -1")) assertTrue("no such time" in oneError("Time($t)"), t)
+        assertEquals("this Date is not valid: expected a day that exists, found 2026-2-30", oneError("Date(2026, 2, 30)"))
+        assertEquals("this Time is not valid: expected a time that exists, found 24:0:0", oneError("Time(24, 0)"))
+        for (d in listOf("2025, 2, 29", "1900, 2, 29", "2026, 0, 1", "2026, 13, 1", "2026, 1, 0", "2026, 4, 31", "10000, 1, 1", "-1, 1, 1")) assertTrue("a day that exists" in oneError("Date($d)"), d)
+        for (t in listOf("-1, 0", "0, 60", "0, 0, 60", "0, 0, 0, 1000000000", "0, 0, 0, -1")) assertTrue("a time that exists" in oneError("Time($t)"), t)
         assertEquals(
-            lines("2024-02-29", "2000-02-29", "there is no such day", "there is no such day", "2026-01-28", "there is no such time"),
+            lines("2024-02-29", "2000-02-29", "expected a day that exists, found 2026-2-29", "expected a day that exists, found 2026-2-31", "2026-01-28", "expected a time that exists, found 24:0:0"),
             main(
                 """
                 val two = 2

@@ -26,6 +26,12 @@ class Var(val isRow: Boolean, var open: Boolean = false) : Ty() {
 object REmpty : Ty()
 
 /**
+ * What a `Fail` can be: [first], or what [rest] can be, which is another [Errors], [REmpty], or a [Var] row if there can be more.
+ * With nothing else it is the same as [first], see [prune]. No value has such a type.
+ */
+class Errors(val first: TCon, val rest: Ty) : Ty()
+
+/**
  * Stands in a row for the use of one `var`, [name], from outside of the function that uses it. Where the block of that `var`
  * ends this turns into the effect `Mutation`, so no program can write it or see it.
  */
@@ -49,8 +55,22 @@ class RExt(val key: Any, val args: List<Ty>, val tail: Ty) : Ty() {
 fun prune(t: Ty): Ty {
     var r = t
     while (r is Var) r = r.link ?: return r
-    return r
+    return if (r is Errors && prune(r.rest) === REmpty) r.first else r
 }
+
+/** The types in a set of errors, and its end: a [Var] if there can be more. Null if [t] is no set, not even one of a single type. */
+fun errorsIn(t: Ty): Pair<List<TCon>, Ty>? {
+    val out = ArrayList<TCon>()
+    var r = prune(t)
+    while (r is Errors) {
+        out += r.first
+        r = prune(r.rest)
+    }
+    if (r is TCon && (r.decl.ctors.isNotEmpty() || r.decl.name in setOf("String", "Int"))) return out + r to REmpty
+    return if (out.isEmpty()) null else out to r
+}
+
+fun errors(ts: List<TCon>, end: Ty): Ty = ts.foldRight(end) { t, rest -> Errors(t, rest) }
 
 fun labels(row: Ty): Pair<List<RExt>, Ty> {
     val out = ArrayList<RExt>()
@@ -69,6 +89,7 @@ fun any(t: Ty, test: (Ty) -> Boolean): Boolean {
         is TTuple -> p.items.any { any(it, test) }
         is TFun -> p.params.any { any(it, test) } || any(p.result, test) || any(p.row, test)
         is RExt -> p.args.any { any(it, test) } || any(p.tail, test)
+        is Errors -> any(p.first, test) || any(p.rest, test)
         else -> false
     }
 }
@@ -78,6 +99,7 @@ fun subst(t: Ty, map: Map<Rigid, Ty>): Ty = when (val p = prune(t)) {
     is TCon -> if (p.args.isEmpty()) p else TCon(p.decl, p.args.map { subst(it, map) })
     is TTuple -> TTuple(p.items.map { subst(it, map) })
     is TFun -> TFun(p.params.map { subst(it, map) }, subst(p.result, map), subst(p.row, map))
+    is Errors -> Errors(subst(p.first, map) as TCon, subst(p.rest, map))
     is RExt -> {
         val tail = subst(p.tail, map)
         val row = map[p.key]
@@ -110,6 +132,7 @@ class TypePrinter {
         }
         is Rigid -> p.name
         is Var -> names.getOrPut(p) { "?${names.size + 1}" }
+        is Errors -> errorsIn(p)!!.first.map { show(it) }.sorted().joinToString(" | ")
         is RExt, REmpty -> row(p)
     }
 

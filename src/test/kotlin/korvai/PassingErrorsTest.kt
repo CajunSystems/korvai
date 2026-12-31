@@ -1,0 +1,241 @@
+package korvai
+
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.time.Duration
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+
+/**
+ * Runs random programs whose errors pass each `recover` that has no case for them. A model of the program knows all that it prints and in
+ * which order: first the case, then the `finally` blocks that the error has left, from the inside to the outside.
+ */
+class PassingErrorsTest : KorvaiTest() {
+    @Test
+    fun `an error gets to the innermost case that takes it`() {
+        val first = Integer.getInteger("korvai.first", 0)
+        var passed = 0
+        for (seed in first until first + Integer.getInteger("korvai.programs", 300)) {
+            val model = Model(Random(seed))
+            val functions = List(3) { model.body(4) }
+            val source = model.prefix + functions.mapIndexed { i, f -> "fun p$i() = { ${f.text} }\n" }.joinToString("") +
+                functions.mapIndexed { i, f -> "  println(${model.all(i, f.errors)}.toString)\n" }.joinToString("", "fun main() = {\n", "}\n")
+            val expected = functions.joinToString("") { f ->
+                model.out.clear()
+                val end = Handler(f.errors, null) { e, _ -> model.show(e) }
+                val v = try { f.run(end) } catch (e: Jump) { e.value }
+                model.out.joinToString("") { "$it\n" } + "$v\n"
+            }
+            val bytes = ByteArrayOutputStream()
+            val out = PrintStream(bytes, true)
+            try {
+                val module = Korvai.load("test.krv", source)
+                assertTimeoutPreemptively(Duration.ofSeconds(20)) { program(module, Host(out, out)).runMain() }
+            } catch (e: CompileErrors) {
+                throw AssertionError("seed $seed: ${e.errors.map { "${it.pos}: ${it.msg}" }}\n$source")
+            } catch (e: Throwable) {
+                out.println(e.toString())
+            }
+            if (bytes.toString() != expected) throw AssertionError("seed $seed prints\n$bytes\ninstead of\n$expected\n$source")
+            passed += model.passed
+        }
+        println("errors that passed a recover: $passed")
+    }
+
+    private val two = "record A(n: Int)\ntype B = B\nfun a(): Int / {Fail[A]} = fail(A(4))\nfun b(): Int / {Fail[B]} = fail(B)"
+
+    @Test
+    fun `each way to call recover`() {
+        assertEquals("5", main("println({ a() }.recover({ x: A -> x.n + 1 }).toString)", two))
+        assertEquals("5", main("println({ a() }.recover(onErr = { x: A -> x.n + 1 }).toString)", two))
+        assertEquals("5", main("println(recover(onErr = { x: A -> x.n + 1 }, body = { recover({ a() + b() }) { _: B -> 0 } }).toString)", two))
+        assertEquals("5", main("val h = { x: A -> x.n + 1 }; println(recover({ a() }, h).toString)", two))
+        assertEquals("done", main("println(count(100000))", "$two\nfun count(n: Int): String = recover({ if n == 0 { \"done\" } else { a().toString } }) { _: A -> count(n - 1) }"))
+    }
+
+    /** What gets all of the errors of a function that is passed to it, whatever types those have. */
+    @Test
+    fun `functions that take all errors`() {
+        val decls = """
+            $two
+            record C(s: String)
+            fun ab(n: Int): Int / {Fail[A | B]} = if n > 0 { fail(A(n)) } else { b() }
+            fun retry[E, e](n: Int, g: () -> Int / {Fail[E] | e}): Int / {Fail[E] | e} = recover({ g() }) { x -> if n > 0 { retry(n - 1, g) } else { fail(x) } }
+            fun orElse[E, e](g: () -> Int / {Fail[E] | e}, h: (E) -> Int / e): Int / e = recover(g, h)
+            fun code(g: () -> Int / {Fail[A | B], Fiber, Clock, Console}): Unit / {Fiber, Clock, Console} = println(recover({ g() }) {
+              x: A -> x.n
+              _: B -> -1
+            }.toString)
+        """.trimIndent()
+        for ((n, expected) in listOf(3 to "3", 0 to "-1")) {
+            for (use in listOf("ab($n)", "retry(2, { ab($n) })", "scope { fork { ab($n) }; 1 }", "race([{ ab($n) }, { Clock.sleep(1.minute); b() }])", "par([$n]) { n -> ab(n) }.size",
+                "timeout(1.minute) { ab($n) }; 7", "scope { join(fork { retry(1, { race([{ ab($n) }]) }) }) }"))
+                assertEquals(expected, main("code({ $use })", decls), use)
+            assertEquals(expected, main("println(orElse({ ab($n) }) {\n x: A -> x.n\n _: B -> -1\n}.toString)", decls))
+            assertEquals("m$expected", main("println(recover({ mapFail({ ab($n) }) {\n x: A -> C(\"m\${x.n}\")\n _ -> C(\"m-1\")\n}.toString }) { x: C -> x.s })", decls))
+        }
+        // The child is started again after a B, and not after an A.
+        val child = "child(childKey(\"c\"), { println(\"start\"); ab(%d); () }, decide = {\n _: A -> Escalate\n _: B -> Restart\n})"
+        fun supervised(n: Int) = main("scope { recover({ supervise(OneForOne(2, 10.seconds), [${child.format(n)}]) }) { _: SupervisorGaveUp -> println(\"over\") } }", decls)
+        assertEquals("start\nover", supervised(3))
+        assertEquals("start\nstart\nstart\nover", supervised(0))
+    }
+
+    /** A failure goes to the scope, so it passes what is in between, unless that has a case for it. */
+    @Test
+    fun `an error of a fiber`() {
+        val start = "$two\nfun start(): Unit / {Fiber, Fail[A]} = { fork { a() }; () }"
+        assertEquals("scope 4", main("recover({ scope { recover({ start(); Clock.sleep(1.minute); b() }) { _: B -> 0 } }; () }) { x: A -> println(\"scope \${x.n}\") }", start))
+        val msg = panic("recover({ scope { recover({ start(); Clock.sleep(1.minute); b() }) { _: A -> 0 } }; () }) { _: B -> () }", start)
+        assertEquals("a forked fiber failed inside a handler for Fail that is inside its scope: uncaught failure: A(4)", msg)
+    }
+
+    // ---- What is around some code, from the inside to the outside ----
+
+    private class Error(val type: Int, val n: Int)
+    private sealed class Around { abstract val next: Around? }
+    private class Handler(val takes: Set<Int>, override val next: Around?, val run: (Error, Around?) -> Int) : Around()
+    private class Finally(override val next: Around?, val run: (Around?) -> Unit) : Around()
+    /** The edge of a fiber, which has to end before its failure goes on. */
+    private class Edge(override val next: Around?) : Around()
+
+    /** The `recover` [to] has a result. */
+    private class Jump(val to: Handler, val value: Int) : Exception()
+    private class Ended(val edge: Edge, val error: Error) : Exception()
+
+    private class Code(val text: String, val errors: Set<Int>, val run: (Around?) -> Int)
+
+    private class Model(val r: Random) {
+        val out = ArrayList<String>()
+        var passed = 0
+        private var lines = 0
+
+        private val types = listOf("E0", "E1", "G[Int]", "String", "Int")
+        private val made = listOf("D0(n)", "D1(n)", "G(n)", "\"123456789\".substring(0, n)", "n")
+        private val shown = listOf("match x { C0 -> 0; D0(n) -> n }", "match x { C1 -> 0; D1(n) -> n }", "match x { G(n) -> n }", "x.size", "x")
+
+        val prefix = buildString {
+            append("type E0 = C0 | D0(n: Int)\ntype E1 = C1 | D1(n: Int)\ntype G[A] = G(value: A)\neffect Op { op(): Int }\n")
+            append("fun say(s: String): Int / {Console} = { println(s); 0 }\n")
+            append("fun nap(): Int / {Clock} = { Clock.sleep(1.millis); 1 }\n")
+            append("fun apply[e](g: () -> Int / e): Int / e = g()\n")
+            for (i in types.indices) {
+                append("fun f$i(n: Int): Int / {Fail[${types[i]}]} = fail(${made[i]})\n")
+                append("fun over$i[e](g: () -> Int / e): Int / {Console | e} = recover({ g() + f$i(8) }) { x: ${types[i]} -> say(\"over \${${shown[i]}}\") }\n")
+            }
+        }
+
+        fun show(e: Error) = 1000 * e.type + e.n
+
+        /** What fails with [errors] and has a case for each. */
+        fun all(function: Int, errors: Set<Int>) =
+            if (errors.isEmpty()) "p$function()" else "recover({ p$function() }) { ${errors.joinToString("\n") { "x: ${types[it]} -> ${1000 * it} + (${shown[it]})" }} }"
+
+        private fun fail(e: Error, at: Around?): Nothing {
+            val left = ArrayList<Finally>()
+            var a = at
+            while (true) {
+                when (a) {
+                    is Finally -> left += a
+                    is Edge -> {
+                        left.forEach { it.run(it.next) }
+                        throw Ended(a, e)
+                    }
+                    is Handler -> if (e.type in a.takes) break else passed++
+                    null -> error("nothing takes it")
+                }
+                a = a.next
+            }
+            // What the case does not end with an error of its own leaves the `finally` blocks for then.
+            val v = a.run(e, left.foldRight(a.next) { f, next -> Finally(next) { _ -> f.run(f.next) } })
+            left.forEach { it.run(it.next) }
+            throw Jump(a, v)
+        }
+
+        private fun recovering(h: Handler, body: (Around?) -> Int): Int = try { body(h) } catch (e: Jump) { if (e.to === h) e.value else throw e }
+
+        private fun say(): Code = "${lines++}".let { s -> Code("say(\"$s\")", emptySet()) { out += s; 0 } }
+
+        private fun part(depth: Int): Code = when (r.nextInt(if (depth == 0) 5 else 20)) {
+            0 -> say()
+            1 -> Code("nap()", emptySet()) { 1 }
+            2, 3, 4 -> { val t = r.nextInt(types.size); val n = r.nextInt(1, 9); Code("f$t($n)", setOf(t)) { fail(Error(t, n), it) } }
+            5, 6, 7, 8 -> recover(depth)
+            9, 10 -> { val b = body(depth - 1); val c = quiet(); Code("try { ${b.text} } finally { ${c.text}; () }", b.errors) { a -> b.run(Finally(a) { c.run(it) }).also { c.run(a) } } }
+            11 -> body(depth - 1).let { b -> Code("apply({ ${b.text} })", b.errors, b.run) }
+            12 -> over(depth)
+            13 -> { val a = body(depth - 1); val b = body(depth - 1); val first = r.nextBoolean(); Code("(if ${if (first) "1 < 2" else "2 < 1"} { ${a.text} } else { ${b.text} })", a.errors + b.errors) { (if (first) a else b).run(it) } }
+            14 -> body(depth - 1).let { b -> Code("scope { ${b.text} }", b.errors, b.run) }
+            15 -> body(depth - 1).let { b -> Code("race([{ ${b.text} }, { Clock.sleep(1.minute); 5 }])", b.errors) { a ->
+                val edge = Edge(a)
+                try { b.run(edge) } catch (e: Ended) { if (e.edge === edge) fail(e.error, a) else throw e }
+            } }
+            16 -> body(depth - 1).let { b -> Code("(handle { op() + apply({ ${b.text} }) } with Op { op() -> resume(2) })", b.errors) { a -> 2 + b.run(a) } }
+            17, 18 -> forked(depth)
+            else -> { val a = part(depth - 1); val b = part(depth - 1); Code("(${a.text} + ${b.text})", a.errors + b.errors) { a.run(it) + b.run(it) } }
+        }
+
+        /** For a `finally` block. An error in it stays there. */
+        private fun quiet(): Code {
+            val s = say()
+            if (r.nextInt(3) > 0) return s
+            val t = r.nextInt(types.size)
+            val u = (t + 1) % types.size
+            return Code("${s.text}; recover({ recover({ f$t(3) + f$u(1) }) { x: ${types[u]} -> 1 } }) { x: ${types[t]} -> say(\"in \${${shown[t]}}\") }", emptySet()) { s.run(it); out += "in 3"; passed++; 0 }
+        }
+
+        fun body(depth: Int): Code {
+            val parts = List(r.nextInt(1, 4)) { part(maxOf(depth - 1, 0)) }
+            return Code(parts.joinToString("; ") { it.text }, parts.flatMapTo(HashSet()) { it.errors }) { a -> parts.map { it.run(a) }.last() }
+        }
+
+        private fun recover(depth: Int): Code {
+            val b = body(depth)
+            if (b.errors.isEmpty()) return Code("apply({ ${b.text} })", b.errors, b.run)
+            val rest = r.nextInt(5) == 0
+            val taken = b.errors.shuffled(r).let { it.take(if (rest) r.nextInt(it.size) else r.nextInt(1, it.size + 1)) }
+            val cases = taken.associateWith { part(if (r.nextInt(3) == 0) depth - 1 else 0) }
+            val text = cases.map { (t, c) -> "x: ${types[t]} -> { println(\"case \${${shown[t]}}\"); ${c.text} }" } + if (rest) listOf("_ -> say(\"rest\")") else emptyList()
+            return Code("recover({ ${b.text} }) { ${text.joinToString("\n")} }", (if (rest) emptySet() else b.errors - taken.toSet()) + cases.values.flatMap { it.errors }) { a ->
+                recovering(Handler(if (rest) types.indices.toSet() else taken.toSet(), a) { e, at ->
+                    if (e.type in cases) { out += "case ${e.n}"; cases.getValue(e.type).run(at) } else { out += "rest"; 0 }
+                }, b.run)
+            }
+        }
+
+        /** A fiber whose errors go to its scope, past a `recover` in between that is for another type. */
+        private fun forked(depth: Int): Code {
+            val b = body(depth - 1)
+            val t = types.indices.filter { it !in b.errors }.randomOrNull(r) ?: return b.let { Code("apply({ ${it.text} })", it.errors, it.run) }
+            val s = say()
+            val case = part(0)
+            val text = "scope { recover({ nap(); try { join(fork { ${b.text} }) } finally { ${s.text}; () }; f$t(7) }) { x: ${types[t]} -> { println(\"case \${${shown[t]}}\"); ${case.text} } } }"
+            return Code(text, b.errors + case.errors) { a ->
+                val h = Handler(setOf(t), a) { e, at -> out += "case ${e.n}"; case.run(at) }
+                val fiber = Edge(h)
+                recovering(h) { inside ->
+                    try { b.run(fiber) } catch (e: Ended) {
+                        if (e.edge !== fiber) throw e
+                        // First what waits for it is cancelled.
+                        s.run(inside)
+                        passed++
+                        fail(e.error, a)
+                    }
+                    s.run(inside)
+                    fail(Error(t, 7), inside)
+                }
+            }
+        }
+
+        /** A generic function that has a case itself, and gets the errors of what is passed to it too if they are of that type. */
+        private fun over(depth: Int): Code {
+            val b = body(depth - 1)
+            val t = r.nextInt(types.size)
+            return Code("over$t({ ${b.text} })", b.errors) { a ->
+                recovering(Handler(setOf(t), a) { e, _ -> out += "over ${e.n}"; 0 }) { h -> b.run(h); fail(Error(t, 8), h) }
+            }
+        }
+    }
+}

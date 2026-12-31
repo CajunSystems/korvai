@@ -107,19 +107,14 @@ type BuiltinError =
   | MissingField
   | Expected(what: String, found: String)
   | Unreadable(reason: String)
-  | NoSuchDay
-  | NoSuchTime
-  | Described(text: String)
 ```
 
 | | When | `message` |
 | --- | --- | --- |
 | `Broken("id > 0")` | A rule without `else` is broken | `does not meet id > 0` |
 | `MissingField` | JSON has no such field, and it is no `Option` | `this is missing` |
-| `Expected("Int", "\"x\"")` | JSON has something else there, also a date that does not exist | `expected Int, found "x"` |
-| `Unreadable(...)` | The text is no JSON at all, or the bytes are no text | What is wrong with it |
-| `NoSuchDay`, `NoSuchTime` | The program makes a `Date(y, m, d)` or a `Time(h, m)` that does not exist | `there is no such day`, `there is no such time` |
-| `Described(text)` | `describe` gave an error this text, or it is from a node whose type is not here | The text |
+| `Expected("Int", "\"x\"")` | JSON has something else there, or the program makes a `Date(y, m, d)` or a `Time(h, m)` that does not exist | `expected Int, found "x"`, `expected a day that exists, found 2026-2-30` |
+| `Unreadable(...)` | The text is no JSON at all, or the bytes are no text. Also an error from another node whose type is not here | What is wrong with it, or the text of that error |
 
 They have good texts already, so most programs need one case for all: `x: BuiltinError -> p.message`. To treat one differently, look into it:
 
@@ -144,8 +139,7 @@ recover({ register(signup(body)) }) { e ->
 | --- | --- |
 | `e.errors[EmailError]` | All errors of this type, in the order of the problems, as a `List[EmailError]` |
 | `problem.error.to[EmailError]` | The one of a single problem, as an `Option`. `problem.at` has its place |
-| `e.message`, `problem.message` | For people. An error of the program is printed as it is: `stay: Backwards` |
-| `e.describe { x: EmailError -> ... }` | The same `Invalid`, with a text of the program for each of these errors, which `message` then has. The others stay as they are. One with a text is no longer an `EmailError`, so do this last |
+| `e.message`, `problem.message` | For people. An error of the program is printed as it is: `stay: Backwards`. For texts of your own, write [one `match`](#one-match-for-all-errors) |
 
 - **The type has to be known at the call,** as for `parseJson`.
 - **Asking for a type that nothing gives does not compile,** if the program has a `main`. `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
@@ -153,7 +147,7 @@ recover({ register(signup(body)) }) { e ->
   handle it.
 - **Taking out one type says nothing about the others.** Whoever only asks for `EmailError` does not see a `StayError`. Pass on what is left, or say `e.message`, which has all of them.
 - **Between nodes** an error goes along in its `Problem`. Where the other node does not have its type, has another version of it, or has nothing that gives it as an error, its text arrives, as
-  a `Described(text)`. A `RuleError` by itself cannot be sent.
+  an `Unreadable(text)`. A `RuleError` by itself cannot be sent.
 
 ### One match for all errors
 
@@ -193,20 +187,7 @@ errors.krv:2:32: error: match does not cover PhoneError, which Phone gives (sign
 
 ### Next: one match for the errors of a record
 
-Planned, and not there yet. `p.error.in[Signup]` would be an `Option`, with an error that a `Signup` can have, and the compiler would work out which those are from its fields:
-
-```korvai
-fun formText(p: Problem): String = match p.error.in[Signup] {
-  Some(x: EmailError)   -> "Please check your address"
-  Some(x: StayError)    -> "Please check the dates"
-  Some(x: BuiltinError) -> p.message
-  None                  -> text(p)     // no error that a Signup can have
-}
-```
-
-- A new field `phone: Phone` shows this `match`, and a new error of an `Invoice` does not.
-- It is an `Option`, as an `Invalid` does not say which type it came from.
-- The rows stay as they are, and there is no subtyping. That would not help: which errors a `Signup` has depends on its fields, and not on what its errors have in common.
+Planned, and not there yet: an [`Invalid[Signup]`](invalid.md) that says what was not valid. A `match` on its errors has to cover those that a `Signup` can have, and no others.
 
 ### Why the row does not say which errors
 

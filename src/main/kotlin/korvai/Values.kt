@@ -57,7 +57,13 @@ class HandlerDef(
     /** A clause assigns a `var` from outside itself, or a function that it calls may, so clauses must not overlap when the body forks. */
     val serial: Boolean,
     val clauses: Array<ClauseDef>,
-)
+    /** For a handler of `Fail` that only takes errors of some types: their ids, with `|` between them. All others pass it. */
+    val only: String? = null,
+) {
+    private val types = only?.split('|')?.toSet()
+
+    fun takes(error: Any?) = types == null || typeId(error) in types
+}
 
 // ---- Data ----
 

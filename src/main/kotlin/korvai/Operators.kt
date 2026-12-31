@@ -4,8 +4,16 @@ package korvai
 
 fun noMatch(v: Any?, pos: Pos) = Panic("no pattern matches ${brief(v, true)}", pos)
 
-/** Whether the `RuleError` [v] is of the type with the id [type]. */
-fun isOf(v: Any?, type: String) = (v as DataV).ctor.type == type
+/** Whether the error [v] is of the type with the id [type]. */
+fun isOf(v: Any?, type: String) = typeId(v) == type
+
+/** The id of the type of an error that can be in a `Fail` with others. */
+fun typeId(v: Any?): String? = when (v) {
+    is DataV -> v.ctor.type
+    is Long -> "prelude.Int"
+    is String -> "prelude.String"
+    else -> null
+}
 
 /**
  * Korvai has one zero, so that a Double equals another wherever they are held: `==`, `<=`, patterns and the keys of maps

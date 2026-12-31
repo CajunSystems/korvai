@@ -15,8 +15,9 @@ public final class Forked extends Fiber implements Opaque {
     public static final Object NONE = new Object();
 
     private Body body;
-    /** Where this was forked, if there is a handler for {@code Fail} between that and the scope: the checker takes a failure to be for that one. */
-    private final Pos caught;
+    /** The handlers for {@code Fail} between where this was forked, which is {@link #at}, and the scope: the checker takes a failure to be for them. */
+    private final List<Handler> around;
+    private final Pos at;
     private final Group group;
     private final Region region;
     private volatile boolean done;
@@ -32,7 +33,8 @@ public final class Forked extends Fiber implements Opaque {
         group.enter();
         region = new Region(group.region, this);
         cx.env = new Env(region, group, e.actor(), false, Node.edge(e.handlers(), false));
-        caught = Node.failsBetween(e.handlers(), group.handlers) ? by.at : null;
+        around = Node.failsBetween(e.handlers(), group.handlers);
+        at = by.at;
         region.link();
     }
 
@@ -53,8 +55,8 @@ public final class Forked extends Fiber implements Opaque {
     @Override void ended(Object value, Exit exit) {
         region.close();
         // The scope would fail with an error that its row does not have, and that the handlers around it may not expect.
-        if (exit instanceof Failure && caught != null)
-            exit = new Panic("a forked fiber failed inside a handler for Fail that is inside its scope: " + rt.host.describe(exit), caught, List.of());
+        if (exit instanceof Failure f && around.stream().anyMatch(h -> h.takes(f.getError())))
+            exit = new Panic("a forked fiber failed inside a handler for Fail that is inside its scope: " + rt.host.describe(exit), at, List.of());
         if (exit != null && !(exit instanceof Unwind) && !group.fail(exit, cx.worker)) Group.unheard(rt.host, exit);
         this.value = value;
         this.exit = exit;

@@ -201,9 +201,7 @@ fun errorText(error: Any?): String = (error as DataV).let { e ->
         "Broken" -> "does not meet ${e[0]}"
         "MissingField" -> "this is missing"
         "Expected" -> "expected ${e[0]}, found ${e[1]}"
-        "Unreadable", "Described" -> e[0] as String
-        "NoSuchDay" -> "there is no such day"
-        "NoSuchTime" -> "there is no such time"
+        "Unreadable" -> e[0] as String
         else -> show(e)
     }
 }

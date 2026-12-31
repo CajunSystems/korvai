@@ -248,6 +248,7 @@ class Lower(private val module: Module) {
     }
 
     private fun call(e: Call): Ir {
+        e.instead?.let { return expr(it) }
         val f = e.fn
         val args = e.args.map { expr(it.value) }
         if (f is Name) {
