@@ -1057,7 +1057,7 @@ declarations have to change now.
   wait. For anything else `korvai check` says that it needs `Blocking`. If in doubt a class is not on the list: that costs microseconds, and a mistake would cost a worker.
 - **The list is about classes, but a call gets objects.** One of a class that extends `Random` may do anything, and so may the `hashCode` of an object that is put in a
   `HashSet`: that of a `java.net.URL` asks the network. So a call with `Java` looks at the classes of what it is given, and runs like `Blocking` if one is unknown.
-- **A blocking call has a virtual thread**, as section 4.5 says, while its fiber waits. Cancelling interrupts it and waits for its end.
+- **A blocking call has a virtual thread**, as section 4.5 says, while its fiber waits. In a native executable it is a platform thread, see `Blocking`. Cancelling interrupts it and waits for its end.
 - **Java can start programs:** `Live.start` gives a `CompletableFuture`. Cancelling that cancels the program, and it is done only when the program's `finally` blocks are. A
   worker cannot call it, and what the caller wants done afterwards does not run on one either.
 

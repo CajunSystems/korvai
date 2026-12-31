@@ -413,12 +413,12 @@ pub record HttpRequest(
 pub record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
 pub record HttpError(url: String, problem: HttpProblem)
 pub type HttpProblem =
-  | BadRequest(message: String)      // it cannot be sent: the URL makes no sense, or a header is not allowed
-  | NoConnection                     // the server is not there
-  | Interrupted(message: String)     // it was, but its answer did not come, or only a part of it
-  | TookTooLong                      // it was, but took longer than the timeLimit
-  | BadStatus(status: Int)           // from orBadStatus
-  | BadBody(invalid: Invalid[Any])   // from text and json
+  | BadRequest(message: String)         // it cannot be sent: the URL makes no sense, or a header is not allowed
+  | NoConnection                        // no server got the request, so it can be sent again
+  | Interrupted(message: String)        // a server may have it, but its answer did not come, or only a part of it
+  | TookTooLong                         // longer than the timeLimit. A server may have it
+  | BadStatus(response: HttpResponse)   // from orBadStatus. What the server says about it is in there
+  | BadBody(invalid: Invalid[Any])      // from text and json
   | OtherHttpProblem(message: String)
 
 extern fun HttpError.message(e: HttpError): String   // for people to read

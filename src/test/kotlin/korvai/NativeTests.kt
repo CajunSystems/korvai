@@ -224,6 +224,7 @@ fun main(args: Array<String>) {
     var skipped = 0
     for (c in classes) {
         val methods = c.methods.sortedBy { it.name }
+        check(methods.any { it.isAnnotationPresent(Test::class.java) }) { "the executable has no tests of ${c.name}: is its package in -H:Preserve in build.gradle.kts?" }
         for (m in methods.filter { it.isAnnotationPresent(Test::class.java) && it.name !in NEED_A_JVM && (tests.isEmpty() || tests.any { t -> t in it.name }) }) {
             val test = c.getConstructor().newInstance()
             val dir = Files.createTempDirectory("korvai-test").toFile()

@@ -589,7 +589,8 @@ ok    a shop that is full
 - **Any answer is a response,** also a 404. `response.orBadStatus` makes a failure of those that are not from 200 to 299.
 - **`response.text`, `response.json[Order]()` and `response.header("Location")`** read it, and `response.body` has the `Bytes`.
 - **`httpPostJson` and `httpPutJson`** take any value that has [JSON](#json). `httpPost` and `httpPut` take `Bytes`, and `httpRequest(HttpRequest("PATCH", url, headers, body))` is for everything else.
-- **`e.problem` says what went wrong,** such as `NoConnection` or `BadStatus(503)`. `e.message` is for people.
+- **`e.problem` says what went wrong,** such as `NoConnection`. `e.message` is for people. `BadStatus(response)` has the whole answer, so you can read what the server says about it: `response.json[ShopError]()`.
+- **After `NoConnection` it is safe to try again,** as no server got the request. After `Interrupted` and `TookTooLong` one may have it, so a POST could happen twice.
 - **After 30 seconds a request fails** with `TookTooLong`. That is for all of it, with the body, and `httpGet(url, timeLimit = 5.minutes)` sets another limit. Nothing is tried again by itself.
 - **Redirects are followed,** but not from https to http. Another server gets neither `Authorization` nor `Cookie`, but all other headers.
 - **A test has to say what the server answers,** with `withHttpAnswers`. `withHttpOnNetwork { ... }` asks a real one.

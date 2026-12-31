@@ -19,33 +19,70 @@ import kotlinx.collections.immutable.toPersistentList
 class Web(private val library: Library) {
     /** One for all, which keeps connections open. Its threads do not keep the program from ending. */
     private val client: HttpClient by lazy {
-        HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).followRedirects(HttpClient.Redirect.NORMAL).build()
+        HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()
     }
 
     /** Gives an `HttpResult` for an `HttpRequest`. It may block, and stops if its thread is interrupted. */
     fun send(request: DataV): Any {
-        val made = try {
-            make(request)
-        } catch (e: IllegalArgumentException) {
-            return failed("BadRequest", e.message ?: e.toString())
+        val limit = (request[4] as DurationV).nanos
+        val start = System.nanoTime()
+        var step = Step(
+            request[0] as String,
+            try { URI.create(request[1] as String) } catch (e: IllegalArgumentException) { return badRequest(e) },
+            (request[2] as List<*>).map { h -> (h as TupleV).items.let { (name, value) -> name as String to value as String } },
+            (request[3] as BytesV).copy(),
+        )
+        var made = try { make(step) } catch (e: IllegalArgumentException) { return badRequest(e) }
+        // The client could follow redirects itself, but would not say whether a connection that failed was the first one.
+        for (redirects in 0..MAX_REDIRECTS) {
+            val sent = try {
+                client.sendAsync(made, BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_BODY))
+            } catch (e: IllegalArgumentException) {
+                return failed(e)
+            }
+            val answer = try {
+                // The limit that a request of the JDK can have ends where the body begins.
+                sent.get(limit - (System.nanoTime() - start), TimeUnit.NANOSECONDS)
+            } catch (_: TimeoutException) {
+                return library.data("HttpFailed", library.data("TookTooLong"))
+            } catch (e: ExecutionException) {
+                val failed = failed(e.cause ?: e)
+                // A server has the request already, so nobody may take it for one that was never sent.
+                val lost = redirects > 0 && (failed[0] as DataV).ctor.name == "NoConnection"
+                return if (lost) failed("Interrupted", "it was sent on to ${step.uri.host}, and there is no connection to that") else failed
+            } finally {
+                // Closes the connection if there is something to come yet.
+                sent.cancel(true)
+            }
+            try {
+                step = step.next(answer).takeIf { redirects < MAX_REDIRECTS } ?: return library.data("HttpOk", response(answer))
+                made = make(step)
+            } catch (e: IllegalArgumentException) {
+                return failed("OtherHttpProblem", "$NONSENSE: ${e.message}")
+            }
         }
-        val sent = try {
-            client.sendAsync(made, BodyHandlers.limiting(BodyHandlers.ofByteArray(), MAX_BODY))
-        } catch (e: IllegalArgumentException) {
-            return failed(e)
-        }
-        return try {
-            // The limit that a request of the JDK can have ends where the body begins.
-            library.data("HttpOk", response(sent.get((request[4] as DurationV).nanos, TimeUnit.NANOSECONDS)))
-        } catch (_: TimeoutException) {
-            library.data("HttpFailed", library.data("TookTooLong"))
-        } catch (e: ExecutionException) {
-            failed(e.cause ?: e)
-        } finally {
-            // Closes the connection if there is something to come yet.
-            sent.cancel(true)
-        }
+        error("the last redirect is a response")
     }
+
+    /** What is sent to one server, which may send it on to another. */
+    private class Step(val method: String, val uri: URI, val headers: List<Pair<String, String>>, val body: ByteArray) {
+        /** What to send after [answer], or null if that is the end. */
+        fun next(answer: HttpResponse<*>): Step? {
+            val status = answer.statusCode()
+            if (status !in REDIRECTS) return null
+            val to = uri.resolve(URI.create(answer.headers().firstValue("Location").orElseThrow { IllegalArgumentException("a redirect to nowhere") }))
+            if (!to.scheme.equals(uri.scheme, ignoreCase = true) && !to.scheme.equals("https", ignoreCase = true)) return null
+            // Only 307 and 308 say that a POST stays one. The others are answers to it, to be read elsewhere.
+            val reads = status == 303 && method != "HEAD" || status < 303 && method == "POST"
+            val secret = if (server(to) == server(uri)) emptySet() else setOf("authorization", "cookie")
+            val kept = headers.filter { (name, _) -> name.lowercase().let { it !in secret && !(reads && it.startsWith("content-")) } }
+            return if (reads) Step("GET", to, kept, ByteArray(0)) else Step(method, to, kept, body)
+        }
+
+        private fun server(u: URI) = Triple(u.scheme.lowercase(), u.host?.lowercase(), if (u.port >= 0) u.port else if (u.scheme.equals("https", ignoreCase = true)) 443 else 80)
+    }
+
+    private fun badRequest(e: IllegalArgumentException) = failed("BadRequest", e.message ?: e.toString())
 
     private fun failed(e: Throwable): DataV {
         val all = generateSequence(e) { it.cause }.take(10).toList()
@@ -54,7 +91,7 @@ class Web(private val library: Library) {
             all.any { it is javax.net.ssl.SSLException } -> failed("OtherHttpProblem", all.last().let { it.message ?: it.toString() })
             all.any { it.message == TOO_LONG } -> failed("OtherHttpProblem", "the body is longer than 100 MB")
             // What the program asked for is checked by now, so this is from the server.
-            all.any { it is RuntimeException && it !is UncheckedIOException || it.message == NO_ADDRESS } -> failed("OtherHttpProblem", "$NONSENSE: ${all.last().message}")
+            all.any { it is RuntimeException && it !is UncheckedIOException } -> failed("OtherHttpProblem", "$NONSENSE: ${all.last().message}")
             all.any { it is IOException } -> failed("Interrupted", all.firstNotNullOfOrNull { it.message } ?: e.toString())
             else -> throw e
         }
@@ -62,14 +99,13 @@ class Web(private val library: Library) {
 
     private fun failed(problem: String, message: String) = library.data("HttpFailed", library.data(problem, message))
 
-    private fun make(request: DataV): HttpRequest {
-        val uri = URI.create(request[1] as String)
+    private fun make(step: Step): HttpRequest {
+        val uri = step.uri
         require(uri.port <= 65535) { "there is no port ${uri.port}" }
-        val body = request[3] as BytesV
         val b = HttpRequest.newBuilder(uri)
-        val method = request[0] as String
+        val method = step.method
         // With `method`, those would say that they have a body of length 0, which some servers refuse.
-        if (body.size > 0) b.method(method, HttpRequest.BodyPublishers.ofByteArray(body.copy())) else when (method) {
+        if (step.body.isNotEmpty()) b.method(method, HttpRequest.BodyPublishers.ofByteArray(step.body)) else when (method) {
             "GET" -> b.GET()
             "HEAD" -> b.HEAD()
             "DELETE" -> b.DELETE()
@@ -77,7 +113,7 @@ class Web(private val library: Library) {
         }
         // Without encryption there would be an offer to go on with HTTP/2 in each request, which some servers cannot make sense of.
         if (uri.scheme.equals("http", ignoreCase = true)) b.version(HttpClient.Version.HTTP_1_1)
-        for (h in request[2] as List<*>) (h as TupleV).items.let { (name, value) -> b.header(name as String, value as String) }
+        for ((name, value) in step.headers) b.header(name, value)
         return b.build()
     }
 
@@ -90,7 +126,8 @@ class Web(private val library: Library) {
     private companion object {
         const val MAX_BODY = 100_000_000L
         const val TOO_LONG = "body exceeds capacity: $MAX_BODY"
-        const val NO_ADDRESS = "Invalid redirection"
+        const val MAX_REDIRECTS = 5
+        val REDIRECTS = setOf(301, 302, 303, 307, 308)
         const val NONSENSE = "the server's answer makes no sense"
     }
 }

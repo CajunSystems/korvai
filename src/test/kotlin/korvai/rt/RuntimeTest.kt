@@ -736,6 +736,32 @@ class RuntimeSchedulerTest : RuntimeTest() {
         assertEquals(listOf<Any?>("meanwhile", "slept", "thrown"), r.out)
     }
 
+    /** More than there are processors, as each of them kept one busy for good in a native executable. */
+    @Test
+    fun `calls that are cancelled while they wait for a lock do not keep it from the others`() {
+        val all = Runtime.getRuntime().availableProcessors() + 1
+        val lock = Any()
+        val held = CountDownLatch(1)
+        val begun = CountDownLatch(1 + all)
+        val release = CountDownLatch(1)
+        Thread { synchronized(lock) { held.countDown(); release.await() } }.apply { isDaemon = true; start() }
+        held.await()
+        val r = live { r ->
+            scope {
+                val first = fork { blocking { begun.countDown(); synchronized(lock) { "first" } } }
+                sleep(100)
+                val others = List(all) { fork { blocking { begun.countDown(); synchronized(lock) { "other" } } } }
+                blocking { begun.await() }
+                sleep(100)
+                others.forEach { cancel(it) }
+                sleep(100)
+                release.countDown()
+                r.say(join(first))
+            }
+        }
+        assertEquals(listOf<Any?>("first"), r.out)
+    }
+
     @Test
     fun `actors answer on the only worker while another one waits in a blocking call`() {
         val answered = java.util.concurrent.CountDownLatch(1)

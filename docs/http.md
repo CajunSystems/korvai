@@ -27,7 +27,7 @@ No Java is declared, and the test touches no network.
 record HttpRequest(method: String, url: String, headers: List[(String, String)] = [], body: Bytes = "".toBytes, timeLimit: Duration = 30.seconds)
 record HttpResponse(status: Int, headers: List[(String, String)] = [], body: Bytes = "".toBytes, url: String = "")
 record HttpError(url: String, problem: HttpProblem)
-type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | TookTooLong | BadStatus(status: Int) | BadBody(invalid: Invalid[Any]) | OtherHttpProblem(message: String)
+type HttpProblem = BadRequest(message: String) | NoConnection | Interrupted(message: String) | TookTooLong | BadStatus(response: HttpResponse) | BadBody(invalid: Invalid[Any]) | OtherHttpProblem(message: String)
 
 effect Http { httpSend(request: HttpRequest): HttpResult }
 ```
@@ -38,7 +38,7 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 | `httpPost(url, body)`, `httpPut(url, body)` | `body` is `Bytes`. For JSON: `httpPostJson(url, value)`, `httpPutJson(url, value)` |
 | `httpRequest(HttpRequest(...))` | Everything else, such as another method. The others are short for this |
 | `response.text`, `response.json[A]()`, `response.header(name)` | A header's name in any case. Text is in the encoding that `Content-Type` says, or else UTF-8. What does not fit is `BadBody`, with all that is wrong as in `parseJson` |
-| `response.orBadStatus` | Fails with `BadStatus` if it is not from 200 to 299 |
+| `response.orBadStatus` | Fails with `BadStatus(response)` if it is not from 200 to 299, with all that the server said |
 | `jsonResponse(status, value)`, `withHttpAnswers(answer) { ... }` | For tests |
 | `e.message` | One line for people, with the URL |
 
@@ -57,8 +57,26 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
   several requests works too. A handler of a test gets the `timeLimit` with the request, but nobody measures it there: it can answer `HttpFailed(TookTooLong)`.
 - **Redirects are followed**, but not from https to http. Another server, or another port of the same one, gets neither `Authorization` nor `Cookie`. It does get
   all other headers, so a key in a header such as `X-Api-Key` goes along.
-- **Nothing is tried again.** Only the program knows whether a POST may be sent twice.
+  `Content-Type` and the like stay behind when a POST becomes a GET, and after five redirects the next one is the response.
+- **Korvai follows them itself,** with the client of the JDK for each step. That client can do it too, but does not say at which step a connection failed: a shop that took an
+  order and sent the client on to a server that is down looked like one that was never reached.
+- **Nothing is tried again,** except that the client sends a GET once more if the server had closed a connection that was kept open. Only the program knows whether a POST may be sent twice, and [the problem says](#trying-again) what it has to know for that.
 - **One client per process**, made at the first request, which keeps connections open.
+
+## Trying again
+
+| `e.problem` | Did a server get the request? | A GET | A POST |
+| --- | --- | --- | --- |
+| `NoConnection` | No | Again | Again |
+| `Interrupted`, `TookTooLong` | Maybe | Again | Only if the server knows it from the first time, such as by an id in it |
+| `BadStatus(response)` | Yes, and it answered | What the status and a `Retry-After` say | The same |
+| `BadRequest` | No, and it never will | No | No |
+| `BadBody` | Yes, and it answered | No, it would be the same again | No |
+| `OtherHttpProblem` | Maybe | No, it would be the same again | No |
+
+- **`NoConnection` is a promise.** A redirect to a server that is not there is `Interrupted`, as the first one has the request.
+- **A `timeLimit` below 10 seconds can end while it still connects.** That is `TookTooLong`, although nobody has the request: the client does not say how far it came, and
+  the cautious answer is the right one.
 
 ## Measured
 

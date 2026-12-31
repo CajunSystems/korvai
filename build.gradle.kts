@@ -130,7 +130,7 @@ val nativeTests = tasks.register<Exec>("nativeTests") {
     // Tests are found by reflection, and the time that optimising them takes does not pay.
     nativeImage(
         "tests", "korvai.NativeTestsKt", files(nativeResources, sourceSets.test.get().runtimeClasspath),
-        listOf("-H:+UnlockExperimentalVMOptions", "-H:Preserve=package=korvai", "-Ob"),
+        listOf("-H:+UnlockExperimentalVMOptions", "-H:Preserve=package=korvai,package=korvai.rt", "-Ob"),
     )
     mustRunAfter(nativeKorvai)
 }
