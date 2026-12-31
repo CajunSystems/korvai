@@ -53,7 +53,7 @@ private val NOT_NATIVE = mapOf(
     JdkSymbolsTest::class to "compares with the classes of the JVM that it runs on",
 )
 
-/** How many seconds a test can take. Building an executable takes longest. */
+/** How many seconds a test can take. Building an executable takes longest, 150 on a slow machine, so no test builds two. */
 private const val LIMIT = 300L
 
 /** Builds an executable of a program, with an executable compiler. Needs GraalVM, so only [main] runs it. */
@@ -112,18 +112,27 @@ class NativeBuild {
         // The two engines agree here as well, schedules included.
         assertEquals(out.substringBefore("korvai:"), execute(NATIVE_KORVAI, "run", source.path, input = "\u20ac\n").substringBefore("korvai:"))
         assertEquals("korvai: this program takes no arguments, but got --nonsense 1", execute(app, "--nonsense"))
+    }
 
-        source.writeText("fun main() = println(\"${'$'}{args()} ${'$'}{env(\"KORVAI_NOT_SET\")} ${'$'}{env(\"PATH\") == None}\")")
+    @Test
+    fun `an executable gets its arguments, and ends with a code`(dir: File) {
+        val source = File(dir, "asks.krv")
+        source.writeText(
+            """
+            fun main() = match args() {
+              ["end"] -> exit("no such file", 3)
+              all -> println("${'$'}{all} ${'$'}{env("KORVAI_NOT_SET")} ${'$'}{env("PATH") == None}")
+            }
+            """.trimIndent(),
+        )
         val asks = File(dir, "asks").path
         assertEquals(" 0", execute(NATIVE_KORVAI, "build", "--native", "-o", asks, source.path).takeLast(2))
-        for (command in listOf(listOf(asks), listOf(NATIVE_KORVAI, "run", source.path)))
+        for (command in listOf(listOf(asks), listOf(NATIVE_KORVAI, "run", source.path))) {
             assertEquals("[\"a b\", \"--node\", \"\u00e9\"] None false 0", execute(*command.toTypedArray(), "a b", "--node", "\u00e9"))
+            assertEquals("no such file 3", execute(*command.toTypedArray(), "end"))
+        }
         assertEquals("[\"--node\", \"x\"] None false 0", execute(asks, "--", "--node", "x"))
         assertEquals("korvai: --node needs a value 1", execute(asks, "--node"))
-        source.writeText("fun main() = exit(\"no such file\", 3)")
-        val ends = File(dir, "ends").path
-        assertEquals(" 0", execute(NATIVE_KORVAI, "build", "--native", "-o", ends, source.path).takeLast(2))
-        for (command in listOf(listOf(ends), listOf(NATIVE_KORVAI, "run", source.path))) assertEquals("no such file 3", execute(*command.toTypedArray()))
     }
 
     private val java = listOf("JAVA_HOME", "GRAALVM_HOME").firstNotNullOf(System::getenv) + "/bin/java"
