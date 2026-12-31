@@ -1324,7 +1324,10 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         e.ty = w
         when {
             e is Lambda && w is TFun -> {
-                if (e.params.size != w.params.size) return error(e.pos, "expected a function of ${w.params.size} parameter(s) but this one has ${e.params.size}")
+                if (e.params.size != w.params.size) return error(
+                    e.pos, "expected a function of ${w.params.size} parameter(s) but this one has ${e.params.size}",
+                    "take the tuple apart, as in { (a, b) -> ... }".takeIf { (w.params.singleOrNull()?.let(::prune) as? TTuple)?.items?.size == e.params.size },
+                )
                 val inner = Env(env)
                 // Each rule is a function too, though not one of the program.
                 val isRule = at.owner.startsWith("a rule of ") && prune(w.row) === REmpty

@@ -1,0 +1,169 @@
+// Reads the orders of a day, asks the warehouse about each, and writes what can go out. A bad line, an item that nobody knows and
+// a server in trouble are part of the report. Only what makes the report impossible ends the program, with a code that is not 0.
+//
+//   STOCK_URL=https://stock.example korvai run examples/fulfil.krv orders.csv report.json
+//   korvai test examples/fulfil.krv
+
+// ---- What an order is ----
+
+type LineError = Fields(found: Int) | NoNumber(field: String, text: String) | NoDay(text: String)
+type OrderError = BadSku | BadEmail | NoneOrdered
+
+value Sku(text: String) where text.matches("[A-Z]{2}-[0-9]{4}") else BadSku
+value Email(text: String) where text.isEmail else BadEmail
+value Quantity(count: Int) where count > 0 else NoneOrdered
+
+record Order(id: Int, sku: Sku, quantity: Quantity, email: Email, day: Date)
+
+// What is wrong with a line, for people
+record BadLine(line: Int, problem: String)
+
+fun order(line: String): Order / {Fail[LineError | Invalid[Sku] | Invalid[Quantity] | Invalid[Email]]} =
+  match line.split(",").map({ f -> f.trim }) {
+    [id, sku, quantity, email, day] ->
+      Order(
+        number("id", id),
+        Sku(sku),
+        Quantity(number("quantity", quantity)),
+        Email(email),
+        day.toDate.orElse { fail(NoDay(day)) },
+      )
+    fields -> fail(Fields(fields.size))
+  }
+
+fun number(field: String, text: String): Int / {Fail[LineError]} = text.toInt.orElse { fail(NoNumber(field, text)) }
+
+fun text(e: LineError): String = match e {
+  Fields(n) -> "expected 5 fields, found ${n}"
+  NoNumber(field, text) -> "${field}: '${text}' is no number"
+  NoDay(text) -> "day: '${text}' is no day such as 2026-12-31"
+}
+
+type Line = Good(order: Order) | Bad(line: BadLine)
+
+// The first line has the names of the fields
+fun lines(csv: String): List[Line] =
+  numbered(csv.split("\n")).drop(1).filter { (_, l) -> l.trim != "" }.map { (n, l) -> line(n, l) }
+
+fun line(n: Int, text_: String): Line = recover({ Good(order(text_)) }) {
+  e: LineError -> Bad(BadLine(n, text(e)))
+  e: Invalid[Any] -> Bad(BadLine(n, e.message))
+}
+
+fun numbered(xs: List[String]): List[(Int, String)] =
+  xs.fold([], { all, x -> all.append((all.size + 1, x)) })
+
+// ---- What the warehouse says ----
+
+record Stock(free: Int, next: Option[Date])
+
+type Answer = Ship | Wait(until: Option[Date]) | Unknown(why: String)
+
+fun answer(server: String, o: Order): Answer / {Http, Clock} =
+  recover({
+    val stock = retry(3, 1.second) { httpGet("${server}/stock/${o.sku.text}", timeLimit = 5.seconds).orBadStatus }.json[Stock]()
+    if stock.free >= o.quantity.count { Ship } else { Wait(stock.next) }
+  }) {
+    e: HttpError -> match e.problem {
+      BadStatus(r) if r.status == 404 -> Unknown("there is no ${o.sku.text}")
+      _ -> Unknown(e.message)
+    }
+  }
+
+// Again if the server is in trouble, but not if it does not like the request
+fun retry[A, e](tries: Int, wait: Duration, body: () -> A / {Fail[HttpError] | e}): A / {Clock, Fail[HttpError] | e} =
+  recover({ body() }) { e: HttpError ->
+    if tries <= 1 || isOurs(e.problem) { fail(e) } else {
+      Clock.sleep(wait)
+      retry(tries - 1, wait * 2, body)
+    }
+  }
+
+fun isOurs(p: HttpProblem): Boolean = match p { BadStatus(r) -> r.status < 500; _ -> false }
+
+// ---- The report ----
+
+record Shipment(id: Int, sku: Sku, email: Email)
+record Delay(id: Int, until: Date)
+record NoAnswer(id: Int, why: String)
+
+// Lists and no maps from the id, as nobody promises that a file has each id once
+record Report(day: Date, ship: List[Shipment], wait: List[Delay], unknown: List[NoAnswer], bad: List[BadLine])
+
+fun main() = match args() {
+  [from, to] -> recover({ run(env("STOCK_URL").orElse { exit("STOCK_URL is not set", 2) }, from, to) }) { e: FileError -> exit(e.message) }
+  _ -> exit("usage: korvai run fulfil.krv <orders.csv> <report.json>", 2)
+}
+
+fun run(server: String, from: String, to: String): Unit / {Files, Fail[FileError], Http, Clock, Console, Fiber} = {
+  val report = report(server, readText(from))
+  writeText(to, report.toJson.toText)
+  println("${report.ship.size} to ship, ${report.wait.size} wait, ${report.unknown.size} unknown, ${report.bad.size} bad lines")
+}
+
+fun report(server: String, csv: String): Report / {Http, Clock, Fiber} = {
+  val lines = lines(csv)
+  val orders = lines.flatMap { l -> match l { Good(o) -> [o]; Bad(_) -> [] } }
+  val bad = lines.flatMap { l -> match l { Good(_) -> []; Bad(b) -> [b] } }
+  val answers = par(orders, { o -> answer(server, o) }, atMost = 20)
+  val empty = Report(Clock.now().toDate("Europe/Berlin"), [], [], [], bad)
+  orders.zip(answers).fold(empty, { r, (o, answer) -> match answer {
+    Ship -> r.copy(ship = r.ship.append(Shipment(o.id, o.sku, o.email)))
+    Wait(Some(day)) -> r.copy(wait = r.wait.append(Delay(o.id, day)))
+    Wait(None) -> r.copy(unknown = r.unknown.append(NoAnswer(o.id, "sold out for good")))
+    Unknown(why) -> r.copy(unknown = r.unknown.append(NoAnswer(o.id, why)))
+  } })
+}
+
+// ---- Tests ----
+
+val someOrders = [
+  "id,sku,quantity,email,day",
+  "1,AB-1234,2,ann@a.org,2026-12-31",
+  "",
+  "2,AB-1234,x,ann@a.org,2026-12-31",
+  "3,CD-0001,9,bo@b.org,2026-12-31",
+  "4,XX-0000,1,bo@b.org,2026-12-31",
+  "5,EE-0000,1,bo@b.org,2026-12-31",
+  "6,AB-1234,0,bo@b.org,2026-12-31",
+  "7,AB-1234,1",
+  "3,CD-0001,8,cy@c.org,2026-12-31",
+]
+
+fun warehouse[A, e](body: () -> A / {Http | e}): A / e = withHttpAnswers({ r ->
+  match r.url.split("/").last {
+    Some("AB-1234") -> jsonResponse(200, Stock(5, None))
+    Some("CD-0001") -> jsonResponse(200, Stock(5, "2027-01-04".toDate))
+    Some("XX-0000") -> HttpResponse(404)
+    _ -> HttpResponse(503)
+  }
+}, body)
+
+test "a day of orders" {
+  Runtime.deterministic(1).run {
+    warehouse {
+      val r = report("http://stock", someOrders.join("\n"))
+      assert(r.ship.map({ s -> s.id }) == [1])
+      assert(r.wait.map({ d -> (d.id, d.until.toString) }) == [(3, "2027-01-04"), (3, "2027-01-04")])
+      assert(r.unknown == [NoAnswer(4, "there is no XX-0000"), NoAnswer(5, "http://stock/stock/EE-0000: the server answered 503")])
+      assert(r.bad == [BadLine(4, "quantity: 'x' is no number"), BadLine(8, "NoneOrdered"), BadLine(9, "expected 5 fields, found 3")])
+    }
+  }
+}
+
+// What the program ends with if it is started like this
+fun ends(args: List[String], vars: Map[String, String]): Option[Exit] / {Console, Fiber, Clock} = warehouse {
+  withFilesInMemory(emptyMap().put("orders.csv", someOrders.join("\n").toBytes)) {
+    withEnv(vars, args = args) { recover({ main(); None }) { e: Exit -> Some(e) } }
+  }
+}
+
+test "a script can tell whether it worked" {
+  Runtime.deterministic(1).run {
+    val vars = emptyMap().put("STOCK_URL", "http://stock")
+    assert(ends(["orders.csv", "report.json"], vars) == None)
+    assert(ends(["gone.csv", "report.json"], vars) == Some(Exit("gone.csv: it is not there, or its folder is not")))
+    assert(ends(["orders.csv", "report.json"], emptyMap()) == Some(Exit("STOCK_URL is not set", 2)))
+    assert(ends([], vars).map({ e -> e.code }) == Some(2))
+  }
+}

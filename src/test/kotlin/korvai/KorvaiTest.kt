@@ -932,18 +932,26 @@ class SharedHandlerTest : KorvaiTest() {
 
     @Test
     fun `a fiber can end the body while that is in a finally block`() = assertEquals(
-        // The block goes on to its end, and the clause's result counts.
+        // The block goes on to its end, and the clause's result counts. It waits for the clause and not for some time, as after a stall
+        // of the JVM two times are over at once.
         "started\ngiven up\nended\n5",
         main(
             """
-            println((handle scope {
-              val t = fork { Clock.sleep(20.millis); p(5) }
-              timeout(1.millis) { try { Clock.sleep(1.minute) } finally { println("started"); Clock.sleep(60.millis); println("ended") } }
-              println("not this")
-              join(t)
-            } with P { p(n) -> { println("given up"); n } }).toString)
+            var over = false
+            handle {
+              println((handle scope {
+                val t = fork { Clock.sleep(20.millis); p(5) }
+                timeout(1.millis) { try { Clock.sleep(1.minute) } finally { println("started"); untilOver(5000); println("ended") } }
+                println("not this")
+                join(t)
+              } with P { p(n) -> { println("given up"); setOver(); n } }).toString)
+            } with Over { setOver() -> { over = true; resume(()) }; isOver() -> resume(over) }
             """,
-            "effect P { p(n: Int): Int }",
+            """
+            effect P { p(n: Int): Int }
+            effect Over { setOver(): Unit; isOver(): Boolean }
+            fun untilOver(tries: Int): Unit / {Over, Clock} = if tries > 0 && !isOver() { Clock.sleep(1.millis); untilOver(tries - 1) }
+            """,
         ),
     )
 
