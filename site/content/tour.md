@@ -73,6 +73,8 @@ fun main() = {
 - `==` compares by value. Lists, maps and records never change. `p.copy(x = 5)` gives a record like `p` with another `x`; name as many fields as you like.
 - There is no null. What may be missing is an `Option`: `Some(x)` or `None`.
 
+A list is also a queue: `xs.append(x)` puts something at the end, and `[first, ..rest]` takes the first. Both are fast, however long it is.
+
 A list is matched by its length and its items. `..` stands for any number of items at its end, and a name after it gives them:
 
 ```korvai run
@@ -561,7 +563,7 @@ ok    a copy is checked too
 3 passed, 0 failed
 ```
 
-- **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure.
+- **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure, and one that panics is broken too, so no input can crash the program with it.
 - **`RuleError` is an open type.** Each `else` adds its type to it, so nobody keeps a list. `BuiltinError` is the part that Korvai gives itself: a missing field, a wrong type in JSON, a rule without `else`.
 - **An `Invalid[Signup]` is what stopped a `Signup` from being made.** It holds a list of errors, each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete.
 - **A `match` covers all errors of its record.** `text` has a case for each type that a `Signup` or something in it can give, and one for `BuiltinError`. A new field with a new error shows this place. For a `Problem[Any]` it is each type of the program.
@@ -645,9 +647,10 @@ ok    a shop that is full
 - **`httpPostJson` and `httpPutJson`** take any value that has [JSON](#json). `httpPost` and `httpPut` take `Bytes`, and `httpRequest(HttpRequest("PATCH", url, headers, body))` is for everything else.
 - **`e.problem` says what went wrong,** such as `NoConnection`. `e.message` is for people. `BadStatus(response)` has the whole answer, so you can read what the server says about it: `response.json[ShopError]()`.
 - **After `NoConnection` it is safe to try again,** as no server got the request. After `Interrupted` and `TookTooLong` one may have it, so a POST could happen twice.
+- **Don't wait in an actor** before you try again, as that holds up its mailbox. [`breaker.krv`](examples.md#breakerkrv) shows what to do instead.
 - **After 30 seconds a request fails** with `TookTooLong`. That is for all of it, with the body, and `httpGet(url, timeLimit = 5.minutes)` sets another limit. Nothing is tried again by itself.
 - **Redirects are followed,** but not from https to http. Another server gets neither `Authorization` nor `Cookie`, but all other headers.
-- **A test has to say what the server answers,** with `withHttpAnswers`. `withHttpOnNetwork { ... }` asks a real one.
+- **A test has to say what the server answers,** with `withHttpAnswers`. `{ _ -> fail(NoConnection) }` is a server that is not there. `withHttpOnNetwork { ... }` asks a real one.
 
 ## Java
 

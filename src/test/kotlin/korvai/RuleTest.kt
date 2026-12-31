@@ -124,7 +124,7 @@ class RuleTest : KorvaiTest() {
     @Test
     fun `constants that cannot be checked are errors`() {
         fun error(decls: String) = errors("$decls\nfun main() = println(A(1).toString)").single().substringAfter(' ')
-        assertEquals("the rules of A cannot be checked here: division by zero", error("record A(n: Int) where 3 / (n - 1) > 0"))
+        assertEquals("this A is not valid: does not meet 3 / (n - 1) > 0: division by zero", error("record A(n: Int) where 3 / (n - 1) > 0"))
         assertEquals("the rules of A cannot be checked here: this takes too many steps", error("fun f(n: Int): Boolean = f(n + 1)\nrecord A(n: Int) where f(n)"))
         assertEquals("the rules of A cannot be checked here: this takes too many steps", error("fun f(n: Int): Int = f(n + 1)\nval limit: Int = f(1)\nrecord A(n: Int) where n < limit"))
         // Nobody asks about this one, nor about a val that no rule needs.
@@ -363,14 +363,42 @@ class RuleTest : KorvaiTest() {
         ),
     )
 
+    // It ended the program once, but then a request with a bad record could end a server.
     @Test
-    fun `a rule that panics ends what reads the JSON`() {
-        val rule = "fun deep(n: Int): Int = if n == 0 { 1 / n } else { 1 + deep(n - 1) }\nvalue D(n: Int) where deep(n) > 0"
-        for (n in listOf(0, 5000)) assertEquals("division by zero", panic("println(told { \"[$n]\".parseJson[List[D]] })", "$decls\n$rule"))
-        val source = "$decls\n$rule\nfun main() = scope { fork { try { Clock.sleep(1.minutes) } finally { println(\"cleaned\") } }; try { Clock.sleep(1.millis); told { \"[5000]\".parseJson[List[D]] }; () } finally { println(\"done\") } }"
-        val out = java.io.ByteArrayOutputStream()
-        assertEquals("division by zero", kotlin.test.assertFailsWith<Panic> { program(Korvai.load("test.krv", source), Host(java.io.PrintStream(out))).runMain() }.msg)
-        assertEquals("cleaned\ndone", out.toString().trim().lines().sorted().joinToString("\n"))
+    fun `a rule that panics is broken`() {
+        val ratio = """
+            type RatioError = Zero | Small
+            record Ratio(n: Int)
+              where n != 0 else Zero
+              where 10 / n > 2 else Small
+            record Only(n: Int) where 10 / n > 2 where { [n].get(n) == Some(n) || 1 % (n - 1) == 0 }
+            record Text(n: Int) where n > 0 else Bad("${'$'}{10 / n}")
+            type TextError = Bad(s: String)
+            value Deep(n: Int) where deep(n) >= 0
+            fun deep(n: Int): Int = if n == 0 { 0 } else { 1 + deep(n - 1) }
+            fun errors(n: Int): String = recover({ Ratio(n).toString }) { e -> e.errors[RatioError].toString + e.errors[BuiltinError].toString }
+        """
+        assertEquals(
+            lines(
+                "[Zero][]", "[Small][]", "Ratio(2)", "Zero", "[0]: Zero\n[1]: Small",
+                "does not meet 10 / n > 2: division by zero", "does not meet { [n].get(n) == Some(n) || 1 % (n - 1) == 0 }: division by zero", "does not meet n > 0: division by zero",
+                "[0].n: does not meet deep(n) >= 0: stack overflow",
+            ).replace("[0].n:", "[1]:"),
+            main(
+                """
+                val zero = 0
+                [0, 9, 2].forEach { n -> println(errors(n)) }
+                println(told { Ratio(2).copy(n = zero) })
+                println(told { "[{\"n\": 0}, {\"n\": 9}]".parseJson[List[Ratio]] })
+                println(told { "{\"n\": 0}".parseJson[Only] })
+                println(told { Only(zero + 1) })
+                println(told { Text(zero) })
+                println(told { "[1, 100000000]".parseJson[List[Deep]] })
+                """,
+                "$decls\n$ratio",
+            ),
+        )
+        assertEquals("this Ratio is not valid: Zero", errors("$ratio\nfun main() = println(Ratio(0).toString)").single().substringAfter(' '))
     }
 
     @Test

@@ -56,7 +56,7 @@ The design of Java interop (v0.5) was written during this version, because it co
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | `race` and `timeout` | M | The loser is cancelled and its `finally` blocks run before the result is given. `timeout` gives an `Option`, since a row holds one `Fail`, and runs its body in the same fiber, which can then use `var`s and `receive`. A Java call that ignores interrupts will hold that up |
+| 1 | `race` and `timeout` | M | The loser is cancelled and its `finally` blocks run before the result is given. `timeout` gives an `Option`, as with an error a `recover` around it could not tell its limit from one further in, and runs its body in the same fiber, which can then use `var`s and `receive`. A Java call that ignores interrupts will hold that up |
 | 2 | Generated inputs for `property` | L | Shrinks inputs together with schedules, as both are decisions in the same list. `Gen` is an effect that `forAllSeeds` handles |
 | 3 | Reject actors that outlive a handler they use | L | Rejected unless a `scope` inside the handler ends them first. That hardly touched the programs there are. A function out of a data structure is not followed, so there it is still a panic |
 | 4 | Tell calls apart in `Sharing.kt` | L | By the types of what is called. Of 29 good programs that were written for it, 22 were rejected, and now 3. It also closed a hole: a function that a helper got out of a handler lost its `var` |

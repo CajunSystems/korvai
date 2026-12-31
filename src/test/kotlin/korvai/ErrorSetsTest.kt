@@ -255,6 +255,40 @@ class ErrorSetsTest {
         println("sizes of the sets: accepted and not ${verdicts.toList()}")
     }
 
+    /** What to do about each mistake in [source], after the two functions. */
+    private fun fixes(source: String) = try {
+        Korvai.load("test.krv", two + source)
+        emptyList()
+    } catch (e: CompileErrors) {
+        e.errors.map { "${it.msg} => ${it.fix}" }
+    }
+
+    @Test
+    fun `the message says which errors to write`() {
+        val invalid = "record R(n: Int) where n > 0\nrecord S(n: Int) where n > 0\n"
+        for ((source, expected) in listOf(
+            "fun f(): Int / {Fail[A]} = b()" to "b performs Fail[B], but 'f' allows only {Fail[A]} => write Fail[A | B], or handle it here",
+            "type C = C1\nfun f(): Int / {Clock, Fail[A | C]} = b()" to "b performs Fail[B], but 'f' allows only {Clock, Fail[A | C]} => write Fail[A | B | C], or handle it here",
+            "fun g() = a() + b()\nfun f(): Int / {Fail[A]} = g()" to "g performs Fail[A | B], but 'f' allows only {Fail[A]} => write Fail[A | B], or handle it here",
+            "fun g(h: () -> Int / {Fail[A]}): Int / {Fail[A]} = h()\nfun f() = g({ b() })" to "b performs Fail[B], but the function passed here allows only {Fail[A]} => write Fail[A | B], or handle it here",
+            "${invalid}fun f(s: String): R / {Fail[Invalid[S]]} = s.parseJson[R]" to
+                "parseJson performs Fail[Invalid[R]], but 'f' allows only {Fail[Invalid[S]]} => write Fail[Invalid[R] | Invalid[S]], or handle it here",
+            "fun f(): Int / {Fail[A], Fail[B]} = a() + b()" to "a row can have only one Fail => write Fail[A | B]",
+            "type C = C1\nfun f(): Int / {Fail[C | A], Clock, Fail[B | A]} = a() + b()" to "a row can have only one Fail => write Fail[A | B | C]",
+            // Here one Fail cannot have both.
+            "fun f(): Int / {Fail[G[Int]]} = fail(G1(\"x\"))" to "Fail.fail performs Fail[G[String]], but 'f' allows only {Fail[G[Int]]} => make another error of it with mapFail, or handle it here",
+            "fun f(): Int / {Fail[A]} = fail((1, 2))" to "Fail.fail performs Fail[(Int, Int)], but 'f' allows only {Fail[A]} => make another error of it with mapFail, or handle it here",
+            "fun f[E](g: () -> Int / {Fail[E]}): Int / {Fail[E]} = g() + a()" to "a performs Fail[A], but 'f' allows only {Fail[E]} => make another error of it with mapFail, or handle it here",
+            "fun f(): Int / {Fail[G[Int]], Fail[G[String]]} = 1" to "G is in this Fail twice => null",
+            // These have no row.
+            "val v = b()" to "b performs Fail[B], but top-level val 'v' must be pure => handle it here, as top-level val 'v' has no row",
+            "fun f(n: Int = b()): Int = n" to "b performs Fail[B], but a default argument must be pure => handle it here, as a default argument has no row",
+            "fun f(): Int = b()" to "b performs Fail[B], but 'f' must be pure => add Fail[B] to the row of 'f', or handle it here",
+        )) assertEquals(listOf(expected), fixes(source), source)
+        // What it says to write is right.
+        accepted("fun f(): Int / {Fail[A | B]} = b()\nfun g(): Int / {Fail[A | B]} = a() + b()")
+    }
+
     private companion object {
         /** The last three are each an `Invalid` of something else. */
         fun name(i: Int) = if (i < 3) "E$i" else "Invalid[${of(i)}]"

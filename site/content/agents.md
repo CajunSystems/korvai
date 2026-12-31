@@ -157,14 +157,14 @@ ok    every message counts
 - An `Invalid` has errors of many types: `e.errors[EmailError]` is a `List[EmailError]` to `match` on, and `e.message` has all of them for people.
 - For a form write `fun text(p: Problem[Signup]): String = match p.error { x: EmailError -> ...; x: BuiltinError -> p.message }` without `_`: it covers each error of a `Signup` and what is in it, or it does not compile, and a case for any other type does not compile either. For all of the program take a `Problem[Any]`, which `p.any` makes. `RuleError` is an open type, to which each `else` adds its own; the program cannot make one. `BuiltinError` is what Korvai gives itself: `Broken(rule)` without `else`, `MissingField`, `Expected(what, found)` (also for a day or time that does not exist), `Unreadable(reason)`. Where only one type matters, end with `_`.
 - A `value` has exactly one field and is just that field in JSON. Use one for each kind of id: `value UserId(id: Int)`.
-- All rules are asked, so one that counts on another says so itself: `where n != 0 && 10 / n > 2`. Rules are pure and only look at the fields.
+- All rules are asked. One that panics is broken, so a rule can count on another: with `where n != 0 else Zero where 10 / n > 2 else Small`, 0 gives just `Zero`. If no other rule is broken, it is `Broken("10 / n > 2: division by zero")`. Rules are pure and only look at the fields.
 
 ## HTTP
 
 - `httpGet(url, headers = [("Accept", "text/csv")])`, `httpDelete`, `httpPost(url, bytes)`, `httpPut` and `httpPostJson(url, value)` give an `HttpResponse`, with `Http` and `Fail[HttpError]` in the row. Anything else: `httpRequest(HttpRequest("PATCH", url, headers, body))`. `main` needs no handler and no Java.
 - A 404 is a response and not a failure. Write `httpGet(url).orBadStatus.json[Order]()` if only 200 to 299 will do. It fails with `BadStatus(response)`, whose `response.json[ApiError]()` reads the error of the server and can itself fail. `.text` and `.header(name)` are there too.
 - A request fails with `TookTooLong` after 30 seconds, body included. For more or less: `httpGet(url, timeLimit = 5.minutes)`. Nothing is tried again by itself. A POST may only be sent again after `NoConnection`: after `Interrupted` or `TookTooLong` the server may have it.
-- In tests: `withHttpAnswers({ request -> jsonResponse(200, value) }) { ... }`. For a server that is not there, handle `Http` with `httpSend(_) -> resume(HttpFailed(NoConnection))`.
+- In tests: `withHttpAnswers({ request -> jsonResponse(200, value) }) { ... }`. For a server that is not there: `withHttpAnswers({ _ -> fail(NoConnection) }) { ... }`.
 
 ## Calling Java
 

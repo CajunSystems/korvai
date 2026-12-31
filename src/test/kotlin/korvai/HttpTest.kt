@@ -333,6 +333,17 @@ class HttpTest : KorvaiTest() {
     }
 
     @Test
+    fun `an answer can be a problem`() {
+        val shop = "record Mine(n: Int)\nfun told(): String / {Http} = recover({ httpGet(\"shop\").text }) { e -> e.message }"
+        fun told(answer: String) = run("$shop\nfun main() = println(withHttpAnswers({ _ -> $answer }, told))")
+        assertEquals("shop: no connection", told("fail(NoConnection)"))
+        assertContains(told("fail(Interrupted(\"half\"))"), "the connection was lost: half")
+        // Only the first time. Any other error is not one of the request.
+        assertEquals("shop: no connection, x", run("$shop\nfun main() = { var n = 0; println(withHttpAnswers({ _ -> { n = n + 1; if n == 1 { fail(NoConnection) } else { HttpResponse(200, body = \"x\".toBytes) } } }) { told() + \", \" + told() }) }"))
+        assertEquals("7", run("$shop\nfun main() = println(recover({ withHttpAnswers({ _ -> fail(Mine(7)) }, told) }) { e: Mine -> e.n.toString })"))
+    }
+
+    @Test
     fun `a test answers itself`() {
         val body = """
             withHttpAnswers({ r -> match r.url {

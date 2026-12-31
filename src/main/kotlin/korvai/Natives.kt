@@ -57,6 +57,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
         "Invalid.message" to Native { _, a, _ -> lines(a[0] as DataV).joinToString("\n") },
         "Problem.message" to Native { _, a, _ -> errorText((a[0] as DataV)[1]) },
+        "broken" to Native { cx, a, pos -> Rules.broken(cx, a[0] as String, a[1] as List<*>, { library.data("Broken", it) }, pos) },
         "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
@@ -81,7 +82,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         override fun next() = reading.next()
         override fun check() = checks[reading.check] as Fn
         override fun fields() = reading.record.fields
-        override fun answer(broken: List<*>) = broken.forEach { ms -> (ms as List<*>).forEach { reading.problem(it) } }
+        override fun answer(broken: List<*>) = broken.forEach { reading.problem(it) }
         override fun end(cx: Ctx) = try {
             reading.value()
         } catch (e: JsonProblems) {

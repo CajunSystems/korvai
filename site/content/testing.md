@@ -101,6 +101,8 @@ ok    a long timeout takes no time
 1 passed, 0 failed
 ```
 
+Only waiting takes time there. However long a computation is, the clock of the run stands still, so measure speed without it.
+
 If every fiber waits and there is no timer, the run fails and names what each of them waits for. That is a deadlock.
 
 ## Break a cluster

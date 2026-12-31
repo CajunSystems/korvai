@@ -151,7 +151,7 @@ extern fun Invalid.errors[E, T](e: Invalid[T]): List[E]         // those of this
 
 // The errors that Korvai gives itself.
 pub type BuiltinError =
-  | Broken(rule: String)   // of a rule without `else`
+  | Broken(rule: String)   // of a rule without `else`, or one that panics, and then with the reason
   | MissingField
   | Expected(what: String, found: String)   // also a day or a time that does not exist
   | Unreadable(reason: String)              // what is no JSON or no text, or the text of an error from another node whose type is not here
@@ -168,10 +168,12 @@ extern fun RuleError.message[T](error: RuleError[T]): String
 extern fun asError[E, T](x: E): RuleError[T]
 extern fun invalidFor[A](problems: List[Problem[A]], x: A): Invalid[A]
 extern fun brokenRule[T](rule: String): RuleError[T]
+// What `rules` give, of which `texts` has a line for each. One that panics is broken, but that only counts if no other says what is wrong.
+extern fun broken[T](texts: String, rules: List[() -> List[RuleError[T]]]): List[RuleError[T]]
 
 // What a constructor with rules gives: `x`, or a failure with the errors of those that are broken.
-fun made[A](broken: List[List[RuleError[A]]], x: A): A / {Fail[Invalid[A]]} =
-  match broken.flatMap({ errors -> errors }) {
+fun made[A](broken: List[RuleError[A]], x: A): A / {Fail[Invalid[A]]} =
+  match broken {
     [] -> x
     errors -> fail(invalidFor(errors.map { error -> Problem("", error) }, x))
   }
@@ -469,9 +471,9 @@ pub fun withHttpOnNetwork[A, e](body: () -> A / {Http | e}): A / {Blocking | e} 
 }
 extern fun networkHttpSend(request: HttpRequest): HttpResult / {Blocking}
 
-// Runs the body with a server that is a function. For one that is not there, handle Http yourself: resume(HttpFailed(NoConnection)).
-pub fun withHttpAnswers[A, e](answer: (HttpRequest) -> HttpResponse / e, body: () -> A / {Http | e}): A / e = handle body() with Http {
-  httpSend(request) -> resume(HttpOk(answer(request)))
+// Runs the body with a server that is a function. For one that is not there, that is { _ -> fail(NoConnection) }.
+pub fun withHttpAnswers[A, e](answer: (HttpRequest) -> HttpResponse / {Fail[HttpProblem] | e}, body: () -> A / {Http | e}): A / e = handle body() with Http {
+  httpSend(request) -> resume(recover({ HttpOk(answer(request)) }) { problem: HttpProblem -> HttpFailed(problem) })
 }
 
 // ---- Files ----

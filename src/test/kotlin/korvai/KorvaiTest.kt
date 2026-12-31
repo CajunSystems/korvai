@@ -2634,7 +2634,7 @@ class CheckerTest : KorvaiTest() {
     fun `a row holds one Fail`() {
         rejects("a row can have only one Fail", "fun f(): Int / {Fail[Int], Fail[String]} = 1")
         val two = "fun a(): Int / {Fail[Int]} = fail(1)\nfun b(): Int / {Fail[String]} = fail(\"\")\n"
-        rejects("b performs Fail[String], but the Fail here is Fail[Int]", two + "fun f(): Int / {Fail[Int]} = a() + b()")
+        rejects("b performs Fail[String], but 'f' allows only {Fail[Int]}", two + "fun f(): Int / {Fail[Int]} = a() + b()")
         ok(two + "fun f() = a() + b()\nfun g(): Int / {Fail[String | Int]} = f()")
         ok(
             two + "type E = N(n: Int) | S(s: String)\nfun f(): Int / {Fail[E]} = mapFail({ a() }) { n -> N(n) } + mapFail({ b() }) { s -> S(s) }",

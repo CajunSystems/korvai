@@ -163,8 +163,14 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun row(r: Row?, vars: Map<String, Ty>, pos: Pos, holes: Boolean): Ty {
         if (r == null) return REmpty
         val tail = r.tail?.let { vars[it] ?: Var(true).also { _ -> error(pos, "unknown effect variable '${r.tail}'; add it to the type parameters") } } ?: REmpty
-        for ((n, es) in r.effects.groupBy { it.name }) if (es.size > 1)
-            error(pos, "a row can have only one $n", "combine the errors in one type and wrap them with mapFail".takeIf { n == "Fail" })
+        val fails = r.effects.filter { module.effect(it.name) === fail && it.args.size == 1 }
+        if (fails.size > 1) {
+            val before = errors.size
+            val all = errorSet(ErrorTypes(fails.flatMap { f -> f.args[0].let { (it as? ErrorTypes)?.items ?: listOf(it) } }.distinct()), vars, pos, holes)
+            if (errors.size == before) error(pos, "a row can have only one Fail", "write Fail[${TypePrinter().show(all)}]")
+            return extend(listOf(RExt(fail!!, listOf(all), REmpty)), row(Row(r.effects - fails.toSet(), r.tail), vars, pos, holes))
+        }
+        for ((n, es) in r.effects.groupBy { it.name }) if (es.size > 1) error(pos, "a row can have only one $n")
         return r.effects.foldRight(tail) { e, rest ->
             val d = module.effect(e.name)
             if (d == null) {
@@ -222,7 +228,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         d as FunDecl
         d.ruled?.let { c ->
             val s = ctors.getValue(c)
-            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("RuleError", s.type.result))), REmpty)
+            val type = if (c.check === d) TFun(s.type.params, con("List", con("RuleError", s.type.result)), REmpty)
             else TFun(s.type.params, s.type.result, invalid(s.type.result))
             funs[d] = Scheme(s.vars, type, d.params)
             return true
@@ -1063,7 +1069,17 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         if (!fits(found, wanted)) wrong("expected $w but found $f", isMutation(blamed))
     }
 
+    /** The one `Fail` that has the errors of both, as it is written, or null if there can be none. */
+    private fun together(a: Ty, b: Ty): String? {
+        val all = (errorsIn(a)?.first ?: return null) + (errorsIn(b)?.first ?: return null)
+        val byType = all.groupBy { idOf(it) ?: return null }
+        val p = TypePrinter()
+        val texts = byType.values.map { ts -> ts.map(p::show).distinct().singleOrNull() ?: return null }
+        return texts.sorted().joinToString(" | ", "Fail[", "]").takeIf { byType.size > 1 }
+    }
+
     private fun perform(row: Ty, at: Allowed, pos: Pos, what: String) {
+        val here = if (at.owner[0] == '\'' || "function" in at.owner) "or handle it here" else null
         // Its own `var`s are allowed too, but say nothing about its row.
         val declared = labels(at.row).let { (ls, tail) -> TypePrinter().row(extend(ls.filter { it.key !is VarLabel }, tail)) }
         fun deny(effect: EffectDecl) {
@@ -1083,7 +1099,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                         at.owner == "a test" && problem.key === prelude.effects["Http"] -> "put it in withHttpAnswers({ request -> HttpResponse(200) }) { ... }, or in withHttpOnNetwork { ... } if it is about a real server"
                         at.owner == "a test" && problem.key === prelude.effects["Files"] -> "put it in withFilesInMemory(emptyMap()) { ... }, or in withFilesOnDisk { ... } if it is about real files"
                         at.owner.startsWith("a rule of ") -> "a rule can only look at the fields; what needs more belongs in a function that makes the value"
-                        else -> "add ${problem.effect} to the row of ${at.owner}, or handle it here"
+                        here == null -> "handle it here, as ${at.owner} has no row"
+                        else -> "add ${problem.effect} to the row of ${at.owner}, $here"
                     },
                     isMutation(problem.key),
                 )
@@ -1092,9 +1109,17 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             is Unclear -> if (errors.none { it.pos == pos }) error(pos, "nothing says which error this is: it can be ${TypePrinter().show(problem.allowed)}", "write the type of the value") else Unit
             is Clash -> {
                 val p = TypePrinter()
+                val allowed = "${problem.effect}[${p.show(problem.allowed)}]"
+                val isFail = problem.effect == "Fail"
                 error(
-                    pos, "$what performs ${problem.effect}[${p.show(problem.found)}], but the ${problem.effect} here is ${problem.effect}[${p.show(problem.allowed)}]",
-                    "wrap the error with mapFail".takeIf { problem.effect == "Fail" },
+                    pos,
+                    // Not if a handler in there is what allows no more, or if nobody has written the row.
+                    "$what performs ${problem.effect}[${p.show(problem.found)}], but ${if (isFail && allowed in declared && labels(at.row).second !is Var) "${at.owner} allows only $declared" else "the ${problem.effect} here is $allowed"}",
+                    when {
+                        !isFail -> null
+                        here == null -> "handle it here"
+                        else -> "${together(problem.allowed, problem.found)?.let { "write $it" } ?: "make another error of it with mapFail"}, $here"
+                    },
                 )
             }
         }
@@ -1295,13 +1320,15 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             e is Lambda && w is TFun -> {
                 if (e.params.size != w.params.size) return error(e.pos, "expected a function of ${w.params.size} parameter(s) but this one has ${e.params.size}")
                 val inner = Env(env)
+                // Each rule is a function too, though not one of the program.
+                val isRule = at.owner.startsWith("a rule of ") && prune(w.row) === REmpty
                 e.params.zip(w.params) { p, wants ->
                     p.type?.let { expect(wants, convert(it, env.types, p.pos, true), p.pos) }
                     val t = if (e.cases) wants else single(p.name, wants, p.pos) ?: return
                     inner.bind(p.name, t, false)
                     p.ty = t
                 }
-                check(e.body, w.result, inner, Allowed(w.row, "the function passed here", if (w.row === entryRow) entryDenied else emptySet(), at.inner(), catches = at.passedOn, inside = at.inside + listOfNotNull(at.coming?.takeIf { it.type === w }?.also { begin(it, w.row) })))
+                check(e.body, w.result, inner, Allowed(w.row, if (isRule) at.owner else "the function passed here", if (w.row === entryRow) entryDenied else emptySet(), at.inner(), catches = at.passedOn, inside = at.inside + listOfNotNull(at.coming?.takeIf { it.type === w }?.also { begin(it, w.row) })))
             }
             e is Block -> block(e, w, env, at)
             e is If -> ifExpr(e, w, env, at)

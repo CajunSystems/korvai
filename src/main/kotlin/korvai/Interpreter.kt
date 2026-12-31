@@ -54,7 +54,11 @@ class Budget(private val steps: Long, val vals: Set<Decl>) {
 
     fun start() = left.set(steps)
     fun step() {
-        if (left.decrementAndGet() < 0) throw Panic("this takes too many steps", null)
+        if (left.decrementAndGet() < 0) check()
+    }
+
+    fun check() {
+        if (left.get() < 0) throw Panic("this takes too many steps", null)
     }
 }
 
@@ -95,7 +99,10 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
         return natives.running {
             val v = natives.root(Closure(emptyList(), call, null), call.pos) as DataV
             val fields = v.fields
-            (natives.root({ cx, _, pos -> function(check).enter(cx, fields, pos) }, call.pos) as List<*>).flatMap { it as List<*> }.map(::errorText)
+            val broken = natives.root({ cx, _, pos -> function(check).enter(cx, fields, pos) }, call.pos) as List<*>
+            // Not an answer of a rule, although it ends one like a panic of its own.
+            budget.check()
+            broken.map(::errorText)
         }
     }
 
