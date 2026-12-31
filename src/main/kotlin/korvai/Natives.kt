@@ -58,6 +58,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "Invalid.message" to Native { _, a, _ -> lines(a[0] as DataV).joinToString("\n") },
         "Problem.message" to Native { _, a, _ -> errorText((a[0] as DataV)[1]) },
         "broken" to Native { cx, a, pos -> Rules.broken(cx, a[0] as String, a[1] as List<*>, { library.data("Broken", it) }, pos) },
+        "panic" to Native { _, a, _ -> throw Panic(a[0] as String, null) },
         "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)

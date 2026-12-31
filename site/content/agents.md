@@ -114,6 +114,7 @@ ok    runs out of coffee
 - `Date(2026, 12, 30)`, `Time(14, 5)`, `"2026-12-30".toDate` (an `Option`), `date.format("MM/dd/yyyy")`, `date.plusMonths(1)`, `date.daysUntil(other)`. `<` and `sort` work.
 - `ask(ref, { r -> Get(r) }, 1.second)` puts `Fail[AskError]` in the row.
 - `ask` fails with `TimedOut` or `Gone(reason)`; `sendWithin` fails with `Timeout`. `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`.
+- `par(xs, { x -> ... }, atMost = 20)` runs no more than 20 at the same time. Use it for requests, files and databases. Without `atMost` all run at once.
 - `timeout(d) { ... }` gives an `Option` and doesn't fail. `race([{ ... }, { ... }])` goes to the first function to end, also if it fails.
 - `recover` doesn't catch panics, such as division by zero. Check before dividing.
 - In `forAllSeeds`, make up inputs with `Gen.int(from, to)`, `Gen.bool()`, `Gen.oneOf(xs)`, `Gen.string(max)` and `Gen.list(max) { ... }`, not with `Random`: a failure is then reported with the simplest inputs.
@@ -161,7 +162,7 @@ ok    every message counts
 
 ## Arguments, environment and files
 
-- `args(): List[String]` and `env(name): Option[String]` have the effect `Env`. Take arguments apart with `match args() { [path] -> ...; _ -> println("usage: ...") }`. Don't declare `System.getenv`.
+- `args(): List[String]` and `env(name): Option[String]` have the effect `Env`. Take arguments apart with `match args() { [path] -> ...; _ -> exit("usage: ...", 2) }`. `exit(message)` prints to the error stream and ends the program with code 1. It is `fail(Exit(message, code))`, so whoever calls it has `Fail[Exit]` in the row, and only `main` need not handle it. Don't declare `System.getenv`.
 - `readText(path)`, `writeText`, `appendText` and `listFolder` have `Files` and `Fail[FileError]`. `e.message` is for people, `e.problem` for a `match`. They don't make the folder: `createFolder(path)` does, with those above it.
 - In tests: `withEnv(emptyMap().put("PORT", "80"), args = ["a.csv"]) { ... }` and `withFilesInMemory(emptyMap().put("a.csv", "x".toBytes)) { ... }`.
 

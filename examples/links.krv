@@ -3,13 +3,13 @@
 //   korvai run examples/links.krv links.txt
 
 fun main() = match args() {
-  [path] -> recover({ report(path) }) { e -> println(e.message) }
-  _ -> println("usage: korvai run links.krv <file>")
+  [path] -> recover({ report(path) }) { e -> exit(e.message) }
+  _ -> exit("usage: korvai run links.krv <file>", 2)
 }
 
 fun report(path: String): Unit / {Files, Fail[FileError], Http, Fiber, Clock, Console} = {
   val links = links(path)
-  val broken = par(links) { l -> problem(l, 3) }.fold([], listed)
+  val broken = par(links, { l -> problem(l, 3) }, atMost = 50).fold([], listed)
   broken.forEach { b -> println(b) }
   println("${broken.size} of ${links.size} links do not work")
 }

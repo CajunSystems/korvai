@@ -12,6 +12,8 @@
 | 1 | The program was rejected, failed or panicked, or a test failed |
 | 2 | The command could not be understood, or there is no such file |
 
+A program that ends with [`exit(message, code)`](tour.md#arguments-and-environment-variables) has its own code.
+
 ## Arguments of a program
 
 `korvai run` takes its own options before the file. All that comes after it is for the program, which gets it from [`args()`](tour.md#arguments-and-environment-variables):

@@ -129,7 +129,7 @@ class EffectDecl(
     init {
         ops.forEach { it.effect = this }
     }
-    val tag = EffectTag(name, pos.file == Natives.PRELUDE)
+    val tag = EffectTag(name, isPub && pos.file == Natives.PRELUDE)
     fun op(name: String) = ops.firstOrNull { it.name == name }
 }
 

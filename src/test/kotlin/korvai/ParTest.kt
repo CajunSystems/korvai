@@ -1,0 +1,88 @@
+package korvai
+
+import kotlin.test.Test
+import kotlin.test.assertContains
+import kotlin.test.assertEquals
+
+/** `par` with `atMost`. */
+class ParTest : KorvaiTest() {
+    /** `most` gives how many were at it at the same time, with what the body gives. */
+    private val count = """
+        effect Count { began(): Unit; ended(): Unit }
+        fun at(n: Int): Int / {Count, Clock} = { began(); Clock.sleep(n.millis); ended(); n }
+        fun most[A, e](body: () -> A / {Count | e}): String / e = {
+          var now = 0
+          var most = 0
+          val r = handle body() with Count {
+            began() -> { now = now + 1; most = if now > most { now } else { most }; resume(()) }
+            ended() -> { now = now - 1; resume(()) }
+          }
+          "${'$'}{r} ${'$'}{most}"
+        }
+    """.trimIndent()
+
+    @Test
+    fun `no more than that at the same time, and all in their order`() {
+        for (run in listOf("Runtime.live", "Runtime.deterministic(1)", "Runtime.deterministic(2)")) assertEquals(
+            listOf(1, 2, 4, 5, 5).joinToString("\n") { "[50, 10, 40, 20, 30] $it" } + "\n[] 0",
+            main(
+                """
+                $run.run {
+                  [1, 2, 4, 5, 1000].forEach { n -> println(most { par([50, 10, 40, 20, 30], at, atMost = n) }) }
+                  val none: List[Int] = []
+                  println(most { par(none, at, atMost = 1) })
+                }
+                """,
+                count,
+            ),
+            run,
+        )
+    }
+
+    @Test
+    fun `whoever is done takes the next one`() = assertEquals(
+        // The others go past the long one. In groups of two it would take 160 ms.
+        "[100, 10, 10, 10, 10, 10, 10] 2 100ms",
+        main(
+            """
+            Runtime.deterministic(1).run {
+              val start = Clock.now()
+              println("${'$'}{most({ par([100, 10, 10, 10, 10, 10, 10], at, atMost = 2) })} ${'$'}{(Clock.now() - start).toMillis}ms")
+            }
+            """,
+            count,
+        ),
+    )
+
+    @Test
+    fun `one that fails ends the others, and nothing new begins`() = assertEquals(
+        "1\n2\n3\ncleaned 2\nno 3\n1\n2\ncleaned\ncleaned\nNone",
+        main(
+            """
+            Runtime.deterministic(1).run {
+              println(recover({ par([1, 2, 3, 4, 5], { n -> { Clock.sleep(n.millis); println("${'$'}{n}"); if n == 3 { fail("no 3") }; try { Clock.sleep((n * n * n).seconds) } finally { if n == 1 { () } else { println("cleaned ${'$'}{n}") } } } }, atMost = 2); "all" }) { e: String -> e })
+              println(timeout(1.second) { par([1, 2, 3, 4, 5], { n -> { Clock.sleep(n.millis); println("${'$'}{n}"); try { Clock.sleep(1.hour) } finally { println("cleaned") } } }, atMost = 2) }.toString)
+            }
+            """,
+        ),
+    )
+
+    @Test
+    fun `inside itself, and very many`() = assertEquals(
+        "[[2, 3, 4], [3, 4, 5], [4, 5, 6]] 4\n5000150000",
+        main(
+            """
+            println(most { par([1, 2, 3], { a -> par([1, 2, 3], { b -> at(a + b) }, atMost = 2) }, atMost = 2) })
+            println(par(numbers(100000, []), { n -> n + 1 }, atMost = 7).fold(0, { a, b -> a + b }).toString)
+            """,
+            "$count\nfun numbers(n: Int, all: List[Int]): List[Int] = if n == 0 { all } else { numbers(n - 1, all.append(n)) }",
+        ),
+    )
+
+    @Test
+    fun `none at a time makes no sense`() {
+        for (n in listOf(0, -1)) assertContains(panic("par([1, 2], { x -> x }, atMost = $n)"), "par needs an atMost of 1 or more, but this is $n")
+        // An effect of the prelude that is not for programs.
+        assertContains(errors("fun main() = println(nextIndex().toString)").single(), "nextIndex")
+    }
+}

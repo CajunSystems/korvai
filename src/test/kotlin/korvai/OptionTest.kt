@@ -37,7 +37,7 @@ class OptionTest : KorvaiTest() {
     @Test
     fun `the block runs only if it is needed, and can do all that the function around it may`() {
         assertEquals(
-            "asked\n1 2\nno x\nused 0",
+            "asked\n1 2\nno x\nused 0\nused 122, Some(20) None 122",
             main(
                 """
                 val a = None.orElse { println("asked"); 1 }
@@ -47,6 +47,10 @@ class OptionTest : KorvaiTest() {
                 None.map { x: Int -> { n = n + x } }
                 None.flatMap { x: Int -> { n = n + x; Some(x) } }
                 println("used ${'$'}{n}")
+                val b = Some(2).map { x -> { n = n + x; x * 10 } }
+                val c = b.flatMap { x -> { n = n + x; val o: Option[Int] = None; o } }
+                val d = c.orElse { n = n + 100; n }
+                println("used ${'$'}{n}, ${'$'}{b} ${'$'}{c} ${'$'}{d}")
                 """,
                 "record NoNumber(text: String)\nfun number(s: String): Int / {Fail[NoNumber]} = s.toInt.orElse { fail(NoNumber(s)) }",
             ),

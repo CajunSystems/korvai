@@ -133,6 +133,8 @@ reach its goal: a tool that parses text still needed helper functions.
 | 9 | An effect for HTTP requests | L | Done, see [`http.md`](http.md). `httpGet(url).json[Order]()`, over the client of the JDK. Tests answer themselves with `withHttpAnswers`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
 | 10 | Arguments and environment variables | S | Done: `args()` and `env(name)`, with the effect `Env`. One effect, as both are what the program was started with. Tests say it with `withEnv`, and a deterministic run needs that too. **Breaking:** options of `korvai run` come before the file, as what comes after it is for the program |
 | 11 | `orElse`, `map` and `flatMap` for `Option` | S | Done. `orElse` takes a block, so one function is for a default, for one that takes work, and for `fail`. **Breaking** for a program that calls a function of its own with one of these names as a method of an `Option` |
+| 12 | `exit(message, code)` | S | Done. It is `fail(Exit(message, code))`, and `main` is the one that need not handle it. So `finally` blocks, fibers and `recover` need nothing new, and a function that can end the program says so in its type |
+| 13 | At most so many at a time: `par(xs, f, atMost = 20)` | S | Done. With 20,000 orders to ask a server about, `par` had 12,000 connections open. The number is where the calls are, as it depends on what is called. A limit that several parts of a program share, as for one database, can be an actor or a handler of its own until a program shows what it needs |
 
 Before 7 to 9, the runtime got simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changed for programs:
 
@@ -145,13 +147,12 @@ them, see [`formats.md`](formats.md#not-in-this-round).
 
 ### Mixed workloads
 
-After 9, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The names
-are not settled.
+After 9, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The name
+is not settled.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 10 | `limit(20) { ... }`: at most so many at a time | S | Each `Blocking` call has a virtual thread of its own, so nothing keeps 10,000 fibers from asking one database at once. The right number depends on what is called, so it belongs into the program and not into the runtime. Whoever waits for a turn can be cancelled |
-| 11 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
+| 1 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
 
 ## v0.6: Clusters in production
 

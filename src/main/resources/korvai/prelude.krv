@@ -238,6 +238,15 @@ pub effect Fail[E] {
   fail(err: E): Nothing
 }
 
+// What `main` can fail with, although nothing handles it. The message goes to the error stream, and the code to whoever has started
+// the program: 0 if all went well, and anything up to 255 if not.
+pub record Exit(message: String, code: Int = 1)
+
+pub fun exit(message: String, code: Int = 1): Nothing / {Fail[Exit]} =
+  if code >= 0 && code < 256 { fail(Exit(message, code)) } else { panic("an exit code is from 0 to 255, but this is ${code}") }
+
+extern fun panic(message: String): Nothing
+
 pub effect Clock {
   now(): Instant
   sleep(d: Duration): Unit
@@ -696,8 +705,26 @@ pub fun loop[A, e](body: () -> A / e): Nothing / e = {
   loop(body)
 }
 
-pub fun par[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / {Fiber | e} =
-  scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } }
+// Runs `f` for all of them at the same time, or for `atMost` so many. The results are in the order of `xs`.
+pub fun par[A, B, e](xs: List[A], f: (A) -> B / e, atMost: Int = xs.size): List[B] / {Fiber | e} =
+  if atMost >= xs.size { scope { xs.map { x -> fork { f(x) } }.map { t -> join(t) } } } else {
+    if atMost < 1 { panic("par needs an atMost of 1 or more, but this is ${atMost}") }
+    var next = 0
+    val done = handle {
+      scope { xs.take(atMost).map { _ -> fork { inTurn(xs, f, []) } }.flatMap { t -> join(t) } }
+    } with InTurn { nextIndex() -> { next = next + 1; resume(next - 1) } }
+    done.sortBy { r -> match r { (i, _) -> i } }.map { r -> match r { (_, x) -> x } }
+  }
+
+effect InTurn { nextIndex(): Int }
+
+fun inTurn[A, B, e](xs: List[A], f: (A) -> B / e, done: List[(Int, B)]): List[(Int, B)] / {InTurn | e} = {
+  val i = nextIndex()
+  match xs.get(i) {
+    Some(x) -> inTurn(xs, f, done.append((i, f(x))))
+    None -> done
+  }
+}
 
 // What the compiler puts around a call of something that belongs to the caller, inside of a function's own handlers.
 type Handlers = HandlersOf(n: Int)
