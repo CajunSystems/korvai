@@ -85,7 +85,7 @@ class ShrinkTest {
         assertTrue("korvai/MainKt.class" !in names && "korvai/prelude.krv" !in names)
         // It would be 3 MB with all in it. If this fails, something in the runtime has begun to use much more. The prelude is always there
         // as a whole: files in memory have added 40 kB. Asking the rules of records has added 10 kB, HTTP 17 kB, patterns 18 kB, dates 27 kB,
-        // and errors with types and what goes past a handler a few more.
-        assertTrue(jar.length() < 1_715_000, "${jar.length()} bytes")
+        // and errors with types and what goes past a handler a few more. Arguments and the environment have added 4 kB.
+        assertTrue(jar.length() < 1_722_000, "${jar.length()} bytes")
     }
 }

@@ -8,7 +8,7 @@ How item 6 of [Everyday data](roadmap.md#everyday-data) works, and why it is as 
 fun main() = recover({
   val lines = readText("orders.csv").split("\n")
   writeText("report.txt", report(lines))
-}) { e -> println("cannot use ${e.path}: ${e.problem}") }
+}) { e -> println(e.message) }
 
 fun report(lines: List[String]): String = lines.map { l -> l.split(",").join(" ") }.join("\n")
 
@@ -41,6 +41,8 @@ All have `{Files, Fail[FileError]}` in their row.
 record FileError(path: String, problem: FileProblem)
 type FileProblem = Missing | NoAccess | NotText | WrongKind | NotEmpty | OtherProblem(message: String)
 ```
+
+`e.message` says it for people, as in `no/log.txt: it is not there, or its folder is not`. `Missing` does not say which of the two it is, as only the operation knows whether the file has to be there.
 
 `WrongKind` is a folder where a file is needed, or the other way round. There is no `readLines`: `readText(path).split("\n")` does it.
 

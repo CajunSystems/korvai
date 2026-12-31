@@ -440,6 +440,43 @@ ok    counter survives a crash
 
 The strategy says who is started again when one child fails: only that one with `OneForOne`, all of them with `OneForAll`, and with `RestForOne` that one and those after it in the list. A child that fails is restarted unless its `decide` says `Stop` or `Escalate`. After too many restarts the supervisor fails with `SupervisorGaveUp`, which its own supervisor can handle. `supervise(..., backoff = Backoff(100.millis, 10.seconds))` waits before each restart, twice as long every time.
 
+## Arguments and environment variables
+
+`args()` is a list, so a `match` takes it apart. `env(name)` is an environment variable, or `None` if it is not set. Both have the effect `Env`:
+
+```korvai test
+fun main() = match args() {
+  ["--loud", ..names] -> names.forEach { n -> println(greeting(n) + "!") }
+  [] -> println("usage: hello [--loud] <name>...")
+  names -> names.forEach { n -> println(greeting(n)) }
+}
+
+fun greeting(name: String): String / {Env} = match env("GREETING") {
+  Some(word) -> "${word}, ${name}"
+  None -> "Hello, ${name}"
+}
+
+test "greets as it is told" {
+  withEnv(emptyMap().put("GREETING", "Hey")) { assert(greeting("Ada") == "Hey, Ada") }
+  withEnv(emptyMap(), args = ["--loud", "Ada", "Bo"]) { main() }
+}
+```
+
+```output
+Hello, Ada!
+Hello, Bo!
+ok    greets as it is told
+1 passed, 0 failed
+```
+
+```console skip
+$ GREETING=Hey korvai run hello.krv --loud Ada
+Hey, Ada!
+```
+
+- **All that comes after the file is for the program.** Options of `korvai` itself, such as `--node`, come before it. A program that never asks for its arguments takes none, so a misplaced option is an error.
+- **A test has to say what it is started with,** as it would depend on the computer otherwise. `withEnv(variables, args = [...]) { ... }` has just these.
+
 ## Files
 
 `readText`, `writeText`, `appendText`, `listFolder` and the like need no import and no Java. They have the effects `Files` and `Fail[FileError]`:
@@ -450,7 +487,7 @@ fun convert(from: String, to: String): Unit / {Files, Fail[FileError]} = {
   writeText(to, lines.map { l -> l.split(",").join(" ") }.join("\n"))
 }
 
-fun main() = recover({ convert("orders.csv", "report.txt") }) { e -> println("cannot use ${e.path}: ${e.problem}") }
+fun main() = recover({ convert("orders.csv", "report.txt") }) { e -> println(e.message) }
 
 test "writes a report" {
   withFilesInMemory(emptyMap().put("orders.csv", "tea,2\nmilk,1".toBytes)) {
@@ -473,6 +510,7 @@ ok    says what is missing
 
 - **A test has to say which files it means.** `withFilesInMemory(files) { ... }` starts with those files and touches no disk, also in a deterministic run. `withFilesOnDisk { ... }` uses the real ones.
 - **A write can stop half way**, as when the disk is full. If others read the file, write a new one next to it and use `moveFile`, which replaces the old one in one step.
+- **`e.message` is for people,** as in `orders.csv: it is not there, or its folder is not`. `e.problem` is for a `match`.
 - `readBytes` and `writeBytes` are for data that is no text. A file is read as a whole, up to 2 GB.
 
 ## JSON
@@ -683,28 +721,28 @@ cannot read no/such/file
 
 ```korvai test
 extern "java.lang.System" {
-  fun getenv(name: String): Option[String] / {Java}
+  fun getProperty(name: String): Option[String] / {Java}
 }
 
-effect Env { env(name: String): Option[String] }
+effect Computer { system(): Option[String] }
 
-fun withEnv[A, e](body: () -> A / {Env, Java | e}): A / {Java | e} =
-  handle body() with Env { env(name) -> resume(getenv(name)) }
+fun withComputer[A, e](body: () -> A / {Computer, Java | e}): A / {Java | e} =
+  handle body() with Computer { system() -> resume(getProperty("os.name")) }
 
-fun greeting(): String / {Env} = match env("USER") {
-  Some(name) -> "Hello, ${name}"
+fun greeting(): String / {Computer} = match system() {
+  Some(name) -> "Hello from ${name}"
   None       -> "Hello"
 }
 
-fun main() = withEnv { println(greeting()) }
+fun main() = withComputer { println(greeting()) }
 
-test "greets who is there" {
-  assert(handle greeting() with Env { env(_) -> resume(Some("Ada")) } == "Hello, Ada")
+test "says where it runs" {
+  assert(handle greeting() with Computer { system() -> resume(Some("Linux")) } == "Hello from Linux")
 }
 ```
 
 ```output
-ok    greets who is there
+ok    says where it runs
 1 passed, 0 failed
 ```
 

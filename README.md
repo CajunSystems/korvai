@@ -83,7 +83,7 @@ build/install/korvai/bin/korvai run examples/shop.krv
 
 | Command | What it does |
 | --- | --- |
-| `korvai run <file>` | Runs `main` |
+| `korvai run <file> [args]` | Runs `main`, which gets the rest from `args()` |
 | `korvai test <file>` | Runs the `test` and `property` blocks. `--seed <n>` replays one seed |
 | `korvai check <file>` | Only checks. `--json` prints errors and their fixes for tools, and `--deny Cluster` rejects a program with that effect |
 | `korvai why Cluster <file>` | Shows the calls that lead to an effect |

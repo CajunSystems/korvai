@@ -41,6 +41,7 @@ class JavaApiTest {
               d
             }
             pub fun hi(): Unit / {Console} = println("hi")
+            pub fun started(): String / {Env} = "${'$'}{args()} ${'$'}{env("KORVAI_NOT_SET")} ${'$'}{env("PATH") == None}"
             type M = Add(n: Int) | Get(to: Ref[Int])
             fun sum(n: Int): Int / {Actor[M], Actors} = match receive() {
               Add(k) -> sum(n + k)
@@ -106,6 +107,7 @@ class JavaApiTest {
         9.0 Ann Dr Ann x.y null 3
         {b=[1, 40], aaa=[3, 40]} [null, true] true
         hi
+        [] None false
         [1, -1, 1, -1, 5]
         PT0.01S 5 10
         """.trimIndent(),
@@ -122,6 +124,7 @@ class JavaApiTest {
                 List<Boolean> values = Shop.flags(flags);
                 System.out.println(index + " " + values + " " + Shop.many(1, 2, true, Duration.ofSeconds(5), 3));
                 Shop.hi();
+                System.out.println(Shop.started());
                 long n = com.acme.util.Stock.count(4);
                 byte[] twice = com.acme.util.Stock.twice(new byte[] {1, -1}, List.of(new byte[] {5}));
                 System.out.println(Arrays.toString(twice));

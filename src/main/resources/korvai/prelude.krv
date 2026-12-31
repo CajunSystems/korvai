@@ -401,6 +401,19 @@ pub fun recover[E, A, e](body: () -> A / {Fail[E] | e}, onErr: (E) -> A / e): A 
 pub fun mapFail[E, F, A, e](body: () -> A / {Fail[E] | e}, f: (E) -> F): A / {Fail[F] | e} =
   handle body() with Fail[E] { fail(err) -> fail(f(err)) }
 
+// ---- What the program was started with ----
+
+pub effect Env {
+  env(name: String): Option[String]   // an environment variable
+  args(): List[String]                // what comes after the file in `korvai run`, or after the options for clusters of a program that was built
+}
+
+// Runs the body as if the program had been started with these, and with nothing else.
+pub fun withEnv[A, e](vars: Map[String, String], body: () -> A / {Env | e}, args: List[String] = []): A / e = handle body() with Env {
+  env(name) -> resume(vars.get(name))
+  args() -> resume(args)
+}
+
 // ---- HTTP ----
 
 // `timeLimit` is for all of it, from connecting to the end of the answer.
@@ -487,6 +500,8 @@ pub type FileProblem =
   | NotEmpty    // a folder that has something in it cannot be deleted
   | OtherProblem(message: String)
 pub record FileInfo(size: Int, isFolder: Boolean)   // the size of a folder is 0
+
+extern fun FileError.message(e: FileError): String   // for people to read
 
 // Programs call the functions below. Only a handler has to do with the operations: a failure in one of its clauses would end
 // the whole `handle`, so they give a result, which the functions turn into a failure where they are called.

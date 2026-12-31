@@ -80,6 +80,18 @@ class FilesTest : KorvaiTest() {
     )
 
     @Test
+    fun `an error has a text for people`() {
+        assertEquals(
+            "a/b: it is not there, or its folder is not\nd: no access\nd: it is not text in UTF-8\nd: a folder is where a file is needed, or the other way round\nd: the folder is not empty\nd: the disk is full",
+            main("""
+                println(withFilesInMemory(emptyMap()) { recover({ appendText("a/b", ""); "" }) { e -> e.message } })
+                [NoAccess, NotText, WrongKind, NotEmpty, OtherProblem("the disk is full")].forEach { p -> println(FileError("d", p).message) }
+            """),
+        )
+        assertEquals("no: it is not there, or its folder is not", run("fun main() = println(recover({ readText(\"$base/no\") }) { e -> e.message })").removePrefix("$base/"))
+    }
+
+    @Test
     fun `a test asks for files, and nothing hides that a program uses them`() {
         val error = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "test \"a\" { recover({ writeText(\"a\", \"\") }) { e -> () } }") }.errors.single()
         assertEquals("recover performs Files, but a test allows only", error.msg.substringBefore(" {"))

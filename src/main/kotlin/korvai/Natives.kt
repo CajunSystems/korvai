@@ -54,6 +54,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             if (int(r[0], pos) in 200..299) r else Operations.fail(cx, library.data("HttpError", r[3], library.data("BadStatus", r)), pos)
         },
         "HttpError.message" to Native { _, a, _ -> (a[0] as DataV).let { "${it[0]}: ${httpProblem(it[1] as DataV)}" } },
+        "FileError.message" to Native { _, a, _ -> (a[0] as DataV).let { "${it[0]}: ${fileProblem(it[1] as DataV)}" } },
         "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
         "Invalid.message" to Native { _, a, _ -> lines(a[0] as DataV).joinToString("\n") },
         "Problem.message" to Native { _, a, _ -> errorText((a[0] as DataV)[1]) },
@@ -127,6 +128,16 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "TookTooLong" -> "it took longer than its timeLimit"
         "BadStatus" -> "the server answered ${(p[0] as DataV)[0]}"
         "BadBody" -> lines(p[0] as DataV).joinToString("; ")
+        else -> p[0] as String
+    }
+
+    /** Only the operation knows whether the file or its folder has to be there. */
+    private fun fileProblem(p: DataV): String = when (p.ctor.name) {
+        "Missing" -> "it is not there, or its folder is not"
+        "NoAccess" -> "no access"
+        "NotText" -> "it is not text in UTF-8"
+        "WrongKind" -> "a folder is where a file is needed, or the other way round"
+        "NotEmpty" -> "the folder is not empty"
         else -> p[0] as String
     }
 
@@ -223,6 +234,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     override fun println(line: String) = host.out.println(line)
     override fun disk(operation: String, args: Array<Any?>) = disk.perform(operation, args)
     override fun http(args: Array<Any?>) = web.send(args[0] as DataV)
+    override fun env(name: String): Any = library.option(host.env(name))
+    override fun args(): Any = host.args.toPersistentList()
+
     override fun readLine(): String {
         val line = ArrayBlockingQueue<List<String?>>(1)
         return host.readLine({ line.add(listOf(it)) }) { line.take().single() } ?: ""

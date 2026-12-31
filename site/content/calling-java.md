@@ -4,7 +4,7 @@ Korvai reads files and talks to servers itself. For databases and everything els
 
 ## Files and HTTP
 
-`links.krv` reads a file of links, and says which do not work. [Files](tour.md#files) and [HTTP](tour.md#http) are built in, so all of the program is about links:
+`links.krv` reads a file of links, and says which do not work. [Arguments](tour.md#arguments-and-environment-variables), [files](tour.md#files) and [HTTP](tour.md#http) are built in, so all of the program is about links:
 
 {{show links.krv | fun main | fun report}}
 
@@ -17,7 +17,7 @@ Korvai reads files and talks to servers itself. For databases and everything els
 - **A fiber that waits for a server holds up nobody else.**
 
 ```console skip
-$ korvai run examples/links.krv
+$ korvai run examples/links.krv links.txt
 https://example.com/old-page: 404
 http://localhost:1/: no connection
 2 of 40 links do not work

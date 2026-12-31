@@ -39,7 +39,7 @@ private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, NodeTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
-    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, HttpTest::class, JsonTest::class, RuleTest::class, FormTest::class, ErrorTest::class, InvalidTest::class, ErrorSetsTest::class, PassingErrorsTest::class, OwnHandlersTest::class, DateTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class, WithTest::class, ContinuationsTest::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, EnvTest::class, HttpTest::class, JsonTest::class, RuleTest::class, FormTest::class, ErrorTest::class, InvalidTest::class, ErrorSetsTest::class, PassingErrorsTest::class, OwnHandlersTest::class, DateTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class, WithTest::class, ContinuationsTest::class,
     RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
     RuntimeStressTest::class, RandomHandlersTest::class, MutationTest::class, NativeBuild::class,
 )
@@ -111,7 +111,13 @@ class NativeBuild {
         assertEquals("h\u00e9 \u20ac 42\n50005000\n5050\n[2, 4, 6]\n[Some(2), Some(2)]\ncaught\nhttp://localhost:1/: no connection\nkorvai: stack overflow 1", others.joinToString("\n").replace(Regex(" \\(at .*\\)"), ""))
         // The two engines agree here as well, schedules included.
         assertEquals(out.substringBefore("korvai:"), execute(NATIVE_KORVAI, "run", source.path, input = "\u20ac\n").substringBefore("korvai:"))
-        assertEquals("korvai: unknown option --nonsense 1", execute(app, "--nonsense"))
+        assertEquals("korvai: this program takes no arguments, but got --nonsense 1", execute(app, "--nonsense"))
+
+        source.writeText("fun main() = println(\"${'$'}{args()} ${'$'}{env(\"KORVAI_NOT_SET\")} ${'$'}{env(\"PATH\") == None}\")")
+        val asks = File(dir, "asks").path
+        assertEquals(" 0", execute(NATIVE_KORVAI, "build", "--native", "-o", asks, source.path).takeLast(2))
+        for (command in listOf(listOf(asks), listOf(NATIVE_KORVAI, "run", source.path)))
+            assertEquals("[\"a b\", \"--node\", \"\u00e9\"] None false 0", execute(*command.toTypedArray(), "a b", "--node", "\u00e9"))
     }
 
     private val java = listOf("JAVA_HOME", "GRAALVM_HOME").firstNotNullOf(System::getenv) + "/bin/java"

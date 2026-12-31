@@ -1,7 +1,11 @@
-// Says which of the links in links.txt do not work.
-// The tests need neither the servers nor the file.
+// Says which of the links in a file do not work. The tests need neither the servers nor the file.
+//
+//   korvai run examples/links.krv links.txt
 
-fun main() = recover({ report("links.txt") }) { e -> println("cannot read ${e.path}") }
+fun main() = match args() {
+  [path] -> recover({ report(path) }) { e -> println(e.message) }
+  _ -> println("usage: korvai run links.krv <file>")
+}
 
 fun report(path: String): Unit / {Files, Fail[FileError], Http, Fiber, Clock, Console} = {
   val links = links(path)

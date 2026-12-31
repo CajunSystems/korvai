@@ -35,7 +35,7 @@ private fun metadata(modules: List<CompiledModule>, java: List<JavaCall>): Strin
   "reflection": [
 ${(types + members.map { (holder, calls) -> member(holder, calls) } + others.map { """    {"type": "$it"}""" }).joinToString(",\n")}
   ],
-  "resources": [{"glob": "${Standalone.MODULES}"}, {"glob": "${Standalone.NAME}"}]
+  "resources": [{"glob": "${Standalone.MODULES}"}, {"glob": "${Standalone.NAME}"}, {"glob": "${Standalone.ARGS}"}]
 }
 """
 }
@@ -145,6 +145,7 @@ fun buildJar(main: Module, prelude: Module, out: File, name: String) {
     if (libraries.isNotEmpty()) entries[Standalone.LIBRARIES] = libraries.joinToString("\n").toByteArray()
     entries[Standalone.MODULES] = modules.joinToString("\n") { it.className }.toByteArray()
     entries[Standalone.NAME] = name.toByteArray()
+    if (sources.any { it.readsArgs }) entries[Standalone.ARGS] = ByteArray(0)
     entries["META-INF/native-image/korvai/app/reachability-metadata.json"] = metadata(modules, sources.flatMap { m -> m.decls.mapNotNull { (it as? FunDecl)?.java?.call } }).toByteArray()
     entries["META-INF/native-image/korvai/app/native-image.properties"] = "Args = $NATIVE_ARGS\n".toByteArray()
 

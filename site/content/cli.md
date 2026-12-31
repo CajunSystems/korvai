@@ -12,6 +12,20 @@
 | 1 | The program was rejected, failed or panicked, or a test failed |
 | 2 | The command could not be understood, or there is no such file |
 
+## Arguments of a program
+
+`korvai run` takes its own options before the file. All that comes after it is for the program, which gets it from [`args()`](tour.md#arguments-and-environment-variables):
+
+```console skip
+$ korvai run --node ann chat.krv --color never
+$ java -jar chat.jar --node ann --color never
+$ java -jar chat.jar --node ann -- --node "is for the program"
+```
+
+- A jar or an executable takes the options for clusters first. What comes after the first that is none of these, or after `--`, is for the program.
+- A program that never calls `args` takes no arguments. Giving it some is an error, with exit code 1.
+- A library for Java has no arguments, so `args()` is empty there. `env` works as everywhere.
+
 ## Errors as JSON
 
 `korvai check --json <file>` prints a list to standard output, which is empty when there are no errors:

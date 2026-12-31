@@ -58,6 +58,7 @@ class CancellationTest : KorvaiTest() {
         "a body in another fiber" to "handle { op(); long() } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a body in another fiber that others use" to "handle { op(); par([1, 2]) { _ -> op() + long() }.size } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a request" to "withHttpAnswers({ _ -> { long(); HttpResponse(200) } }) { recover({ httpGet(\"a\").status }) { _: HttpError -> 0 } }",
+        "a body that is started with something else" to "withEnv(emptyMap()) { long() + args().size }",
         "a runtime" to "Runtime.live.run { long() }",
         "a runtime in a function that cannot pause" to "hide({ Runtime.live.run { long() } })",
         "fibers of a runtime in a function that cannot pause" to
@@ -153,6 +154,7 @@ class CancellationTest : KorvaiTest() {
         "a runtime" to "Runtime.live.run { Clock.sleep(1.millis) }",
         "a runtime in a function that cannot pause" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
+        "what it was started with" to "withEnv(emptyMap().put(\"A\", \"1\")) { Clock.sleep(1.millis); if env(\"A\") != Some(\"1\") { note(\"wrong\") } }",
         "a request" to "withHttpAnswers({ r -> { Clock.sleep(1.millis); jsonResponse(200, r.url) } }) { recover({ val r = httpGet(\"a\").orBadStatus; if r.json[String]() != \"a\" || r.text == \"a\" { note(\"wrong\") } }) { _: HttpError -> note(\"wrong\") } }",
         "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
         "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",

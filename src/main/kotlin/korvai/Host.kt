@@ -12,6 +12,9 @@ class Host(
     val seed: Long? = null,
     /** Makes the program's main function run as a node of a cluster. */
     val cluster: ClusterConfig? = null,
+    /** What the program was started with. */
+    val args: List<String> = emptyList(),
+    val env: (String) -> String? = System::getenv,
     private val readLine: () -> String? = ::readlnOrNull,
 ) {
     /** What `forAllSeeds(count)` tries. */

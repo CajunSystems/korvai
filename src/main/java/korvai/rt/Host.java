@@ -41,6 +41,11 @@ public interface Host {
     /** Sends the request that is the argument, and gives what came of it. It may block, and stops if it is interrupted. */
     Object http(Object[] args);
 
+    /** The environment variable of that name as an {@code Option}. */
+    Object env(String name);
+    /** What the program was started with, as a list. */
+    Object args();
+
     /** An actor crashed or failed and nobody else hears of it. */
     void report(String actor, Exit exit);
     void report(String problem);

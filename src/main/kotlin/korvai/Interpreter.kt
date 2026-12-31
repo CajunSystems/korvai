@@ -424,6 +424,8 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
             "Clock.now" to Native { cx, _, pos -> Operations.now(cx, pos) },
             "Clock.sleep" to Native { cx, a, pos -> Operations.sleep(cx, a[0], pos) },
             "Random.nextInt" to Native { cx, a, pos -> Operations.nextInt(cx, a[0], pos) },
+            "Env.env" to Native { cx, a, pos -> Operations.env(cx, a[0], pos) },
+            "Env.args" to Native { cx, _, pos -> Operations.args(cx, pos) },
             "Http.httpSend" to Native { cx, a, pos -> Operations.httpSend(cx, a[0], pos) },
             "Files.fileRead" to Native { cx, a, pos -> Operations.fileRead(cx, a[0], pos) },
             "Files.fileWrite" to Native { cx, a, pos -> Operations.fileWrite(cx, a[0], a[1], a[2], pos) },

@@ -125,6 +125,27 @@ public final class Operations {
         });
     }
 
+    // ---- Env ----
+
+    public static Object env(Ctx cx, Object name, Pos pos) {
+        Handler h = handler(cx, "Env");
+        return h != null ? h.perform(cx, "env", pos, name) : start(cx, "env", host -> host.env((String) name), pos);
+    }
+
+    public static Object args(Ctx cx, Pos pos) {
+        Handler h = handler(cx, "Env");
+        return h != null ? h.perform(cx, "args", pos) : start(cx, "args", Host::args, pos);
+    }
+
+    /** What the program was started with is not up to the seed either. */
+    private static Object start(Ctx cx, String what, Function<Host, Object> of, Pos pos) {
+        return perform(cx, what, pos, c -> {
+            if (c.fiber.rt instanceof Sim) throw Exits.panic("a deterministic run cannot see what the program was started with; handle Env, as withEnv does");
+            c.check();
+            return of.apply(host(c));
+        });
+    }
+
     // ---- Files ----
 
     private static Object file(Ctx cx, String what, Pos pos, Object... args) {

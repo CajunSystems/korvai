@@ -131,6 +131,7 @@ reach its goal: a tool that parses text still needed helper functions.
 | 7 | JSON | M | Done, see [`json.md`](json.md). `text.parseJson[Order]` and `order.toJson.toText`: the checker passes the type along, so no program maps fields by hand |
 | 8 | Rules on records | L | Done, see [`rules.md`](rules.md). `pub value Email(text: String) where text.contains("@")`: whoever has one has a good one, as making it, `copy` and JSON check the rule. Before 9, so that what comes from a server has them |
 | 9 | An effect for HTTP requests | L | Done, see [`http.md`](http.md). `httpGet(url).json[Order]()`, over the client of the JDK. Tests answer themselves with `withHttpAnswers`. A server waits for [callbacks from Java](java.md#not-in-the-first-version), or for one on our own sockets |
+| 10 | Arguments and environment variables | S | Done: `args()` and `env(name)`, with the effect `Env`. One effect, as both are what the program was started with. Tests say it with `withEnv`, and a deterministic run needs that too. **Breaking:** options of `korvai run` come before the file, as what comes after it is for the program |
 
 Before 7 to 9, the runtime got simpler inside, as the bugs that `CancellationTest` and `EndingHandlersTest` found had two causes. Nothing changed for programs:
 
