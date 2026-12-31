@@ -131,7 +131,7 @@ class JsonTest : KorvaiTest() {
         )
         // Not without an end, as someone else may have written the text.
         assertEquals(listOf("20"), run("fun main() = { val s = readLine(); println(recover({ s.parseJson[List[Int]].size }) { e -> e.problems.size }.toString) }", listOf("[true${",true".repeat(100_000)}]")).split("\n"))
-        assertEquals("Invalid([Problem(\"\", \"expected Int, found null\")])", main("println(recover({ \"null\".parseJson[Int].toString }) { e -> e.toString })"))
+        assertEquals("Invalid([Problem(\"\", Expected(\"Int\", \"null\"))])", main("println(recover({ \"null\".parseJson[Int].toString }) { e -> e.toString })"))
     }
 
     @Test

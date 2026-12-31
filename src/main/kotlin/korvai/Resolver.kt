@@ -31,6 +31,10 @@ class Module(
     /** Calls of constructors with rules whose arguments are all constants. The compiler checks these, see [Constants]. */
     val constants = LinkedHashSet<Call>()
 
+    /** The types of the program that some rule or `toError` gives as an error, and those that something asks an `Invalid` for, with how and where. */
+    val given = HashSet<TypeDecl>()
+    val asked = ArrayList<Triple<TypeDecl, String, Pos>>()
+
     val lowered by lazy { Lower(this).also { it.lower() } }
 
     /** Built-in methods by receiver type and name. */

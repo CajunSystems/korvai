@@ -198,7 +198,7 @@ class Checker {
         d as FunDecl
         d.ruled?.let { c ->
             val s = ctors.getValue(c)
-            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("String"))), REmpty)
+            val type = if (c.check === d) TFun(s.type.params, con("List", con("List", con("AnyError"))), REmpty)
             else TFun(s.type.params, s.type.result, invalid())
             funs[d] = Scheme(s.vars, type, d.params)
             return true
@@ -241,6 +241,7 @@ class Checker {
             if (d.body != null) body(d, d.body, s.type, scopeOf(s.vars))
             // It can send to whatever it is given, as `ask` does.
             else any(s.type) { t -> if (isCon(t, "Ref")) checkSendable((t as TCon).args[0], d.pos); false }
+            d.ruled?.let { if (it.check === d) later += { errorsOf(it) } }
         }
         finish()
     }
@@ -1197,7 +1198,7 @@ class Checker {
         is ListExpr -> e.items.all(::isConstant)
         is TupleExpr -> e.items.all(::isConstant)
         // Without parentheses it is a built-in method, such as 5.seconds.
-        is Select -> e.target?.let(::isConstant) == true && JSON.none { it.endsWith(".${e.name}") }
+        is Select -> e.target?.let(::isConstant) == true && (JSON + ERRORS).none { it.endsWith(".${e.name}") }
         is Name -> ctorOf(e)?.params?.isEmpty() == true
         is Call -> ctorOf(e.fn)?.let { c ->
             val inOrder = e.args.count { it.name == null }
@@ -1281,9 +1282,46 @@ class Checker {
         val (type, c) = callee(target, e.name, e.typeArgs, env, at, e.pos)
         e.vars = c?.vars
         if (c != null && JSON.any { prelude.methods[it] === c.decl }) later += { shape(e, c.vars!!.values.single()) }
+        if (c != null && ERRORS.any { prelude.methods[it] === c.decl }) later += { errorType(e, c.vars!!.values.first()) }
         if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)
         return (prune(type!!) as? TFun)?.let { Callee(e.name, it, null, null, self) }
             ?: null.also { error(e.pos, "'${e.name}' is not a function") }
+    }
+
+    /** Says which type of errors the method [e] is for, which is [t]. */
+    private fun errorType(e: Select, t: Ty) {
+        val p = prune(t)
+        if (p is Var) return error(e.pos, "${e.name} needs a type that is known here", "write it, as in ${e.name}[EmailError]")
+        val why = noError(p)
+        if (why != null) return error(e.pos, why)
+        val d = (p as TCon).decl
+        e.shape = d.id
+        if (prelude.types[d.name] !== d) if (e.name == "toError") module.given += d else module.asked += Triple(d, e.name, e.pos)
+    }
+
+    /** Why a value of type [t] cannot be an error in an `Invalid`, or null. */
+    private fun noError(t: Ty): String? {
+        val shown = TypePrinter().show(t)
+        return when {
+            t !is TCon || t.decl.ctors.isEmpty() -> "$shown is no type for an error"
+            t.args.isNotEmpty() -> "$shown is no type for an error, as it has type parameters"
+            else -> unsendable(t)?.let { "$shown is no type for an error: it contains ${it.substringAfter("it contains ")}" }
+        }
+    }
+
+    /** All rules of [c] have to give errors of one type, so that a `match` on that covers all that can be wrong with a [c]. */
+    private fun errorsOf(c: CtorDecl) {
+        val (first, at) = c.errors.firstOrNull { it.first != null } ?: return
+        val type = prune(first!!.ty!!)
+        if (type is Var) return
+        val shown = TypePrinter().show(type)
+        noError(type)?.let { return error(at, it, "declare a type for the errors of ${c.name}, or leave out the else: then the error is the rule itself") }
+        for ((e, pos) in c.errors) when {
+            e == null -> error(pos, "this rule of ${c.name} needs an else that gives $shown too, as another one has it")
+            prune(e.ty!!).let { it is TCon && it.decl !== (type as TCon).decl } ->
+                error(pos, "this gives ${TypePrinter().show(prune(e.ty!!))}, but another rule of ${c.name} gives $shown", "use one type for all errors of ${c.name}")
+        }
+        module.given += (type as TCon).decl
     }
 
     /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. */
@@ -1493,6 +1531,9 @@ class Checker {
     private companion object {
         /** The methods that read or make JSON. Each has one type parameter, which says for what. */
         val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json")
+
+        /** The methods whose first type parameter is a type of errors. */
+        val ERRORS = listOf("Any.toError", "AnyError.to", "Invalid.errors", "Invalid.describe")
 
         /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
         val WRITTEN = mapOf(

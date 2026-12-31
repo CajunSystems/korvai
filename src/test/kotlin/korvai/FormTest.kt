@@ -113,7 +113,7 @@ class FormTest : KorvaiTest() {
 
     @Test
     fun `as rules`() = assertEquals(
-        "ok\nemail: not an email address\nsku: does not meet text.matches(\"[A-Z]{2}-\\\\d{4}\")",
+        "ok\nemail: NotAnEmail\nsku: does not meet text.matches(\"[A-Z]{2}-\\\\d{4}\")",
         main(
             """
             val good = "{\"email\": \"a@b.c\", \"sku\": \"AB-1234\"}"
@@ -121,7 +121,8 @@ class FormTest : KorvaiTest() {
             println(told { good.replace("@", "").replace("AB", "ab").parseJson[Order] })
             """,
             """
-            value Email(text: String) where text.isEmail else "not an email address"
+            value Email(text: String) where text.isEmail else NotAnEmail
+            type EmailError = NotAnEmail
             value Sku(text: String) where text.matches("[A-Z]{2}-\\d{4}")
             record Order(email: Email, sku: Sku)
             fun told(body: () -> Order / {Fail[Invalid]}): String = recover({
@@ -134,7 +135,7 @@ class FormTest : KorvaiTest() {
 
     @Test
     fun `constants that do not match do not compile`() = assertEquals(
-        "2:22 this Email is not valid: not an email address",
-        errors("value Email(text: String) where text.isEmail else \"not an email address\"\nfun main() = println(Email(\"a\").text)").single(),
+        "3:22 this Email is not valid: NotAnEmail",
+        errors("value Email(text: String) where text.isEmail else NotAnEmail\ntype EmailError = NotAnEmail\nfun main() = println(Email(\"a\").text)").single(),
     )
 }

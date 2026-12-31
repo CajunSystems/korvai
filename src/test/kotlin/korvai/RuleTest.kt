@@ -7,10 +7,12 @@ import kotlin.test.assertNotEquals
 /** `value`, and records with `where`. */
 class RuleTest : KorvaiTest() {
     private val decls = """
-        value Email(text: String) where text.contains("@") else "not an email address"
+        type EmailError = NotAnEmail
+        type StayError = EndsFirst | TooLong
+        value Email(text: String) where text.contains("@") else NotAnEmail
         record Stay(from: Int, to: Int = 9)
-          where from < to else "ends before it starts"
-          where to - from <= 30
+          where from < to else EndsFirst
+          where to - from <= 30 else TooLong
         value UserId(id: Int)
         record Signup(user: UserId, email: Email, stay: Stay)
         fun told[A, e](body: () -> A / {Fail[Invalid] | e}): String / e = recover({ body().toString }) { e -> e.message }
@@ -30,8 +32,8 @@ class RuleTest : KorvaiTest() {
     @Test
     fun `whatever makes one checks the rules`() = assertEquals(
         lines(
-            "Email(\"a@b\")", "not an email address", "Stay(1, 9)", "ends before it starts", "does not meet to - from <= 30",
-            "Stay(1, 5)", "ends before it starts", "does not meet to - from <= 30", "Stay(2, 3)", "[Email(\"a@\"), Email(\"@\")]", "not an email address", "ends before it starts",
+            "Email(\"a@b\")", "NotAnEmail", "Stay(1, 9)", "EndsFirst", "TooLong",
+            "Stay(1, 5)", "EndsFirst", "TooLong", "Stay(2, 3)", "[Email(\"a@\"), Email(\"@\")]", "NotAnEmail", "EndsFirst",
         ),
         main(
             """
@@ -57,27 +59,30 @@ class RuleTest : KorvaiTest() {
     )
 
     @Test
-    fun `all rules are asked, and messages can use the fields`() = assertEquals(
-        lines("Invalid([Problem(\"\", \"1 is not over 5\"), Problem(\"\", \"does not meet n % 2 == 0 && f(\\\"a  b\\\", [n]) > 0\"), Problem(\"\", \"steps\")])", "A(6)"),
+    fun `all rules are asked, and errors can use the fields`() = assertEquals(
+        lines("Invalid([Problem(\"\", NotOver(1, 5)), Problem(\"\", Steps(\"steps\"))])", "Invalid([Problem(\"\", Broken(\"n % 2 == 0 && f(\\\"a  b\\\", [n]) > 0\"))])", "A(6)"),
         main(
             """
             val one = 1
             println(recover({ A(n = one).toString }) { e -> e.toString })
+            println(recover({ B(n = one).toString }) { e -> e.toString })
             println(told { A(6 * one) })
             """,
             """
             $decls
             fun f(s: String, ns: List[Int]): Int = s.size + ns.size
             record A(n: Int)
-              where n > 5 else "${'$'}{n} is not over 5"
-              where n % 2 == 0 &&
-                // Why not?
-                f("a  b", [n])   > 0
+              where n > 5 else NotOver(n, 5)
               where {
                 var m = n
                 m = m * n
                 m > 30
-              } else { val s = "step"; s + "s" }
+              } else { val s = "step"; Steps(s + "s") }
+            type AError = NotOver(n: Int, least: Int) | Steps(s: String)
+            record B(n: Int)
+              where n % 2 == 0 &&
+                // Why not?
+                f("a  b", [n])   > 0
             """,
         ),
     )
@@ -104,9 +109,9 @@ class RuleTest : KorvaiTest() {
         )
         assertEquals(
             listOf(
-                "9:20 this Email is not valid: not an email address",
-                "11:14 this Stay is not valid: does not meet to - from <= 30",
-                "12:17 this Stay is not valid: ends before it starts",
+                "11:20 this Email is not valid: NotAnEmail",
+                "13:14 this Stay is not valid: TooLong",
+                "14:17 this Stay is not valid: EndsFirst",
             ),
             errors("$decls\nval admin: Email = Email(\"root\")\nfun f(n: Int): List[Stay] =\n            [Stay(1, 99)]\nfun g(n: Stay = Stay(9)) = Email(\"@\")".trimIndent().trimStart('\n')).sortedBy { it.substringBefore(':').toInt() },
         )
@@ -167,8 +172,8 @@ class RuleTest : KorvaiTest() {
     fun `JSON has every rule that is broken, in its order`() {
         assertEquals(
             lines(
-                "email: not an email address", "stay: ends before it starts",
-                "user: expected Int, found \"x\"", "email: not an email address", "stay.to: this is missing",
+                "email: NotAnEmail", "stay: EndsFirst",
+                "user: expected Int, found \"x\"", "email: NotAnEmail", "stay.to: this is missing",
                 "Signup(UserId(7), Email(\"a@b\"), Stay(5, 7))",
             ),
             read(
@@ -177,18 +182,18 @@ class RuleTest : KorvaiTest() {
             ),
         )
         assertEquals(
-            lines("[0]: ends before it starts", "[1].from: expected Int, found null", "[2]: does not meet to - from <= 30", "[0]: ends before it starts\n[1]: ends before it starts"),
+            lines("[0]: EndsFirst", "[1].from: expected Int, found null", "[2]: TooLong", "[0]: EndsFirst\n[1]: EndsFirst"),
             read("List[Stay]", decls, """[{"from": 1, "to": 0}, {"from": null, "to": 1}, {"from": 1, "to": 90}, {"from": 1, "to": 3}]""", """[{"from": 1, "to": 0}, {"from": 1, "to": 0}]"""),
         )
-        assertEquals("a: ends before it starts\n[\"b c\"]: ends before it starts", read("Map[String, Stay]", decls, """{"a": {"from": 1, "to": 0}, "b c": {"from": 1, "to": 1}}"""))
-        assertEquals("not an email address", read("Email", decls, "\"x\""))
+        assertEquals("a: EndsFirst\n[\"b c\"]: EndsFirst", read("Map[String, Stay]", decls, """{"a": {"from": 1, "to": 0}, "b c": {"from": 1, "to": 1}}"""))
+        assertEquals("NotAnEmail", read("Email", decls, "\"x\""))
         // `to` asks too, and nothing asks about JSON that no type looks into.
-        assertEquals("not an email address\nJsonText(\"x\")", main("""println(told { JsonText("x").to[Email] }); println(told { "\"x\"".parseJson[Json] })""", decls))
+        assertEquals("NotAnEmail\nJsonText(\"x\")", main("""println(told { JsonText("x").to[Email] }); println(told { "\"x\"".parseJson[Json] })""", decls))
     }
 
     @Test
     fun `a rule can count on the rules inside`() = assertEquals(
-        lines("in.n: is 0", "is too much", "Out(In(NotZero(5)))", "[0].in.n: is 0\n[1]: is too much"),
+        lines("in.n: IsZero", "TooMuch", "Out(In(NotZero(5)))", "[0].in.n: IsZero\n[1]: TooMuch"),
         main(
             """
             println(told { "{\"in\": {\"n\": 0}}".parseJson[Out] })
@@ -196,7 +201,7 @@ class RuleTest : KorvaiTest() {
             println(told { "{\"in\": {\"n\": 5}}".parseJson[Out] })
             println(told { "[{\"in\": {\"n\": 0}}, {\"in\": {\"n\": 1}}]".parseJson[List[Out]] })
             """,
-            "$decls\nvalue NotZero(n: Int) where n != 0 else \"is 0\"\nrecord In(n: NotZero)\nrecord Out(in: In) where 10 / in.n.n < 5 else \"is too much\"",
+            "$decls\ntype ZeroError = IsZero\ntype OutError = TooMuch\nvalue NotZero(n: Int) where n != 0 else IsZero\nrecord In(n: NotZero)\nrecord Out(in: In) where 10 / in.n.n < 5 else TooMuch",
         ),
     )
 
@@ -225,7 +230,7 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `types with themselves inside, and with parameters`() = assertEquals(
-        lines("Tree(Pair(1, 2), [Tree(Pair(1, 1), [])])", "all[0].all[1].p: are not in order", "children are 3", "Max([1, 2], 2)", "is over 2"),
+        lines("Tree(Pair(1, 2), [Tree(Pair(1, 1), [])])", "all[0].all[1].p: NoOrder", "Children(3)", "Max([1, 2], 2)", "Over(2)"),
         main(
             """
             println(told { "{\"p\": {\"a\": 1, \"b\": 2}, \"all\": [{\"p\": {\"a\": 1, \"b\": 1}, \"all\": []}]}".parseJson[Tree] })
@@ -236,9 +241,12 @@ class RuleTest : KorvaiTest() {
             """,
             """
             $decls
-            record Pair[A](a: Int, b: Int) where a <= b else "are not in order"
-            record Tree(p: Pair[String], all: List[Tree]) where all.size < 3 else "children are ${'$'}{all.size}"
-            record Max[A](items: List[A], n: Int) where items.size <= n else "is over ${'$'}{n}"
+            record Pair[A](a: Int, b: Int) where a <= b else NoOrder
+            type PairError = NoOrder
+            type TreeError = Children(n: Int)
+            type MaxError = Over(n: Int)
+            record Tree(p: Pair[String], all: List[Tree]) where all.size < 3 else Children(all.size)
+            record Max[A](items: List[A], n: Int) where items.size <= n else Over(n)
             """,
         ),
     )
@@ -257,7 +265,7 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `names of the program do not get in the way`() = assertEquals(
-        lines("n: is 0", "is 0", "N(1)", "made"),
+        lines("n: Is(0)", "Is(0)", "N(1)", "made"),
         main(
             """
             val one = 1
@@ -269,9 +277,12 @@ class RuleTest : KorvaiTest() {
             """
             type Problem = Invalid | List | Fail2
             fun made(): String = "made"
+            fun asError(n: Int): Int = n
+            fun brokenRule(): Int = 1
             fun flatMap(n: Int): Int = n
             effect Own { fail(n: Int): Int }
-            value N(value: Int) where value != 0 else "is ${'$'}{value}"
+            value N(value: Int) where value != 0 else Is(value)
+            type NError = Is(n: Int) | Broken
             record R(n: N)
             """,
         ),
@@ -279,13 +290,13 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `rules come along with an import`() {
-        val lib = "fun ok(s: String): Boolean = s.size < limit\nval limit = 4\npub value Code(text: String) where ok(text) else \"is not short\"\npub val best: Code = Code(\"abc\")"
-        val source = "import lib.{Code, best}\ntest \"t\" { assert(recover({ \"[\\\"abc\\\", \\\"abcd\\\"]\".parseJson[List[Code]].toString }) { e -> e.message } == \"[1]: is not short\"); assert(Code(\"abc\") == best); assert(recover({ best.copy(text = \"abcd\").text }) { e -> e.message } == \"is not short\") }"
+        val lib = "fun ok(s: String): Boolean = s.size < limit\nval limit = 4\npub value Code(text: String) where ok(text) else NotShort\npub type CodeError = NotShort\npub val best: Code = Code(\"abc\")"
+        val source = "import lib.{Code, best}\ntest \"t\" { assert(recover({ \"[\\\"abc\\\", \\\"abcd\\\"]\".parseJson[List[Code]].toString }) { e -> e.message } == \"[1]: NotShort\"); assert(Code(\"abc\") == best); assert(recover({ best.copy(text = \"abcd\").text }) { e -> e.message } == \"NotShort\") }"
         fun load(lib: String, source: String) = Korvai.load("test.krv", source) { path -> if (path == listOf("lib")) "lib.krv" to lib else null }
         load(lib, source).let { m -> program(m).runTest(m.tests.single()) }
         fun error(lib: String, source: String) = assertThrows { load(lib, source) }
-        assertEquals(listOf("test.krv:2:15: this Code is not valid: is not short"), error(lib, "import lib.{Code}\nval c: Code = Code(\"abcd\")"))
-        assertEquals(listOf("lib.krv:4:22: this Code is not valid: is not short"), error(lib.replace("\"abc\"", "\"abcd\""), source))
+        assertEquals(listOf("test.krv:2:15: this Code is not valid: NotShort"), error(lib, "import lib.{Code}\nval c: Code = Code(\"abcd\")"))
+        assertEquals(listOf("lib.krv:5:22: this Code is not valid: NotShort"), error(lib.replace("\"abc\"", "\"abcd\""), source))
     }
 
     private fun assertThrows(load: () -> Unit) = try {
@@ -297,7 +308,7 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `it can fail in a clause and in another fiber`() = assertEquals(
-        lines("not an email address", "Email(\"@\")", "ends before it starts", "not an email address", "[Email(\"a@\"), Email(\"b@\")]", "done", "not an email address"),
+        lines("NotAnEmail", "Email(\"@\")", "EndsFirst", "NotAnEmail", "[Email(\"a@\"), Email(\"b@\")]", "done", "NotAnEmail"),
         main(
             """
             println(told { handle ask("x") with Ask { ask(s) -> resume(Email(s)) } })
@@ -313,7 +324,7 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `it fails to the handler around the clause`() = assertEquals(
-        lines("ends before it starts", "ends before it starts", "Stay(1, 3)"),
+        lines("EndsFirst", "EndsFirst", "Stay(1, 3)"),
         main(
             """
             println(told { handle recover({ move(Stay(1, 2)) }) { _: Invalid -> Stay(7, 8) } with Move { move(s) -> resume(s.copy(to = 0)) } })
@@ -332,7 +343,7 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `a rule can fill the stack`() = assertEquals(
-        lines("Two(D(80000), [D(70000), D(60000)])", "b[1]: deep", "D(80000)", "D(80000)"),
+        lines("Two(D(80000), [D(70000), D(60000)])", "b[1]: TooDeep", "D(80000)", "D(80000)"),
         main(
             """
             println(told { read("{\"a\": 80000, \"b\": [70000, 60000]}") })
@@ -344,7 +355,8 @@ class RuleTest : KorvaiTest() {
             """
             $decls
             fun deep(n: Int): Int = if n == 0 { 0 } else { 1 + deep(n - 1) }
-            value D(n: Int) where deep(n) == n where deep(n) < 90000 else "deep"
+            value D(n: Int) where deep(n) == n else Wrong where deep(n) < 90000 else TooDeep
+            type DError = Wrong | TooDeep
             record Two(a: D, b: List[D])
             fun read(s: String): Two / {Fail[Invalid]} = { val t = s.parseJson[Two]; t }
             """,
@@ -363,9 +375,9 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `nodes with other rules do not agree on the type`() {
-        fun shape(rule: String) = Korvai.load("test.krv", "record In(n: Int) $rule\nrecord Out(i: In)").ctors.getValue("Out").tag.shape
+        fun shape(rule: String) = Korvai.load("test.krv", "type E = Small\nrecord In(n: Int) $rule\nrecord Out(i: In)").ctors.getValue("Out").tag.shape
         assertEquals(shape("where n > 1"), shape("where n  >  1"))
-        assertEquals(4, listOf("", "where n > 1", "where n > 2", "where n > 1 else \"small\"").map(::shape).toSet().size)
+        assertEquals(4, listOf("", "where n > 1", "where n > 2", "where n > 1 else Small").map(::shape).toSet().size)
         assertNotEquals(shape("where n > 1"), shape("where n > 1 where n > 1"))
     }
 
@@ -396,7 +408,7 @@ class RuleTest : KorvaiTest() {
     fun `mistakes in rules`() {
         fun error(source: String) = errors(source).single()
         assertEquals("1:24 expected Boolean but found Int", error("record A(n: Int) where n"))
-        assertEquals("1:35 expected String but found Int", error("record A(n: Int) where n > 1 else n"))
+        assertEquals("1:35 Int is no type for an error", error("record A(n: Int) where n > 1 else n"))
         assertEquals("1:26 Console.println performs Console, but a rule of A must be pure", error("record A(n: Int) where { println(\"x\"); true }"))
         assertEquals("1:24 Fail.fail performs Fail[Invalid], but a rule of A must be pure", error("record A(n: Int) where fail(Invalid([]))"))
         assertEquals("1:24 unknown name 'm'", error("record A(n: Int) where m > 1"))
@@ -410,10 +422,10 @@ class RuleTest : KorvaiTest() {
 
     @Test
     fun `value and where are ordinary names too`() = assertEquals(
-        "A(3, 7) 8 no",
+        "A(3, 7) 8 Nope",
         main(
             "val value = 3\nval where = 7\nprintln(\"${'$'}{A(value, 7)} ${'$'}{next(where)} ${'$'}{recover({ A(where, where).toString }) { e -> e.message }}\")",
-            "record A(value: Int, where: Int) where where > value else \"no\"\nfun next(value: Int): Int = value + 1",
+            "record A(value: Int, where: Int) where where > value else Nope\ntype AError = Nope\nfun next(value: Int): Int = value + 1",
         ),
     )
 }

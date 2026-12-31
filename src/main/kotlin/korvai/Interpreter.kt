@@ -88,13 +88,13 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
         natives.running { natives.root(Closure(emptyList(), t.body, null), t.pos) }
     }
 
-    /** The messages of the rules that what [call] makes breaks. [check] is that of its constructor. */
+    /** What the rules that are broken by what [call] makes tell people. [check] is that of its constructor. */
     fun broken(call: Call, check: FunDecl): List<Any?> {
         budget!!.start()
         return natives.running {
             val v = natives.root(Closure(emptyList(), call, null), call.pos) as DataV
             val fields = v.fields
-            (natives.root({ cx, _, pos -> function(check).enter(cx, fields, pos) }, call.pos) as List<*>).flatMap { it as List<*> }
+            (natives.root({ cx, _, pos -> function(check).enter(cx, fields, pos) }, call.pos) as List<*>).flatMap { it as List<*> }.map(::errorText)
         }
     }
 

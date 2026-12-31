@@ -285,7 +285,8 @@ class DateTest : KorvaiTest() {
 
     private val stay = """
         record Stay(from: Date, to: Date, checkIn: Option[Time] = None, booked: List[Instant] = [])
-          where from < to else "ends before it starts"
+          where from < to else EndsFirst
+        type StayError = EndsFirst
     """
 
     @Test
@@ -302,7 +303,7 @@ class DateTest : KorvaiTest() {
         lines(
             "from: expected a date such as 2026-12-30, found \"2026-02-30\"", "to: expected a date such as 2026-12-30, found 3",
             "checkIn: expected a time such as 14:05:00, found \"2 PM\"", "booked[1]: expected a time with its offset, such as 2026-12-30T14:05:00Z, found \"2026-01-01T00:00:00\"",
-            "ends before it starts",
+            "EndsFirst",
         ),
         prints(
             literal("{\"from\":\"2026-02-30\",\"to\":3,\"checkIn\":\"2 PM\",\"booked\":[\"2026-01-01T00:00:00Z\",\"2026-01-01T00:00:00\"]}") + ".parseJson[Stay]",

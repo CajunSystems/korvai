@@ -4,6 +4,10 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.function.BinaryOperator;
+import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
+import korvai.DataV;
 import korvai.Exit;
 import korvai.Operators;
 import korvai.Pos;
@@ -52,6 +56,18 @@ public final class Lists {
     }
 
     private static PersistentList.Builder<Object> builder() { return ExtensionsKt.persistentListOf().builder(); }
+
+    /** The {@code problems} with a text of {@code f} for the error of each that is {@code mine}. */
+    public static Object describe(
+        Ctx cx, Object problems, Predicate<Object> mine, Object f, BinaryOperator<Object> with, UnaryOperator<Object> end, Pos pos
+    ) {
+        return new Loop(problems, f, pos) {
+            private final PersistentList.Builder<Object> out = builder();
+            @Override Object call(Ctx cx, Pos pos) { return mine.test(item) ? Code.call(cx, fn, ((DataV) item).get(1), pos) : null; }
+            @Override boolean took(Object v) { return out.add(mine.test(item) ? with.apply(item, v) : item); }
+            @Override Object result() { return end.apply(out.build()); }
+        }.start(cx);
+    }
 
     public static Object map(Ctx cx, Object xs, Object f, Pos pos) {
         return new Loop(xs, f, pos) {

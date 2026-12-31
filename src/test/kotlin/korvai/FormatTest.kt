@@ -96,9 +96,9 @@ class FormatTest {
     @Test
     fun `rules of records`() = assertLayout(
         """
-        pub value Email(text: String) where text.contains("@") else "no"
+        pub value Email(text: String) where text.contains("@") else No
         pub record Stay(from: Int, to: Int)
-          where from < to else "ends"
+          where from < to else Ends
           // Not for long.
           where to - from <= 30 &&
             from > 1
@@ -109,9 +109,9 @@ class FormatTest {
         fun where() = 1
         """,
         """
-        pub value   Email( text : String )where text.contains("@")  else "no"
+        pub value   Email( text : String )where text.contains("@")  else No
         pub record Stay(from: Int, to: Int)
-        where from<to else "ends"
+        where from<to else Ends
              // Not for long.
         where to-from <= 30 &&
         from > 1

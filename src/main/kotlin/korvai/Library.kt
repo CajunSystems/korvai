@@ -17,6 +17,8 @@ class Library(prelude: List<Ctor>) {
 
     fun data(ctor: String, vararg fields: Any?) = DataV(ctors.getValue(ctor), arrayOf(*fields))
     fun some(v: Any?) = data("Some", v)
+
+    fun isError(error: Any?, type: Any?) = (error as DataV).ctor.type == type
     val none get() = data("None")
 
     /** [v] as an `Option`, where null is `None`. */
@@ -42,6 +44,13 @@ class Library(prelude: List<Ctor>) {
     /** By name, or by `Type.method`. */
     val functions: Map<String, Simple> = mapOf(
         "Any.toString" to Simple { a, _ -> show(a[0]) },
+        // An error is itself: what its type is, it knows. After the arguments comes the type that is asked for.
+        "Any.toError" to Simple { a, _ -> a[0] },
+        "asError" to Simple { a, _ -> a[0] },
+        "brokenRule" to Simple { a, _ -> data("Broken", a[0]) },
+        "AnyError.to" to Simple { a, _ -> if (isError(a[0], a[1])) some(a[0]) else none },
+        "AnyError.message" to Simple { a, _ -> errorText(a[0]) },
+        "Invalid.errors" to Simple { a, _ -> list((a[0] as DataV)[0]).map { (it as DataV)[1] }.filter { isError(it, a[1]) }.toPersistentList() },
 
         "Int.toDouble" to Simple { a, pos -> int(a[0], pos).toDouble() },
         "Int.millis" to duration(1_000_000),
@@ -186,3 +195,16 @@ internal fun list(v: Any?) = v as PersistentList<Any?>
 
 @Suppress("UNCHECKED_CAST")
 internal fun map(v: Any?) = v as PersistentMap<Any?, Any?>
+
+/** What an `AnyError` tells people. */
+fun errorText(error: Any?): String = (error as DataV).let { e ->
+    when (if (e.ctor.type.startsWith("prelude.")) e.ctor.name else "") {
+        "Broken" -> "does not meet ${e[0]}"
+        "MissingField" -> "this is missing"
+        "Expected" -> "expected ${e[0]}, found ${e[1]}"
+        "Unreadable", "Described" -> e[0] as String
+        "NoSuchDay" -> "there is no such day"
+        "NoSuchTime" -> "there is no such time"
+        else -> show(e)
+    }
+}

@@ -33,7 +33,10 @@ interface Directory {
     fun entry(name: String): EntryV?
 }
 
-private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY, BYTES }
+/** The type whose last field is an `AnyError`, of which nodes have not compared the type. */
+private const val PROBLEM = "prelude.Problem"
+
+private enum class Tag { UNIT, FALSE, TRUE, INT, DOUBLE, STRING, DURATION, LIST, MAP, TUPLE, DATA, REF, ACTOR_NAME, ENTRY, BYTES, ERROR }
 
 /** Collects bytes. */
 open class Output {
@@ -105,9 +108,17 @@ class Encoder(private val node: Directory) : Output() {
             val size = last.size
             if (size == 0) return
             for (i in 0 until size - 1) value(last[i], depth + 1)
+            if (last.ctor.type == PROBLEM) return error(last[size - 1], depth)
             last = last[size - 1]
         }
         plain(last, depth)
+    }
+
+    /** Writes the error of a `Problem` by itself and with its text, which is what is left of it where nobody knows its type. */
+    private fun error(v: Any?, depth: Int) {
+        tag(Tag.ERROR)
+        string(errorText(v))
+        blob(Encoder(node).also { it.value(v, depth + 1) }.toByteArray())
     }
 
     /** Writes anything but data. */
@@ -261,6 +272,17 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
         Tag.ACTOR_NAME -> name()
         Tag.ENTRY -> entry()
         Tag.BYTES -> BytesV(blob())
+        Tag.ERROR -> error(depth)
+    }
+
+    private fun error(depth: Int): DataV {
+        val text = string()
+        val error = Decoder(blob(), node)
+        return try {
+            error.value(depth + 1) as? DataV
+        } catch (_: Undecodable) {
+            null
+        } ?: DataV(node.constructor("prelude.Described", "Described")!!, arrayOf(text))
     }
 
     /** Grows as items arrive, since the count is only a claim. */

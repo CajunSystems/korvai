@@ -139,26 +139,48 @@ pub type Json =
 
 // What is wrong with some input. `at` is where: a line and column of a text that is not JSON, or a place in the JSON such as
 // orders[2].price. It is empty if it is all of it.
-pub record Problem(at: String, message: String)
+pub record Problem(at: String, error: AnyError)
 pub record Invalid(problems: List[Problem])
 
-extern fun Invalid.message(e: Invalid): String   // one line for each problem, for people to read
+// An error of any type that has constructors, no type parameters and no functions in it. A `match` needs the type again:
+//   e.errors[EmailError].forEach { x -> match x { NotAnEmail -> ...; TooLong(n) -> ... } }
+pub extern type AnyError
+extern fun Any.toError[E](x: E): AnyError
+extern fun AnyError.to[E](error: AnyError): Option[E]                                 // None if it is of another type
+extern fun Invalid.errors[E](e: Invalid): List[E]                                     // those of this type, in the order of the problems
+extern fun Invalid.describe[E, e](e: Invalid, text: (E) -> String / e): Invalid / e   // with a text for people for each error of this type
 
-// What a constructor with rules gives: `x`, or a failure with the messages of those that are broken.
-fun made[A](broken: List[List[String]], x: A): A / {Fail[Invalid]} =
-  match broken.flatMap({ messages -> messages }) {
+pub type RuleError = Broken(rule: String)   // of a rule without `else`
+pub type JsonError =
+  | MissingField
+  | Expected(what: String, found: String)
+  | Unreadable(reason: String)   // what is no JSON, or no text
+pub type DateError = NoSuchDay | NoSuchTime
+pub record Described(text: String)   // what `describe` makes of an error
+
+// For people to read, as `describe` says it, or else as the error is printed. The first has a line for each problem.
+extern fun Invalid.message(e: Invalid): String
+extern fun Problem.message(p: Problem): String
+extern fun AnyError.message(error: AnyError): String
+
+extern fun asError[E](x: E): AnyError
+extern fun brokenRule(rule: String): AnyError
+
+// What a constructor with rules gives: `x`, or a failure with the errors of those that are broken.
+fun made[A](broken: List[List[AnyError]], x: A): A / {Fail[Invalid]} =
+  match broken.flatMap({ errors -> errors }) {
     [] -> x
-    messages -> fail(Invalid(messages.map { message -> Problem("", message) }))
+    errors -> fail(Invalid(errors.map { error -> Problem("", error) }))
   }
 
 // ---- Dates ----
 
 // Each is written as in ISO 8601, by toString and in JSON: 2026-12-30, 14:05:00 and 2026-12-30T13:05:00Z. The earlier one is less, so <, > and sort work.
 pub record Date(year: Int, month: Int, day: Int)
-  where isDay(year, month, day) else "there is no such day"
+  where isDay(year, month, day) else NoSuchDay
 
 pub record Time(hour: Int, minute: Int, second: Int = 0, nano: Int = 0)
-  where hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && nano >= 0 && nano < 1000000000 else "there is no such time"
+  where hour >= 0 && hour < 24 && minute >= 0 && minute < 60 && second >= 0 && second < 60 && nano >= 0 && nano < 1000000000 else NoSuchTime
 
 // A moment, the same everywhere. `instant + 2.hours` is another one, and `instant - other` is a Duration. They go from 1677 to 2262.
 pub value Instant(sinceEpoch: Duration)
