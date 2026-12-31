@@ -25,7 +25,7 @@ fun isPrime(n: Int, d: Int): Boolean =
 fun assign(range: Range, turn: Int): Unit / {Actor[Msg], Cluster} = {
   val all = nodes()
   val job = Job(range, self())
-  val on = match all.drop(turn % all.size).first { Some(n) -> n; None -> node() }
+  val on = all.get(turn % all.size).orElse { node() }
   match recover({ Some(spawnOn(on, count, job)) }, { _ -> None }) {
     Some(worker) -> watch(worker) { _ -> Ended(range) }
     None -> assign(range, turn + 1)

@@ -59,6 +59,9 @@ class CancellationTest : KorvaiTest() {
         "a body in another fiber that others use" to "handle { op(); par([1, 2]) { _ -> op() + long() }.size } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a request" to "withHttpAnswers({ _ -> { long(); HttpResponse(200) } }) { recover({ httpGet(\"a\").status }) { _: HttpError -> 0 } }",
         "a body that is started with something else" to "withEnv(emptyMap()) { long() + args().size }",
+        "what is there if nothing else is" to "{ val none: Option[Int] = None; none.orElse { long() } }",
+        "a change to what may be there" to "num(Some(1).map { _ -> long() })",
+        "two that may be there" to "num(Some(1).flatMap { _ -> Some(long()) })",
         "a runtime" to "Runtime.live.run { long() }",
         "a runtime in a function that cannot pause" to "hide({ Runtime.live.run { long() } })",
         "fibers of a runtime in a function that cannot pause" to

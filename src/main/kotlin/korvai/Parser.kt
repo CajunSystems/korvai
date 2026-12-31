@@ -90,6 +90,7 @@ class Parser(private val toks: List<Token>) {
         return when {
             accept("extern") -> extern(pub)
             accept("fun") -> {
+                val receiver = receiver()
                 val name = lower("a function name")
                 val tps = typeParams()
                 expect("(")
@@ -97,7 +98,7 @@ class Parser(private val toks: List<Token>) {
                 val result = if (accept(":")) type(allowRow = false) else null
                 val row = if (accept("/")) row() else null
                 expect("=")
-                FunDecl(name, null, tps, params, result, row, bodyExpr(), pos, pub)
+                FunDecl(name, receiver, tps, params, result, row, bodyExpr(), pos, pub)
             }
             accept("type") -> {
                 val name = upper("a type name")
@@ -221,7 +222,7 @@ class Parser(private val toks: List<Token>) {
             return ValDecl(name, type(), null, pos, pub)
         }
         expect("fun")
-        val receiver = if (tok.type == T.UPPER) next().text.also { expect(".") } else null
+        val receiver = receiver()
         val name = lower("a function name")
         val tps = typeParams()
         expect("(")
@@ -230,6 +231,9 @@ class Parser(private val toks: List<Token>) {
         val result = type(allowRow = false)
         return FunDecl(name, receiver, tps, params, result, if (accept("/")) row() else null, null, pos, pub)
     }
+
+    /** The type that a built-in method is for. */
+    private fun receiver() = if (tok.type == T.UPPER && toks[p + 1].text == ".") next().text.also { expect(".") } else null
 
     private fun javaName(what: String): JavaName {
         if (tok.type == T.TEMPLATE) noTemplate(what)

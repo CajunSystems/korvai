@@ -148,6 +148,8 @@ class Resolver(private val module: Module) {
             val extern = d is FunDecl && d.body == null && d.java == null || d is ValDecl && d.value == null || d is TypeDecl && d.ctors.isEmpty() && d.java == null
             if (extern && module.parent != null)
                 error(d.pos, "only the prelude can declare extern names; for those of Java, write extern type T = \"a.b.C\" or extern \"a.b.C\" { fun ... }")
+            else if (d is FunDecl && d.receiver != null && module.parent != null)
+                error(d.pos, "write fun ${d.name}(...), whose first parameter is of type ${d.receiver}; any function can be called as a method of its first argument")
             module.uses[d] = LinkedHashSet()
             when (d) {
             is FunDecl -> params(d.params, null).let { s -> d.body?.let { expr(it, s) } }

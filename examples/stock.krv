@@ -82,7 +82,7 @@ fun shelf[A, e](body: () -> A / {Stock | e}): A / e = {
   handle body() with Stock {
     add(item, count) -> { stock = stock.put(item, count); resume(()) }
     take(item) -> {
-      val left = match stock.get(item) { Some(n) -> n; None -> 0 }
+      val left = stock.get(item).orElse { 0 }
       if left > 0 { stock = stock.put(item, left - 1) }
       resume(left > 0)
     }

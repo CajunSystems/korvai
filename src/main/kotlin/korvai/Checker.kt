@@ -1063,7 +1063,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val (w, f) = p.show(wanted) to p.show(found)
         val fix = "handle ${denied.map { it.name }.distinct().joinToString()} inside it, which --deny rules out".takeIf { denied.isNotEmpty() && (prune(wanted) as? TFun)?.row === entryRow }
         val whatever = (prune(wanted) as? TCon)?.takeIf { t -> t.args.singleOrNull()?.let { isCon(it, "Any") } == true && WITH_ANY.any { isCon(t, it) && isCon(found, it) } }
-        fun wrong(message: String, mutation: Boolean) = error(pos, message, fix ?: SAY_SO.takeIf { mutation } ?: whatever?.let { "write .any after it, which makes it an ${TypePrinter().show(it)}" }, mutation)
+        val braces = "put it in braces, as in { ... }".takeIf { (prune(wanted) as? TFun)?.params?.isEmpty() == true && prune(found).let { it !is TFun && it !is Var } }
+        fun wrong(message: String, mutation: Boolean) = error(pos, message, fix ?: braces ?: SAY_SO.takeIf { mutation } ?: whatever?.let { "write .any after it, which makes it an ${TypePrinter().show(it)}" }, mutation)
         reporting = { wrong("expected ${TypePrinter().show(wanted)} but found ${TypePrinter().show(found)}", isMutation((it as? NotAllowed)?.key)) }
         blamed = null
         if (!fits(found, wanted)) wrong("expected $w but found $f", isMutation(blamed))
