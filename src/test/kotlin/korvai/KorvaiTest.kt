@@ -2312,7 +2312,7 @@ class CheckerTest : KorvaiTest() {
         rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() + fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
         rejects(passed, "fun a[e](g: () -> Int / e): Int / e = [{ g() }, { fail(1) }].fold(0) { _, f -> recover(f) { n -> n + 1 } }$call")
         rejects(
-            "a performs Fail[String], but the Fail here is Fail[Int]",
+            "'n' has no type, as it can be Int | String",
             "fun a(k: Int) = {\n  if k > 0 { handle { a(k - 1); fail(1) } with Fail { fail(n) -> println(\"${'$'}{n + 1}\") } }\n  if k == 0 { fail(\"s\") }\n}\nfun main() = recover({ a(1) }) { s -> println(s) }",
         )
         val state = "effect State[S] { get(): S }\nfun a(g) = { g(); handle { g(); println(\"${'$'}{get() + 1}\") } with State { get() -> resume(1) } }\n"
@@ -2578,7 +2578,8 @@ class CheckerTest : KorvaiTest() {
     fun `a row holds one Fail`() {
         rejects("a row can have only one Fail", "fun f(): Int / {Fail[Int], Fail[String]} = 1")
         val two = "fun a(): Int / {Fail[Int]} = fail(1)\nfun b(): Int / {Fail[String]} = fail(\"\")\n"
-        rejects("b performs Fail[String], but the Fail here is Fail[Int]", two + "fun f() = a() + b()")
+        rejects("b performs Fail[String], but the Fail here is Fail[Int]", two + "fun f(): Int / {Fail[Int]} = a() + b()")
+        ok(two + "fun f() = a() + b()\nfun g(): Int / {Fail[String | Int]} = f()")
         ok(
             two + "type E = N(n: Int) | S(s: String)\nfun f(): Int / {Fail[E]} = mapFail({ a() }) { n -> N(n) } + mapFail({ b() }) { s -> S(s) }",
         )
@@ -2593,7 +2594,7 @@ class CheckerTest : KorvaiTest() {
         ok(a + "fun f(): Int / {Fail[Int], Console} = a { println(\"x\"); fail(2) }")
         // The callee may come later in the file, and the limit passes through other generic functions.
         rejects("performs Fail[String], but b runs it where Fail is Fail[Int]", "fun f(): Int / {Fail[String]} = b { fail(\"x\") }\nfun b[e](g: () -> Int / e): Int / e = a(g)\n" + a)
-        rejects("expected Int but found String", "fun f(): Int = recover({ fail(\"x\") }) { n: Int -> n }")
+        rejects("nothing here fails with Int, only with String", "fun f(): Int = recover({ fail(\"x\") }) { n: Int -> n }")
     }
 
     // ---- Fibers and actors ----

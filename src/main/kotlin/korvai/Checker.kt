@@ -318,7 +318,6 @@ class Checker {
         finish(inferring = true)
         unsettled = emptyList()
         circle = emptyMap()
-        handled.clear()
 
         for (d in group) if (d is ValDecl) {
             if (any(vals.getValue(d)) { it is Var && !it.isRow }) error(d.pos, "the type of '${d.name}' is not known; write it, as in 'val ${d.name}: Type = ...'")
@@ -789,6 +788,8 @@ class Checker {
             if (known.size > 1) f.report(Unclear(f.into)) else unify(f.from, known.firstOrNull() ?: f.into)
         }
         settle()
+        handled.forEach(::closeErrors)
+        handled.clear()
         val run = whenKnown.toList()
         whenKnown.clear()
         run.forEach { it() }
@@ -849,8 +850,8 @@ class Checker {
                 reporting = i.report
                 include(i.tail, i.into)?.let(i.report)
             }
+            settleShadowed()
         } while (flow() || now.isNotEmpty())
-        settleShadowed()
     }
 
     /**
@@ -868,7 +869,7 @@ class Checker {
             s.by.any { h ->
                 val same = found.firstOrNull { it.key === h.key }
                 if (same == null) for (f in found) if (f.key is Rigid) limit(f.key, Limit(h.key as EffectDecl, h.args))
-                val clash = same?.args?.zip(h.args)?.firstOrNull { (a, b) -> !unify(a, b) }
+                val clash = same?.args?.zip(h.args)?.firstOrNull { (a, b) -> if (h.key === fail) !includeErrors(a, b, s.report, again = true) else !unify(a, b) }
                 if (clash != null) s.report(Clash(h.name, clash.first, clash.second))
                 clash != null
             }
@@ -906,9 +907,10 @@ class Checker {
         limitAll(ls, others)
         when {
             tail === REmpty -> Unit
-            tail === end -> others.filter { it.key is EffectDecl && it.args.isNotEmpty() }.let { if (it.isNotEmpty()) shadowed += Shadowed(tail as Var, it, reporting) }
+            // Only the innermost of two for the same effect gets anything.
+            tail === end -> others.filter { it.key is EffectDecl && it.args.isNotEmpty() }.distinctBy { it.key }.let { if (it.isNotEmpty()) shadowed += Shadowed(tail as Var, it, reporting) }
             tail is Var && tail.open -> ignored += Ignored(tail, into, reporting)
-            // It is still being inferred. Linking the two would say that they are the same, but here some errors are handled.
+            // It is still being inferred. Linking the two would say that both perform the same, but one can handle some of it.
             tail is Var && isInCircle(tail) -> ignored += Ignored(tail, into, reporting)
             tail is Var -> {
                 // The effects of a function we know nothing about yet: anything allowed here is fine.
@@ -1020,15 +1022,9 @@ class Checker {
             e is Lambda && w is TFun -> {
                 if (e.params.size != w.params.size) return error(e.pos, "expected a function of ${w.params.size} parameter(s) but this one has ${e.params.size}")
                 val inner = Env(env)
-                if (!e.cases) for ((p, t) in e.params.zip(w.params)) if (p.name != "_") {
-                    fun several() = (prune(t) as? Errors)?.let { errorsIn(it)!!.first }?.takeIf { it.size > 1 }?.also {
-                        error(p.pos, "'${p.name}' has no type, as it can be ${TypePrinter().show(t)}", "write a case for each, as in x: ${it[0].decl.name} -> ...")
-                    }
-                    if (several() != null) return
-                    whenKnown += { several() }
-                }
-                e.params.zip(w.params) { p, t ->
-                    p.type?.let { expect(t, convert(it, env.types, p.pos, true), p.pos) }
+                e.params.zip(w.params) { p, wants ->
+                    p.type?.let { expect(wants, convert(it, env.types, p.pos, true), p.pos) }
+                    val t = if (e.cases) wants else single(p.name, wants, p.pos) ?: return
                     inner.bind(p.name, t, false)
                     p.ty = t
                 }
@@ -1041,6 +1037,19 @@ class Checker {
             e is TupleExpr && w is TTuple && w.items.size == e.items.size -> e.items.zip(w.items) { i, t -> check(i, t, env, at) }
             else -> expect(infer(e, env, at), w, e.pos)
         }
+    }
+
+    /** The type of the parameter [name], which is [t], or what is in it if that is a set of errors. That can only be one type. Null after an error. */
+    private fun single(name: String, t: Ty, pos: Pos): Ty? {
+        if (name == "_") return t
+        fun several() = (prune(t) as? Errors)?.let { errorsIn(it)!!.first }?.takeIf { it.size > 1 }?.also {
+            error(pos, "'$name' has no type, as it can be ${TypePrinter().show(t)}", "write a case for each, as in x: ${it[0].decl.name} -> ...")
+        }
+        flow()
+        if (several() != null) return null
+        // More can still get into it.
+        whenKnown += { several() }
+        return (prune(t) as? Errors)?.first ?: t
     }
 
     private fun infer(e: Expr, env: Env, at: Allowed): Ty = typeOf(e, env, at).also { e.ty = it }
@@ -1128,7 +1137,7 @@ class Checker {
         errorsIn(errors)?.first?.firstOrNull { it.decl === type.decl }?.let { unify(type, it) }
         whenKnown += {
             val same = errorsIn(errors)?.first?.firstOrNull { it.decl === type.decl }
-            if (same == null) error(pos, "nothing here fails with ${type.decl.name}", "take this case out")
+            if (same == null) error(pos, "nothing here fails with ${type.decl.name}" + if (errorsIn(errors) == null) "" else ", only with ${TypePrinter().show(errors)}", "take this case out")
             else if (!unify(type, same)) error(pos, "this is a case for ${TypePrinter().show(type)}, but the error is ${TypePrinter().show(same)}")
         }
     }
@@ -1625,7 +1634,7 @@ class Checker {
         for ((arg, i) in slots.sortedBy { if (it.first !is Lambda) 0 else if (takesErrors(it.second)) 2 else 1 }) {
             if (arg is Lambda && c.decl === prelude.values["recover"] && takesErrors(i)) handler(arg, c.type.params[i] as TFun, failing[0], inner, at, pos)
             else {
-                if (arg !is Lambda || !arg.cases) if (takesErrors(i)) failing.forEach(::closeErrors)
+                if (arg !is Lambda && takesErrors(i)) failing.forEach(::closeErrors)
                 if (arg is Lambda) check(arg, c.type.params[i], inner, at.passing(catches(c.decl, i, at)))
                 else check(arg, c.type.params[i], env, at)
             }
@@ -1664,10 +1673,7 @@ class Checker {
     private fun handler(e: Lambda, type: TFun, errors: Ty, env: Env, at: Allowed, pos: Pos) {
         val arms = if (e.cases) (e.body as Match).arms.map { it.pattern } else emptyList()
         val one = if (e.cases) null else e.params.singleOrNull()?.type?.let { convert(it, env.types, e.params[0].pos, true) }?.takeIf { it is TCon && errorsIn(it) != null } as TCon?
-        if (!e.cases && one == null) {
-            closeErrors(errors)
-            return check(e, type, env, at)
-        }
+        if (!e.cases && one == null) return check(e, type, env, at)
         if (arms.all { it is TypePat }) {
             // It does not get what a function that was passed to this one fails with, unless that is one of these.
             limits.values.forEach { ls -> ls.removeIf { it.effect === fail && it.args[0] === errors } }
@@ -1744,7 +1750,7 @@ class Checker {
                 if (left != null) error(c.pos, "a value of type ${left.name} cannot leave the clause for '${c.op}': each call of ${c.op} can have another type for it")
             }
             val inner = Env(env)
-            c.params.zip(type.params) { p, t -> inner.bind(p, t, false) }
+            c.params.zip(type.params) { p, t -> inner.bind(p, if (d === fail) single(p, t, c.pos) ?: Var(false) else t, false) }
             inner.bind("resume", TFun(listOf(type.result), result, at.row), false)
             check(c.body, result, inner, at)
         }

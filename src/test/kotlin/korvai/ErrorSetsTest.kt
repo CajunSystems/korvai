@@ -107,10 +107,12 @@ class ErrorSetsTest {
     private class Around(val parts: List<Part>, val taken: Int?) : Part
 
     private fun parts(r: Random, depth: Int, functions: Int): List<Part> = List(r.nextInt(1, 4)) {
-        when (r.nextInt(if (depth == 0) 3 else 6)) {
+        when (r.nextInt(if (depth == 0) 3 else 8)) {
             0, 1 -> Leaf(r.nextInt(TYPES))
             2 -> ToFunction(r.nextInt(functions))
             3 -> Around(parts(r, depth - 1, functions), null)
+            4 -> Around(parts(r, depth - 1, functions) + Leaf(0), ALL)
+            5 -> parts(r, depth - 1, functions).let { ps -> Around(ps + if (r.nextBoolean()) listOf(Leaf(1)) else emptyList(), ONLY).takeIf { a -> a.parts.any { it is Leaf } } ?: Around(ps + Leaf(2), ONLY) }
             else -> r.nextInt(TYPES).let { t -> Around(parts(r, depth - 1, functions) + Leaf(t), t) }
         }
     }
@@ -119,15 +121,7 @@ class ErrorSetsTest {
         when (p) {
             is Leaf -> setOf(p.error)
             is ToFunction -> known[p.index]
-            is Around -> errors(p.parts, known) - setOfNotNull(p.taken)
-        }
-    }
-
-    private fun calls(ps: List<Part>): Set<Int> = ps.flatMapTo(HashSet()) { p ->
-        when (p) {
-            is Leaf -> emptySet()
-            is ToFunction -> setOf(p.index)
-            is Around -> calls(p.parts)
+            is Around -> errors(p.parts, known) .let { if (p.taken == ALL || p.taken == ONLY) emptySet() else it - setOfNotNull(p.taken) }
         }
     }
 
@@ -135,9 +129,38 @@ class ErrorSetsTest {
         when (p) {
             is Leaf -> "f${p.error}()"
             is ToFunction -> "p${p.index}()"
-            is Around -> if (p.taken == null) "apply({ ${text(p.parts, r)} })" else "recover({ ${text(p.parts, r)} }) { x: E${p.taken} -> 1 }"
+            is Around -> if (p.taken == null) "apply({ ${text(p.parts, r)} })" else if ((p.taken == ALL || p.taken == ONLY) && r.nextBoolean()) "(handle { ${text(p.parts, r)} } with Fail { fail(${if (p.taken == ALL) "_" else "x"}) -> 1 })"
+            else "recover({ ${text(p.parts, r)} }) " + when (p.taken) {
+                ALL -> "{ _ -> 1 }"
+                ONLY -> "{ x -> 1 }"
+                else -> "{ x: E${p.taken} -> 1 }"
+            }
         }
     }
+
+    private fun accepted(source: String) = assertEquals(emptyList(), mistakes(two + source))
+
+    private fun refused(message: String, source: String) = mistakes(two + source).let { found -> if (found.size != 1 || message !in found[0]) fail("$found") }
+
+    private val two = "type A = A1\ntype B = B1\ntype G[X] = G1(x: X)\nfun a(): Int / {Fail[A]} = fail(A1)\nfun b(): Int / {Fail[B]} = fail(B1)\n"
+
+    @Test
+    fun `sets of errors`() {
+        accepted("fun f() = a() + b()\nfun g(): Int / {Fail[B | A]} = f()\nfun h(): Int / {Fail[A | B]} = g()")
+        accepted("fun f() = { val fs = [a, b]; fs.map({ g -> g() }) }\nfun g(): List[Int] / {Fail[A | B]} = f()")
+        accepted("fun f(): Int / {Fail[A | G[Int]]} = a() + fail(G1(1))\nfun g(): Int / {Fail[A]} = recover(f) { x: G[Int] -> 1 }")
+        refused("performs Fail[G[String]], but the Fail here is Fail[G[Int]]", "fun f() = if 1 < 2 { fail(G1(1)) } else { fail(G1(\"x\")) }")
+        refused("B is in this Fail twice", "fun f(): Int / {Fail[B | A | B]} = 1")
+        refused("(Int, Int) can only be the one type of a Fail", "fun f(): Int / {Fail[A | (Int, Int)]} = 1")
+        refused("the cases do not cover B", "fun f(): Int / {Fail[Int]} = mapFail({ a() + b() + fail(1) }) {\n x: A -> 1\n x: Int -> 2\n}")
+        refused("the result of result has the type of the error, which can be A | B", "fun result[E, e](g: () -> Int / {Fail[E] | e}): Option[E] / e = recover({ g(); None }) { x -> Some(x) }\nfun f() = result({ a() + b() })")
+        refused("nothing here fails with B, only with A", "fun f() = recover(a) { x: B -> 1 }")
+        refused("this recover, which has no case for B, performs Fail[B]", "fun f(): Int = recover({ a() + b() }) { x: A -> 1 }")
+        refused("'x' has no type, as it can be A | B", "fun f() = handle a() + b() with Fail { fail(x) -> 1 }")
+    }
+
+    /** Whether each handler without a type gets a single one. */
+    private fun clear(ps: List<Part>, known: List<Set<Int>>): Boolean = ps.all { it !is Around || (it.taken != ONLY || errors(it.parts, known).size == 1) && clear(it.parts, known) }
 
     @Test
     fun `functions that call each other are the same in any order`() {
@@ -148,29 +171,25 @@ class ErrorSetsTest {
             val n = r.nextInt(1, 5)
             val functions = List(n) { parts(r, 2, n) }
             var known = List(n) { emptySet<Int>() }
-            repeat(n * TYPES) { known = functions.map { errors(it, known) } }
-            // Which functions each one gets to.
-            val to = List(n) { calls(functions[it]).toMutableSet() }
-            repeat(n) { for (a in to) a += a.flatMap { to[it] } }
-            val inCircle = functions.indices.any { i -> handledCalls(functions[i], false).any { it == i || i in to[it] } }
-            verdicts[if (inCircle) 1 else 0]++
+            // It can only grow.
+            repeat(n * TYPES + 1) { known = functions.map { errors(it, known) } }
+            val right = functions.all { clear(it, known) }
+            verdicts[if (right) 0 else 1]++
             repeat(4) {
-                val lines = functions.mapIndexed { i, f -> "fun p$i() = { ${text(f, r)} }" } + if (inCircle) emptyList() else known.mapIndexed { i, e -> "fun q$i(): Int${row(e, r)} = p$i()" }
-                val source = prefix + lines.shuffled(r).joinToString("\n") + "\nfun main() = ()\n"
+                val lines = functions.mapIndexed { i, f -> "fun p$i() = { ${text(f, r)} }" }
+                val written = known.mapIndexed { i, e -> "fun q$i(): Int${row(e, r)} = p$i()" }
+                val source = prefix + (lines + written).shuffled(r).joinToString("\n") + "\nfun main() = ()\n"
                 val found = mistakes(source)
-                if (if (inCircle) found.none { "as it calls this function in turn" in it } else found.isNotEmpty()) fail("seed $seed: $found\n$source")
+                if (found.isEmpty() != right) fail("seed $seed: right is $right, but $found\n$source")
+                val i = known.indices.filter { known[it].isNotEmpty() }.randomOrNull(r)
+                if (right && i != null) {
+                    val less = source.replace(written[i], "fun q$i(): Int${row(known[i] - known[i].random(r), r)} = p$i()")
+                    if (mistakes(less).size != 1) fail("seed $seed: ${mistakes(less)}\n$less")
+                }
             }
         }
         println("sizes of the sets: accepted and not ${verdicts.toList()}")
     }
 
-    private fun handledCalls(ps: List<Part>, handled: Boolean): Set<Int> = ps.flatMapTo(HashSet()) { p ->
-        when (p) {
-            is Leaf -> emptySet()
-            is ToFunction -> if (handled) setOf(p.index) else emptySet()
-            is Around -> handledCalls(p.parts, handled || p.taken != null)
-        }
-    }
-
-    private companion object { const val TYPES = 5 }
+    private companion object { const val TYPES = 5; const val ALL = -1; const val ONLY = -2 }
 }
