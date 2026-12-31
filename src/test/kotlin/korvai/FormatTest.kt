@@ -42,13 +42,13 @@ class FormatTest {
     @Test
     fun `cases with a type`() = assertLayout(
         """
-        fun f(p: Problem): Int = match p.error {
+        fun f(p: Problem[Any]): Int = match p.error {
           x: BuiltinError if g(x) -> 1
           _: EmailError -> 2
         }
         """,
         """
-        fun f(p: Problem): Int = match p.error {
+        fun f(p: Problem[Any]): Int = match p.error {
         x :BuiltinError if g(x)->1
            _:EmailError -> 2
         }
@@ -58,7 +58,7 @@ class FormatTest {
     @Test
     fun `a function with cases`() = assertLayout(
         """
-        fun f(): Int = recover({ g() }) {
+        fun f(): Int / {Fail[A | List[B] | Invalid[C]], Files} = recover({ g() }) {
           x: Bad[Int] -> 1
           y: List[Bad[Int]] -> 1
           _: String -> 2
@@ -66,7 +66,7 @@ class FormatTest {
         }
         """,
         """
-        fun f(): Int = recover({ g() }) {
+        fun f(): Int / {Fail[ A|List[ B ]  |Invalid[C] ],Files} = recover({ g() }) {
         x :Bad[ Int ]->1
            y: List[Bad[Int]] -> 1
              _:String -> 2

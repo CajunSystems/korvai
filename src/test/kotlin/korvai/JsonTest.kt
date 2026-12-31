@@ -8,7 +8,7 @@ import kotlin.test.assertEquals
 /** `parseJson`, `to`, `toJson` and `toText`. */
 class JsonTest : KorvaiTest() {
     private val decls = """
-        fun told[A](body: () -> A / {Fail[Invalid]}): String = recover({ body().toString }) { e -> e.message }
+        fun told[A](body: () -> A / {Fail[Invalid[Any]]}): String = recover({ body().toString }) { e -> e.message }
         record Order(id: Int, item: String, note: Option[String], price: Double)
         record Page[A](items: List[A], next: Option[Page[A]])
         record Event(type_: String, data: Json, tags: Map[String, Option[Int]])
@@ -169,7 +169,7 @@ class JsonTest : KorvaiTest() {
               println("{\"x\": 1}".parseJson[Json].to[Map[String, Int]].get("x").toString)
               val m: Map[String, Int] = "{\"x\": null}".parseJson
               println("unreachable")
-            }) { e -> println(e.message) }
+            }) { e: Invalid[Any] -> println(e.message) }
             """,
             "fun plus(a: Int, b: Int): Int = a + b",
         ),
@@ -177,8 +177,8 @@ class JsonTest : KorvaiTest() {
 
     @Test
     fun `records of one name in two modules are not mixed up`() {
-        val other = "pub record Order(name: String)\npub fun both(s: String): String / {Fail[Invalid]} = s.parseJson[Order].name"
-        val module = Korvai.load("test.krv", "import other.{both}\nrecord Order(id: Int)\nrecord Two(a: Order, b: Order)\ntest \"t\" { assert(recover({ both(\"{\\\"name\\\": \\\"x\\\"}\") + \"{\\\"id\\\": 1}\".parseJson[Order].toString }) { e -> e.toString } == \"xOrder(1)\") }") { path ->
+        val other = "pub record Order(name: String)\npub fun both(s: String): String / {Fail[Invalid[Any]]} = s.parseJson[Order].name"
+        val module = Korvai.load("test.krv", "import other.{both}\nrecord Order(id: Int)\nrecord Two(a: Order, b: Order)\ntest \"t\" { assert(recover({ both(\"{\\\"name\\\": \\\"x\\\"}\") + \"{\\\"id\\\": 1}\".parseJson[Order].toString }) { e: Invalid[Any] -> e.toString } == \"xOrder(1)\") }") { path ->
             if (path == listOf("other")) "other.krv" to other else null
         }
         program(module).runTest(module.tests.single())
@@ -246,7 +246,7 @@ class JsonTest : KorvaiTest() {
             println(told { handle read("x") with Read { read(s) -> resume(s.parseJson[Int]) } })
             println(told { handle read("1") with Read { read(s) -> resume(s.parseJson[Int]) } })
             // It goes to the handler around the one of Read, past the one around the operation.
-            println(told { handle recover({ read("x") }) { _: Invalid -> 5 } with Read { read(s) -> resume(s.parseJson[Int]) } })
+            println(told { handle recover({ read("x") }) { _: Invalid[Any] -> 5 } with Read { read(s) -> resume(s.parseJson[Int]) } })
             println((handle read("x") with Read { read(s) -> resume(orZero(s)) }).toString)
             println((Runtime.deterministic(1).run { par(["1", "x"]) { s -> orZero(s) } }).toString)
             """,

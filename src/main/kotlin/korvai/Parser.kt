@@ -143,7 +143,9 @@ class Parser(private val toks: List<Token>) {
         val start = p
         val params = commaList(")") { param() }
         if (isValue && params.size != 1) fail("a value has exactly one field; with more it is a record", toks[start - 1])
-        val c = CtorDecl(name, params, true, cpos, isValue)
+        // An `Invalid` knows of what it is, for `recover` to find the case for it. Nobody can write the name of that.
+        val all = if (name == "Invalid" && pos.file == Natives.PRELUDE) params + Param(HIDDEN, NamedType("String", emptyList()), Lit("", cpos), cpos) else params
+        val c = CtorDecl(name, all, true, cpos, isValue)
         if (atWhere()) {
             if (params.isEmpty()) fail("a rule needs a field to be about")
             rules(c)

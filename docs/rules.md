@@ -18,7 +18,7 @@ pub record Stay(from: Int, to: Int)
 
 record Signup(email: Email, stay: Stay)
 
-fun signup(body: String): Signup / {Fail[Invalid]} = body.parseJson[Signup]
+fun signup(body: String): Signup / {Fail[Invalid[Signup]]} = body.parseJson[Signup]
 ```
 
 For `{"email": "ann", "stay": {"from": 5, "to": 2}}` this fails with both problems:
@@ -48,9 +48,9 @@ Whoever has a `Signup` has a good one. No function that takes one checks it agai
 
 | | |
 | --- | --- |
-| `Email(input)` | Performs `Fail[Invalid]`, so the caller has to handle it |
+| `Email(input)` | Performs `Fail[Invalid[Email]]`, so the caller has to handle it |
 | `Email("a@b.c")` | All arguments are constants, so the compiler checks it. No `Fail`, and a bad one does not compile |
-| `stay.copy(to = 9)` | Performs `Fail[Invalid]` |
+| `stay.copy(to = 9)` | Performs `Fail[Invalid[Stay]]` |
 | `inputs.map(Email)` | The same, as `map` performs what its function performs |
 | `parseJson`, `to` | Every record in it, with its place |
 | A message from another node | Not again: the rules are part of what both nodes compare about a type. One with other rules is refused, as if it had other fields |
@@ -68,11 +68,13 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 ## What it fails with
 
 ```korvai
-record Problem(at: String, error: RuleError)
-record Invalid(problems: List[Problem])
+record Problem[T](at: String, error: RuleError[T])
+record Invalid[T](problems: List[Problem[T]])
 ```
 
-`parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place.
+**An `Invalid[T]` is what stopped a `T` from being made.** `Email(input)` fails with an `Invalid[Email]`, and `body.parseJson[Signup]` with an `Invalid[Signup]`, also if it is the email in it that is wrong. It has a list
+with all problems, each with its place. So a function that reads the JSON of a customer and a file of ours has both in its row, `Fail[Invalid[Order] | Invalid[Prices]]`, and whoever handles them can tell whose
+mistake it was. `Invalid[Any]` is one of whatever record. See [`invalid.md`](invalid.md) for all of its rules.
 
 ### `RuleError`: a type that every rule can extend
 
@@ -87,12 +89,12 @@ record Stay(from: Int, to: Int) where from < to else Backwards       // and so i
 record Order(id: Int) where id > 0                                   // no else: this gives a BuiltinError
 ```
 
-So in this program a `RuleError` is an `EmailError`, a `StayError` or a `BuiltinError`. There is nothing to declare, and no common type to keep up to date.
+So in this program a `RuleError[Any]` is an `EmailError`, a `StayError` or a `BuiltinError`, and a `RuleError[Email]` is an `EmailError` or a `BuiltinError`. There is nothing to declare, and no common type to keep up to date.
 
 - **Each type stays a type of its own.** An `EmailError` has its own constructors, and a `match` on one is complete with those two. `NotAnEmail` is an `EmailError` in the program, and becomes a
-  `RuleError` only when the rule is broken. There is no subtyping: a `List[EmailError]` is no `List[RuleError]`.
+  `RuleError` only when the rule is broken. There is no subtyping: a `List[EmailError]` is no `List[RuleError[Email]]`.
 - **Open for modules, closed for the program.** Any module can add a type, without a change to the others. When all of them are loaded, the compiler knows the whole set, so it can say
-  [which one a `match` forgot](#one-match-for-all-errors).
+  [which one a `match` forgot](#a-match-for-the-errors-of-a-record).
 - **Only rules add to it.** The program cannot make a `RuleError` by itself, so `Problem("email", NotAnEmail)` does not compile. What goes wrong elsewhere is an ordinary failure with its own type,
   such as `Fail[HttpError]` or `Fail[Taken]`, and never gets in here.
 - **What can be in it:** any type with constructors, without type parameters and without functions in it.
@@ -139,67 +141,71 @@ recover({ register(signup(body)) }) { e ->
 | --- | --- |
 | `e.errors[EmailError]` | All errors of this type, in the order of the problems, as a `List[EmailError]` |
 | `problem.error.to[EmailError]` | The one of a single problem, as an `Option`. `problem.at` has its place |
-| `e.message`, `problem.message` | For people. An error of the program is printed as it is: `stay: Backwards`. For texts of your own, write [one `match`](#one-match-for-all-errors) |
+| `e.message`, `problem.message` | For people. An error of the program is printed as it is: `stay: Backwards`. For texts of your own, write [a `match`](#a-match-for-the-errors-of-a-record) |
 
 - **The type has to be known at the call,** as for `parseJson`.
-- **Asking for a type that nothing gives does not compile,** if the program has a `main`. `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
+- **Asking for a type that the record never gives does not compile.** `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever. For an `Invalid[Any]` that is a type that nothing in
+  the program gives, if it has a `main`.
 - **A `match` on an `EmailError` is complete,** as every `match`. As all rules of `Email` give one, it covers all that its rules can find, and a new case shows every place that has to
   handle it.
 - **Taking out one type says nothing about the others.** Whoever only asks for `EmailError` does not see a `StayError`. Pass on what is left, or say `e.message`, which has all of them.
 - **Between nodes** an error goes along in its `Problem`. Where the other node does not have its type, has another version of it, or has nothing that gives it as an error, its text arrives, as
   an `Unreadable(text)`. A `RuleError` by itself cannot be sent.
 
-### One match for all errors
+### A match for the errors of a record
 
-A `RuleError` can be of any type that something in the program gives as an error. The compiler knows them all, so a `match` has to cover them:
+The compiler knows which errors a record can have: those of its own rules, those of its fields, of their fields and so on, and `BuiltinError`. A `match` has to cover them, and nothing else:
 
 ```korvai
-// Once for the whole program: complete, no _
-fun text(p: Problem): String = match p.error {
+// Complete for a Signup, no _
+fun text(p: Problem[Signup]): String = match p.error {
   x: EmailError   -> match x { NotAnEmail -> "this is no email address"; Blocked(d) -> "we take no addresses of ${d}" }
   x: StayError    -> match x { Backwards -> "this ends before it starts"; TooLong(n) -> "${n} nights are too many" }
   x: BuiltinError -> p.message
 }
-
-// Where one type matters: the rest goes on to the function above
-fun formText(p: Problem): String = match p.error {
-  x: EmailError -> "Please check your address"
-  _             -> text(p)
-}
 ```
 
-After somebody adds a `Phone` with a `PhoneError`, `text` does not compile, and `formText` needs no change:
+After somebody adds a field `phone: Phone` to `Signup`, this does not compile, and a `match` for an `Invoice` needs no change:
 
 ```
-errors.krv:2:32: error: match does not cover PhoneError, which Phone gives (signup.krv:9)
+signup.krv:21:46: error: match does not cover PhoneError, which Phone gives (signup.krv:9)
    = fix: add a case for x: PhoneError, or end with _
 ```
 
-- **Nobody declares the set.** It is every type after an `else`, and `BuiltinError`. The row stays `Fail[Invalid]`.
+- **Nobody declares the set.** The row stays `Fail[Invalid[Signup]]`, whatever fields and rules a `Signup` gets.
+- **A case for a type that is not in the set does not compile,** as nothing would ever get there.
 - **A case with an `if` does not count,** as everywhere. Such a case can also be inside of others: `Problem("email", x: EmailError) -> ...`.
-- **A case for a type that nothing gives is allowed.** A test or a second program can load less of the same code. `e.errors[Type]` is an error there, as it can only be a mistake.
-- **An error type of a `pub` record or value is `pub` too.** Otherwise the one `match` could not name it.
+- **An error type of a `pub` record or value is `pub` too.** Otherwise a `match` elsewhere could not name it.
 - **It is only about rules.** Nothing else can put an error into an `Invalid`. Other failures keep their own type in the row, such as `Fail[HttpError]`, and are never part of this. So Korvai's other types cannot be errors in an `Invalid`.
-- **It is complete in one place and not everywhere.** The set belongs to the program and not to the value. A `match` for a signup would have to cover the errors of an invoice too, so it ends
-  with `_ -> text(p)`, and nothing points there when a `Signup` can break in a new way.
 - **Two types with the same name** from two modules cannot be imported into one file, so they cannot be in one `match`. One of them needs another name.
+
+### One match for the whole program
+
+A `Problem[Any]` is one of whatever record, and a `match` on it covers every type after an `else` in the program:
+
+```korvai
+fun text(p: Problem[Any]): String = match p.error { ... }          // a case for each type of the program
+
+fun formText(p: Problem[Signup]): String = match p.error {
+  x: EmailError -> "Please check your address"
+  _             -> text(p.any)                                     // the rest goes on to the function above
+}
+```
+
+- **Useful for texts that are the same everywhere.** Ten forms with an `Email` then need one text for it, and a new type shows the one place that has none.
+- **`.any` makes one** of a `Problem[Signup]`, and of an `Invalid[Signup]`. There is no way back.
+- **A case for a type that nothing gives is allowed here.** A test or a second program can load less of the same code.
 - **A module that others use** should end such a `match` with `_`. It is checked again in each program, with the types of that, and may miss some.
-
-### Next: one match for the errors of a record
-
-Planned, and not there yet: an [`Invalid[Signup]`](invalid.md) that says what was not valid. A `match` on its errors has to cover those that a `Signup` can have, and no others.
 
 ### Why the row does not say which errors
 
-`Fail[Invalid[EmailError]]` works for a single type. A record with an `Email` and a `Stay` has errors of two types, and `parseJson` has some of its own. The compiler could work out the
-set for each record, and then a `match` would have to cover all of it. But it would also be in the row of every function that calls one of them, and change there with each new field.
-One `match` for the whole program finds a forgotten type as well, and leaves the rows alone.
+`Fail[Invalid[EmailError | StayError]]` would change in every function that calls one of them, with each new field. `Fail[Invalid[Signup]]` says the same to the compiler and stays as it is.
 
 ## How it works
 
 - **The parser** makes two functions of the rules, which no program can name. One takes the fields and gives the errors of what is broken. The other calls it and then makes
   the record, or fails. So the rest of the compiler and the runtime see ordinary functions.
-- **The checker** lets the program call the second one, and so adds `Fail[Invalid]` to the constructor unless all arguments are constants: literals, and
+- **The checker** lets the program call the second one, and so adds `Fail[Invalid[Email]]` to the constructor unless all arguments are constants: literals, and
   lists and records of them.
 - **Constants** are run by the interpreter, which is in the compiler already, with a limit on steps. A rule that divides by zero there, or does not end, is an error
   when compiling.
@@ -226,7 +232,7 @@ fun report(total: Int, count: Int): String =
   if count > 0 { average(total, count).toString } else { "none" }
 ```
 
-In `report` nothing can fail, so nothing is in its row. Without the `if`, `average` would perform `Fail[Invalid]`, as `Email(input)` does. In this order, each useful alone:
+In `report` nothing can fail, so nothing is in its row. Without the `if`, `average` would perform `Fail[Invalid[Email]]`, as `Email(input)` does. In this order, each useful alone:
 
 1. **Rules on parameters.** `where` after the types, checked at the call as for a record, and by the compiler for constants. No proofs yet.
 2. **What the program has asked already.** After `if n > 0`, a `match` or a rule of the value's own type, the compiler knows it, and a call that needs just that has no `Fail`.
@@ -236,7 +242,7 @@ In `report` nothing can fail, so nothing is in its row. Without the `if`, `avera
 
 What holds for all of them:
 
-- **What cannot be proven is checked at run time.** The proof only takes `Fail[Invalid]` out of the row, and nobody has to write one. So a program that checks today does not
+- **What cannot be proven is checked at run time.** The proof only takes the `Fail` out of the row, and nobody has to write one. So a program that checks today does not
   stop to do so because it became more complicated.
 - **The compiler always says the same, and quickly.** Steps 2 and 3 have a method that ends. A general solver, as others use, can take long, give up, and change its mind with
   the next version, and then a row would change with it. It would also have to be in the native `korvai`.
@@ -245,5 +251,5 @@ What holds for all of them:
 Not planned: types that depend on values in general, such as `Vector[n]`, proofs that people write, rules about all items of a list, and proofs that a program ends. They make a
 language for proofs, and most of what programs get wrong at their edges is in the four steps.
 
-To settle then: a row that depends on a proof is new, as an edit in one function can put `Fail[Invalid]` into its row. Perhaps whoever wants no check has to say so at the call, and
+To settle then: a row that depends on a proof is new, as an edit in one function can put a `Fail` into its row. Perhaps whoever wants no check has to say so at the call, and
 gets an error if the proof fails.

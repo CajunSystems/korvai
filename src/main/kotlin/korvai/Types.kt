@@ -70,6 +70,51 @@ fun errorsIn(t: Ty): Pair<List<TCon>, Ty>? {
     return if (out.isEmpty()) null else out to r
 }
 
+/** What tells the `Invalid[T]` of one `T` from that of another: [of], which says [text]. */
+class InvalidId(val of: Any, val text: String) {
+    /** That of `Invalid[Any]`, which is for all of them. */
+    val isAny get() = (of as? TypeDecl)?.id == "prelude.Any"
+
+    /** Whether it does not depend on a type parameter. */
+    val isKnown get() = known(of)
+    private fun known(x: Any?): Boolean = if (x is List<*>) x.all(::known) else x !is Rigid
+
+    /** The name of the `T` at run time, once its module has been checked. A type of the program that is declared differently on another node is another one. */
+    val name get() = name(of)
+    private fun name(x: Any?): String = when (x) {
+        is TypeDecl -> runtimeName(x.id) { x.shape }
+        is List<*> -> x.drop(1).joinToString(",", (x[0] as? TypeDecl)?.id.orEmpty() + "(", ")") { name(it) }
+        else -> error("$text depends on a type parameter")
+    }
+
+    /** What [typeId] gives for it. */
+    val id get() = "$INVALID[$name]"
+
+    override fun equals(other: Any?) = other is InvalidId && other.of == of
+    override fun hashCode() = of.hashCode()
+}
+
+/** The name of the parameter with the `T` of an `Invalid[T]`, which programs do not see. */
+const val HIDDEN = "the type"
+
+/** What tells the error [t] from others in a set: its declaration, or an [InvalidId]. Null as long as nothing says of what an `Invalid` is. */
+fun idOf(t: TCon): Any? {
+    if (t.decl.id != INVALID) return t.decl
+    // While the program runs, a value of a generic type of the program does not know what the arguments of that are.
+    fun key(t: Ty): Any? = when (val p = prune(t)) {
+        is TCon -> if (p.args.isEmpty() || !p.decl.id.startsWith("prelude.")) p.decl else keys(p.decl, p.args, ::key)
+        is TTuple -> keys("tuple", p.items, ::key)
+        is Rigid -> p
+        else -> null
+    }
+    return key(t.args[0])?.let { InvalidId(it, TypePrinter().show(t)) }
+}
+
+private fun keys(of: Any, ts: List<Ty>, key: (Ty) -> Any?): Any? = ts.map(key).takeIf { null !in it }?.let { listOf(of) + it }
+
+/** Whether a case for the type with the id [own] gets each error with the id [error]. */
+fun covers(own: Any, error: Any) = own == error || own is InvalidId && own.isAny && error is InvalidId
+
 fun errors(ts: List<TCon>, end: Ty): Ty = ts.foldRight(end) { t, rest -> Errors(t, rest) }
 
 fun labels(row: Ty): Pair<List<RExt>, Ty> {

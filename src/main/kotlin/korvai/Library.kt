@@ -46,6 +46,9 @@ class Library(prelude: List<Ctor>) {
         "Any.toString" to Simple { a, _ -> show(a[0]) },
         // An error is itself: what its type is, it knows. After the arguments comes the type that is asked for.
         "asError" to Simple { a, _ -> a[0] },
+        "invalidFor" to Simple { a, _ -> (a[1] as DataV).ctor.let { c -> data("Invalid", a[0], runtimeName(c.type) { c.shape }) } },
+        "Invalid.any" to Simple { a, _ -> a[0] },
+        "Problem.any" to Simple { a, _ -> a[0] },
         "brokenRule" to Simple { a, _ -> data("Broken", a[0]) },
         "RuleError.to" to Simple { a, _ -> if (isError(a[0], a[1])) some(a[0]) else none },
         "RuleError.message" to Simple { a, _ -> errorText(a[0]) },

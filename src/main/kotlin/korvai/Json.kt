@@ -212,7 +212,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
     /** Makes sense of what [JsonShape.of] gives. */
     private fun shape(text: String): Shape = shapes[text] ?: run {
-        val parts = text.split(';').map { it.split(',') }
+        val parts = text.substringBefore(JsonShape.NAME).split(';').map { it.split(',') }
         val records = parts.drop(1).map { (type, name, kind) -> Record(constructor(type, name)!!, kind[0] == 'v', kind.drop(1).toIntOrNull()) }
         fun shape(code: String): Shape = when (code[0]) {
             'i' -> Plain.INT

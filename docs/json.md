@@ -7,7 +7,7 @@ How item 7 of [Everyday data](roadmap.md#everyday-data) works, and why it is as 
 ```korvai
 record Order(id: Int, item: String, note: Option[String])
 
-fun load(text: String): List[Order] / {Fail[Invalid]} = text.parseJson[List[Order]]
+fun load(text: String): List[Order] / {Fail[Invalid[List[Order]]]} = text.parseJson[List[Order]]
 fun save(orders: List[Order]): String = orders.toJson.toText
 ```
 
@@ -17,7 +17,7 @@ No function says which field goes where. The type does.
 
 | | |
 | --- | --- |
-| `text.parseJson[A]` | Fails with an `Invalid` if the text is not JSON, or not that of an `A` |
+| `text.parseJson[A]` | Fails with an `Invalid[A]` if the text is not JSON, or not that of an `A` |
 | `json.to[A]` | The same for a `Json` |
 | `x.toJson` | The `Json` of any value that has one |
 | `json.toText` | On one line. A panic for `NaN` and `Infinity`, which JSON does not have |
@@ -32,7 +32,7 @@ type Json = JsonNull | JsonBool(value: Boolean) | JsonInt(value: Int) | JsonDoub
 
 record Event(type_: String, data: Json)
 
-fun handled(e: Event): String / {Fail[Invalid]} = match e.type_ {
+fun handled(e: Event): String / {Fail[Invalid[Order]]} = match e.type_ {
   "order" -> e.data.to[Order]().item
   other -> "unknown: ${other}"
 }
@@ -41,8 +41,8 @@ fun handled(e: Event): String / {Fail[Invalid]} = match e.type_ {
 ## What it fails with
 
 ```korvai
-record Problem(at: String, error: RuleError)
-record Invalid(problems: List[Problem])
+record Problem[T](at: String, error: RuleError[T])
+record Invalid[T](problems: List[Problem[T]])
 
 type BuiltinError = Broken(rule: String) | MissingField | Expected(what: String, found: String) | Unreadable(reason: String) | ...
 ```
@@ -51,8 +51,7 @@ A form with three wrong fields gives all three, so nobody has to send it three t
 as values, see [what a rule fails with](rules.md#what-it-fails-with). A text that is
 no JSON has one problem, as what comes after it means little.
 
-The name does not say JSON, as [rules on records](rules.md) fail with the same type. A row can have only one `Fail`, so with two types every function that does both would have to
-turn one into the other.
+The name does not say JSON, as [rules on records](rules.md) fail with the same type. So `e.message` and a `match` on its errors work for both.
 
 ## Which types have JSON
 

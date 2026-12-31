@@ -5,11 +5,16 @@ package korvai
 fun noMatch(v: Any?, pos: Pos) = Panic("no pattern matches ${brief(v, true)}", pos)
 
 /** Whether the error [v] is of the type with the id [type]. */
-fun isOf(v: Any?, type: String) = typeId(v) == type
+fun isOf(v: Any?, type: String) = typeId(v).let { it == type || type == ANY_INVALID && it?.startsWith("$INVALID[") == true }
+
+const val INVALID = "prelude.Invalid"
+const val ANY_INVALID = "$INVALID[prelude.Any]"
+
+inline fun runtimeName(type: String, shape: () -> String) = if (type.startsWith("prelude.")) type else type + "#" + shape()
 
 /** The id of the type of an error that can be in a `Fail` with others. */
 fun typeId(v: Any?): String? = when (v) {
-    is DataV -> v.ctor.type
+    is DataV -> v.ctor.type.let { if (it == INVALID) "$it[${v[1]}]" else it }
     is Long -> "prelude.Int"
     is String -> "prelude.String"
     else -> null
