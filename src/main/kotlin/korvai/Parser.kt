@@ -328,7 +328,9 @@ class Parser(private val toks: List<Token>) {
     private fun typeArgs(): List<TypeExpr> {
         expect("[")
         return commaList("]") {
-            if (at("{") || (tok.type == T.LOWER && tok.text != "_")) RowArg(row()) else type()
+            if (at("{") || (tok.type == T.LOWER && tok.text != "_")) RowArg(row()) else type().let { first ->
+                if (!at("|")) first else ErrorTypes(arrayListOf(first).also { while (accept("|")) it += type() })
+            }
         }
     }
 
@@ -490,9 +492,32 @@ class Parser(private val toks: List<Token>) {
                 } while (accept(","))
                 expect("->")
             }
-            Lambda(params, Block(stmtsUntilClose(), pos), pos)
+            val typed = params.singleOrNull()?.takeIf { it.type is NamedType }
+            if (typed == null) return@nested Lambda(params, Block(stmtsUntilClose(), pos), pos)
+            val arms = ArrayList<Arm>()
+            var p: Param = typed
+            while (true) {
+                val stmts = ArrayList<Stmt>()
+                while (accept(";")) Unit
+                while (!at("}") && !atCase()) {
+                    stmts += stmt()
+                    endOfItem(allowComma = false)
+                }
+                val inner = if (p.name == "_") WildPat(p.pos) else VarPat(p.name, p.pos)
+                arms += Arm((p.type as? NamedType)?.let { TypePat(inner, it.name, p.pos) } ?: inner, null, Block(stmts, p.pos))
+                if (accept("}")) break
+                val at = tok.pos
+                val name = lower("a name")
+                p = Param(name, if (accept(":")) type() else null, null, at)
+                expect("->")
+            }
+            if (arms.size == 1) Lambda(params, arms[0].body, pos)
+            else Lambda(listOf(Param("the error", null, null, pos)), Match(Name("the error", pos), arms, pos), pos, cases = true)
         }
     }
+
+    /** Whether the next case of a function begins here: `x: Type ->`, or `_ ->`. */
+    private fun atCase(): Boolean = tok.type == T.LOWER && (toks[p + 1].isText(":") && toks[p + 2].type == T.UPPER && toks[p + 3].isText("->") || tok.text == "_" && toks[p + 1].isText("->"))
 
     private fun primary(): Expr {
         val t = tok

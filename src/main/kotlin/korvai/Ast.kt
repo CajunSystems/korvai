@@ -5,6 +5,8 @@ package korvai
 sealed interface TypeExpr
 data class NamedType(val name: String, val args: List<TypeExpr>) : TypeExpr
 data class TupleType(val items: List<TypeExpr>) : TypeExpr
+/** `A | B`, which can only be what a `Fail` in a row can be. */
+data class ErrorTypes(val items: List<TypeExpr>) : TypeExpr
 data class FunType(val params: List<TypeExpr>, val result: TypeExpr, val row: Row?) : TypeExpr
 
 /** A row given as a type argument, as in `ChildSpec[e]`. */
@@ -198,7 +200,8 @@ class FunMember(val target: Target) : Member
 /** `value.copy(name = ...)` of a record, which is only ever called. Argument number i is for the field number `fields[i]`. */
 class CopyMember(val ctor: CtorDecl, val fields: IntArray) : Member
 
-class Lambda(val params: List<Param>, val body: Expr, override val pos: Pos) : Expr()
+/** If it is written as [cases], such as `{ x: A -> 1 }` with `y: B -> 2` on the next line, its [body] is the [Match] of its parameter with them. */
+class Lambda(val params: List<Param>, val body: Expr, override val pos: Pos, val cases: Boolean = false) : Expr()
 class Block(val stmts: List<Stmt>, override val pos: Pos) : Expr()
 class If(val cond: Expr, val then: Expr, val otherwise: Expr?, override val pos: Pos) : Expr()
 class Match(val subject: Expr, val arms: List<Arm>, override val pos: Pos) : Expr()
