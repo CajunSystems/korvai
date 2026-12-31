@@ -141,6 +141,7 @@ class CancellationTest : KorvaiTest() {
             "{ var n = 0; handle Runtime.deterministic(1).run { par([1, 2, 3]) { _ -> loop { op() } }.size } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
         "a server that does not answer" to request("/slow"),
         "the rest of an answer" to request("/stuck"),
+        "a server that another one sent it on to" to request("/to?/slow"),
         "a search" to "{ forAllSeeds(1_000_000_000) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) } } }; 1 }",
     )
     private val liveEnds = mapOf(

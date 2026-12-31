@@ -244,6 +244,11 @@ class HttpTest : KorvaiTest() {
             assertContains(server.last.get(), "POST /answer?$status")
         }
         assertEquals("NoConnection", live("recover({ httpPost(\"$gone\", \"b\".toBytes).status.toString }) { e -> e.problem.toString }"))
+        // A server that takes a request and says nothing, or only a part of an answer, has it.
+        for (path in listOf("/hangs-up", "/short")) for (used in listOf("", "httpGet(at(\"/a\")); ")) for (body in listOf("", "b")) {
+            assertContains(live("recover({ ${used}httpPost(at(\"$path\"), \"$body\".toBytes).status.toString }) { e -> e.problem.toString }"), "Interrupted(")
+            assertContains(server.last.get(), "POST $path ")
+        }
         // The limit is for all of the way, on which each step takes 300 ms.
         assertEquals("TookTooLong", live("recover({ httpGet(at(\"/slowly\"), timeLimit = 800.millis).text }) { e -> e.problem.toString }"))
         assertEquals("TookTooLong", live("recover({ httpGet(at(\"/to?/slow\"), timeLimit = 200.millis).text }) { e -> e.problem.toString }"))
@@ -399,7 +404,7 @@ class HttpTest : KorvaiTest() {
 
     @Test
     fun `a request that is cancelled ends, also in the middle of the body`() {
-        for (path in listOf("/slow", "/stuck")) {
+        for (path in listOf("/slow", "/stuck", "/to?/slow", "/to?/stuck")) {
             val before = server.left.get()
             assertEquals("None", live("timeout(300.millis) { told { httpGet(at(\"$path\")) } }.toString"))
             awaitLeft(before + 1)
@@ -414,7 +419,7 @@ class HttpTest : KorvaiTest() {
 
     @Test
     fun `a request has a time limit, to the end of its body`() {
-        for (path in listOf("/slow", "/stuck", "/drips")) {
+        for (path in listOf("/slow", "/stuck", "/drips", "/to?/drips")) {
             val before = server.left.get()
             assertEquals("$path: it took longer than its timeLimit", live("told { httpGet(at(\"$path\"), timeLimit = 300.millis) }"))
             awaitLeft(before + 1)
@@ -432,6 +437,8 @@ class HttpTest : KorvaiTest() {
     fun `very many at once`() {
         assertEquals("300", live("par(many(300)) { n -> told { httpGet(at(\"/a\" + n.toString)).text } }.filter { t -> t == \"hello\" }.size.toString"))
         // Those that wait hold up neither the others nor the end.
+        assertEquals("300", live("par(many(300)) { _ -> told { httpGet(at(\"/to?/a\")).text } }.filter { t -> t == \"hello\" }.size.toString"))
+        assertEquals("hello", live("race([{ par(many(300)) { _ -> told { httpGet(at(\"/to?/slow\")) } }; \"no\" }, { Clock.sleep(300.millis); told { httpGet(at(\"/to?/a\")).text } }])"))
         assertEquals("hello", live("race([{ par(many(300)) { _ -> told { httpGet(at(\"/slow\")) } }; \"no\" }, { Clock.sleep(300.millis); told { httpGet(at(\"/a\")).text } }])"))
     }
 }
