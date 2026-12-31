@@ -262,17 +262,22 @@ for (const figure of document.querySelectorAll(".scene")) {
   const running = () => s.el.getAnimations({ subtree: true });
   const label = { ended: "Replay", playing: "Pause", paused: "Play" };
   const become = next => { state = next; button.textContent = label[next]; };
+  // Only the last call plays, once the scene that it cuts off has ended.
+  let plays = 0;
   const play = () => {
-    if (s.lost) return;
-    become("playing");
-    scene(s).catch(() => {}).finally(() => become("ended"));
+    const mine = ++plays;
+    running().forEach(a => a.cancel());
+    setTimeout(() => {
+      if (s.lost || mine !== plays) return;
+      become("playing");
+      scene(s).catch(() => {}).finally(() => become("ended"));
+    });
   };
   button.hidden = false;
   s.again?.addEventListener("click", () => {
     s.again.hidden = true;
     button.focus({ preventScroll: true });
-    running().forEach(a => a.cancel());
-    setTimeout(play);   // once the old scene has ended
+    play();
   });
   button.addEventListener("click", () => {
     if (state === "ended") play();
@@ -289,8 +294,7 @@ for (const figure of document.querySelectorAll(".scene")) {
       b.addEventListener("click", () => {
         s.choice = error;
         all.forEach(o => o.setAttribute("aria-pressed", o === b));
-        running().forEach(a => a.cancel());
-        setTimeout(play);   // once the old one has ended
+        play();
       });
       b.setAttribute("aria-pressed", error === ERRORS[0]);
       return b;
@@ -301,7 +305,9 @@ for (const figure of document.querySelectorAll(".scene")) {
   if (still.matches || s.cloth) button.textContent = "Play";
   if (!still.matches) {
     const seen = new IntersectionObserver(([e]) => {
-      if (e.isIntersecting) { seen.disconnect(); play(); }
+      if (!e.isIntersecting) return;
+      seen.disconnect();
+      if (!plays) play();   // or somebody has started it already
     }, { threshold: 0.7 });
     seen.observe(s.el);
   }
