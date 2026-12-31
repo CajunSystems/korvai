@@ -16,6 +16,8 @@ class Ctor(
     val name: String, val arity: Int, val type: String, val shape: String,
     /** Makes its values in a compiled program, where it is number [index] of its module. */
     private val maker: Maker? = null, private val index: Int = 0,
+    /** Whether something in the program gives its type as an error, so that a `match` has a case for it. Known when all modules are. */
+    var isError: Boolean = false,
 ) {
     /** The only way to get the class that compiled code expects of its values. */
     fun make(args: Array<Any?>): DataV = maker?.make(index, args) ?: DataN(this, args)

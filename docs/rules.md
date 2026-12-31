@@ -71,9 +71,11 @@ It is useful without a rule: `value UserId(id: Int)` and `value OrderId(id: Int)
 record Problem(at: String, error: AnyError)
 record Invalid(problems: List[Problem])
 
-type RuleError = Broken(rule: String)          // a rule without else
-type JsonError = MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
-type DateError = NoSuchDay | NoSuchTime
+type RuleError =                               // what Korvai gives itself
+  | Broken(rule: String)                       // a rule without else
+  | MissingField | Expected(what: String, found: String) | Unreadable(reason: String)
+  | NoSuchDay | NoSuchTime
+  | Described(text: String)
 ```
 
 `parseJson` fails with it too. A function that reads JSON and makes an `Email` has one type of failure, and one list with all problems, each with its place. An `AnyError` is an error of
@@ -100,14 +102,53 @@ recover({ register(signup(body)) }) { e ->
 - **Asking for a type that nothing gives does not compile,** if the program has a `main`. `e.errors[Email]` instead of `e.errors[EmailError]` would otherwise be an empty list for ever.
 - **A `match` on an `EmailError` is complete,** as every `match`. As all rules of `Email` give one, it covers all that its rules can find, and a new case shows every place that has to
   handle it.
-- **Across types nothing is complete.** The compiler does not say that somebody forgot to ask for a `StayError`. It is not lost, as `e.problems` and `e.message` have it.
-- **Between nodes** an error goes along with its `Invalid`. Where the other node does not have its type, or another version of it, the text of it arrives, as a `Described(text)`.
+- **Taking out one type says nothing about the others.** Whoever only asks for `EmailError` does not see a `StayError`. Pass on what is left, or say `e.message`, which has all of them.
+- **Between nodes** an error goes along in its `Problem`. Where the other node does not have its type, has another version of it, or has nothing that gives it as an error, its text arrives, as
+  a `Described(text)`. An `AnyError` by itself cannot be sent.
+
+### One match for all errors
+
+An `AnyError` can be of any type that something in the program gives as an error. The compiler knows them all, so a `match` has to cover them:
+
+```korvai
+// Once for the whole program: complete, no _
+fun text(p: Problem): String = match p.error {
+  x: EmailError -> match x { NotAnEmail -> "this is no email address"; Blocked(d) -> "we take no addresses of ${d}" }
+  x: StayError  -> match x { Backwards -> "this ends before it starts"; TooLong(n) -> "${n} nights are too many" }
+  x: RuleError  -> p.message
+}
+
+// Where one type matters: the rest goes on to the function above
+fun formText(p: Problem): String = match p.error {
+  x: EmailError -> "Please check your address"
+  _             -> text(p)
+}
+```
+
+After somebody adds a `Phone` with a `PhoneError`, `text` does not compile, and `formText` needs no change:
+
+```
+errors.krv:2:32: error: match does not cover PhoneError, which Phone gives (signup.krv:9)
+   = fix: add a case for x: PhoneError, or end with _
+```
+
+- **Nobody declares the set.** It is every type after an `else`, every type of an `x.toError`, and `RuleError`. The row stays `Fail[Invalid]`.
+- **A case with an `if` does not count,** as everywhere. Such a case can also be inside of others: `Problem("email", x: EmailError) -> ...`.
+- **A case for a type that nothing gives is allowed.** A test or a second program can load less of the same code. `e.errors[Type]` is an error there, as it can only be a mistake.
+- **An error type of a `pub` record or value is `pub` too.** Otherwise the one `match` could not name it.
+- **It is only about rules.** Other failures keep their own type in the row, such as `Fail[HttpError]`, and are never part of this. So Korvai's other types cannot be errors in an `Invalid`.
+- **It is complete in one place and not everywhere.** The set belongs to the program and not to the value. A `match` for a signup would have to cover the errors of an invoice too, so it ends
+  with `_ -> text(p)`, and nothing points there when a `Signup` can break in a new way.
+- **Two types with the same name** from two modules cannot be imported into one file, so they cannot be in one `match`. One of them needs another name.
+- **A module that others use** should end such a `match` with `_`. It is checked again in each program, with the types of that, and may miss some.
+
+Later, with types that the compiler derives, there could be a `match p.error.in[Signup]`, which is complete for just the errors of a `Signup`. The cases would look the same.
 
 ### Why the row does not say which errors
 
 `Fail[Invalid[EmailError]]` works for a single type. A record with an `Email` and a `Stay` has errors of two types, and `parseJson` has some of its own. The compiler could work out the
 set for each record, and then a `match` would have to cover all of it. But it would also be in the row of every function that calls one of them, and change there with each new field.
-What it adds is small: a new type of errors in a record shows with its plain text until somebody describes it, instead of not compiling.
+One `match` for the whole program finds a forgotten type as well, and leaves the rows alone.
 
 ## How it works
 
@@ -128,72 +169,6 @@ What it adds is small: a new type of errors in a record shows with its plain tex
 - Changing the value, such as `trim`. A function can do that and then call `Email(...)`. For JSON see [`formats.md`](formats.md#not-in-this-round)
 - Rules on types with several constructors
 - Making random good values in `forAllSeeds`
-
-## Next: one match for all errors
-
-A design. **Nothing of it is built yet.**
-
-Today a new type of errors shows with its plain text, and the compiler does not say that nobody has written a better one. With this, it does:
-
-```korvai
-// Once for the whole program: complete, no _
-fun text(p: Problem): String = match p.error {
-  x: EmailError   -> match x { NotAnEmail -> "this is no email address"; Blocked(d) -> "we take no addresses of ${d}" }
-  x: StayError    -> match x { Backwards -> "this ends before it starts"; TooLong(n) -> "${n} nights are too many" }
-  x: BuiltinError -> p.message
-}
-
-// Where one type matters: the rest goes on to the function above
-fun formText(p: Problem): String = match p.error {
-  x: EmailError -> "Please check your address"
-  _             -> text(p)
-}
-```
-
-After somebody adds a `Phone` with a `PhoneError`, `text` does not compile, and `formText` needs no change:
-
-```
-errors.krv:2: error: this match does not cover PhoneError, which Phone gives (signup.krv:9)
-  = fix: add a case for x: PhoneError
-```
-
-### Rules
-
-- **A `match` on an `AnyError` has cases `x: Type ->`,** and covers all types that something in the program gives as an error, or ends with `_`. A case with an `if` does not count, as everywhere.
-- **Nobody declares the set.** It is every type after an `else`, every type of an `x.toError`, and `BuiltinError`. The row stays `Fail[Invalid]`.
-- **Korvai's own errors are one type,** `BuiltinError`, in place of `RuleError`, `JsonError`, `DateError` and `Described`, with the same constructors. Otherwise every complete `match` would begin
-  with four cases that all do the same. **Breaking** for `e.errors[JsonError]`.
-- **A case for a type that nothing gives is allowed.** A test or a second program can load less of the same code. `e.errors[Type]` stays an error there, as it can only be a mistake.
-- **An error type of a `pub` record or value is `pub` too.** Otherwise the one `match` could not name it. **Breaking** for those that are not.
-- **What another node sends** and is not in the set here arrives as its text, also if the type is declared here and only nobody gives it. So `BuiltinError` covers it.
-- **A module that is built as a library** has to end such a `match` with `_`, as it does not know what the programs give that use it.
-
-### What it does not do
-
-- **It is complete in one place and not everywhere.** The set belongs to the program and not to the value. A `match` for a signup would have to cover the errors of an invoice too, so it ends
-  with `_ -> text(p)`, and nothing points there when a `Signup` can break in a new way.
-- **A program with 30 types of errors has a `match` with 30 cases,** in a file that imports them all. That is fine once, and a reason to do it only once.
-- **Two types with the same name** from two modules cannot be imported into one file, so they cannot be in one `match`. One of them needs another name.
-
-### Other ways
-
-| | Why not |
-| --- | --- |
-| Only by type, as now | Nothing says that a type was forgotten |
-| `Fail[Invalid[Signup]]` | Complete everywhere, but the type of a failure is then in every row above it, and a function that makes an `Email` and a `Stay` has two |
-| A type `AppError` that the program writes | More to write, and what turns an `Invalid` into it can forget one as well |
-| A text where the error type is declared | Cannot be forgotten, but is only a text, in one language, in the middle of the rules |
-
-**Later,** with types that the compiler derives: `match p.error.in[Signup]`, which is complete for just the errors of a `Signup`. The cases look the same, so nothing written now has to change.
-
-### Steps
-
-1. The pattern `x: Type` for an `AnyError`, with `_` required.
-2. The set, and the check without `_`. It needs all modules, so it runs where `e.errors` of a type that nothing gives is found today.
-3. `BuiltinError`, `pub` for error types, and what arrives from other nodes.
-
-Tests: a type that is missing, given in another module, or given only by `toError`; a program and its tests with different sets; a library; two nodes with different sets; private types; and all of it in the compiler
-and the interpreter.
 
 ## Later: rules that the compiler proves
 

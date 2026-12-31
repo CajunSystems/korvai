@@ -198,7 +198,7 @@ internal fun map(v: Any?) = v as PersistentMap<Any?, Any?>
 
 /** What an `AnyError` tells people. */
 fun errorText(error: Any?): String = (error as DataV).let { e ->
-    when (if (e.ctor.type.startsWith("prelude.")) e.ctor.name else "") {
+    when (if (e.ctor.type == "prelude.RuleError") e.ctor.name else "") {
         "Broken" -> "does not meet ${e[0]}"
         "MissingField" -> "this is missing"
         "Expected" -> "expected ${e[0]}, found ${e[1]}"

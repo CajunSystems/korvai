@@ -57,7 +57,7 @@ class CancellationTest : KorvaiTest() {
             "hide({ var n = 0; handle Runtime.live.run { par([1, 2, 3]) { _ -> op() }; long() } with Op { op() -> { n = n + 1; resume(n) } } })",
         "a runtime that uses a handler around it" to "handle Runtime.live.run { op() } with Op { op() -> { long(); resume(1) } }",
         "describing an error" to
-            "Invalid([Problem(\"a\", MissingField.toError), Problem(\"b\", Broken(\"r\").toError), Problem(\"c\", Broken(\"s\").toError)]).describe({ x: RuleError -> { if x == Broken(\"s\") { long(); () } else { Clock.sleep(1.millis) }; \"x\" } }).problems.size",
+            "Invalid([Problem(\"a\", Other.toError), Problem(\"b\", Broken(\"r\").toError), Problem(\"c\", Broken(\"s\").toError)]).describe({ x: RuleError -> { if x == Broken(\"s\") { long(); () } else { Clock.sleep(1.millis) }; \"x\" } }).problems.size",
         "a finally block" to "{ try { () } finally { Clock.sleep(20.millis) }; long() }",
         "a clause that gives up" to "handle { op(); 1 } with Op { op() -> long() }",
         "nothing, and gives up" to "quit()",
@@ -125,7 +125,7 @@ class CancellationTest : KorvaiTest() {
         "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
         "a rule in JSON that leaves the stack" to "{ recover({ val d = \"[5000, 5001]\".parseJson[List[Deep]]; if d.size != 2 { note(\"wrong\") } }) { _: Invalid -> note(\"wrong\") }; () }",
         "describing an error" to
-            "{ val e = Invalid([Problem(\"b\", Broken(\"r\").toError), Problem(\"a\", MissingField.toError), Problem(\"c\", Broken(\"s\").toError)]).describe({ x: RuleError -> { Clock.sleep(1.millis); x.toString } }); if e.message != \"b: Broken(\\\"r\\\")\\na: this is missing\\nc: Broken(\\\"s\\\")\" { note(\"wrong\") } }",
+            "{ val e = Invalid([Problem(\"b\", Broken(\"r\").toError), Problem(\"a\", Other.toError), Problem(\"c\", Broken(\"s\").toError)]).describe({ x: RuleError -> { Clock.sleep(1.millis); x.toString } }); if e.message != \"b: Broken(\\\"r\\\")\\na: Other\\nc: Broken(\\\"s\\\")\" { note(\"wrong\") } }",
         "a copy that breaks a rule" to "{ recover({ Even(2).copy(n = 3 * begins()); note(\"wrong\") }) { _: Invalid -> Clock.sleep(1.millis) }; () }",
         "fail" to "failIn(\"cleanup\")",
     )
@@ -192,6 +192,7 @@ class CancellationTest : KorvaiTest() {
             effect Quit { quit(): Int }
             effect Op { op(): Int }
             effect Stop { stop(): Int }
+            type OtherError = Other
             value Even(n: Int) where n % 2 == 0
             value Deep(n: Int) where count(n) == n
             fun count(n: Int): Int = if n == 0 { 0 } else { 1 + count(n - 1) }

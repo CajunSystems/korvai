@@ -395,7 +395,7 @@ class Parser(private val toks: List<Token>) {
         val pos = tok.pos
         if (at("val") || at("var")) {
             val mutable = next().text == "var"
-            val pat = pattern()
+            val pat = pattern(typed = false)
             if (mutable && pat !is VarPat) throw KorvaiError(pat.pos, "var needs a single name")
             val t = if (accept(":")) type() else null
             expect("=")
@@ -668,7 +668,8 @@ class Parser(private val toks: List<Token>) {
 
     // ---- Patterns ----
 
-    private fun pattern(): Pattern {
+    /** Not [typed] is what a type can come after, as in `val x: Int = 1`. */
+    private fun pattern(typed: Boolean = true): Pattern {
         val t = tok
         return when {
             t.type == T.TEMPLATE -> noTemplate("a pattern")
@@ -680,7 +681,12 @@ class Parser(private val toks: List<Token>) {
                 is Double -> LitPat(oneZero(-v), t.pos)
                 else -> fail("expected a number after '-'", t)
             }
-            t.type == T.LOWER -> if (next().text == "_") WildPat(t.pos) else VarPat(t.text, t.pos)
+            t.type == T.LOWER -> {
+                val p = if (next().text == "_") WildPat(t.pos) else VarPat(t.text, t.pos)
+                if (!typed || !accept(":")) p
+                else if (tok.type != T.UPPER) fail("expected a type but found ${tok.describe()}")
+                else TypePat(p, next().text, t.pos)
+            }
             t.type == T.UPPER -> {
                 next()
                 CtorPat(t.text, if (!tok.newlineBefore && accept("(")) commaList(")") { pattern() } else emptyList(), t.pos)

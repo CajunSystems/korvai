@@ -249,6 +249,7 @@ class Liveness(private val f: IrFun) {
         when (s) {
             is TestCtor -> live + s.value
             is TestLit -> live + s.value
+            is TestType -> live + s.value
             is Take -> live - s.into + s.from
             is TestList -> live + s.value
             is TakeItem -> live - s.into + s.from

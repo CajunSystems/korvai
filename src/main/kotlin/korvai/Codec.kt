@@ -280,10 +280,11 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
         val text = string()
         val error = Decoder(blob(), node)
         return try {
-            error.value(depth + 1) as? DataV
+            // A `match` here has no case for a type that only other programs give as an error.
+            (error.value(depth + 1) as? DataV)?.takeIf { it.ctor.isError }
         } catch (_: Undecodable) {
             null
-        } ?: DataV(node.constructor("prelude.Described", "Described")!!, arrayOf(text))
+        } ?: DataV(node.constructor("prelude.RuleError", "Described")!!, arrayOf(text))
     }
 
     /** Grows as items arrive, since the count is only a claim. */

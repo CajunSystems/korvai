@@ -82,6 +82,9 @@ class IrArm(val steps: List<Step>, val guard: Ir?, val body: Ir)
 /** Part of matching a pattern. */
 sealed class Step
 class TestCtor(val value: Local, val ctor: CtorDecl, val owner: String) : Step()
+
+/** That an `AnyError` is of the type with the id [type]. */
+class TestType(val value: Local, val type: String) : Step()
 class TestLit(val value: Local, val literal: Any) : Step()
 
 /** Takes a field into a new variable, or an item of a tuple if [ctor] is null. [owner] is the module of [ctor]. */

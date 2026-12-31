@@ -4,6 +4,9 @@ package korvai
 
 fun noMatch(v: Any?, pos: Pos) = Panic("no pattern matches ${brief(v, true)}", pos)
 
+/** Whether the `AnyError` [v] is of the type with the id [type]. */
+fun isOf(v: Any?, type: String) = (v as DataV).ctor.type == type
+
 /**
  * Korvai has one zero, so that a Double equals another wherever they are held: `==`, `<=`, patterns and the keys of maps
  * agree. This turns the JVM's -0.0 into it, and leaves all else as it is.

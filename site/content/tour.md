@@ -452,15 +452,15 @@ test "says all that is wrong" {
   assert(problems == "email: NotAnEmail\nstay: does not meet from < to")
 }
 
-fun text(x: EmailError): String = match x {
-  NotAnEmail -> "this is no email address"
-  TooLong(n) -> "${n} characters are too many"
+fun text(p: Problem): String = match p.error {
+  x: EmailError -> match x { NotAnEmail -> "this is no email address"; TooLong(n) -> "${n} characters are too many" }
+  x: RuleError -> p.message
 }
 
 test "errors have types" {
   recover({ signup("{\"email\": \"ann\", \"stay\": {\"from\": 1, \"to\": 2}}"); assert(false) }) { e ->
     assert(e.errors[EmailError] == [NotAnEmail])
-    assert(e.describe(text).message == "email: this is no email address")
+    assert(e.problems.map(text) == ["this is no email address"])
   }
 }
 
@@ -478,7 +478,8 @@ ok    a copy is checked too
 ```
 
 - **`where condition else error`** comes after the fields and can use them. The error is a value of a type of yours, the same type for all rules of a record. Without `else` it is the rule itself. A rule is pure.
-- **An `Invalid` holds errors of any type,** each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete. `e.describe` gives them a text for people.
+- **An `Invalid` holds errors of any type,** each with its place. `e.errors[EmailError]` takes out those of one type, and a `match` on them has to be complete.
+- **One `match` covers all errors of the program.** `text` has a case for each type that comes after an `else` somewhere, and one for `RuleError`, which are Korvai's own. Without one of them it does not compile. A `match` that ends with `_` needs only the types it cares about.
 - **Making one can fail,** so `Email(input)` and `copy` have `Fail[Invalid]` in the row, as `parseJson` does.
 - **Constants cannot:** `Stay(1, 5)` is checked by the compiler and needs nothing in the row. `Stay(5, 1)` does not compile.
 - **A `value` is a record with one field,** and in JSON it is just that: `"ann@example.com"`. It is useful without rules as well, as nobody mixes up a `value UserId(id: Int)` with a `value OrderId(id: Int)`.

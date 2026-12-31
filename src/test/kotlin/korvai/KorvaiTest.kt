@@ -2495,10 +2495,10 @@ class CheckerTest : KorvaiTest() {
             var left = values
             rows.forEachIndexed { i, p ->
                 val (now, later) = left.partition { match(p, it, null) !== NO_MATCH }
-                assertEquals(now.isNotEmpty(), Exhaustive.useful(rows.take(i), p))
+                assertEquals(now.isNotEmpty(), Exhaustive().useful(rows.take(i), p))
                 left = later
             }
-            assertEquals(left.isEmpty(), Exhaustive.missing(rows) == null)
+            assertEquals(left.isEmpty(), Exhaustive().missing(rows) == null)
             if (left.isEmpty()) covered++
         }
         assertTrue(covered in 100..1400, "$covered")

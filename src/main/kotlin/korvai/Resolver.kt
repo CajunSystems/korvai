@@ -31,9 +31,12 @@ class Module(
     /** Calls of constructors with rules whose arguments are all constants. The compiler checks these, see [Constants]. */
     val constants = LinkedHashSet<Call>()
 
-    /** The types of the program that some rule or `toError` gives as an error, and those that something asks an `Invalid` for, with how and where. */
-    val given = HashSet<TypeDecl>()
+    /** The types of the program that some rule or `toError` gives as an error, with who does, and those that something asks an `Invalid` for, with how and where. */
+    val given = LinkedHashMap<TypeDecl, String>()
     val asked = ArrayList<Triple<TypeDecl, String, Pos>>()
+
+    /** The patterns without a condition of each `match` that has a [TypePat]. Whether they cover all is known when all modules are. */
+    val matches = ArrayList<Pair<Pos, List<Pattern>>>()
 
     val lowered by lazy { Lower(this).also { it.lower() } }
 
@@ -379,6 +382,7 @@ class Resolver(private val module: Module) {
                 if (p.name == "resume" && inClause(s)) error(p.pos, RESUME_TAKEN)
                 s.names[p.name] = mutable
             }
+            is TypePat -> pattern(p.inner, s, mutable, names)
             is TuplePat -> p.items.forEach { pattern(it, s, mutable, names) }
             is ListPat -> (p.items + listOfNotNull(p.rest)).forEach { pattern(it, s, mutable, names) }
             is CtorPat -> {

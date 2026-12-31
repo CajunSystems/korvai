@@ -142,21 +142,24 @@ pub type Json =
 pub record Problem(at: String, error: AnyError)
 pub record Invalid(problems: List[Problem])
 
-// An error of any type that has constructors, no type parameters and no functions in it. A `match` needs the type again:
-//   e.errors[EmailError].forEach { x -> match x { NotAnEmail -> ...; TooLong(n) -> ... } }
+// An error of any type that has constructors, no type parameters and no functions in it. A `match` has a case for each type that
+// the program gives as an error, or ends with _:
+//   match p.error { x: EmailError -> ...; x: RuleError -> p.message }
 pub extern type AnyError
 extern fun Any.toError[E](x: E): AnyError
 extern fun AnyError.to[E](error: AnyError): Option[E]                                 // None if it is of another type
 extern fun Invalid.errors[E](e: Invalid): List[E]                                     // those of this type, in the order of the problems
 extern fun Invalid.describe[E, e](e: Invalid, text: (E) -> String / e): Invalid / e   // with a text for people for each error of this type
 
-pub type RuleError = Broken(rule: String)   // of a rule without `else`
-pub type JsonError =
+// The errors that Korvai gives itself.
+pub type RuleError =
+  | Broken(rule: String)   // of a rule without `else`
   | MissingField
   | Expected(what: String, found: String)
   | Unreadable(reason: String)   // what is no JSON, or no text
-pub type DateError = NoSuchDay | NoSuchTime
-pub record Described(text: String)   // what `describe` makes of an error
+  | NoSuchDay
+  | NoSuchTime
+  | Described(text: String)   // what `describe` makes of an error, or a node of one that this program does not have
 
 // For people to read, as `describe` says it, or else as the error is printed. The first has a line for each problem.
 extern fun Invalid.message(e: Invalid): String
