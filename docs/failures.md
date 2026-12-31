@@ -84,10 +84,8 @@ fun answer(body: String): Answer / {Db, Http} =
 
 Two things are not solved by this:
 
-- **Which record an `Invalid` is about.** The JSON of the user and the JSON of a server both give an `Invalid`. An `Invalid[Signup]` beside an `Invalid[Receipt]` would be one name twice, which the rules above do not
-  allow. `Invalid` could be an exception, as only Korvai makes one and knows for what. But a function that makes an `Email` and a `Stay` by hand would then have `Fail[Invalid[Email] | Invalid[Stay]]`, and its row
-  would change with each record that it makes. So this stays open, and [`p.error.in[Signup]`](rules.md#next-one-match-for-the-errors-of-a-record) stays the smaller way to a complete `match`. `HttpResponse.json` puts
-  the `Invalid` into an `HttpError` already, which keeps those two apart.
+- **Which record an `Invalid` is about.** The JSON of the user and the JSON of a server both give an `Invalid`. An [`Invalid[Signup]`](invalid.md) is designed for that, and not built. Until then `HttpResponse.json` puts
+  the `Invalid` into an `HttpError`, which keeps those two apart.
 - **Layers.** `Fail[ConfigError | StoreError]` tells the callers of a library how it works inside. One type for the library, and `mapFail`, stays the better choice there. The set is for code in between, where a wrapper says nothing new.
 
 ## What people see
@@ -141,7 +139,7 @@ child.krv:3:9: error: the cases do not cover StoreError, and only recover lets a
 | 2 | `Fail[A \| B]`, cases in `recover`, and handlers with a list, in both engines. Done | L |
 | 3 | `mapFail`, `child`, `race`, `fork` and one's own generic functions, with all of the table above as tests. Done | M |
 | 4 | The page about layers, the tour and the guide for agents: when a set, and when a type of one's own | S |
-| 5 | Decide about `Invalid[Signup]` or `in[Signup]`, with real programs | |
+| 5 | `Invalid[Signup]`, instead of `in[Signup]`. Designed in [`invalid.md`](invalid.md), and to be built before step 4 | L |
 
 ## Other ways
 

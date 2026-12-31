@@ -165,7 +165,7 @@ are not settled.
 | --- | --- | --- | --- |
 | 1 | `BadStatus(response)` instead of `BadStatus(status)` | S | Today `orBadStatus` drops the answer, so nobody can read the JSON error of a server afterwards. Also say when it is safe to try again: after `NoConnection` the server never got the request, after `Interrupted` or `TookTooLong` it may have. Check first on which side a timeout while connecting ends up |
 | 2 | Several errors in one row: `Fail[ConfigError \| StoreError]`. **In part there** | L | So that a function that calls two layers does not have to wrap one, see [`failures.md`](failures.md). `recover` has a case for each type that it takes, and the others go on. That works, also with `mapFail`, `child`, `race`, `fork` and one's own generic functions. Left are the guides |
-| 3 | `p.error.in[Signup]`: a `match` that is complete for the errors of one record | M | Today it is complete for [all of the program](rules.md#one-match-for-all-errors). The compiler works out the set from the fields, so neither rows nor subtyping are needed, see [`rules.md`](rules.md#next-one-match-for-the-errors-of-a-record) |
+| 3 | `Invalid[Signup]`: an `Invalid` that says what was not valid | L | Today the broken JSON of our own file and that of a customer are one type, and a `match` has to cover the errors of all of the program. Designed in [`invalid.md`](invalid.md), instead of `p.error.in[Signup]` |
 | 4 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
 
 ## At any time

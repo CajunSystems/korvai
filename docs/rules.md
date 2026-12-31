@@ -187,20 +187,7 @@ errors.krv:2:32: error: match does not cover PhoneError, which Phone gives (sign
 
 ### Next: one match for the errors of a record
 
-Planned, and not there yet. `p.error.in[Signup]` would be an `Option`, with an error that a `Signup` can have, and the compiler would work out which those are from its fields:
-
-```korvai
-fun formText(p: Problem): String = match p.error.in[Signup] {
-  Some(x: EmailError)   -> "Please check your address"
-  Some(x: StayError)    -> "Please check the dates"
-  Some(x: BuiltinError) -> p.message
-  None                  -> text(p)     // no error that a Signup can have
-}
-```
-
-- A new field `phone: Phone` shows this `match`, and a new error of an `Invoice` does not.
-- It is an `Option`, as an `Invalid` does not say which type it came from.
-- The rows stay as they are, and there is no subtyping. That would not help: which errors a `Signup` has depends on its fields, and not on what its errors have in common.
+Planned, and not there yet: an [`Invalid[Signup]`](invalid.md) that says what was not valid. A `match` on its errors has to cover those that a `Signup` can have, and no others.
 
 ### Why the row does not say which errors
 
