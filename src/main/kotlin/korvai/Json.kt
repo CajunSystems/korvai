@@ -24,6 +24,9 @@ private fun StringBuilder.quote(s: String) {
 /** A text that is not JSON, or not the JSON that was expected. Each of [problems] is where it is and a `RuleError`. */
 class JsonProblems(val problems: List<Pair<String, Any?>>) : RuntimeException(null, null, false, false)
 
+/** In the text of a [JsonShape] for what can fail, the name of the type comes after this. The [JsonShape] itself is no part of a program. */
+const val OF = ";="
+
 /** Text, values of the prelude's type `Json`, and values of the types that a [JsonShape] describes. [constructor] finds one by its type and name. */
 class Jsons(private val library: Library, private val constructor: (String, String) -> Ctor?) {
     private val nothing = library.data("JsonNull")
@@ -212,7 +215,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
     /** Makes sense of what [JsonShape.of] gives. */
     private fun shape(text: String): Shape = shapes[text] ?: run {
-        val parts = text.substringBefore(JsonShape.NAME).split(';').map { it.split(',') }
+        val parts = text.substringBefore(OF).split(';').map { it.split(',') }
         val records = parts.drop(1).map { (type, name, kind) -> Record(constructor(type, name)!!, kind[0] == 'v', kind.drop(1).toIntOrNull()) }
         fun shape(code: String): Shape = when (code[0]) {
             'i' -> Plain.INT

@@ -1603,7 +1603,7 @@ class Checker {
             val shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }
             val text = shape.of(t)
             e.shape = text
-            if (e.name != "toJson") lastly += { e.shape = text + JsonShape.NAME + (idOf(con("Invalid", t)) as InvalidId).name }
+            if (e.name != "toJson") lastly += { e.shape = text + OF + (idOf(con("Invalid", t)) as InvalidId).name }
             if (e.name != "toJson") e.checks = shape.checks
         } catch (p: JsonShape.Problem) {
             val type = prune(t)

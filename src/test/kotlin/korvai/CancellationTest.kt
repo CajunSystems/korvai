@@ -201,7 +201,7 @@ class CancellationTest : KorvaiTest() {
             value Two(n: Int) where n < 2
             value Else(n: Int) where n < 1 else Other
             record Three(b: One, a: Else, c: Two)
-            fun three(): Invalid[Any] = recover({ "{\"b\": 5, \"a\": 5, \"c\": 5}".parseJson[Three]; Invalid([]) }) { e -> e }
+            fun three(): Invalid[Three] = recover({ "{\"b\": 5, \"a\": 5, \"c\": 5}".parseJson[Three]; Invalid([]) }) { e -> e }
             value Even(n: Int) where n % 2 == 0
             value Deep(n: Int) where count(n) == n
             fun count(n: Int): Int = if n == 0 { 0 } else { 1 + count(n - 1) }

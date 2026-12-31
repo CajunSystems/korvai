@@ -90,7 +90,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
 
     /** The second of [args] says of what, if it is there. */
     private fun invalid(args: Array<Any?>, e: JsonProblems) =
-        library.data("Invalid", e.problems.map { (at, error) -> library.data("Problem", at, error) }.toPersistentList(), (args.getOrNull(1) as? String)?.let(JsonShape::nameOf) ?: "prelude.String")
+        library.data("Invalid", e.problems.map { (at, error) -> library.data("Problem", at, error) }.toPersistentList(), (args.getOrNull(1) as? String)?.substringAfter(OF) ?: "prelude.String")
 
     private fun lines(invalid: DataV) = list(invalid[0]).map { p -> (p as DataV).let { if (it[0] == "") errorText(it[1]) else "${it[0]}: ${errorText(it[1])}" } }
 
