@@ -112,14 +112,14 @@ class MutationTest : KorvaiTest() {
     fun `random functions without Mutation always give the same`() {
         var pure = 0
         var not = 0
-        for (seed in seeds(600)) {
+        forSeeds(600) { seed ->
             val source = RandomFunctions(Random(seed)).program()
             val module = try {
                 Korvai.load("test.krv", source)
             } catch (e: CompileErrors) {
                 assertTrue(e.errors.all { it.mutation || "Tick" in it.msg }, "seed $seed: $e\n\n$source")
                 not++
-                continue
+                return@forSeeds
             }
             pure++
             val out = ByteArrayOutputStream().also { program(module, Host(PrintStream(it))).runMain() }

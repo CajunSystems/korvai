@@ -18,7 +18,7 @@ class PassingErrorsTest : KorvaiTest() {
     fun `an error gets to the innermost case that takes it`() {
         var passed = 0
         var past = 0
-        for (seed in seeds(300)) {
+        forSeeds(300) { seed ->
             val model = Model(Random(seed))
             val functions = List(3) { model.start(4) }
             val source = model.prefix + model.own.joinToString("") + functions.mapIndexed { i, f -> "fun p$i() = { ${f.text} }\n" }.joinToString("") +

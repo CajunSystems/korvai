@@ -27,7 +27,8 @@ class EndingHandlersTest : KorvaiTest() {
 
     private fun check(place: EndingHandlers.Place) {
         val wrong = mutableListOf<String>()
-        for (seed in seeds(80)) {
+        fun report(): Nothing = throw AssertionError(wrong.joinToString("\n\n"))
+        forSeeds(80) { seed ->
             val source = EndingHandlers(seed, place).program()
             val bytes = ByteArrayOutputStream()
             val out = PrintStream(bytes, true)
@@ -38,9 +39,9 @@ class EndingHandlersTest : KorvaiTest() {
                 out.println(if (e is Exit) Natives.describe(e) else e.toString())
             }
             if (bytes.toString() != "done\n") wrong += "seed $seed, $place prints\n$bytes\n\n$source"
-            if (wrong.size == 5) break
+            if (wrong.size == 5) report()
         }
-        if (wrong.isNotEmpty()) throw AssertionError(wrong.joinToString("\n\n"))
+        if (wrong.isNotEmpty()) report()
     }
 }
 

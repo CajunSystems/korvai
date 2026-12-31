@@ -292,7 +292,7 @@ class JsonTest : KorvaiTest() {
     @Test @Tag(RANDOM)
     fun `no text crashes it`() {
         val parts = listOf("{", "}", "[", "]", ",", ":", "\"", "\\", "\\u00e9", "\\ud800", "1", "-", "0", ".", "e", "+", "true", "null", " ", "a", "\"a\":", "\"id\":1", "\u0000", "😀")
-        for (seed in seeds(1)) {
+        forSeeds(1) { seed ->
             val random = Random(seed)
             val texts = List(3_000) { List(random.nextInt(12)) { parts.random(random) }.joinToString("") }
             val results = run(

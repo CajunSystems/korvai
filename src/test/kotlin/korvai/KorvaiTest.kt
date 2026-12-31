@@ -21,21 +21,30 @@ internal val INTERPRET = isNative || System.getProperty("korvai.interpret") != n
 
 internal fun program(module: Module, host: Host = Host()) = Korvai.program(module, host, INTERPRET)
 
-/** The tag of a test that takes its programs or values from [seeds]. */
+/** The tag of a test that takes its programs or values from [forSeeds]. */
 const val RANDOM = "random"
 
 /** How long each of those tests goes on, for `-Pseconds`. Without that each does as much as in any other run. */
 internal val SECONDS: Long? = java.lang.Long.getLong("korvai.seconds")
 
 /**
- * What a random test makes its programs from. Each run has the same [count] of them, so that it does not fail for something that was there
- * before. `./gradlew test -Pfirst=5000 -Pseconds=60` goes on with others until the time is up, and with 0 seconds that is just one.
+ * Runs [test] with each of the seeds that it makes its programs from. Each run has the same [count] of them, so that it does not fail for
+ * something that was there before. `./gradlew test -Pfirst=5000 -Pseconds=60` goes on with others until the time is up, and with 0 seconds
+ * that is just one. Whatever [test] fails with, the message says for which seed.
  */
-internal fun seeds(count: Int): Sequence<Int> {
-    val first = Integer.getInteger("korvai.first", 0)
-    val seconds = SECONDS ?: return (first until first + count).asSequence()
-    val end = System.nanoTime() + seconds * 1_000_000_000
-    return generateSequence(first) { it + 1 }.takeWhile { it == first || System.nanoTime() < end }
+internal inline fun forSeeds(count: Int, test: (Int) -> Unit) {
+    var seed = Integer.getInteger("korvai.first", 0)
+    val last = seed + count - 1
+    val end = System.nanoTime() + (SECONDS ?: 0) * 1_000_000_000
+    while (true) {
+        try {
+            test(seed)
+        } catch (e: Throwable) {
+            throw if ("seed $seed" in e.message.orEmpty()) e else AssertionError("seed $seed: $e", e)
+        }
+        if (if (SECONDS == null) seed == last else System.nanoTime() >= end) return
+        seed++
+    }
 }
 
 abstract class KorvaiTest {
@@ -2535,7 +2544,7 @@ class CheckerTest : KorvaiTest() {
         }
         var covered = 0
         var all = 0
-        for (seed in seeds(1500)) {
+        forSeeds(1500) { seed ->
             all++
             random = java.util.SplittableRandom(seed.toLong())
             val rows = List(1 + random.nextInt(7)) { pattern(2) }
@@ -4271,7 +4280,7 @@ class DataTest : KorvaiTest() {
     @Test @Tag(RANDOM)
     fun `what is left of a list is a list like any other`() {
         var shared = 0
-        for (seed in seeds(300)) {
+        forSeeds(300) { seed ->
             val random = java.util.SplittableRandom(seed.toLong())
             var mine: Any = listOf(Array(random.nextInt(200)) { it })
             var model = List(list(mine).size) { it as Any? }
@@ -4301,7 +4310,7 @@ class DataTest : KorvaiTest() {
                 assertFailsWith<IndexOutOfBoundsException> { now.subList(-1, 0) }
             }
         }
-        assertTrue(shared > 1000, "$shared")
+        assertTrue(SECONDS != null || shared > 1000, "$shared")
     }
 
     @Test

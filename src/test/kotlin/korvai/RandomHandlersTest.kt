@@ -32,7 +32,7 @@ class RandomHandlersTest : KorvaiTest() {
 
     @Test @Tag(RANDOM)
     fun `many fibers share many handlers`() {
-        for (seed in seeds(60)) {
+        forSeeds(60) { seed ->
             val source = SharedHandlers(seed).program()
             val got = try {
                 output(::program, Korvai.load("test.krv", source))
@@ -117,7 +117,7 @@ class RandomHandlersTest : KorvaiTest() {
     @Test @Tag(RANDOM)
     fun `a schedule is the same run on both engines`() {
         assumeTrue(!INTERPRET, "compares the engines, so only one of them has to run it")
-        for (seed in seeds(60)) {
+        forSeeds(60) { seed ->
             val random = Random(seed)
             val choices = (0 until 60).filter { random.nextInt(3) > 0 }.joinToString(",") { "$it=${random.nextInt(5)}/9" }
             // It fails, so that the report says all that has happened.
@@ -134,7 +134,7 @@ class RandomHandlersTest : KorvaiTest() {
     @Test @Tag(RANDOM)
     fun `random programs do the same on both engines`() {
         assumeTrue(!INTERPRET, "compares the engines, so only one of them has to run it")
-        for (seed in seeds(60)) {
+        forSeeds(60) { seed ->
             val source = RandomHandlers(seed).program(3 + Math.floorMod(seed, 3))
             val module = Korvai.load("test.krv", source)
             val expected = output({ m, h -> Compiled(m, Korvai.prelude, h) }, module)

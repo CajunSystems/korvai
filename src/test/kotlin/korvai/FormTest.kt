@@ -32,7 +32,7 @@ class FormTest : KorvaiTest() {
             else -> part(depth - 1) + part(depth - 1)
         }
         var good = 0
-        for (seed in seeds(3000)) {
+        forSeeds(3000) { seed ->
             random = Random(seed)
             val pattern = part(3)
             val java = java.util.regex.Pattern.compile(pattern)

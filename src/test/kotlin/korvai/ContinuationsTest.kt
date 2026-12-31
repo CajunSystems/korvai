@@ -13,9 +13,9 @@ class ContinuationsTest : KorvaiTest() {
     @Test @Tag(RANDOM)
     fun `resuming, giving up, failing and running out of time do what the model says`() {
         val wrong = mutableListOf<String>()
-        for (seed in seeds(300)) {
+        forSeeds(300) { seed ->
             val (body, source) = Programs(seed).program()
-            val expected = try { Model().run(body) } catch (_: Model.AtTheSameTime) { continue }
+            val expected = try { Model().run(body) } catch (_: Model.AtTheSameTime) { return@forSeeds }
             val got = try { run(source).trim() } catch (e: CompileErrors) { e.errors.joinToString { it.msg } } catch (e: Throwable) { "$e" }
             if (got != expected) wrong += "seed $seed gives\n${got.lines().joinToString(" ")}\ninstead of\n${expected.lines().joinToString(" ")}\n$source"
         }

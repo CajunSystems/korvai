@@ -106,12 +106,12 @@ class OwnHandlersTest : KorvaiTest() {
         var good = 0
         var refused = 0
         var mixed = 0
-        for (seed in seeds(300)) {
+        forSeeds(300) { seed ->
             count++
             val (one, many) = listOf(false, true).map { Maker(seed, it).program() }
             val expected = attempt(many)
             // An own error and one of a callback, of two types, in one row: that is refused, see docs/handlers.md. With a single type it is not.
-            if ("runs it where Fail is" in expected) { mixed++; continue }
+            if ("runs it where Fail is" in expected) { mixed++; return@forSeeds }
             // In which order the functions are checked must not matter.
             val shuffled = one.trim().lines().shuffled(Random(seed)).joinToString("\n", postfix = "\n")
             for (source in listOf(one, shuffled)) attempt(source).let { if (it != expected) fail("seed $seed gives\n$it\ninstead of\n$expected\n$source\n$many") }
