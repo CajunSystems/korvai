@@ -99,6 +99,45 @@ class ContinuationsTest : KorvaiTest() {
     }
 
     @Test
+    fun `what a clause has given up stays that, also if a limit runs out while it cleans up`() {
+        val late = "finally { Clock.sleep(3.seconds); say(5); () }"
+        for (body in listOf(
+            "try { p(4) } $late",
+            "try { scope { join(fork { p(4) }) } } $late",
+            "scope { join(fork { try { p(4) } $late }) }",
+            "try { scope { fork { p(4) }; Clock.sleep(1.hour); 1 } } $late",
+            "try { scope { fork { Clock.sleep(1.millis); p(4) }; 1 } } $late",
+        )) {
+            val prints = "5 = 4 ${if ("1.millis" in body) "3001ms" else "3s"}"
+            fun give(clause: String) = "handle { $body } with O { p(n) -> $clause }"
+            check(prints, "orNone(timeout(1.second) { ${give("n")} })")
+            check(prints, "scope { val t = fork { ${give("n")} }; Clock.sleep(1.second); cancel(t); orNone(joinOption(t)) }")
+            check(prints, "recover({ orNone(timeout(1.second) { ${give("f(n)")} }) }) { e: E -> e.n }")
+        }
+    }
+
+    // On a real clock, the limit can come at any moment of giving up. Both are right then, but nothing in between.
+    @Test
+    fun `a clause gives up just as the limit runs out`() {
+        val late = "finally { Clock.sleep(1.millis) }"
+        val bodies = listOf(
+            "try { q(4) } $late", "try { scope { join(fork { q(4) }) } } $late", "scope { join(fork { try { q(4) } $late }) }",
+            "try { scope { fork { q(4) }; Clock.sleep(1.hour); 1 } } $late",
+        )
+        assertEquals("true", run("""
+            effect Q { q(n: Int): Int }
+            fun spin(end: Instant): Unit / {Clock} = if Clock.now() < end { spin(end) } else { () }
+            fun once(kind: Int, i: Int): Option[Int] / {Clock, Fiber} = timeout(5.millis) {
+              handle { match kind { ${bodies.withIndex().joinToString("; ") { (i, b) -> "${if (i < bodies.size - 1) i else "_"} -> $b" }} } } with Q {
+                q(n) -> { spin(Clock.now() + (3 + i % 5).millis); n }
+              }
+            }
+            fun good(kind: Int, i: Int): Boolean / {Clock, Fiber} = i == 0 || (match once(kind, i) { Some(n) -> n == 4; None -> true }) && good(kind, i - 1)
+            fun main() = println([0, 1, 2, 3].map({ kind -> good(kind, 40) }).all({ ok -> ok }).toString)
+        """).trim())
+    }
+
+    @Test
     fun `what is cut off is not brought back`() =
         check("= -1 3s", "orNone(timeout(1.second) { handle { try { Clock.sleep(1.hour); 1 } finally { Clock.sleep(2.seconds); p(1); () } } with O { p(n) -> 7 } })")
 

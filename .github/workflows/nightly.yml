@@ -54,7 +54,8 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.task }}
-          path: build/test-results/${{ matrix.task }}/*.xml
+          # With the folder of the task: if there is only one artifact, it is downloaded without a folder of its own.
+          path: build/test-results/*/*.xml
 
   # Many threads at once on the scheduler itself. It prints its seeds, but with threads those do not repeat a run.
   stress:

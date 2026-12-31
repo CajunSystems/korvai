@@ -10,9 +10,9 @@ They had to be settled before phase 2, because the checker turns each one into a
 
 - **One instance of each effect per row.** Combine errors with a sum type, using `mapFail` to wrap them. Chosen over a
   row entry per error type because it can be loosened later without breaking most programs. That has happened: one `Fail` can now have
-  [several types](https://cajunsystems.github.io/korvai/errors/), `Fail[A | B]`, without a second entry. A consequence: `join`
-  cannot raise `Fail[Cancelled]` next to a task's own error, so joining a cancelled task is a panic and `joinOption`
-  returns `None`.
+  [several types](https://cajunsystems.github.io/korvai/errors/), `Fail[A | B]`, without a second entry. Joining a
+  cancelled task is a panic all the same, as it is a mistake of the program and no error that every `join` should have in its row.
+  `joinOption` returns `None`.
 - **The other proposals below are adopted**, with these shapes:
   - `Actor[M]` is `receive`, `receiveWithin`, `self` and `watch`; `Actors` is `send` and `spawn`. `watch` belongs with
     `M` because it delivers to the caller's own mailbox: `watch(ref) { event -> message }`.

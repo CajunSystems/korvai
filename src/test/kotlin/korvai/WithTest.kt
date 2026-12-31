@@ -141,7 +141,7 @@ class WithTest : KorvaiTest() {
             "println((handle retry(1, { save(1) }) with _: Bad -> 0).toString)" to "nothing handles Full,",
             "println((handle box({ fail(Box(\"s\")) }) with _ -> 1).toString)" to "performs Fail[Box[String]], but the Fail here is Fail[Box[Int]]",
             "println((handle any[Bad]({ fail(Full(\"s\")) }, { b -> b.n }) with _ -> 1).toString)" to "performs Fail[Full], but the Fail here is Fail[Bad]",
-            "println(closed({ save(2) }).toString)" to "performs Fail[Bad | Full], but the Fail here is Fail[Bad]",
+            "println(closed({ save(2) }).toString)" to "performs Fail[Bad | Full], but the function passed here allows only {Fail[Bad]}",
         )) assertContains(
             assertFailsWith<CompileErrors>(body) {
                 main(body, "$callbacks\nrecord Box[A](a: A)\nfun box[e](f: () -> Int / {Fail[Box[Int]] | e}): Int / e = handle f() with x: Box[Int] -> x.a\n" +

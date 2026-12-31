@@ -366,6 +366,48 @@ NoAnswer
 
 `mapFail(body, f)` runs `body`, and if that fails with `e`, the whole fails with `f(e)`. With several types, `f` needs a case for each: only `recover` lets errors pass.
 
+## When time runs out
+
+A `timeout` that cuts something off is no error, and neither is a fiber that is cancelled. No `recover` sees that. The code just ends there, and only its `finally` blocks run. So whatever comes after the request in this `look` is lost if the limit is first:
+
+```korvai run
+record Customer(name: String)
+type Metric = Found | Lost
+
+fun look(phone: String): Option[Customer] / {Http, Fiber, Clock, Console} = {
+  val found = timeout(2.seconds) {
+    recover({ Some(httpGet("https://crm.example/${phone}").orBadStatus.json[Customer]()) }) { e -> { println("in the body: ${e.message}"); None } }
+  }
+  match found {
+    Some(Some(c)) -> { count(Found); Some(c) }
+    _ -> { count(Lost); None }   // an error, or no time left
+  }
+}
+
+fun count(m: Metric): Unit / {Console} = println("${m}")
+
+fun main() = Runtime.deterministic(seed = 1).run {
+  withHttpAnswers({ request -> {
+    if request.url.contains("slow") { Clock.sleep(1.minute) }
+    if request.url.contains("gone") { fail(NoConnection) }
+    jsonResponse(200, Customer("Ada"))
+  } }) {
+    ["1", "gone", "slow"].forEach { phone -> { look(phone); () } }
+  }
+}
+```
+
+```output
+Found
+in the body: https://crm.example/gone: no connection
+Lost
+Lost
+```
+
+- **Count and log where `timeout` gives its result.** There, nothing gets lost: `None` is a failure too. The slow request above never came to the line in the body.
+- **`finally` is for cleaning up:** what has to happen however the block ends, such as giving back a connection.
+- **Two limits don't help.** If the request has a `timeLimit` a little below the `timeout`, sometimes the one is first and sometimes the other.
+
 ## Which one do I need?
 
 | I want to | Write |
@@ -377,6 +419,7 @@ NoAnswer
 | Answer all of them, as the edge does | `recover` or `handle` with a case for each type, and no `_`, so that a new error does not compile until it has an answer |
 | Go on without a result | `recover({ Some(...) }) { _ -> None }` |
 | Give each mistake in the input its own text | `match p.error`, with a case for each type |
+| Do something however it ends | `try { ... } finally { ... }` |
 | Hide what is below, as a library does | `mapFail({ ... }) { ... }` |
 
 ## What to keep in mind

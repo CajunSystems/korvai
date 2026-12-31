@@ -27,6 +27,8 @@ public final class Region extends Member {
     volatile boolean cancelled;
     /** For the body of a handler: what the clause has failed with that gave it up, or null. Set before it is cancelled. */
     Exit why;
+    /** For the body of a handler: a clause has given it up before anything else ended it. That stays the reason, whatever is cancelled later. */
+    boolean isGivenUp;
     private volatile Members children;
 
     /** Belongs to {@code fiber}. Without a {@code parent} nothing outside can cancel it. */
@@ -115,12 +117,13 @@ public final class Region extends Member {
     /** The same as {@link #cancelled}, but true from the moment that one around it is. */
     boolean isBeingCancelled() { return cancelled || any(Far.CANCELS, r -> r.cancelled); }
 
-    /** The outermost one around this that is cancelled, or this. */
+    /** The outermost one around this that is cancelled, or this, but none around what was given up. */
     Region outermostCancelled() {
         Region[] out = {this};
         any(Far.CANCELS, r -> {
-            if (r.cancelled && r.body == null) out[0] = r;
-            return false;
+            if (!r.cancelled) return false;
+            if (r.body == null) out[0] = r;
+            return r.isGivenUp;
         });
         return out[0];
     }

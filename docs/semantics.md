@@ -115,7 +115,8 @@ demo.krv:9:17: error: this actor can outlive the handler for Log, which it uses
 - **Both wait.** The others are cancelled, and have run their `finally` blocks when `race` returns. So has the body of a `timeout`
   when it gives `None`.
 - **`timeout` hides no failure.** `None` means that the body was cut off, and nothing else. If the body fails or panics in time, so
-  does `timeout`, even if `finally` blocks go on until after the limit. A failure in a `scope` inside the body is that scope's own
+  does `timeout`, even if `finally` blocks go on until after the limit. In the same way, what a clause gives up with in time still counts then,
+  whichever fiber has performed the operation. A failure in a `scope` inside the body is that scope's own
   until it has ended, so if the time is up while it still cleans up, that gives `None`. If a `finally` block crashes because of being
   cut off, that is printed.
 - **A function that lost a `race` cannot fail it.** If it panics after that, the panic is printed, as it is a bug. The same goes for

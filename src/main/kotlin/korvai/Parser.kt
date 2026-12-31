@@ -161,7 +161,8 @@ class Parser(private val toks: List<Token>) {
     /** `where condition else error`, any number of times. */
     private fun rules(c: CtorDecl) {
         val texts = ArrayList<String>()
-        val broken = ArrayList<Expr>()
+        val conditions = ArrayList<String>()
+        val rules = ArrayList<Expr>()
         val errors = ArrayList<Pair<Expr?, Pos>>()
         while (atWhere()) {
             next()
@@ -173,11 +174,12 @@ class Parser(private val toks: List<Token>) {
             errors += error to at
             val made = if (error != null) hidden("asError", at, error) else hidden("brokenRule", at, Lit(text, at))
             texts += written(from, p)
-            broken += If(condition, ListExpr(emptyList(), condition.pos), ListExpr(listOf(made), at), condition.pos)
+            conditions += text
+            rules += Lambda(emptyList(), If(condition, ListExpr(emptyList(), condition.pos), ListExpr(listOf(made), at), condition.pos), condition.pos)
         }
         c.rules = texts
         c.errors = errors
-        c.check = made("${c.name}\$check", c, c.params.map { Param(it.name, it.type, null, it.pos) }, ListExpr(broken, c.pos))
+        c.check = made("${c.name}\$check", c, c.params.map { Param(it.name, it.type, null, it.pos) }, hidden("broken", c.pos, Lit(conditions.joinToString("\n"), c.pos), ListExpr(rules, c.pos)))
     }
 
     private fun make(c: CtorDecl, params: List<Param>) {

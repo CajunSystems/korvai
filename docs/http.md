@@ -47,14 +47,16 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 - **`main` has a default handler, tests do not.** A test that forgets one does not compile. `withHttpOnNetwork { ... }` asks for the real one.
 - **A response knows the URL** that was asked for, as `response.json[A]()` needs it for its `HttpError`.
 - **`httpPostJson(url, value)` takes a `Json`.** Only the caller knows the type of the value, so the compiler adds `.toJson` to it there.
-- **A server that is not there** needs a handler of the test's own, `httpSend(_) -> resume(HttpFailed(NoConnection))`. `withHttpAnswers` could not say it by failing, as
-  a row has one `Fail`, and that is the one of the test.
+- **A server that is not there** is `withHttpAnswers({ _ -> fail(NoConnection) }) { ... }` in a test, and the same goes for each other `HttpProblem`. Any other error of the answer is one of the test.
 - **A deterministic run** panics without a handler, as with files.
 - **Headers are a list of pairs,** as one name may come several times. `httpPostJson` sets `Content-Type`, unless the program gives one.
 - **Whole bodies**, up to a limit of 100 MB. Streams come later, for files and HTTP together.
 - **30 seconds for a request**, from connecting to the last byte, and then `TookTooLong`. `timeLimit = 5.minutes` sets another one. The first design had no limit, but a
   program that forgets one would wait for ever for a server that does not answer. Connecting has 10 seconds of it, and then it is `NoConnection`. `timeout` around
   several requests works too. A handler of a test gets the `timeLimit` with the request, but nobody measures it there: it can answer `HttpFailed(TookTooLong)`.
+- **A request inside a `timeout`** has two limits, and if the outer one is first, there is no `HttpError`: the code after the request does not run any more. So count and log failures where the
+  `timeout` gives its result, as `None` is one of them too. A `timeLimit` just below the other one is not safe: with 290 ms in 300 ms, up to 17 of 40 failures were lost. See
+  [When time runs out](https://cajunsystems.github.io/korvai/errors/#when-time-runs-out).
 - **Redirects are followed**, but not from https to http. Another server, or another port of the same one, gets neither `Authorization` nor `Cookie`. It does get
   all other headers, so a key in a header such as `X-Api-Key` goes along.
   `Content-Type` and the like stay behind when a POST becomes a GET, and after five redirects the next one is the response.
@@ -77,6 +79,10 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 - **`NoConnection` is a promise.** A redirect to a server that is not there is `Interrupted`, as the first one has the request.
 - **A `timeLimit` below 10 seconds can end while it still connects.** That is `TookTooLong`, although nobody has the request: the client does not say how far it came, and
   the cautious answer is the right one.
+
+- **An actor that waits before it tries again holds up its mailbox.** With a server that is down, the records of 30 seconds took half an hour. Better leave the server alone for a while and put aside what
+  comes meanwhile: [`examples/breaker.krv`](../examples/breaker.krv) keeps that in the state of the actor. It is an example and not a function of the library, as each program needs other numbers and
+  does something else with what it could not send.
 
 ## Measured
 

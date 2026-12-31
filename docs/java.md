@@ -130,8 +130,8 @@ A method that declares checked exceptions needs `Fail[JavaError]`; without it `k
 pub record JavaError(kinds: List[String], message: String)   // the exception's class, then the classes it extends
 ```
 
-It is plain data, so it can be matched, and sent to other nodes. One `Fail` per row still holds:
-[`mapFail`](https://cajunsystems.github.io/korvai/errors/) turns it into the program's own error.
+It is plain data, so it can be matched, and sent to other nodes. It can stand next to the program's own errors, as in `Fail[JavaError | OrderError]`, or
+[`mapFail`](https://cajunsystems.github.io/korvai/errors/#one-type-for-a-library) turns it into one of them.
 
 ## The effects `Java` and `Blocking`
 

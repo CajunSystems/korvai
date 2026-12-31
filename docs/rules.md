@@ -39,8 +39,17 @@ Whoever has a `Signup` has a good one. No function that takes one checks it agai
 - **All rules of one record or value give the same type,** and if one has an `else`, all have. Records inside have their own.
 - **A rule is pure.** It cannot print, wait, fail or ask a server, and the checker says so if it tries. "This address is not taken yet" is
   no rule, as it can be true now and false in a second.
-- **All rules are asked, whatever the others say.** One that counts on another has to say so itself: `where n != 0 && 10 / n > 2`. In JSON, a record is only
-  asked if all that is inside it is good.
+- **All rules are asked, whatever the others say.** In JSON, a record is only asked if all that is inside it is good.
+- **A rule that panics is broken.** The fields often come from outside, and no request may end a server. So one rule can count on another:
+
+  ```korvai
+  record Ratio(n: Int)
+    where n != 0 else Zero
+    where 10 / n > 2 else Small
+  ```
+
+  For `n = 0` the second rule divides by zero. As the first one says what is wrong, the only error is `Zero`. If no other rule is broken, it is `Broken("10 / n > 2: division by zero")`, so that
+  nobody takes the record for good. That also goes for a rule that needs more stack than there is.
 - **Ready-made rules are ordinary functions:** `where text.size <= 80`, `where text.isEmail`, or one of your own.
 - **`where` and `value` are no new keywords.** A field can still have those names.
 
@@ -207,7 +216,7 @@ fun formText(p: Problem[Signup]): String = match p.error {
   the record, or fails. So the rest of the compiler and the runtime see ordinary functions.
 - **The checker** lets the program call the second one, and so adds `Fail[Invalid[Email]]` to the constructor unless all arguments are constants: literals, and
   lists and records of them.
-- **Constants** are run by the interpreter, which is in the compiler already, with a limit on steps. A rule that divides by zero there, or does not end, is an error
+- **Constants** are run by the interpreter, which is in the compiler already, with a limit on steps. A rule that does not end is an error
   when compiling.
 - **JSON** gets the first functions along with the description of the type. Problems are in the order of the text, and there are 20 at most.
 - **Nodes** compare the text of the rules, without spaces and comments. A function that a rule calls is not part of that: when `isShort` changes and `where isShort(text)` does not,

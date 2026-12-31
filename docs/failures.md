@@ -96,15 +96,17 @@ One thing is not solved by this:
 start.krv:9:37: error: save performs Fail[StoreError], but 'start' allows only {Fail[ConfigError]}
    = fix: write Fail[ConfigError | StoreError], or handle it here
 
-show.krv:4:3: error: the body can fail with ConfigError and StoreError, so 'e' has no type
-   = fix: write a case for each, such as x: ConfigError -> ...
+show.krv:4:3: error: 'e' has no type, as it can be ConfigError | StoreError
+   = fix: write a case for each, as in x: ConfigError -> ...
 
-show.krv:6:5: error: the body never fails with HttpError
+show.krv:6:5: error: nothing here fails with HttpError, only with StoreError
    = fix: take this case out
 
 child.krv:3:9: error: the cases do not cover StoreError, and only recover lets an error pass
    = fix: add a case for x: StoreError, or end with _
 ```
+
+The hint names `mapFail` only where one `Fail` cannot have both: for two of the same type, such as `Bad[Int]` and `Bad[String]`, for a tuple, and for a type parameter.
 
 ## Trying to break it
 

@@ -29,13 +29,13 @@ All have `{Files, Fail[FileError]}` in their row.
 | | |
 | --- | --- |
 | `readText(path): String`, `readBytes(path): Bytes` | The whole file. Bytes that are not UTF-8 are a failure of `readText`, not question marks |
-| `writeText(path, text)`, `writeBytes(path, bytes)` | Makes the file, or replaces what is in it |
-| `appendText(path, text)` | Makes the file if it is not there |
+| `writeText(path, text)`, `writeBytes(path, bytes)` | Makes the file, or replaces what is in it. Its folder has to be there: `Missing` means that one here |
+| `appendText(path, text)` | Makes the file if it is not there, but not its folder |
 | `listFolder(path): List[String]` | Names without the path, sorted |
 | `fileInfo(path): Option[FileInfo]` | `None` if nothing is there. Otherwise its size, which is 0 for a folder, and whether it is one |
 | `createFolder(path)` | Also those above it, which stay if a later one fails. Fine if it is there already |
 | `deleteFile(path)` | A file or an empty folder. A failure if nothing is there |
-| `moveFile(from, to)` | Replaces a file at `to`, but not a folder |
+| `moveFile(from, to)` | Replaces a file at `to`, but not a folder. The folder of `to` has to be there |
 
 ```korvai
 record FileError(path: String, problem: FileProblem)

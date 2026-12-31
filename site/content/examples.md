@@ -58,6 +58,14 @@ Reads a file of links and asks the servers which do not work. The tests need nei
 {{examples/links.krv}}
 ```
 
+## breaker.krv
+
+An actor sends records to a server. While that is down, it puts them aside instead of asking for each one.
+
+```korvai
+{{examples/breaker.krv}}
+```
+
 ## stock.krv
 
 Keeps stock in a database through JDBC. To run it, give it the jar of one: `--class-path h2.jar`.

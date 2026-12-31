@@ -1,0 +1,57 @@
+// Sends records to a server from an actor, and leaves a server alone that is down.
+//
+// An actor that waits before it tries again holds up everything behind it in its mailbox. With a record each 100 ms and 6 s of
+// waiting for each, half a minute without the server takes half an hour to catch up. So this one keeps in its state since when the
+// server has not answered, and puts records aside without asking until it is time for the next try.
+//
+//   korvai test examples/breaker.krv
+
+record Call(id: Int, seconds: Int)
+
+type Msg = Finished(call: Call) | Aside(replyTo: Ref[List[Call]])
+
+// `fails` counts those in a row. After three, nobody asks the server before `until`.
+type Breaker = Closed(fails: Int) | Open(until: Instant)
+
+fun writer(breaker: Breaker, aside: List[Call]): Unit / {Actor[Msg], Actors, Http, Clock} = match receive() {
+  Aside(replyTo) -> { send(replyTo, aside); writer(breaker, aside) }
+  Finished(call) -> match breaker {
+    Open(until) if Clock.now() < until -> writer(breaker, aside.append(call))
+    _ -> if sent(call) { writer(Closed(0), aside) } else { writer(after(breaker), aside.append(call)) }
+  }
+}
+
+// One that was open has let a single record through, so one failure is enough.
+fun after(breaker: Breaker): Breaker / {Clock} = match breaker {
+  Closed(fails) if fails < 2 -> Closed(fails + 1)
+  _ -> Open(Clock.now() + 30.seconds)
+}
+
+fun sent(call: Call): Boolean / {Http} =
+  recover({ httpPostJson("https://reports.example/calls", call, timeLimit = 2.seconds).orBadStatus; true }) { _ -> false }
+
+fun main() = {
+  val calls = spawn("writer") { writer(Closed(0), []) }
+  [Call(1, 40), Call(2, 7)].forEach { call -> send(calls, Finished(call)) }
+  println(recover({ "${ask(calls, { r -> Aside(r) }, 10.seconds).size} put aside" }) { e: AskError -> "${e}" })
+}
+
+test "a server that is down is asked a few times, and holds nobody up" {
+  Runtime.deterministic(seed = 1).run {
+    var asked = 0
+    val up = Clock.now() + 1.minute
+    withHttpAnswers({ _ -> {
+      asked = asked + 1
+      if Clock.now() < up { fail(NoConnection) } else { HttpResponse(200) }
+    } }) {
+      scope {
+        val calls = spawn("writer") { writer(Closed(0), []) }
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].forEach { id -> { send(calls, Finished(Call(id, 60))); Clock.sleep(6.seconds) } }
+        val aside = recover({ ask(calls, { r -> Aside(r) }, 1.second) }) { e: AskError -> [] }
+        // Three tries, one after half a minute, and after another half the server is there again.
+        assert(aside.map({ call -> call.id }) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+        assert(asked == 6)
+      }
+    }
+  }
+}
