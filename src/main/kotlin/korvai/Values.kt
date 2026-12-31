@@ -207,6 +207,19 @@ fun brief(v: Any?, nested: Boolean = false, limit: Int = 1_000): String {
     return if (out.length < limit) out.toString() else out.take(limit).toString() + "..."
 }
 
+/** Each key of [map] and then its value. */
+fun keysAndValues(map: Map<*, *>) = object : Iterator<Any?> {
+    private val entries = map.entries.iterator()
+    private var of: Map.Entry<*, *>? = null
+
+    override fun hasNext() = of != null || entries.hasNext()
+    override fun next(): Any? {
+        val e = of ?: return entries.next().also { of = it }.key
+        of = null
+        return e.value
+    }
+}
+
 /** What is still to be printed of a value: its [items], and then [end]. Those of a map are its keys and values in turn. */
 private class Open(val items: Iterator<Any?>, val end: String, val isMap: Boolean = false) {
     var printed = 0
@@ -227,7 +240,7 @@ private fun print(v: Any?, nested: Boolean, out: StringBuilder, limit: Int) {
                 if (v.size > 0) start("(", if (v.ctor.type == INVALID) listOf(v[0]).iterator() else v.fields.iterator(), ")")
             }
             is PersistentList<*> -> start("[", v.iterator(), "]")
-            is PersistentMap<*, *> -> start("Map(", v.entries.flatMap { listOf(it.key, it.value) }.iterator(), ")", isMap = true)
+            is PersistentMap<*, *> -> start("Map(", keysAndValues(v), ")", isMap = true)
             else -> out.append(plain(v, nested))
         }
     }

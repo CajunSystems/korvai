@@ -1154,6 +1154,23 @@ class RuntimeSchedulerTest : RuntimeTest() {
         assertTrue(region.cancelled)
     }
 
+    /** Each time the first one has failed, but not cancelled the others yet. */
+    @Test
+    fun `joining the second fiber that fails is no failure of its own`() {
+        suspend fun Do.first() {
+            val group = call { it.env.group() } as Group
+            Group::class.java.getDeclaredField("outcome").apply { isAccessible = true }.set(group, Panic("the first", null))
+        }
+        gives(Crashed("the first")) { scope { first(); join(fork { fail("second") }) } }
+        gives(Crashed("the first")) { scope { first(); val t = fork { sleep(1); fail("second") }; scope { join(t) } } }
+        gives(Crashed("the first")) { scope { first(); val t = fork { sleep(1); fail("second") }; timeout(1000) { fork { join(t) }; join(t) } } }
+        // A `finally` block goes on.
+        always({ r -> scope { first(); val t = fork { sleep(1); fail("second") }; ensuring({ r.say(joinOption(t)); r.say("end") }) { join(t) } } }) {
+            assertEquals(listOf<Any?>(null, "end"), it.out)
+            assertEquals(Crashed("the first"), it.result)
+        }
+    }
+
     @Test
     fun `calls nested deeper than any stack`() {
         assertEquals(1_000_000, live(2) { call(Count(1_000_000, 100_000)) }.result)
