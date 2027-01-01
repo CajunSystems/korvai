@@ -175,6 +175,8 @@ class CancellationTest : KorvaiTest() {
     )
 
     /** These cannot be in a deterministic run. They are not combined with each other, as none of them can be in another one. */
+    /** What `serve` answers, and who leaves before it does, is in HttpServerTest. */
+    private val serving = "recover({ serve(0) { _ -> HttpResponse(200) } }) { _: Exit -> () }"
     private val liveWaits = mapOf(
         "a deterministic run that uses a handler around it" to "handle Runtime.deterministic(1).run { op() } with Op { op() -> { long(); resume(1) } }",
         "fibers of a deterministic run that use a handler around it" to
@@ -182,6 +184,7 @@ class CancellationTest : KorvaiTest() {
         "a server that does not answer" to request("/slow"),
         "the rest of an answer" to request("/stuck"),
         "a server that another one sent it on to" to request("/to?/slow"),
+        "a server that nobody asks" to "{ $serving; 1 }",
         "a search" to "{ forAllSeeds(1_000_000_000) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) } } }; 1 }",
     )
     private val liveEnds = mapOf(
@@ -191,6 +194,7 @@ class CancellationTest : KorvaiTest() {
     )
     private val liveCleanups = mapOf(
         "a deterministic run" to "Runtime.deterministic(1).run { par([1, 2]) { _ -> Clock.sleep(1.second) }; () }",
+        "a server" to "{ timeout(2.millis) { $serving }; () }",
         "a request over the network" to "{ val status = ${request("/hello")}; if status != 200 { note(\"wrong\") } }",
         "a file" to "withFilesOnDisk { recover({ listFolder(\"\"); () }) { _: FileError -> note(\"wrong\") } }",
     )
@@ -253,7 +257,7 @@ class CancellationTest : KorvaiTest() {
     private fun table(cases: Map<String, String>, param: String) = "[\n" + cases.entries.joinToString(",\n") { (name, code) -> "(\"$name\", { $param$code })" } + ",\n]"
 
     private fun source(live: Boolean, main: String): String {
-        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]${if (live) ", Blocking" else ""}}"
+        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]${if (live) ", Blocking, HttpServer" else ""}}"
         return """
             effect Log { note(s: String): Unit; drop(s: String): Unit; seen(s: String): Boolean }
             effect Quit { quit(): Int }
@@ -306,7 +310,7 @@ class CancellationTest : KorvaiTest() {
               try {
                 try { note("in"); wait(); note("late"); 1 } finally { note("a"); cleanup(); note("b") }
               } finally { note("c") }
-            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock${if (live) ", Blocking" else ""}} = {
+            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock${if (live) ", Blocking, HttpServer" else ""}} = {
               var log = []
               handle {
                 handle (recover({ end({ work(wait, cleanup) }); 0 }) { _ -> 0 }) with Quit { quit() -> 0 }

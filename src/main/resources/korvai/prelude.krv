@@ -469,6 +469,14 @@ extern fun HttpResponse.text(r: HttpResponse): String / {Fail[HttpError]}
 extern fun HttpResponse.json[A](r: HttpResponse): A / {Fail[HttpError]}                  // as parseJson: response.json[Order]()
 extern fun HttpResponse.orBadStatus(r: HttpResponse): HttpResponse / {Fail[HttpError]}   // itself if the status is from 200 to 299
 
+// What a server needs of a request. Empty parts of a path are left out, so /orders/ is the same as /orders. A name that comes several
+// times in a query or a form counts once, with its first value. Checked as a record: request.query.toRecord[Search]()
+extern fun HttpRequest.header(r: HttpRequest, name: String): Option[String]
+extern fun HttpRequest.path(r: HttpRequest): List[String]
+extern fun HttpRequest.query(r: HttpRequest): Map[String, String]
+extern fun HttpRequest.form(r: HttpRequest): Map[String, String]   // the body of an HTML form
+extern fun HttpRequest.json[A](r: HttpRequest): A / {Fail[Invalid[A]]}
+
 // As with files, only a handler has to do with the operation, and programs call the functions below.
 pub type HttpResult = HttpOk(response: HttpResponse) | HttpFailed(problem: HttpProblem)
 pub effect Http {
@@ -496,11 +504,14 @@ pub fun httpPutJson(url: String, value: Json, headers: List[(String, String)] = 
   httpPut(url, value.toText.toBytes, sayJson(headers), timeLimit)
 pub fun jsonResponse(status: Int, value: Json, headers: List[(String, String)] = []): HttpResponse =
   HttpResponse(status, sayJson(headers), value.toText.toBytes)
+pub fun textResponse(status: Int, text: String, headers: List[(String, String)] = []): HttpResponse =
+  HttpResponse(status, sayType(headers, "text/plain; charset=utf-8"), text.toBytes)
 
-fun sayJson(headers: List[(String, String)]): List[(String, String)] =
+fun sayJson(headers: List[(String, String)]): List[(String, String)] = sayType(headers, "application/json")
+fun sayType(headers: List[(String, String)], what: String): List[(String, String)] =
   match HttpResponse(0, headers).header("Content-Type") {
     Some(_) -> headers
-    None -> headers.append(("Content-Type", "application/json"))
+    None -> headers.append(("Content-Type", what))
   }
 
 // Runs the body with the network. `main` has it anyway, but a test has to ask for it.
@@ -513,6 +524,42 @@ extern fun networkHttpSend(request: HttpRequest): HttpResult / {Blocking}
 pub fun withHttpAnswers[A, e](answer: (HttpRequest) -> HttpResponse / {Fail[HttpProblem] | e}, body: () -> A / {Http | e}): A / e = handle body() with Http {
   httpSend(request) -> resume(recover({ HttpOk(answer(request)) }) { problem: HttpProblem -> HttpFailed(problem) })
 }
+
+// Listening for requests. Nothing can handle it: a test calls the function that answers them, or asks it with withHttpAnswers.
+pub effect HttpServer { }
+
+pub record ServerLimits(
+  maxBody: Int = 1000000,   // in bytes, for which there is a 413
+  maxHeaders: Int = 16384,
+  maxConnections: Int = 10000,
+  requestTime: Duration = 30.seconds,   // until all of a request is there, and for a client to take some of the response
+  idleTime: Duration = 60.seconds,      // for which a connection stays open without another request
+  stopTime: Duration = 10.seconds,      // for what is being answered when the process is asked to end
+)
+
+// Answers each request in a fiber of its own, until the process is asked to end or this is cancelled. If a client leaves, its fiber is
+// cancelled. A panic is a 500 for the client, and is printed. Other computers only reach it with host = "0.0.0.0".
+pub fun serve[e](port: Int, answer: (HttpRequest) -> HttpResponse / e, host: String = "127.0.0.1", limits: ServerLimits = ServerLimits()): Unit / {HttpServer, Fiber, Fail[Exit] | e} = {
+  val server = httpListen(httpAddress(host), port, limits)
+  try { scope { answerAll(server, answer) } } finally { httpClose(server) }
+}
+
+fun answerAll[e](server: HttpListening, answer: (HttpRequest) -> HttpResponse / e): Unit / {HttpServer, Fiber | e} = match httpNext(server) {
+  Some(asked) -> {
+    fork { httpAnswer(asked, answer) }
+    answerAll(server, answer)
+  }
+  None -> ()
+}
+
+extern type HttpListening
+extern type HttpAsked
+extern type HttpAddress
+extern fun httpAddress(host: String): HttpAddress / {HttpServer, Fail[Exit]}
+extern fun httpListen(address: HttpAddress, port: Int, limits: ServerLimits): HttpListening / {HttpServer, Fail[Exit]}
+extern fun httpNext(server: HttpListening): Option[HttpAsked] / {HttpServer}
+extern fun httpAnswer[e](asked: HttpAsked, answer: (HttpRequest) -> HttpResponse / e): Unit / {HttpServer | e}
+extern fun httpClose(server: HttpListening): Unit
 
 // ---- Files ----
 

@@ -140,14 +140,19 @@ class FilesTest : KorvaiTest() {
     @Test
     fun `files in a finally block`() {
         // With the disk around the run too, as a deterministic one cannot have it inside.
+        val decls = "fun await(path: String): Unit / {Files, Clock} = recover({ readText(path); () }) { _: FileError -> { Clock.sleep(1.millis); await(path) } }"
         for (runtime in listOf("Runtime.live", "Runtime.deterministic(1)")) for (n in listOf("1", "2")) {
             val name = "$base/${runtime.length}-$n"
+            // It ends once that fiber is in there: one that is cancelled before it has begun has nothing to clean up.
             assertEquals("a b", main("""
                 withFilesOnDisk { $runtime.run {
-                  timeout(5.millis) { par([1, 2, 3]) { i -> try { Clock.sleep(1.minute) } finally { if i == $n { recover({ writeText("$name", "a"); Clock.sleep(2.millis); appendText("$name", " b") }) { e -> println(e.toString) } } } } }
+                  race([
+                    { par([1, 2, 3]) { i -> try { if i == $n { recover({ writeText("$name-in", "") }) { e -> println(e.toString) } }; Clock.sleep(1.minute) } finally { if i == $n { recover({ writeText("$name", "a"); Clock.sleep(2.millis); appendText("$name", " b") }) { e -> println(e.toString) } } } }; () },
+                    { await("$name-in") },
+                  ])
                   println(recover({ readText("$name") }) { e -> e.toString })
                 } }
-            """))
+            """, decls))
         }
     }
 

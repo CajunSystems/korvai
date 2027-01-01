@@ -36,6 +36,7 @@ public final class Live extends Scheduler {
     volatile Driver driver;
     /** Those that are not over. */
     final Set<Job> jobs = ConcurrentHashMap.newKeySet();
+    final Set<HttpServer> servers = ConcurrentHashMap.newKeySet();
     /** Those that have not ended. Also the lock for {@link #shutdown}, so that none of them is missed. */
     private final HashSet<Started> programs = new HashSet<>();
 
@@ -93,9 +94,33 @@ public final class Live extends Scheduler {
         return program;
     }
 
+    /**
+     * For a process that is asked to end, from a thread that it waits for: has the servers answer what they were asked, and the program end
+     * as it does when they have. There is a limit, as it may have other things to do that never end.
+     */
+    public void stopServers() {
+        long limit = 0;
+        for (HttpServer s : servers) {
+            s.stop();
+            limit = Math.max(limit, s.limits.stopping());
+        }
+        if (limit == 0) return;
+        long deadline = System.nanoTime() + limit + LAST_WORDS, left;
+        synchronized (programs) {
+            while (!shutdown && !programs.isEmpty() && (left = deadline - System.nanoTime()) > 0) try {
+                programs.wait(Math.max(1, left / 1_000_000));
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private static final long LAST_WORDS = 2_000_000_000L;
+
     void ended(Started program) {
         synchronized (programs) {
             programs.remove(program);
+            programs.notifyAll();
         }
     }
 

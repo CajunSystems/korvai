@@ -24,7 +24,7 @@ import kotlinx.collections.immutable.ExtensionsKt;
 public final class Operations {
     private Operations() { }
 
-    private static Object perform(Ctx cx, String what, Pos pos, Body op) {
+    static Object perform(Ctx cx, String what, Pos pos, Body op) {
         cx.at = pos;
         try {
             return cx.point(what, pos) ? cx.defer(what, pos, op) : op.run(cx);

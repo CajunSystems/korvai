@@ -698,6 +698,49 @@ ok    a shop that is full
 - **Redirects are followed,** but not from https to http. Another server gets neither `Authorization` nor `Cookie`, but all other headers.
 - **A test has to say what the server answers,** with `withHttpAnswers`. `{ _ -> fail(NoConnection) }` is a server that is not there. `withHttpOnNetwork { ... }` asks a real one.
 
+### A server
+
+`serve(8080)` answers requests. The first function here is the edge, where each error becomes a response. The second says what there is, and may fail:
+
+```korvai test
+record NewOrder(item: String, count: Int) where count > 0
+type ShopError = NoSuchOrder(id: String)
+
+fun answer(request: HttpRequest): HttpResponse = recover({ shop(request) }) {
+  e: ShopError -> match e { NoSuchOrder(id) -> textResponse(404, "there is no order ${id}") }
+  e: Invalid[NewOrder] -> textResponse(400, e.message)
+}
+
+fun shop(request: HttpRequest): HttpResponse / {Fail[ShopError | Invalid[NewOrder]]} =
+  match (request.method, request.path) {
+    ("POST", ["orders"]) -> jsonResponse(201, request.json[NewOrder]())
+    ("GET", ["orders", id]) -> fail(NoSuchOrder(id))
+    _ -> textResponse(404, "there is nothing here")
+  }
+
+fun main() = serve(8080) { request -> answer(request) }
+
+test "an order needs a number" {
+  val response = answer(HttpRequest("POST", "/orders", body = "{\"item\": \"tea\", \"count\": 0}".toBytes))
+  assert(response.status == 400)
+}
+```
+
+```output
+ok    an order needs a number
+1 passed, 0 failed
+```
+
+- **The function that answers cannot fail.** If you forget an error, the program does not compile, as one bad request would end the server for everybody.
+- **`request.path`** is a list, for `match`. `request.query` and `request.form` are maps, and `request.query.toRecord[Search]()` checks one. `request.json[NewOrder]()` reads the body.
+- **Each request has its own fiber.** They share the handlers around `serve`, such as one for a database. If a client leaves, its request is cancelled and its `finally` blocks run.
+- **A crash is a 500** for that client and is printed for you. The server goes on.
+- **A test needs no port.** It calls `answer`, or asks it with `withHttpAnswers(answer) { ... }`.
+- **Only this computer can reach it,** until you write `serve(8080, answer, host = "0.0.0.0")`.
+- **It has [limits](https://github.com/CajunSystems/korvai/blob/main/docs/http.md#limits)** for large bodies, slow clients and the number of connections. When the process is asked to end, it answers what it was asked first.
+
+[`orders-server.krv`](examples.md#orders-serverkrv) is a whole one.
+
 ## Java
 
 A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Blocking` in its row, or `Java` if it never waits for anything, which only a [list of classes](java.md) can have:
