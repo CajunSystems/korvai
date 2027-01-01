@@ -27,21 +27,35 @@ orders/
 
 ## Why there is no lock file
 
-Others need one as a manifest says "1.2 or later", and something has to remember what that was. Here a library from git will be pinned by its commit, in the manifest itself. A commit is a hash of all
+Others need one as a manifest says "1.2 or later", and something has to remember what that was. Here a library from git is pinned by its commit, in the manifest itself. A commit is a hash of all
 that is in it, also of the `korvai.toml` of that library, which pins what it needs in turn. So one file settles everything. A library in a folder is not pinned: it is there to be changed
 together with the project.
 
 ## What a library can do
 
 Its functions say so in their rows, and it cannot hide it: one that reads a file without `Files` in its row does not compile, also if it does so in `Runtime.live`. So nobody has to read its source to know whether
-it uses the network. `add` and `update` are to show it, and what changed.
+it uses the network. `korvai add` shows it, and `korvai update` what changed.
+
+## Libraries from git
+
+- **The name is not on the command line,** as a library has only its own: `korvai add <repository>` reads it from there.
+- **The commit decides.** The version next to it is for people and for `update`. If a tag is another commit by now, `update` says so and stays with the one that is pinned.
+- **A commit is a folder** in `~/.korvai/libraries`, with its name, and without the history. It gets there in one step, when it is complete, so several commands can need it at the same time. All projects share it.
+  Nobody looks at it again, so do not edit it there.
+- **Downloading runs nothing:** no hooks, also not those that somebody has for all repositories, no submodules, and no links, which could lead out of the folder. A library from git cannot name folders
+  or jars outside of its repository.
+- **Git itself gets it,** so private repositories work as they do for its user. It is never allowed to ask for a password, as a tool may be waiting for it. An address with a password in it is an error, as others read the
+  manifest.
+- **`add` works when the project does not,** as two versions of a library are solved with it.
+- **Only the line of the library changes** in a manifest. Comments and all else stay as people wrote them.
+- **A built program is the same wherever it is built:** in what it says about errors, files are called `src/main.krv` and `csv-3f2a9c4/src/csv.krv`, and not after the folder of somebody's home.
 
 ## Steps
 
 | | Step | State |
 | --- | --- | --- |
 | 1 | The manifest, with libraries in folders and jars in files, and commands that need no file | Done |
-| 2 | Libraries from git, pinned by their commit, and `korvai add` and `update`, which show their effects | |
+| 2 | Libraries from git, pinned by their commit, and `korvai add` and `update`, which show their effects | Done |
 | 3 | Jars from Maven, pinned by hash | |
 | 4 | A version policy for the language and the JDK, a guide, and an example project | |
 

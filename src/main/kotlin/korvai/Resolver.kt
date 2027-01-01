@@ -16,6 +16,9 @@ class Module(
     /** Belongs to a library of Korvai, and not to the project itself. */
     var foreign = false
 
+    /** What a built program calls a file in what it says about itself, so that it is the same wherever it was built. */
+    var place: (String) -> String = { it }
+
     /** What is wrong with its types if that is only that `Mutation` is missing: who shares a `var` comes first. */
     var unsaid = emptyList<KorvaiError>()
 

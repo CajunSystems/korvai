@@ -215,6 +215,11 @@ in a project, without a file:
   build                   compile src/main.krv to a jar in the folder of the project
   why <Effect>            ask about src/main.krv
 
+  add <repository>        use a library from git, in its newest version: writes it into korvai.toml
+  add --version <tag> <repository>  the same, in that version, which can also be a commit
+  add <folder>            use a library that is in a folder
+  update [name]...        take the newest versions of these libraries from git, or of all
+
   agents                  put the guide for AI agents into AGENTS.md and CLAUDE.md of the current folder
   agents --check          only list those of the two that do not have the guide of this korvai
   agents --print          print the guide
@@ -280,7 +285,7 @@ private fun options(args: Array<String>): Options? {
     return if (files.size > 1) null else files.firstOrNull().let { Options(command, it, json, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath).jars, args.drop(i)) }
 }
 
-private fun printErrors(errors: List<KorvaiError>) {
+internal fun printErrors(errors: List<KorvaiError>) {
     for (e in errors) {
         System.err.println(e.message)
         val line = File(e.pos.file).takeIf { it.isFile }?.readLines()?.getOrNull(e.pos.line - 1) ?: continue
@@ -455,6 +460,7 @@ fun main(args: Array<String>) {
         end(if (well) 0 else 1)
     }
     if (args.firstOrNull() == "fmt") end(fmt(args.drop(1)))
+    if (args.firstOrNull() in setOf("add", "update")) end(Dependencies.main(args[0], args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     if (args.firstOrNull() == "agents") end(Agents.main(args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     val options = try {
         options(args)
@@ -549,7 +555,10 @@ private class Command(private val options: Options) {
     fun run(): Boolean = when {
         options.why != null -> why(options.why)
         options.command == "run" -> start(load(main()))
-        options.command == "build" -> load(main()).let { build(it, options, file.path, name, project?.takeIf { options.file == null }?.manifest?.dir, read + it.libraries.jars) }
+        options.command == "build" -> load(main()).let {
+            if (project != null) inOrder(it, Korvai.prelude).forEach { m -> m.place = project::place }
+            build(it, options, file.path, name, project?.takeIf { options.file == null }?.manifest?.dir, read + it.libraries.jars)
+        }
         options.command == "check" -> check(if (options.file != null) listOf(file) else files())
         else -> test()
     }

@@ -131,7 +131,7 @@ internal class JavaApi(main: Module, private val prelude: Module, name: String, 
     fun exports(): String = classes.flatMap { c ->
         c.methods.mapIndexed { i, m ->
             val at = m.d.pos
-            (listOf(CompiledModule.className(c.module.name), i, "${c.name}.${m.d.name}", at.file, at.line, at.col, m.result.shape) + m.params.map { it.shape }).joinToString("\t")
+            (listOf(CompiledModule.className(c.module.name), i, "${c.name}.${m.d.name}", c.module.place(at.file), at.line, at.col, m.result.shape) + m.params.map { it.shape }).joinToString("\t")
         }
     }.joinToString("\n")
 

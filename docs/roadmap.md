@@ -31,7 +31,7 @@ A program with a library of somebody else should be the same on every machine.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | A manifest: what a project is called, what it needs, and how it is built | L | In [four steps](projects.md#steps), of which the first is there: libraries from folders and jars, and commands without a file. Then libraries from git, and jars from Maven, pinned by hash, without a registry |
+| 1 | A manifest: what a project is called, what it needs, and how it is built | L | In [four steps](projects.md#steps), of which two are there: libraries from folders and from git, jars, and commands without a file. Then jars from Maven, pinned by hash |
 | 2 | A version policy for the language and the JDK | S | What may break and when, and how a project says which Korvai it is for. There has to be one before the first release |
 
 ## Clusters in production
