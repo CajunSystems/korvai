@@ -161,11 +161,11 @@ class GitTest {
         commit("csv", "v1.1.0", more = needs(t2, "v1.1.0"))
         val conflict = korvai("app", "update")
         assertContains(conflict, "error: two libraries called text")
-        assertContains(conflict, "korvai: korvai.toml stays as it was, as that does not work with csv v1.1.0 1")
+        assertContains(conflict, "korvai: korvai.toml stays as it was, as that does not work with csv v1.1.0; to take it anyway, and change your files for it:\n  korvai add @csv --version v1.1.0 1")
         assertEquals(before, manifest)
         // One that does not compile.
         commit("csv", "v1.2.0", "src/csv.krv" to "nonsense", more = needs(t1, "v1.0.0"))
-        assertContains(korvai("app", "update"), "stays as it was, as that does not work with csv v1.2.0 1")
+        assertContains(korvai("app", "update"), "stays as it was, as that does not work with csv v1.2.0; to take it anyway")
         assertEquals(before, manifest)
         assertEquals("1 0", korvai("app", "run"))
         // If nothing worked before, an update may be what helps.
@@ -173,6 +173,21 @@ class GitTest {
         korvai("app", "add", url("csv"), "--version", "v1.2.0")
         assertContains(korvai("app", "update"), "csv v1.2.0 -> v1.3.0")
         assertEquals("3 0", korvai("app", "run"))
+        // One that is right, but not for this program.
+        val works = manifest
+        commit("csv", "v1.4.0", "src/csv.krv" to "pub fun what(n: Int): Int = n")
+        val out = korvai("app", "update")
+        assertContains(out, "error: ")
+        assertContains(out, "src/main.krv:2:")
+        assertContains(out, "korvai.toml stays as it was")
+        assertEquals(works, manifest)
+        korvai("app", "add", url("csv"), "--version", "v1.4.0")
+        file("app/src/main.krv", "import csv.{what}\nfun main() = println(what(4).toString)")
+        assertEquals("4 0", korvai("app", "run"))
+        // Nor one that does what the project rules out.
+        file("app/korvai.toml", manifest + "[build]\ndeny = ['Http']\n")
+        commit("csv", "v1.5.0", "src/csv.krv" to "pub fun what(n: Int): Int / {Http, Fail[HttpError]} = httpGet(\"http://x.y\").status + n")
+        assertContains(korvai("app", "update"), "stays as it was, as that does not work with csv v1.5.0")
     }
 
     @Test

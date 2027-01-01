@@ -84,7 +84,7 @@ csv v1.2.0 -> v1.3.0
 - **Versions** are tags such as `v1.2.0` or `1.2`. Others, such as `v2.0.0-beta`, are only taken if you ask: `korvai add --version v2.0.0-beta <repository>`, which also takes any other tag or a whole commit. This is also how to go back to an older one.
 - **Without such tags** you get the newest commit, with `version = "HEAD"`, and `update` takes the newest one then.
 - **A commit that you ask for** has no version in the manifest, and `update` leaves it alone.
-- **An update that breaks your project** shows the errors, and leaves the `korvai.toml` as it was.
+- **An update that breaks your project** shows the errors of `korvai check`, and leaves the `korvai.toml` as it was. To take it and change your files for it, add that version.
 - **What is missing is downloaded** by the command that needs it, once, to `libraries` in `~/.korvai`. After that no network is needed. Nothing of a library is run when it is downloaded.
 - **It needs `git`,** and uses the keys and passwords that git knows. It never asks for any. An address is `https://`, `ssh://`, `file://` or `git@host:path`.
 - **A library in a folder** can be added too: `korvai add ../csv`.

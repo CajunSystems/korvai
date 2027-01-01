@@ -124,6 +124,32 @@ class MavenTest {
     }
 
     @Test
+    fun `an update that breaks a program is taken back`() {
+        if (isNative) return
+        fun tea(version: String, methods: String) {
+            publish("org.x:tea:$version")
+            val source = file("j$version/tea/Tea.java", "package tea; public class Tea { $methods }")
+            assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null, source.path))
+            JarOutputStream(File(dir, "repo/org/x/tea/$version/tea-$version.jar").outputStream()).use { it.putNextEntry(ZipEntry("tea/Tea.class")); it.write(File(dir, "j$version/tea/Tea.class").readBytes()); it.closeEntry() }
+        }
+        tea("1.0", "public static long cups() { return 7; }")
+        app()
+        korvai("app", "add", "org.x:tea")
+        file("app/src/main.krv", "extern \"tea.Tea\" {\n  fun cups(): Int / {Blocking}\n}\nfun main() = println(cups().toString)")
+        assertEquals("7 0", korvai("app", "run"))
+        val before = manifest
+        tea("1.1", "public static long pots() { return 1; }")
+        val out = korvai("app", "update")
+        assertContains(out, "src/main.krv:2:")
+        assertContains(out, "korvai: korvai.toml stays as it was, as that does not work with tea 1.1; to take it anyway, and change your files for it:\n  korvai add org.x:tea:1.1 1")
+        assertEquals(before, manifest)
+        assertEquals("7 0", korvai("app", "run"))
+        tea("1.2", "public static long cups() { return 8; }")
+        assertEquals("tea 1.0 -> 1.2 0", korvai("app", "update"))
+        assertEquals("8 0", korvai("app", "run"))
+    }
+
+    @Test
     fun `several are added at once, and it says what they need`() {
         if (isNative) return
         app()

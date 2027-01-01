@@ -41,7 +41,8 @@ it uses the network. `korvai add` shows it, and `korvai update` what changed.
 - **The name is not on the command line,** as a library has only its own: `korvai add <repository>` reads it from there.
 - **The commit decides.** The version next to it is for people and for `update`. If a tag is another commit by now, `update` says so and stays with the one that is pinned.
 - **`version = "HEAD"`** is what a library gets whose repository has no versions, and `update` follows that. An entry with only a commit says that somebody wanted this one, so `update` leaves it alone.
-- **An update that breaks a project is taken back,** with the errors that it gave. `add` is not, as it may be what solves them.
+- **An update that breaks a project is taken back,** with the errors that `korvai check` gives then. `add` is not, as it may be what solves them, or somebody wants to change the program
+  for it.
 - **A commit is a folder** in `~/.korvai/libraries`, with its name, and without the history. It gets there in one step, when it is complete, so several commands can need it at the same time. All projects share it.
   Nobody looks at it again, so do not edit it there.
 - **Downloading runs nothing:** no hooks and no filters, also not those that somebody has for all repositories, no submodules, and no links, which could lead out of the folder. A library from git cannot name folders

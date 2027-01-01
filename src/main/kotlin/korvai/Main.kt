@@ -241,6 +241,11 @@ Nodes on several machines need the same KORVAI_SECRET in the environment, or the
 
 private class Options(val command: String, val file: String?, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val library: Boolean, val pack: String?, val cluster: ClusterOptions, val classPath: List<File>, val args: List<String>)
 
+/** Does what `korvai check` does for all files of the project in the current folder. Throws [CompileErrors]. */
+internal fun checkProject() {
+    Command(options(arrayOf("check"))!!).run()
+}
+
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check", "why") } ?: return null
     var json = false

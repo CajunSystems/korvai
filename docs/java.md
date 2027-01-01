@@ -204,8 +204,8 @@ constant that a class gets from an interface that is not public, such as `JarEnt
 - **A native `korvai` cannot call Java**, because it cannot load classes. `run` says so before the program starts. `test` does run the tests, and
   only those that call Java fail: many handle the effects that need it. `check`, `why` and `build` are the same as on a JVM, and so is
   the jar, to the byte.
-- **Libraries** are in the [`korvai.toml`](projects.md) of a project, or `--class-path` names their jars: all of them, as nothing looks for what a library
-  needs itself.
+- **Libraries** are in the [`korvai.toml`](projects.md) of a project, or `--class-path` names their jars: all of them, with what each needs itself.
+  `korvai add` says what that is for those from Maven.
 - **A built program with libraries** is `app.jar` and a folder `app-libs/` next to it, which holds copies of the jars.
   Signed jars, service files and versions for several JDKs stay as they are. `app.jar` lists them, also in a way that `native-image -jar`
   understands. `korvai build` removes nothing from that folder, so jars from earlier builds stay until you delete them.

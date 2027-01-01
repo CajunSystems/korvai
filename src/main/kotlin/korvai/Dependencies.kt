@@ -142,7 +142,7 @@ internal object Dependencies {
         // If it cannot be read, there is nothing to compare with, and that may be why there is an update.
         val before = try {
             val project = Project.of(m)
-            new.keys.associateWith { project.effects(it) }
+            new.keys.associateWith { project.effects(it) }.also { checkFiles(m) }
         } catch (_: CompileErrors) {
             null
         }
@@ -152,13 +152,14 @@ internal object Dependencies {
         val project: Project
         val after = try {
             project = Project.of(Manifest.read(m.dir))
-            new.keys.associateWith { project.effects(it).orEmpty() }
+            new.keys.associateWith { project.effects(it).orEmpty() }.also { if (before != null) checkFiles(m) }
         } catch (e: CompileErrors) {
             if (before == null) throw e
             // While what the errors are about is still there to be shown.
             printErrors(e.errors)
             write(m, text.original)
-            throw Refused("${shown(m.file)} stays as it was, as that does not work with ${(new.map { (name, git) -> "$name ${git.second.short}" } + jars.map { (name, jar) -> "$name ${jar.second.coordinates.version}" }).joinToString()}")
+            throw Refused("${shown(m.file)} stays as it was, as that does not work with ${(new.map { (name, git) -> "$name ${git.second.short}" } + jars.map { (name, jar) -> "$name ${jar.second.coordinates.version}" }).joinToString()}; to take it anyway, and change your files for it:" +
+                (new.values.map { it.second }.map { s -> "${s.url}${s.version?.takeIf { it != GitSource.HEAD }?.let { " --version $it" }.orEmpty()}" } + jars.values.map { it.second.shown }).joinToString("") { "\n  korvai add $it" })
         }
         for ((name, git) in new) {
             val (old, now) = git
@@ -181,6 +182,11 @@ internal object Dependencies {
         }
         needs(jars.values.map { it.second }, project)
         return 0
+    }
+
+    /** What `korvai check` does. */
+    private fun checkFiles(m: Manifest) {
+        if (m.files().isNotEmpty()) checkProject()
     }
 
     /** Before 1.0 the second number says it. */
