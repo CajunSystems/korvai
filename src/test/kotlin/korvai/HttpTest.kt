@@ -5,6 +5,9 @@ import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -433,6 +436,26 @@ class HttpTest : KorvaiTest() {
             assertEquals("None", live("timeout(300.millis) { told { httpGet(at(\"$path\")) } }.toString"))
             awaitLeft(before + 1)
         }
+    }
+
+    /** The client of the JDK can close a connection of one request when it cancels another. That takes very many tries, so here one only says so. */
+    @Test
+    fun `a request that loses its connection to another one is sent again if that changes nothing`() {
+        val library = Library(Korvai.prelude.ctors.values.map { it.tag })
+        fun sent(method: String, times: Int, message: String = "Request cancelled", path: String = "/hello"): String {
+            var tries = 0
+            val web = object : Web(library) {
+                override fun begin(request: HttpRequest): CompletableFuture<HttpResponse<ByteArray>> =
+                    if (tries++ < times) CompletableFuture.failedFuture(IOException("no bytes", IOException("connection closed locally", IOException(message)))) else super.begin(request)
+            }
+            val r = web.send(library.data("HttpRequest", method, server.base + path, emptyList<Any>(), BytesV(ByteArray(0)), DurationV(10_000_000_000))) as DataV
+            return ((r[0] as DataV)[0] as? Long ?: (r[0] as DataV).ctor.name).toString() + " after $tries"
+        }
+        for (method in listOf("GET", "HEAD")) assertEquals(listOf("200 after 2", "200 after 4", "Interrupted after 4"), listOf(1, 3, 4).map { sent(method, it) })
+        for (method in listOf("POST", "PUT", "DELETE", "PATCH")) assertEquals("Interrupted after 1", sent(method, 1), method)
+        // That a server hangs up is for the program to know.
+        assertEquals("Interrupted after 1", sent("GET", 1, "connection reset"))
+        assertEquals("200 after 3", sent("GET", 1, path = "/to?/hello"))
     }
 
     private fun awaitLeft(n: Int) {

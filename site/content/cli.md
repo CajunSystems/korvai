@@ -50,6 +50,7 @@ Each still takes a file, and then does as it always did, with the libraries of t
 - **A name is one library** in all of a program. If two libraries need different ones of the same name, that is an error until your own `korvai.toml` says which to use. The same goes for jars.
 - **A jar** can need others itself. Nothing looks for these, so name them too. `--class-path` adds to those of the manifest.
 - **`deny`** rules out effects, as [`--deny`](#denying-effects) does, for every program in `src`. If there is no `src/main.krv`, the project is a library, and it goes for all files.
+- **A file belongs to the project that it is in,** also if you name it: `korvai run examples/demo.krv` has the libraries and the `deny` of the nearest `korvai.toml` above it. So a mistake in that one is an error there too.
 - **Only what is listed here** can be in a `korvai.toml`. A name that is not known is an error, so a misspelt one is noticed.
 
 [How it works, and why](projects.md) has more, and what comes next: libraries from git, and jars from Maven.

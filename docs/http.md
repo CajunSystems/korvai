@@ -149,6 +149,7 @@ JDK with virtual threads had about 95,000 with 64. With one connection, both tak
 | `BadBody` | Yes, and it answered | No, it would be the same again | No |
 | `OtherHttpProblem` | Maybe | No, it would be the same again | No |
 
+- **Cancelling one request does not fail those that read.** The client of the JDK can close a connection that it has just given to somebody else. A `GET` or `HEAD` that loses its connection in that way is sent again. Others are `Interrupted`, as the server may have them.
 - **`NoConnection` is a promise.** A redirect to a server that is not there is `Interrupted`, as the first one has the request.
 - **A `timeLimit` below 10 seconds can end while it still connects.** That is `TookTooLong`, although nobody has the request: the client does not say how far it came, and
   the cautious answer is the right one.
