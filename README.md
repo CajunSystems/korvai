@@ -184,6 +184,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | [`docs/semantics.md`](docs/semantics.md) | What is guaranteed when things fail, are cancelled or are restarted |
 | [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |
 | [`docs/roadmap.md`](docs/roadmap.md) | What comes next, and what does not |
+| [`docs/done.md`](docs/done.md) | What is done, and the reasons for it |
 | [`docs/runtime.md`](docs/runtime.md) | How fibers and actors run, what comes from Tokio, and measurements |
 | [`docs/architecture.md`](docs/architecture.md) | How the scheduler works inside, for whoever wants to change it |
 | [`docs/runtime-rewrite.md`](docs/runtime-rewrite.md) | The design of the runtime, and what each step of building it found |

@@ -1,6 +1,6 @@
 # A handler takes only what is meant for it
 
-Item 5 of [After that](roadmap.md#after-that). The [tour](../site/content/tour.md#whose-is-it) shows how to use it. Errors are an effect, so one rule for all handlers covers both.
+Item 4 of [Errors, handlers and the scheduler](done.md#errors-handlers-and-the-scheduler). The [tour](../site/content/tour.md#whose-is-it) shows how to use it. Errors are an effect, so one rule for all handlers covers both.
 
 ## The problem
 
