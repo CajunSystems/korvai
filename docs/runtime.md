@@ -84,7 +84,7 @@ You write no `async`, and there are no two kinds of functions: `list.map(f)` wor
 | A thread for each core, each with a queue of its own; who has nothing to do steals half of another's | Work spreads without a lock that all share |
 | The task that was woken last runs next, up to 3 times in a row | If A sends to B, B runs at once on the same core, whose caches still have the message. A conversation keeps one core busy, not five |
 | Nobody is woken while somebody is looking for work already, and at most half look at once | New work does not wake the whole machine |
-| A look at the queue for all before every 61st task | What comes from outside is not left waiting |
+| A look at the queue for all before every 61st task, and before every 8th while there are some in it | What comes from outside is not left waiting, and neither are those that did not fit into a queue, when all others always have something to do |
 | A budget of 128 operations, then others get a turn | No actor can keep a core for itself |
 | A timer wheel with 6 levels for each worker | The timeout of every `ask` costs the same few steps, whether it is 1 ms or an hour |
 | Who has nothing to do waits for the sockets | Clusters need no thread for each connection |

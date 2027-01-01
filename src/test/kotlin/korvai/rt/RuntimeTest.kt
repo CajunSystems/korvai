@@ -678,6 +678,28 @@ class RuntimeActorTest : RuntimeTest() {
 }
 
 class RuntimeSchedulerTest : RuntimeTest() {
+    /** More than fit into the queues of the workers. Those in the queue for all used to have one turn in 61. */
+    @Test
+    fun `fibers that always have something to do let those in the queue for all go first`() {
+        val all = 2000
+        val begun = AtomicInteger()
+        val turns = AtomicInteger()
+        live(2) {
+            scope {
+                repeat(all) {
+                    fork {
+                        begun.incrementAndGet()
+                        while (begun.get() < all) { turns.incrementAndGet(); yield() }
+                    }
+                }
+                // Until then the first ones go round and round, as this one lets them every now and then.
+                turns.set(0)
+            }
+        }
+        assertEquals(all, begun.get())
+        assertTrue(turns.get() < 20 * all, "${turns.get()} turns until all $all had their first one")
+    }
+
     @Test
     fun `an actor that computes for long holds up neither messages nor timers`() {
         // Whoever was woken last is next on the same worker, and the timers belong to it too.
