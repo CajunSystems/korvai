@@ -204,8 +204,8 @@ constant that a class gets from an interface that is not public, such as `JarEnt
 - **A native `korvai` cannot call Java**, because it cannot load classes. `run` says so before the program starts. `test` does run the tests, and
   only those that call Java fail: many handle the effects that need it. `check`, `why` and `build` are the same as on a JVM, and so is
   the jar, to the byte.
-- **Libraries** are in the [`korvai.toml`](projects.md) of a project, or `--class-path` names their jars: all of them, as nothing looks for what a library
-  needs itself.
+- **Libraries** are in the [`korvai.toml`](projects.md) of a project, or `--class-path` names their jars: all of them, with what each needs itself.
+  `korvai add` says what that is for those from Maven.
 - **A built program with libraries** is `app.jar` and a folder `app-libs/` next to it, which holds copies of the jars.
   Signed jars, service files and versions for several JDKs stay as they are. `app.jar` lists them, also in a way that `native-image -jar`
   understands. `korvai build` removes nothing from that folder, so jars from earlier builds stay until you delete them.
@@ -284,7 +284,7 @@ try {
 | --- | --- |
 | v0.4, `race` and `timeout` | The loser's Java call may ignore the interrupt, and then the result waits for it. The documentation of both has to say so |
 | v0.4, actors that outlive a handler | Done. Callbacks need the same rule |
-| v0.5, the manifest | [There](projects.md) for jars in a folder. Those from Maven come pinned by hash |
+| v0.5, the manifest | [There](projects.md), for jars in a folder and for those from Maven, pinned by hash |
 | Smaller jars (done) | Libraries stay whole, and so does Kotlin's library if one of them needs it |
 | `Bytes` in the prelude | Done. Files and sockets need it. An opaque `byte[]` can only be passed on |
 | `sqrt`, `pow` and the like in the prelude | Done, so that arithmetic does not need `Java` |

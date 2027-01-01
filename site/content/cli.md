@@ -28,7 +28,8 @@ csv = { folder = "../csv" }          # another project, by its name
 text = { git = "https://github.com/ann/text", version = "v1.2.0", commit = "3f2a9c41d0..." }
 
 [java]
-postgresql = { file = "lib/postgresql.jar" }
+postgresql = { maven = "org.postgresql:postgresql:42.7.4", sha256 = "188976721e..." }
+ours = { file = "lib/ours.jar" }      # a jar that is in the project
 
 [build]
 deny = ["Java"]
@@ -42,7 +43,7 @@ deny = ["Java"]
 | `korvai build` | Makes a jar in the folder of the project, with its name |
 | `korvai why Http` | Asks about `src/main.krv` |
 | `korvai fmt` | Lays out all files in `src` |
-| `korvai add` and `korvai update` | [Libraries from git](#libraries-from-git) |
+| `korvai add` and `korvai update` | [Libraries from git](#libraries-from-git) and [jars from Maven](#jars-from-maven) |
 
 Each still takes a file, and then does as it always did, with the libraries of the project that the file is in.
 
@@ -50,12 +51,12 @@ Each still takes a file, and then does as it always did, with the libraries of t
 - **Files outside of `src`,** such as examples, import what is next to them, and the project itself by its name.
 - **What a library needs** comes along: the libraries and jars that its own `korvai.toml` names. To import from one of these, name it in yours too.
 - **A name is one library** in all of a program. If two libraries need different ones of the same name, that is an error until your own `korvai.toml` says which to use. The same goes for jars.
-- **A jar** can need others itself. Nothing looks for these, so name them too. `--class-path` adds to those of the manifest.
+- **A jar** can need others itself, which have to be there too. `korvai add` says which. `--class-path` adds to those of the manifest.
 - **`deny`** rules out effects, as [`--deny`](#denying-effects) does, for every program in `src`. If there is no `src/main.krv`, the project is a library, and it goes for all files.
 - **A file belongs to the project that it is in,** also if you name it: `korvai run examples/demo.krv` has the libraries and the `deny` of the nearest `korvai.toml` above it. So a mistake in that one is an error there too.
 - **Only what is listed here** can be in a `korvai.toml`. A name that is not known is an error, so a misspelt one is noticed.
 
-[How it works, and why](projects.md) has more, and what comes next: jars from Maven.
+[How it works, and why](projects.md) has more.
 
 ### Libraries from git
 
@@ -83,10 +84,31 @@ csv v1.2.0 -> v1.3.0
 - **Versions** are tags such as `v1.2.0` or `1.2`. Others, such as `v2.0.0-beta`, are only taken if you ask: `korvai add --version v2.0.0-beta <repository>`, which also takes any other tag or a whole commit. This is also how to go back to an older one.
 - **Without such tags** you get the newest commit, with `version = "HEAD"`, and `update` takes the newest one then.
 - **A commit that you ask for** has no version in the manifest, and `update` leaves it alone.
-- **An update that breaks your project** shows the errors, and leaves the `korvai.toml` as it was.
+- **An update that breaks your project** shows the errors of `korvai check`, and leaves the `korvai.toml` as it was. To take it and change your files for it, add that version.
 - **What is missing is downloaded** by the command that needs it, once, to `libraries` in `~/.korvai`. After that no network is needed. Nothing of a library is run when it is downloaded.
 - **It needs `git`,** and uses the keys and passwords that git knows. It never asks for any. An address is `https://`, `ssh://`, `file://` or `git@host:path`.
 - **A library in a folder** can be added too: `korvai add ../csv`.
+
+### Jars from Maven
+
+`korvai add` takes them by their group and artifact, and says what they need:
+
+```console skip
+$ korvai add com.zaxxer:HikariCP org.postgresql:postgresql:42.7.4
+korvai: getting HikariCP 7.1.0 from https://repo1.maven.org/maven2
+added HikariCP 7.1.0
+korvai: getting postgresql 42.7.4 from https://repo1.maven.org/maven2
+added postgresql 42.7.4
+they say that they need more, which is not here; to add that:
+  korvai add org.slf4j:slf4j-api:2.0.17 org.checkerframework:checker-qual:3.42.0
+```
+
+- **The hash decides.** `sha256` says which jar it is, so everybody gets the same one, or an error. Do not write it yourself: `korvai add` does.
+- **What a jar needs** is for you to decide. A program often does without some of it.
+- **Without a version** you get the newest one, but none such as `2.0-beta`. For these, name it. This is also how to go back to an older one.
+- **`korvai update`** takes the newest versions of jars too, and says if the first number of one is another.
+- **They are downloaded once,** to `jars` in `~/.korvai`. `korvai build` puts copies next to the program.
+- **Another repository** than Maven Central is used if its address is in `KORVAI_MAVEN`, such as a mirror in a company.
 
 ## Arguments of a program
 
@@ -250,7 +272,8 @@ var 'n' at shared.krv:7:7 reaches another fiber or actor:
 | Variable | Meaning |
 | --- | --- |
 | `KORVAI_SECRET` | The secret that the nodes of a cluster share, at least 32 characters |
-| `KORVAI_HOME` | Used in place of `~/.korvai`, where libraries from git and the secret of clusters are |
+| `KORVAI_HOME` | Used in place of `~/.korvai`, where libraries from git, jars from Maven and the secret of clusters are |
+| `KORVAI_MAVEN` | The address of a Maven repository, used in place of Maven Central |
 | `JAVA_HOME` | Where JDK 25 or later is. A native `korvai` looks up classes in it, for [programs that call Java](java.md#running-and-building) |
 | `GRAALVM_HOME` | Where GraalVM for JDK 25.0.3 or later is, for `korvai build --native` |
 

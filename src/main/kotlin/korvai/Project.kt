@@ -12,11 +12,15 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
     /** The Korvai files of the project itself, in order. */
     fun files(): List<File> = src.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile && it.extension == "krv" }.sortedBy { it.invariantSeparatorsPath }.toList()
 
-    /** A folder with a library, or a jar, and where the manifest says so. If it comes from [git], the folder may not be there yet. */
-    class Dependency(val file: File, val pos: Pos, val git: GitSource? = null) {
-        val shown get() = git?.shown ?: shown(file)
+    /** A folder with a library, or a jar, and where the manifest says so. If it comes from [git] or [maven], it may not be there yet. */
+    class Dependency(val file: File, val pos: Pos, val git: GitSource? = null, val maven: MavenSource? = null) {
+        val shown get() = git?.shown ?: maven?.shown ?: shown(file)
 
         fun same(other: Dependency) = if (git != null || other.git != null) git?.commit == other.git?.commit else file.canonicalFile == other.file.canonicalFile
+
+        /** For jars, wherever they are from. */
+        fun sameJar(other: Dependency) = hash().let { it != null && it == other.hash() } || same(other)
+        private fun hash() = maven?.sha256 ?: if (file.isFile) MavenSource.hash(file) else null
     }
 
     companion object {
@@ -80,11 +84,13 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
                 text(project, "korvai")?.let(::version)
             }
             name?.let { checkName(it.text, it.pos) }
-            val libraries = dependencies("libraries", "folder", listOf("git", "version", "commit")) { n, at ->
+            val libraries = dependencies("libraries", "folder", "in a folder", listOf("git", "version", "commit"), { n, at, v -> git(n, at, v)?.let { Dependency(it.folder, v.entries.getValue("git").second.pos, git = it) } }) { n, at ->
                 checkName(n, at)
                 if (n == name?.text) error(at, "a project cannot be a library of itself")
             }
-            val jars = dependencies("java", "file") { _, _ -> }
+            val jars = dependencies("java", "file", "a file", listOf("maven", "sha256"), ::maven) { _, _ -> }
+            val seen = HashMap<Coordinates, String>()
+            for ((n, d) in jars) d.maven?.let { m -> seen.putIfAbsent(m.coordinates.copy(version = null), n)?.let { error(d.pos, "'$n' and '$it' are the same jar", "take out one of the two") } }
             val build = table(root, "build")
             if (build != null) known(build, "[build]", listOf("deny"))
             val deny = LinkedHashMap<String, Pos>()
@@ -116,8 +122,8 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
             if (order > 0) error(v.pos, "this project is written for Korvai ${v.text}, and this one is ${Korvai.VERSION}", "update korvai")
         }
 
-        /** The table [section], where each entry has a path as its [kind]. */
-        fun dependencies(section: String, kind: String, others: List<String> = emptyList(), check: (String, Pos) -> Unit): Map<String, Dependency> {
+        /** The table [section], where each entry has a path as its [kind], or is from elsewhere and has [others], which [read] takes. */
+        fun dependencies(section: String, kind: String, isOne: String, others: List<String>, read: (String, Pos, TomlValue.Table) -> Dependency?, check: (String, Pos) -> Unit): Map<String, Dependency> {
             val out = LinkedHashMap<String, Dependency>()
             for ((name, e) in table(root, section)?.entries.orEmpty()) {
                 val (at, v) = e
@@ -127,11 +133,11 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
                     continue
                 }
                 known(v, "'$name'", listOf(kind) + others)
-                if ("git" in others && kind !in v.entries && v.entries.keys.any { it in others }) {
-                    git(name, at, v)?.let { out[name] = Dependency(it.folder, v.entries.getValue("git").second.pos, it) }
+                if (kind !in v.entries && v.entries.keys.any { it in others }) {
+                    read(name, at, v)?.let { out[name] = it }
                     continue
                 }
-                v.entries.entries.firstOrNull { it.key in others }?.let { error(it.value.first, "'$name' is in a folder, so it has no '${it.key}'", "take out one of the two") }
+                v.entries.entries.firstOrNull { it.key in others }?.let { error(it.value.first, "'$name' is $isOne, so it has no '${it.key}'", "take out one of the two") }
                 if (kind !in v.entries) {
                     if (v.entries.isEmpty()) error(at, "'$name' does not say where it is", "write $name = { $kind = \"...\" }")
                     continue
@@ -155,10 +161,21 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
             val version = text(v, "version")
             if ("version" in v.entries && version == null) return null
             if (version != null && !GitSource.isTag(version.text)) return null.also { error(version.pos, "'${version.text}' cannot be the name of a tag in git") }
-            if ("commit" !in v.entries) return null.also { error(at, "'$name' does not say which commit it is", "let korvai find it: korvai add ${url.text}${version?.let { " --version ${it.text}" } ?: ""}") }
+            if ("commit" !in v.entries) return null.also { error(at, "'$name' does not say which commit it is", "take it out, and let korvai write it: korvai add ${url.text}${version?.let { " --version ${it.text}" } ?: ""}") }
             val commit = text(v, "commit") ?: return null
             if (!GitSource.isCommit(commit.text)) return null.also { error(commit.pos, "'${commit.text}' is not the whole name of a commit, which has 40 characters, or 64") }
             return GitSource(url.text, commit.text, version?.text)
+        }
+
+        fun maven(name: String, at: Pos, v: TomlValue.Table): Dependency? {
+            if ("maven" !in v.entries) return null.also { error(at, "'$name' does not say which jar it is", "add maven = \"group:artifact:version\"") }
+            val jar = text(v, "maven") ?: return null
+            val c = Coordinates.read(jar.text)?.takeIf { it.version != null }
+                ?: return null.also { error(jar.pos, "'${jar.text}' is not the name of a jar in Maven", "write it as group:artifact:version, such as org.postgresql:postgresql:42.7.4") }
+            if ("sha256" !in v.entries) return null.also { error(at, "'$name' has no sha256, which says that it is always the same jar", "take it out, and let korvai write it: korvai add $c") }
+            val hash = text(v, "sha256") ?: return null
+            if (!MavenSource.isHash(hash.text)) return null.also { error(hash.pos, "this is not a sha256, which has 64 characters from 0 to 9 and a to f") }
+            return MavenSource(c, hash.text).let { Dependency(it.file, jar.pos, maven = it) }
         }
     }
 }
@@ -176,7 +193,8 @@ internal fun shown(f: File): String {
  * A project with all the libraries that it needs, which have been found and read. In all of it a name stands for one library, also if several others
  * need it, and so does the name of a jar.
  */
-internal class Project private constructor(val manifest: Manifest, private val libraries: Map<String, Manifest>, private val chosen: Map<String, Manifest.Dependency>, val jars: List<File>) {
+internal class Project private constructor(val manifest: Manifest, private val libraries: Map<String, Manifest>, private val chosen: Map<String, Manifest.Dependency>, val java: List<Manifest.Dependency>) {
+    val jars = java.map { it.file }
     val name get() = manifest.name
     val main get() = File(manifest.src, "main.krv")
 
@@ -286,25 +304,41 @@ internal class Project private constructor(val manifest: Manifest, private val l
                     }
                 }
                 for ((name, d) in m.jars) {
-                    val old = jars[name]
+                    // Others may have another name for the same one.
+                    val old = jars[name] ?: d.maven?.let { j -> jars.values.firstOrNull { (_, o) -> o.maven?.coordinates?.isSame(j.coordinates) == true } }
                     if (old == null) {
                         jars[name] = m to d
-                        Libraries.wrong(d.file)?.let { errors += KorvaiError(d.pos, it.replace(d.file.path, shown(d.file))) }
-                    } else if (old.first !== root && !old.second.same(d) && !(old.second.file.isFile && d.file.isFile && old.second.file.readBytes().contentEquals(d.file.readBytes()))) errors += two("jars", name, old, m to d, root)
+                        jar(name, d, errors)
+                    } else if (old.first !== root && !old.second.sameJar(d)) errors += two("jars", name, old, m to d, root)
                 }
             }
             if (errors.isNotEmpty()) throw CompileErrors(errors)
-            return Project(root, libraries, chosen.mapValues { it.value.second }, jars.values.map { it.second.file })
+            return Project(root, libraries, chosen.mapValues { it.value.second }, jars.values.map { it.second })
         }
 
         private fun two(what: String, name: String, a: Pair<Manifest, Manifest.Dependency>, b: Pair<Manifest, Manifest.Dependency>, root: Manifest) = KorvaiError(
-            b.second.pos, "two $what called $name: ${a.first.name} needs ${a.second.shown}, and ${b.first.name} needs ${b.second.shown}", "say in ${shown(root.file)} which one to use" + newer(a.second.git, b.second.git),
+            b.second.pos, "two $what called $name: ${a.first.name} needs ${a.second.shown}, and ${b.first.name} needs ${b.second.shown}", "say in ${shown(root.file)} which one to use" + (newer(a.second.git, b.second.git) ?: newer(a.second.maven, b.second.maven) ?: ""),
         )
 
         /** How to choose the newer one. */
-        private fun newer(a: GitSource?, b: GitSource?): String {
-            val best = listOfNotNull(b, a).filter { it.version != null && it.version != GitSource.HEAD }.maxWithOrNull(compareBy(GitSource.ORDER) { GitSource.numbers(it.version!!) ?: listOf(-1, 0, 0) }) ?: return ""
+        private fun newer(a: GitSource?, b: GitSource?): String? {
+            val best = listOfNotNull(b, a).filter { it.version != null && it.version != GitSource.HEAD }.maxWithOrNull(compareBy(GitSource.ORDER) { GitSource.numbers(it.version!!) ?: listOf(-1, 0, 0) }) ?: return null
             return ", such as with korvai add ${best.url} --version ${best.version}"
+        }
+
+        private fun newer(a: MavenSource?, b: MavenSource?): String? {
+            if (a == null || b == null || !a.coordinates.isSame(b.coordinates)) return null
+            val best = listOf(b, a).maxWithOrNull(compareBy(MavenRepository.ORDER) { MavenRepository.numbers(it.coordinates.version!!)?.first.orEmpty() })
+            return ", such as with korvai add ${best!!.coordinates}"
+        }
+
+        private fun jar(name: String, d: Manifest.Dependency, errors: MutableList<KorvaiError>) {
+            try {
+                d.maven?.fetch()
+                Libraries.wrong(d.file)?.let { errors += KorvaiError(d.pos, it.replace(d.file.path, shown(d.file))) }
+            } catch (e: MavenProblem) {
+                errors += KorvaiError(d.pos, "cannot get the jar $name, ${d.maven!!.coordinates}: ${e.message}")
+            }
         }
 
         private fun library(name: String, d: Manifest.Dependency, errors: MutableList<KorvaiError>): Manifest? {

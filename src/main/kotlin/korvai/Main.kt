@@ -218,7 +218,8 @@ in a project, without a file:
   add <repository>        use a library from git, in its newest version: writes it into korvai.toml
   add --version <tag> <repository>  the same, in that version, which can also be a commit
   add <folder>            use a library that is in a folder
-  update [name]...        take the newest versions of these libraries from git, or of all
+  add <group:artifact[:version]>...  use jars from Maven, in their newest versions or in these
+  update [name]...        take the newest versions of these libraries and jars, or of all
 
   agents                  put the guide for AI agents into AGENTS.md and CLAUDE.md of the current folder
   agents --check          only list those of the two that do not have the guide of this korvai
@@ -239,6 +240,11 @@ for clusters, with run before the file, and with jars before the arguments, wher
 Nodes on several machines need the same KORVAI_SECRET in the environment, or the same ~/.korvai/secret."""
 
 private class Options(val command: String, val file: String?, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val library: Boolean, val pack: String?, val cluster: ClusterOptions, val classPath: List<File>, val args: List<String>)
+
+/** Does what `korvai check` does for all files of the project in the current folder. Throws [CompileErrors]. */
+internal fun checkProject() {
+    Command(options(arrayOf("check"))!!).run()
+}
 
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check", "why") } ?: return null

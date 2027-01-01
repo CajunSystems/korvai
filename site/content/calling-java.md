@@ -83,6 +83,8 @@ bob gets tea
 sorry cem, no tea left
 ```
 
+In a [project](cli.md#jars-from-maven) `korvai add com.h2database:h2` does that, and no command needs `--class-path`.
+
 Who goes without can differ from run to run. The tests need no driver, since they keep the stock in a `var`:
 
 {{show stock.krv | fun shelf | test "says when there is none left"}}
