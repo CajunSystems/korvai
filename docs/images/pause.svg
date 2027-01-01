@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="kv" viewBox="0 0 760 300">
+<style>.kv text{font:14px var(--font-text,ui-sans-serif,system-ui,sans-serif)}.kv .m{font-size:13px}.kv .h{font-weight:700;font-size:15px}.kv .c{font:700 13px var(--font-code,ui-monospace,monospace)}.kv .mid{text-anchor:middle}.kv .end{text-anchor:end}.kv .dash{stroke-dasharray:5 5}.kv .bg{fill:var(--color-paper,#fdf5f3)}.kv .box{fill:var(--color-paper-2,#f6e9e6);stroke:var(--color-rule,#dccbc7)}.kv .cell{fill:var(--color-paper,#fdf5f3);stroke:var(--color-rule,#dccbc7)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#6b0f2e)}.kv .line{fill:none;stroke:var(--color-maroon,#6b0f2e);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#6b0f2e);stroke-width:2;fill:var(--color-paper,#fdf5f3)}.kv text{fill:var(--color-ink,#2d0a15)}.kv .m{fill:var(--color-muted,#6a4d55)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#fdf5f3)}@media(prefers-color-scheme:dark){.kv .bg{fill:var(--color-paper,#1a0d11)}.kv .box{fill:var(--color-paper-2,#28161b);stroke:var(--color-rule,#483238)}.kv .cell{fill:var(--color-paper,#1a0d11);stroke:var(--color-rule,#483238)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#e6ccd2)}.kv .line{fill:none;stroke:var(--color-maroon,#e6ccd2);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#e6ccd2);stroke-width:2;fill:var(--color-paper,#1a0d11)}.kv text{fill:var(--color-ink,#f2e8e5)}.kv .m{fill:var(--color-muted,#bca8ae)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#1a0d11)}}</style>
+<rect class="bg" width="760" height="300" rx="8"/>
+<rect class="box" x="16" y="16" width="224" height="268" rx="6"/>
+<text x="32" y="42" class="h">On the thread of a worker</text>
+<text x="32" y="62" class="m">the mailbox is empty</text>
+<rect class="box" x="268" y="16" width="224" height="268" rx="6"/>
+<text x="284" y="42" class="h">On the heap</text>
+<text x="284" y="62" class="m">nobody’s thread is busy</text>
+<rect class="box" x="520" y="16" width="224" height="268" rx="6"/>
+<text x="536" y="42" class="h">On any worker</text>
+<text x="536" y="62" class="m">perhaps another one</text>
+<rect class="edge" x="40" y="194" width="110" height="38" rx="6"/>
+<text x="95" y="218" class="c mid">g</text>
+<rect class="edge" x="40" y="146" width="110" height="38" rx="6"/>
+<text x="95" y="170" class="c mid">f</text>
+<rect class="hot" x="40" y="98" width="110" height="38" rx="6"/>
+<text x="95" y="122" class="on c mid">receive</text>
+<path class="line" d="M168 117V220"/>
+<path class="line" d="M163 213L168 220L173 213"/>
+<text x="32" y="256" class="h">1</text>
+<text x="50" y="256" class="m">Each keeps its locals</text>
+<text x="50" y="273" class="m">and returns to its caller</text>
+<rect class="edge" x="310" y="104" width="140" height="38" rx="6"/>
+<text x="380" y="128" class="c mid">frame of f</text>
+<rect class="edge" x="310" y="162" width="140" height="38" rx="6"/>
+<text x="380" y="186" class="c mid">frame of g</text>
+<path class="line" d="M380 142V162"/>
+<text x="284" y="256" class="h">2</text>
+<text x="302" y="256" class="m">The worker has its thread</text>
+<text x="302" y="273" class="m">back and takes another task</text>
+<rect class="edge" x="544" y="194" width="110" height="38" rx="6"/>
+<text x="599" y="218" class="c mid">g</text>
+<rect class="edge" x="544" y="146" width="110" height="38" rx="6"/>
+<text x="599" y="170" class="c mid">f</text>
+<circle class="hot" cx="599" cy="110" r="7"/>
+<text x="614" y="115" class="m">the message</text>
+<path class="line" d="M599 117V144"/>
+<text x="536" y="256" class="h">3</text>
+<text x="554" y="256" class="m">A message comes. f goes on</text>
+<text x="554" y="273" class="m">with it, and then g</text>
+<path class="line" d="M240 130H264"/>
+<path class="line" d="M257 125L264 130L257 135"/>
+<path class="line" d="M492 130H516"/>
+<path class="line" d="M509 125L516 130L509 135"/>
+</svg>

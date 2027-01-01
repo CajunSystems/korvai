@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="kv" viewBox="0 0 760 404">
+<style>.kv text{font:14px var(--font-text,ui-sans-serif,system-ui,sans-serif)}.kv .m{font-size:13px}.kv .h{font-weight:700;font-size:15px}.kv .c{font:700 13px var(--font-code,ui-monospace,monospace)}.kv .mid{text-anchor:middle}.kv .end{text-anchor:end}.kv .dash{stroke-dasharray:5 5}.kv .bg{fill:var(--color-paper,#fdf5f3)}.kv .box{fill:var(--color-paper-2,#f6e9e6);stroke:var(--color-rule,#dccbc7)}.kv .cell{fill:var(--color-paper,#fdf5f3);stroke:var(--color-rule,#dccbc7)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#6b0f2e)}.kv .line{fill:none;stroke:var(--color-maroon,#6b0f2e);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#6b0f2e);stroke-width:2;fill:var(--color-paper,#fdf5f3)}.kv text{fill:var(--color-ink,#2d0a15)}.kv .m{fill:var(--color-muted,#6a4d55)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#fdf5f3)}@media(prefers-color-scheme:dark){.kv .bg{fill:var(--color-paper,#1a0d11)}.kv .box{fill:var(--color-paper-2,#28161b);stroke:var(--color-rule,#483238)}.kv .cell{fill:var(--color-paper,#1a0d11);stroke:var(--color-rule,#483238)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#e6ccd2)}.kv .line{fill:none;stroke:var(--color-maroon,#e6ccd2);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#e6ccd2);stroke-width:2;fill:var(--color-paper,#1a0d11)}.kv text{fill:var(--color-ink,#f2e8e5)}.kv .m{fill:var(--color-muted,#bca8ae)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#1a0d11)}}</style>
+<rect class="bg" width="760" height="404" rx="8"/>
+<text x="24" y="32" class="h">Without help</text>
+<text x="24" y="67">worker 1</text>
+<path class="line dash" d="M150 62H736"/>
+<rect class="dark" x="150" y="46" width="420" height="32" rx="5"/>
+<text x="360.0" y="67" class="rev mid">computes</text>
+<text x="24" y="109">worker 2</text>
+<path class="line dash" d="M150 104H736"/>
+<rect class="dark" x="150" y="88" width="420" height="32" rx="5"/>
+<text x="360.0" y="109" class="rev mid">computes</text>
+<rect class="hot" x="584" y="52" width="9" height="20" rx="3"/>
+<rect class="hot" x="600" y="52" width="9" height="20" rx="3"/>
+<rect class="hot" x="616" y="52" width="9" height="20" rx="3"/>
+<rect class="hot" x="632" y="52" width="9" height="20" rx="3"/>
+<rect class="hot" x="648" y="52" width="9" height="20" rx="3"/>
+<rect class="hot" x="584" y="94" width="9" height="20" rx="3"/>
+<rect class="hot" x="600" y="94" width="9" height="20" rx="3"/>
+<rect class="hot" x="616" y="94" width="9" height="20" rx="3"/>
+<rect class="hot" x="632" y="94" width="9" height="20" rx="3"/>
+<text x="24" y="150">small tasks</text>
+<path class="line dash" d="M150 145H570"/>
+<text x="360" y="140" class="m mid">all wait for the end of it</text>
+<text x="24" y="196" class="h">With stand-ins</text>
+<text x="24" y="231">worker 1</text>
+<path class="line dash" d="M150 226H736"/>
+<rect class="dark" x="150" y="210" width="452" height="32" rx="5"/>
+<text x="376.0" y="231" class="rev mid">computes</text>
+<text x="24" y="273">worker 2</text>
+<path class="line dash" d="M150 268H736"/>
+<rect class="dark" x="150" y="252" width="452" height="32" rx="5"/>
+<text x="376.0" y="273" class="rev mid">computes</text>
+<text x="24" y="315">stand-in 1</text>
+<path class="line dash" d="M222 310H602"/>
+<rect class="hot" x="226" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="264" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="302" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="340" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="378" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="416" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="454" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="492" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="530" y="300" width="9" height="20" rx="3"/>
+<rect class="hot" x="568" y="300" width="9" height="20" rx="3"/>
+<circle class="edge" cx="650" cy="310" r="9"/>
+<text x="666" y="315" class="m">sleeps</text>
+<text x="24" y="357">stand-in 2</text>
+<path class="line dash" d="M222 352H602"/>
+<rect class="hot" x="226" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="270" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="314" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="358" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="402" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="446" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="490" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="534" y="342" width="9" height="20" rx="3"/>
+<rect class="hot" x="578" y="342" width="9" height="20" rx="3"/>
+<circle class="edge" cx="650" cy="352" r="9"/>
+<text x="666" y="357" class="m">sleeps</text>
+<rect class="hot" x="616" y="216" width="9" height="20" rx="3"/>
+<rect class="hot" x="634" y="216" width="9" height="20" rx="3"/>
+<rect class="hot" x="652" y="216" width="9" height="20" rx="3"/>
+<rect class="hot" x="670" y="216" width="9" height="20" rx="3"/>
+<rect class="hot" x="616" y="258" width="9" height="20" rx="3"/>
+<rect class="hot" x="634" y="258" width="9" height="20" rx="3"/>
+<rect class="hot" x="652" y="258" width="9" height="20" rx="3"/>
+<path class="line dash" d="M218 204V374"/>
+<text x="222" y="388" class="m">after about 3 ms</text>
+<text x="736" y="388" class="m end">time, not to scale</text>
+</svg>

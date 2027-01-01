@@ -82,6 +82,15 @@ def scene(name: str) -> tuple[str, str]:
     return text, figure
 
 
+PICTURE = re.compile(r"!\[([^\]]*)\]\((images/[\w-]+\.svg)\)")
+
+
+def picture(text: str, file: str) -> str:
+    """A drawing out of docs/. It has colours of its own for GitHub, and gets those of the site in here."""
+    return (f'<figure class="drawing"><div class="stage picture" role="img" tabindex="0" aria-label="{e(text)}">{(ROOT / "docs" / file).read_text()}</div>'
+            f'<figcaption><p>{e(text, False)}</p></figcaption></figure>')
+
+
 class Page:
     def __init__(self, slug, title, path, about):
         self.slug, self.title, self.about = slug, title, about
@@ -98,6 +107,7 @@ class Page:
         t = re.sub(r"^```console skip$", "```console", t, flags=re.M)
         t = t.replace("{{motion weave}}\n\n", "")
         t = re.sub(r"\{\{motion (\w+)\}\}", lambda m: scene(m[1])[0], t)
+        t = PICTURE.sub(r"\1", t)
         return t.rstrip() + f"\n\n---\n\nAll pages of the Korvai documentation: {SITE_URL}/llms.txt\n"
 
     def link(self, href: str) -> str:
@@ -133,6 +143,8 @@ class Page:
             if t.type == "inline" and (m := re.fullmatch(r"\{\{motion (\w+)\}\}", t.content)):
                 tokens[i - 1:i + 2] = [type(t)("html_block", "", 0, content=scene(m[1])[1])]
                 self.moves |= m[1] in MOVING
+            elif t.type == "inline" and (m := PICTURE.fullmatch(t.content)):
+                tokens[i - 1:i + 2] = [type(t)("html_block", "", 0, content=picture(*m.groups()))]
         body = md.renderer.render(tokens, md.options, {})
         tools = f'<p class="tools"><a href="../{self.slug}.md">View as Markdown</a></p>'
         return body.replace("</h1>\n", f"</h1>\n{tools}\n", 1)

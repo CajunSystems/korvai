@@ -8,26 +8,7 @@ This is for whoever wants to change the scheduler, or to know why it is as it is
 
 ## The parts
 
-```text
- a fiber, an actor, a connection          each is a Task: an object, not a thread
-        | wake
-        v
- +- LiveWorker ------------+  +- LiveWorker ------------+   one per processor,
- | slot    the last woken  |  | slot                    |   each with a thread
- | local   up to 256 tasks |<-+ local        steals half|
- | timers  a wheel         |  | timers                  |
- +----------+--------------+  +----------+--------------+
-            | too many                   |
-            v                            v
- +- Live -------------------------------------------------+
- | injector   one queue for all: what comes from outside, |
- |            and what did not fit                        |
- | idle       the workers that sleep                      |
- +--------------------------------------------------------+
-   Monitor    one thread that helps when a worker is busy with one task for long
-   Driver     waits for the sockets, on the thread of a worker without work
-   Blocking   threads for calls of Java that may block
-```
+![Fibers, actors and connections are tasks. A wake puts one into the slot of a worker, where the task before it moves on to that worker’s queue. A worker without work steals half of another’s queue. All share one more queue, for what does not fit and what comes from outside. Monitor, Driver and Blocking help.](images/parts.svg)
 
 | Class | What it is |
 | --- | --- |
@@ -40,19 +21,7 @@ This is for whoever wants to change the scheduler, or to know why it is as it is
 
 ## The life of a task
 
-```text
-           a wake                a worker takes it               it is over
-   IDLE ------------> SCHEDULED -------------------> RUNNING ---------------> DONE
-    ^                     ^                          |  |  |
-    |                     |       others go first    |  |  |
-    |                     +--------------------------+  |  | a wake
-    |                     |                             |  v
-    |                     +-----------------------------+- NOTIFIED
-    |                          it has to wait,          |
-    |                          or others go first       |
-    +---------------------------------------------------+
-                          it has to wait
-```
+![A task is IDLE until a wake makes it SCHEDULED. A worker that takes it makes it RUNNING. From there it is over, lets others go first and is SCHEDULED, or has to wait and is IDLE. If a wake comes while it runs it is NOTIFIED, and then it runs again.](images/life.svg)
 
 - **Only who moves a task from `IDLE` to `SCHEDULED` puts it into a queue.** All other wakes at that time do nothing. So a thousand messages to an actor are one entry.
 - **Whoever wakes one that runs makes it `NOTIFIED`.** It was perhaps just about to wait, so it runs once more and looks again.
@@ -65,23 +34,18 @@ This is for whoever wants to change the scheduler, or to know why it is as it is
 
 A fiber has no thread. What it needs while it waits is on the heap. `receive()` in `f`, which `g` has called, with an empty mailbox:
 
-```text
- 1. receive   sets cx.wait and cx.unwinding, and returns
- 2. f         sees unwinding, puts a frame with its locals into cx.chain, returns
- 3. g         does the same
- 4. Fiber     has its thread back: poll gives PENDING, and the task becomes IDLE.
-              The worker takes another
+![A call of receive with an empty mailbox. First, receive, f and g keep their locals and return, one after the other. Then their frames are on the heap, and the worker takes another task. When a message comes, any worker goes on with f, and then with g.](images/pause.svg)
 
-    ... a message comes: wake, SCHEDULED, and any worker takes it ...
+In the code:
 
- 5. Fiber     asks wait.ready(), takes the message, resumes the frame of f with it
- 6. f         runs to its end, and what it gives goes to the frame of g
-```
+1. `receive` sets `cx.wait` and `cx.unwinding`. Each caller that sees this puts a frame into `cx.chain` and returns.
+2. `Fiber` has its thread back. `poll` gives `PENDING`, and the task becomes `IDLE`.
+3. After the wake `Fiber` asks `Wait.ready()`, takes the message, and resumes the frames, the innermost first.
 
 If the message is there already, none of this happens: `receive` returns it, and nothing is allocated.
 
-- **Cancelling** is a wake too. In step 5 the fiber sees that its region is cancelled, and resumes the frame with an `Unwind` instead of a value. That runs the `finally` blocks.
-- **A handler that somebody needs** is served in step 5 first, see `Fiber.serve`.
+- **Cancelling** is a wake too. In step 3 the fiber sees that its region is cancelled, and resumes the frame with an `Unwind` instead of a value. That runs the `finally` blocks.
+- **A handler that somebody needs** is served in step 3 first, see `Fiber.serve`.
 - **More than 2,048 calls inside each other** leave the thread in the same way and go on at once, so a deep recursion needs no deep stack.
 - **A function that cannot pause by its type**, but runs a runtime of its own inside, has to keep its stack. Then the worker's thread blocks, and [another takes its place](#long-computations-and-blocked-workers), see `Worker.await`.
 
@@ -117,11 +81,7 @@ To wake a thread takes some microseconds, far longer than a message. So the rule
 
 The fourth closes the gap between the two sides:
 
-```text
-   who adds a task                      who goes to sleep
-   1. puts it into a queue              1. puts itself on the list of the idle
-   2. looks who is idle                 2. looks at every queue
-```
+![Who adds a task puts it into a queue and then looks who is asleep. Who goes to sleep says so and then looks at every queue. So at least one of the two sees the other.](images/asleep.svg)
 
 Whatever the order, at least one of them sees the other. That only holds if no write is still on its way when the read after it happens, so [these fields are `volatile`](#rules-that-keep-it-correct).
 
@@ -146,6 +106,8 @@ number is odd and the same as at the last look, the worker is still in the same 
 | at one look after another | Puts what is in the worker's slot into the queue for all, and fires its timers. Others can steal from its queue anyway |
 | at 3 looks or more, and **all that are awake** are that far | Counts them as blocked, if something waits. Each gets a stand-in: one that sleeps, or a new worker |
 
+![Two workers that both compute. Without help, all small tasks wait for the end of it. With stand-ins, two more workers begin after about 3 milliseconds and run the small tasks. When the computations are over, the stand-ins sleep.](images/long.svg)
+
 As long as one worker gets through its tasks, all have their turn, so nobody needs a stand-in. That also keeps a busy machine from starting threads only because one did not get a processor for some milliseconds.
 
 If all workers are in one task each, `Monitor` also runs the `Job`s that wait, a turn at a time, so that other nodes of a cluster do not take this one for dead.
@@ -154,11 +116,7 @@ There are at most 8 more threads for each processor. What comes then waits, as e
 
 **Afterwards** there is one worker too many. The one that has computed notices first, puts what it has into the queue for all and sleeps. No worker ever ends, as the next such time may come soon.
 
-`Live` counts in this way:
-
-```text
- busy = workers - blocked - idle        never more than the processors for long
-```
+`Live` counts in this way: `busy = workers - blocked - asleep`, which is never more than the processors for long.
 
 A worker that blocks its thread, because code that cannot pause has to wait, says so itself with `Live.blocks`, and the rest is the same.
 
