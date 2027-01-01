@@ -148,12 +148,12 @@ them, see [`formats.md`](formats.md#not-in-this-round).
 
 ### Mixed workloads
 
-After 9, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The name
-is not settled.
+A server that answers small requests, reads files and computes [was measured](runtime.md#long-computations). Small requests waited for half a second if there
+were as many computations as processors.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
+| 1 | Long computations hold up nobody | M | Done. If all workers compute for about 3 ms, others take their place. It was to be `compute { ... }`, but then a program has to know what takes long, and a forgotten one stops all others |
 
 ## v0.6: Clusters in production
 

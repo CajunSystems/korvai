@@ -1,14 +1,16 @@
 package korvai.rt;
 
 import java.util.concurrent.Callable;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import korvai.Exit;
 import korvai.Pos;
 import korvai.Unwind;
 
 /**
- * Calls of Java that may block. Each gets a thread of its own, a virtual one on a JVM, while its fiber pauses and the worker does
- * something else. But if there is nothing else to do, a method of Java blocks the worker's thread, as waking two others takes longer
- * than most calls.
+ * Calls of Java that may block. Each gets a thread of its own, while its fiber pauses and the worker does something else. But if
+ * there is nothing else to do, a method of Java blocks the worker's thread, as waking two others takes longer than most calls.
  */
 public final class Blocking {
     /**
@@ -17,6 +19,26 @@ public final class Blocking {
      * there are processors keep all others from running, among them the one whose turn it is to have the lock, for good.
      */
     private static final boolean VIRTUAL = System.getProperty("org.graalvm.nativeimage.imagecode") == null;
+
+    /**
+     * Not virtual ones from the start: of those only as many run at once as there are processors. So a few calls that compute, such
+     * as to resize a picture, would hold up all others, also those that only read a file. Most calls wait, so if there are very many,
+     * the others get virtual ones.
+     */
+    private static final int THREADS = 256;
+
+    private static final ThreadPoolExecutor pool = new ThreadPoolExecutor(0, THREADS, 10, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
+        Thread t = new Thread(null, r, "korvai-call", 0, false);
+        t.setDaemon(true);
+        return t;
+    }, (r, p) -> {
+        if (VIRTUAL) Thread.startVirtualThread(r);
+        else {
+            Thread t = new Thread(null, r, "korvai-call");
+            t.setDaemon(true);
+            t.start();
+        }
+    });
 
     private Blocking() { }
 
@@ -83,7 +105,10 @@ public final class Blocking {
         /** Knows what the program gets for an exception, or null. */
         private final Foreign java;
         private final Pos pos;
+        /** What is around the call, as for a new thread. */
+        private final ClassLoader loader = Thread.currentThread().getContextClassLoader();
         private Thread thread;
+        private boolean stopped;
         private Env outer;
         private Exit cancelled;
         private Object result;
@@ -98,16 +123,34 @@ public final class Blocking {
         }
 
         @Override public void run() {
+            Thread t = Thread.currentThread();
+            t.setContextClassLoader(loader);
+            begin(t);
             try {
                 result = call.call();
-            } catch (Throwable t) {
-                thrown = t;
+            } catch (Throwable x) {
+                thrown = x;
             }
+            end();
+            t.setContextClassLoader(null);   // the thread may live longer than the program
             done = true;
             fiber.wake(null);
         }
 
-        private final Wait end = new Wait() {
+        private synchronized void begin(Thread t) {
+            thread = t;
+            if (stopped) t.interrupt();
+        }
+
+        /** From now on nobody interrupts the thread, which goes on to the next call. */
+        private synchronized void end() { thread = null; }
+
+        private synchronized void stop() {
+            stopped = true;
+            if (thread != null) thread.interrupt();
+        }
+
+        private final Wait over = new Wait() {
             @Override boolean ready() { return done; }
             @Override Object take(Ctx cx) { return null; }
         };
@@ -115,13 +158,8 @@ public final class Blocking {
         @Override Object go(Ctx cx, Object v, Exit x) {
             switch (at++) {
                 case 0 -> {
-                    if (VIRTUAL) thread = Thread.startVirtualThread(this);
-                    else {
-                        thread = new Thread(null, this, "blocking call");
-                        thread.setDaemon(true);
-                        thread.start();
-                    }
-                    return pause(cx, end);
+                    pool.execute(this);
+                    return pause(cx, over);
                 }
                 case 1 -> {
                     if (!(x instanceof Unwind)) {
@@ -130,11 +168,10 @@ public final class Blocking {
                         return result;
                     }
                     cancelled = x;
-                    // The thread is only for this call, so an interrupt that comes too late disturbs nobody.
-                    thread.interrupt();
+                    stop();
                     outer = cx.env;
                     cx.env = outer.masked(cx.fiber);
-                    if (!done) return pause(cx, end);
+                    if (!done) return pause(cx, over);
                     cx.env = outer;
                     throw cancelled;
                 }

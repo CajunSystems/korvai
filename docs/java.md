@@ -141,7 +141,7 @@ A row says which kind of call it is:
 | | For | How it runs |
 | --- | --- | --- |
 | `Java` | What never waits: for a file, the network, a lock or another thread | At once, on a thread that other fibers need too |
-| `Blocking` | All else | On a thread of its own, while the fiber waits as it does for a message. If nothing else needs the thread that the fiber is on, that one makes the call |
+| `Blocking` | All else, also what computes for long | On a thread of its own, while the fiber waits as it does for a message. If nothing else needs the thread that the fiber is on, that one makes the call |
 
 - **`korvai check` decides what can have `Java`**, by a list of the JDK's classes ([`QuickJava.kt`](https://github.com/CajunSystems/korvai/blob/main/src/main/kotlin/korvai/QuickJava.kt)): `Math`, `String`,
   `StringBuilder`, the number types, `java.math`, `java.time`, the collections, `Optional`, the atomics, regular expressions, `URI`, `Path`, `Base64`, `Charset`, and
@@ -182,7 +182,7 @@ A call with `Blocking` holds up only its own fiber:
    does not reach later calls. A `finally` block is not interrupted, as everywhere.
 2. **The scope waits for the call to return.** Otherwise it could go on in the background, against the rule that a
    scope leaves nothing behind. A call that ignores interrupts holds up its scope, like a loop without effects.
-3. **Others go on meanwhile**, however many calls wait at once. That goes for handlers too: one that is set up around the call still serves other fibers.
+3. **Others go on meanwhile**, however many calls wait at once. 256 of them can also compute without holding up the rest. That goes for handlers too: one that is set up around the call still serves other fibers.
 
 What a cancelled call returned is lost, so if it opened something, nothing closes that. Java closes a `Socket` or `FileChannel` that a fiber
 is interrupted in. Reading from `System.in` or a plain file does not notice interrupts.

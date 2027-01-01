@@ -855,12 +855,31 @@ class RuntimeSchedulerTest : RuntimeTest() {
         timeout(3) { ensuring({ blocking { Thread.sleep(20); r.say("done") } }) { forever() } }
     }.out)
 
-    private val onWorker get() = Thread.currentThread().name.startsWith("korvai-")
+    private val onWorker get() = Thread.currentThread().name.matches(Regex("korvai-[0-9]+"))
+
+    /**
+     * Counts how often more than [threads] are at work at once. If the machine does not run one for a while, another worker takes its
+     * place and does many others meanwhile. That is once, as only one of the two was running.
+     */
+    private class AtOnce(private val threads: Int) {
+        private val last = java.util.concurrent.atomic.AtomicLong()
+        private val running = java.util.concurrent.ConcurrentSkipListSet<Long>()
+        private val others = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+        val over get() = others.size
+
+        fun work(counts: Boolean) {
+            val me = last.incrementAndGet()
+            running += me
+            if (counts && running.size > threads) running.firstOrNull()?.let { others += it }
+            val end = System.nanoTime() + 1_000
+            while (System.nanoTime() < end) Thread.onSpinWait()
+            running -= me
+        }
+    }
 
     /** How often one more than [threads] was at work at once, after a call that blocked while [work] was already going on. */
     private fun surplus(threads: Int, work: suspend Do.((Int) -> Unit) -> Unit): Int {
-        val running = AtomicInteger()
-        val over = AtomicInteger()
+        val all = AtOnce(threads)
         val called = java.util.concurrent.atomic.AtomicBoolean()
         val gate = java.util.concurrent.CountDownLatch(1)
         val r = live(threads) {
@@ -868,14 +887,8 @@ class RuntimeSchedulerTest : RuntimeTest() {
                 fork {
                     // So the call ends while others are busy, and stay so: nobody ever runs out of work.
                     blocking { while (!called.get()) Thread.sleep(1); Thread.sleep(5) }
-                    work { n ->
-                        val now = running.incrementAndGet()
-                        // Both the one that was blocked and the one that took over go on for a moment.
-                        if (n > 1_000 && now > threads) over.incrementAndGet()
-                        val end = System.nanoTime() + 1_000
-                        while (System.nanoTime() < end) Thread.onSpinWait()
-                        running.decrementAndGet()
-                    }
+                    // Both the one that was blocked and the one that took over go on for a moment.
+                    work { n -> all.work(n > 1_000) }
                     repeat(20) { yield() }
                     gate.countDown()
                 }
@@ -884,7 +897,156 @@ class RuntimeSchedulerTest : RuntimeTest() {
             }
         }
         assertEquals(listOf(), r.host.reports)
-        return over.get()
+        return all.over
+    }
+
+    // ---- Long computations ----
+
+    /** As code without effects: nothing can stop it, or knows of it. */
+    private fun compute(ms: Long) {
+        val end = System.nanoTime() + ms * 1_000_000
+        while (System.nanoTime() < end) Thread.onSpinWait()
+    }
+
+    /** How long one waits for its turn, and for a call, while others go on. In milliseconds, and not the worst, as the machine has other work too. */
+    private suspend fun Do.waits(over: () -> Boolean): Pair<Long, Long> {
+        val turns = ArrayList<Long>()
+        val calls = ArrayList<Long>()
+        while (!over()) {
+            val a = System.nanoTime()
+            sleep(1)
+            val b = System.nanoTime()
+            blocking { }
+            turns += (b - a) / 1_000_000
+            calls += (System.nanoTime() - b) / 1_000_000
+        }
+        fun most(xs: List<Long>) = xs.sorted().let { it[it.size * 3 / 4] }
+        return most(turns) to most(calls)
+    }
+
+    @Test
+    fun `computations on all workers do not hold up the others`() {
+        for (threads in 1..3) {
+            var waited = 0L to 0L
+            val r = live(threads) { r ->
+                // Those that took a place then are still there, and sleep.
+                scope { repeat(threads * 3) { fork { compute(20) } } }
+                scope {
+                    val ended = AtomicInteger()
+                    repeat(threads * 2) { fork { compute(800); ended.incrementAndGet() } }
+                    sleep(1)
+                    waited = waits { ended.get() > 0 }
+                }
+                r.say("done")
+            }
+            assertEquals(listOf<Any?>("done"), r.out)
+            assertTrue(waited.first < 100 && waited.second < 100, "$threads workers: $waited ms")
+        }
+    }
+
+    @Test
+    fun `calls of Java that compute do not hold up the others`() {
+        var waited = 0L to 0L
+        val all = 2 * Runtime.getRuntime().availableProcessors()
+        live(2) {
+            scope {
+                val ended = AtomicInteger()
+                val begun = AtomicInteger()
+                repeat(all) { fork { blocking { begun.incrementAndGet(); compute(800); ended.incrementAndGet() } } }
+                while (begun.get() < 2) sleep(1)
+                waited = waits { ended.get() > 0 }
+            }
+        }
+        assertTrue(waited.first < 100 && waited.second < 100, "$waited ms")
+    }
+
+    @Test
+    fun `only so many compute at once, and all have their turn`() {
+        val running = AtomicInteger()
+        val most = AtomicInteger()
+        val r = live(1) { r ->
+            scope { repeat(60) { fork { most.accumulateAndGet(running.incrementAndGet(), Math::max); compute(40); running.decrementAndGet() } } }
+            r.say("done")
+        }
+        assertEquals(listOf<Any?>("done"), r.out)
+        assertTrue(most.get() in 2..9, "$most at once")
+    }
+
+    @Test
+    fun `after long computations no more run at once than before`() {
+        for (threads in 1..2) {
+            val all = AtOnce(threads)
+            live(threads) {
+                // Some go on to block or to wait, each of which changes how many threads there should be.
+                scope { repeat(12) { n -> fork { compute(15); if (n % 3 == 0) blocking { compute(5) } else if (n % 3 == 1) sleep(2); compute(10) } } }
+                scope {
+                    repeat(6) {
+                        fork {
+                            repeat(5_000) { n ->
+                                all.work(n > 1_000)
+                                yield()
+                            }
+                        }
+                    }
+                }
+            }
+            assertTrue(all.over < 2_000, "${all.over} of 24,000 times more than $threads at once")
+        }
+    }
+
+    @Test
+    fun `a computation can be cancelled at its end, and one that goes on does not keep the runtime from ending`() {
+        val r = live(1) { r ->
+            scope {
+                val f = fork { ensuring({ r.say("cleaned") }) { compute(200); yield(); r.say("went on") } }
+                sleep(20)   // on the worker that took its place
+                r.say("meanwhile")
+                cancel(f)
+            }
+            r.say("over")
+        }
+        assertEquals(listOf<Any?>("meanwhile", "cleaned", "over"), r.out)
+        val rt = Live(1, TestHost())
+        val begun = CountDownLatch(1)
+        val ends = Thread { runCatching { rt.run(body { begun.countDown(); compute(3_000) }) } }.apply { isDaemon = true; start() }
+        begun.await()
+        Thread.sleep(20)
+        rt.shutdown()
+        ends.join(1_000)
+        assertFalse(ends.isAlive)
+    }
+
+    /** More than there are threads for such calls. */
+    @Test
+    fun `very many calls wait at once`() {
+        val all = 1000
+        val inside = CountDownLatch(all)
+        val r = live(2) { r ->
+            scope { repeat(all) { fork { blocking { inside.countDown(); check(inside.await(15, TimeUnit.SECONDS)) } } } }
+            r.say("done")
+        }
+        assertEquals(listOf<Any?>("done"), r.out)
+    }
+
+    /** They have the same threads one after the other. */
+    @Test
+    fun `cancelling a call does not disturb the next one`() {
+        val disturbed = AtomicInteger()
+        live(3) {
+            scope {
+                repeat(8) { k ->
+                    fork {
+                        repeat(1_500) { n ->
+                            val f = fork { blocking { repeat((n + k) % 60) { Thread.onSpinWait() } } }
+                            if (n % 2 == 0) yield()
+                            cancel(f)
+                            blocking { if (Thread.currentThread().isInterrupted) disturbed.incrementAndGet() }
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(0, disturbed.get())
     }
 
     /** Some are fine: a thread that the machine does not run for a while is late to notice. If nobody leaves, it is most of them. */
@@ -915,8 +1077,11 @@ class RuntimeSchedulerTest : RuntimeTest() {
     @Test
     fun `work that comes just as a blocking call begins is not left lying`() {
         val r = live(1) { r ->
+            // Two threads wait for each other without sleeping. On a machine with too much to do, each round takes as long as others may go on.
+            val end = System.nanoTime() + 8_000_000_000
             scope {
                 repeat(10_000) { n ->
+                    if (n > 1_000 && System.nanoTime() > end) return@repeat
                     val started = java.util.concurrent.atomic.AtomicBoolean()
                     val go = java.util.concurrent.atomic.AtomicBoolean()
                     val gate = java.util.concurrent.CountDownLatch(1)

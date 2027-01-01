@@ -199,6 +199,32 @@ class HttpResilienceTest : HttpServing() {
         }
     """).also { open += it }
 
+    /** More requests that compute than there are processors, each for about half a second. Nothing in the program says that it takes long. */
+    @Test
+    fun `requests that compute for long hold up no others`() {
+        val s = Served("""
+            fun steps(n: Int, x: Int): Int = if n == 0 { x } else { steps(n - 1, (x * 31 + n) % 1000003) }
+            fun main() = serve(0) { r -> match r.path {
+              ["steps", n] -> textResponse(200, steps(n.toInt.orElse { 1 }, 1).toString)
+              _ -> textResponse(200, "hi")
+            } }
+        """).also { open += it }
+        fun time(path: String): Long { val t = System.nanoTime(); s.client().use { assertTrue(it.get(path).startsWith("200 ")) }; return (System.nanoTime() - t) / 1_000_000 }
+        var n = 100_000L
+        repeat(3) { time("/steps/$n") }
+        while (time("/steps/$n") < 500) n *= 2
+        val all = 2 * Runtime.getRuntime().availableProcessors()
+        val ended = AtomicInteger()
+        Executors.newVirtualThreadPerTaskExecutor().use { ex ->
+            val long = List(all) { ex.submit(Callable { time("/steps/$n").also { ended.incrementAndGet() } }) }
+            Thread.sleep(50)
+            val waits = ArrayList<Long>()
+            while (ended.get() == 0) waits += time("/")
+            long.forEach { it.get() }
+            assertTrue(waits.size > 5 && waits.sorted()[waits.size * 3 / 4] < 150, "$waits ms")
+        }
+    }
+
     @Test
     fun `good clients do not notice the bad ones`() {
         val s = chaotic("requestTime = 400.millis, idleTime = 400.millis, maxBody = 200000")
