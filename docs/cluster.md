@@ -181,7 +181,8 @@ send(w, Pause)
 ## Rules that must be explicit
 
 - **Delivery** is at most once, in order between two actors while the connection lasts. A reconnect may lose messages.
-  One message can have up to 16 MB.
+  One message can have up to 16 MB, also in a simulated cluster. `send` of a larger one is a panic: send it in parts, or send where to
+  find it.
 - **A slow actor holds up its senders only.** If its mailbox is `Bounded(n)`, `send` waits on every node. For
   that, a node may have `n` messages to the actor under way, at most 256, and hears when they get into the mailbox. So the actor's node
   can hold that many more for each other node. The drop policies apply where the actor is, and nobody is told.

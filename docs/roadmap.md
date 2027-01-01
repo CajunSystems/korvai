@@ -162,6 +162,7 @@ is not settled.
 | 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | The first tests "the older claim wins"; the last tests that an old `Ref` never reaches a new node |
 | 2 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
 | 3 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
+| 4 | Messages over 16 MB between nodes, sent in pieces | M | Now `send` panics, also in a simulated cluster. How much may be queued for a slow connection has to change with it, so it waits until a program needs it |
 
 ## Finding what nobody thought of
 

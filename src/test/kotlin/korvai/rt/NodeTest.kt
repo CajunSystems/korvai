@@ -10,8 +10,10 @@ import korvai.DurationV
 import korvai.Encoder
 import korvai.EntryV
 import korvai.Korvai
+import korvai.MAX_MESSAGE
 import korvai.Natives
 import korvai.NodeId
+import korvai.Output
 import korvai.Panic
 import korvai.ProgramLoader
 import korvai.RemoteRef
@@ -29,6 +31,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toPersistentList
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
 /** A [Transport] with nothing behind it. */
@@ -183,16 +186,60 @@ class CodecTest {
     fun `what cannot be sent is refused`() {
         val n = node(shapes)
         assertContains(assertFailsWith<Panic> { encode(persistentListOf<Any?>(Fn { _, _, _ -> null }), n) }.msg, "a function cannot be sent")
-        var deep: Any? = 0L
-        repeat(100_000) { deep = persistentListOf(deep) }
-        assertContains(assertFailsWith<Panic> { encode(deep, n) }.msg, "too deeply")
-        fun box(inner: Any?) = DataV(n.constructor("Shape", "Box")!!, arrayOf(1L, inner))
-        var list: Any? = 0L
-        repeat(100_000) { list = box(list) }
-        var back = Decoder(encode(list, n), n).value()
-        var size = 0
-        while (back is DataV) { back = back.fields[1]; size++ }
-        assertEquals(100_000, size)
+        // It ends before all is written, which may be more than fits into an array.
+        val much = "x".repeat(1 shl 20)
+        assertContains(assertFailsWith<Panic> { encode(List(5_000) { much }.toPersistentList(), n) }.msg, "a message to another node can have up to 16 MB, and this is larger")
+        val rest = MAX_MESSAGE - encode("x".repeat(MAX_MESSAGE / 2), n).size + MAX_MESSAGE / 2
+        assertEquals(MAX_MESSAGE, encode("x".repeat(rest), n).size)
+        assertFailsWith<Panic> { encode("x".repeat(rest + 1), n) }
+        // Also in what is no value, such as a name, which has no byte for its type.
+        assertFailsWith<Panic> { Encoder(n).also { it.string("x".repeat(rest + 2)) }.toByteArray() }
+    }
+
+    @Test
+    fun `values can be nested as deeply as any`() {
+        val n = node(shapes)
+        val box = n.constructor("Shape", "Box")!!
+        fun box(first: Any?) = DataV(box, arrayOf(first, 1L))
+        // A type that contains itself always has a constructor in between.
+        val ways = listOf<(Any?) -> Any?>(
+            { box(persistentListOf(it, 1L)) }, { box(persistentMapOf(1L to it, 2L to 1L)) }, { box(TupleV(arrayOf(it, "a"))) },
+            { box(it) }, { DataV(box, arrayOf(1L, it)) },
+        )
+        for (makes in ways.map { listOf(it) } + listOf(ways)) {
+            var v: Any? = 0L
+            repeat(50_000) { v = makes[it % makes.size](v) }
+            val back = Decoder(encode(v, n), n)
+            assertEquals(show(v), show(back.value()))
+            assertTrue(back.atEnd())
+        }
+        // The library asks for the hash of a key each time that it comes to it, so there is no use in going deep here.
+        var v: Any? = 0L
+        repeat(8) { v = box(persistentMapOf(v to 2L, 1L to 1L)) }
+        assertEquals(v, Decoder(encode(v, n), n).value())
+    }
+
+    @Test
+    fun `there is an end to errors inside each other`() {
+        val n = node("$shapes\nvalue Give(n: Int) where n > 1 else Box(1, None)")
+        val problem = n.constructor("prelude.Problem", "Problem")!!
+        fun errors(count: Int): Any? {
+            var v: Any? = 0L
+            repeat(count) { v = DataV(problem, arrayOf("", DataV(n.constructor("Shape", "Box")!!, arrayOf(1L, v)))) }
+            return v
+        }
+        assertEquals(show(errors(20)), show(Decoder(encode(errors(20), n), n).value()))
+        assertContains(assertFailsWith<Panic> { encode(errors(101), n) }.msg, "too many errors inside each other")
+        // A node that sends them anyway gets no further with it.
+        val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
+        fun error(bytes: ByteArray) = Output().apply { string("Dot"); blob(bytes) }.toByteArray()
+        val one = encode(DataV(problem, arrayOf("", dot)), n)
+        val start = one.copyOf(one.size - error(encode(dot, n)).size)
+        for (count in listOf(1, 100, 101, 5_000)) {
+            var all = encode(7L, n)
+            repeat(count) { all = start + error(all) }
+            assertEquals("Problem(\"\", Unreadable(\"Dot\"))", show(Decoder(all, n).value()))
+        }
     }
 
     @Test
