@@ -102,11 +102,11 @@ class ProjectTest {
         assertEquals(
             """
             a-b/korvai.toml:1:1: a manifest has no 'name' = it can have project, libraries, java, build
-            a-b/korvai.toml:2:2: the project has no name = add name = "a_b" below [project]
+            a-b/korvai.toml:2:1: the project has no name = add name = "a_b" below [project]
             a-b/korvai.toml:3:10: this project is written for Korvai 9.0, and this one is ${Korvai.VERSION} = update korvai
             a-b/korvai.toml:5:1: 'X' cannot be the name of a project, as imports start with it = call it x
             a-b/korvai.toml:5:5: 'X' has to say where it is, and not only a text = write X = { folder = "..." }
-            a-b/korvai.toml:6:24: 'z' has no 'git' = it can have folder
+            a-b/korvai.toml:6:24: 'z' is in a folder, so it has no 'git' = take out one of the two
             a-b/korvai.toml:8:1: 'q' does not say where it is = write q = { file = "..." }
             a-b/korvai.toml:10:8: 'deny' has to be a list, and not a text = write deny = ["Java"]
             """.trimIndent(),

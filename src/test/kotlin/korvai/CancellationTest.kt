@@ -361,6 +361,12 @@ class CancellationTest : KorvaiTest() {
         assertEquals("done\n", said.let { l -> if (l.size > 60) l.take(60) + "and ${l.size - 60} more" else l }.joinToString("\n"), steps.lastOrNull())
     }
 
+    /**
+     * How many seconds all the cases together can take. The interpreter needs 80 for them, in an executable more, and some machines of GitHub
+     * take 1.7 times as long as others. It is less than a test can take there, so that a hang is seen here, where all threads are known.
+     */
+    private val LONGEST = 250L
+
     /** Where all threads are that are not virtual, those at the same place together. */
     private fun threads() = Thread.getAllStackTraces().entries.groupBy({ (t, at) -> "${t.state}\n" + at.take(25).joinToString("\n") { "    $it" } }, { it.key.name })
         .entries.joinToString("\n") { (at, names) -> "${names.size} threads, ${names.take(8).joinToString()}: $at" }
@@ -380,7 +386,7 @@ class CancellationTest : KorvaiTest() {
             }
             """,
         ),
-        110,
+        LONGEST,
     )
 
     /** Many at once, so that threads get into each other's way. A body whose time was up before it began does not count. */
@@ -401,6 +407,6 @@ class CancellationTest : KorvaiTest() {
             }
             """,
         ),
-        110,
+        LONGEST,
     )
 }

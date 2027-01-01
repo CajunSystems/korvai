@@ -505,7 +505,7 @@ private class Emit(private val module: Module, private val lower: Lower) {
         // ---- Constants and conversions ----
 
         fun pos(p: Pos) {
-            b.loadConstant(DynamicConstantDesc.ofNamed<Any>(posConstant, "pos", POS, p.file.constant, p.line.constant, p.col.constant))
+            b.loadConstant(DynamicConstantDesc.ofNamed<Any>(posConstant, "pos", POS, module.place(p.file).constant, p.line.constant, p.col.constant))
         }
 
         fun array(type: ClassDesc, size: Int, item: (Int) -> Unit) {

@@ -25,6 +25,7 @@ korvai = "0.5"                       # the version that it is written for
 
 [libraries]
 csv = { folder = "../csv" }          # another project, by its name
+text = { git = "https://github.com/ann/text", version = "v1.2.0", commit = "3f2a9c41d0..." }
 
 [java]
 postgresql = { file = "lib/postgresql.jar" }
@@ -41,6 +42,7 @@ deny = ["Java"]
 | `korvai build` | Makes a jar in the folder of the project, with its name |
 | `korvai why Http` | Asks about `src/main.krv` |
 | `korvai fmt` | Lays out all files in `src` |
+| `korvai add` and `korvai update` | [Libraries from git](#libraries-from-git) |
 
 Each still takes a file, and then does as it always did, with the libraries of the project that the file is in.
 
@@ -53,7 +55,38 @@ Each still takes a file, and then does as it always did, with the libraries of t
 - **A file belongs to the project that it is in,** also if you name it: `korvai run examples/demo.krv` has the libraries and the `deny` of the nearest `korvai.toml` above it. So a mistake in that one is an error there too.
 - **Only what is listed here** can be in a `korvai.toml`. A name that is not known is an error, so a misspelt one is noticed.
 
-[How it works, and why](projects.md) has more, and what comes next: libraries from git, and jars from Maven.
+[How it works, and why](projects.md) has more, and what comes next: jars from Maven.
+
+### Libraries from git
+
+`korvai add` finds the newest version of a library, writes it into the `korvai.toml`, and shows what each of its modules does:
+
+```console skip
+$ korvai add https://github.com/ann/korvai-csv
+korvai: getting v1.2.0 from https://github.com/ann/korvai-csv
+added csv v1.2.0
+  csv: pure
+  csv.load: Fail, Files
+```
+
+`korvai update` takes the newest versions, of all libraries or of those that it names, and shows what is different:
+
+```console skip
+$ korvai update csv
+korvai: getting csv v1.3.0 from https://github.com/ann/korvai-csv
+csv v1.2.0 -> v1.3.0
+  csv: pure -> Http
+```
+
+- **The effects** are those in the rows of its public functions, and in those of the functions that they give back. What a library does is always in its rows, so `csv` cannot use the network without you seeing it here.
+- **The commit decides,** and the version is for people. If somebody moves the tag, you still get the same.
+- **Versions** are tags such as `v1.2.0` or `1.2`. Others, such as `v2.0.0-beta`, are only taken if you ask: `korvai add --version v2.0.0-beta <repository>`, which also takes any other tag or a whole commit. This is also how to go back to an older one.
+- **Without such tags** you get the newest commit, with `version = "HEAD"`, and `update` takes the newest one then.
+- **A commit that you ask for** has no version in the manifest, and `update` leaves it alone.
+- **An update that breaks your project** shows the errors, and leaves the `korvai.toml` as it was.
+- **What is missing is downloaded** by the command that needs it, once, to `libraries` in `~/.korvai`. After that no network is needed. Nothing of a library is run when it is downloaded.
+- **It needs `git`,** and uses the keys and passwords that git knows. It never asks for any. An address is `https://`, `ssh://`, `file://` or `git@host:path`.
+- **A library in a folder** can be added too: `korvai add ../csv`.
 
 ## Arguments of a program
 
@@ -217,7 +250,7 @@ var 'n' at shared.krv:7:7 reaches another fiber or actor:
 | Variable | Meaning |
 | --- | --- |
 | `KORVAI_SECRET` | The secret that the nodes of a cluster share, at least 32 characters |
-| `KORVAI_HOME` | Used in place of `~/.korvai` |
+| `KORVAI_HOME` | Used in place of `~/.korvai`, where libraries from git and the secret of clusters are |
 | `JAVA_HOME` | Where JDK 25 or later is. A native `korvai` looks up classes in it, for [programs that call Java](java.md#running-and-building) |
 | `GRAALVM_HOME` | Where GraalVM for JDK 25.0.3 or later is, for `korvai build --native` |
 

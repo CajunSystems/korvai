@@ -189,7 +189,8 @@ Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-jav
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.
 - A number that is too large for an `int` is a `JavaError` if the function has `Fail[JavaError]`, and a panic if not.
 - Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Bytes`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
-- For a library, name its jar and those of what it needs in `[java]` of `korvai.toml`: `h2 = { file = "lib/h2.jar" }`. Without a project, give every command `--class-path` with its jar and those of what it needs: `korvai check --class-path 'lib/*' app.krv`.
+- A library of Korvai: `korvai add <repository>` writes it into `korvai.toml`. Never write a commit there yourself.
+- For a library of Java, name its jar and those of what it needs in `[java]` of `korvai.toml`: `h2 = { file = "lib/h2.jar" }`. Without a project, give every command `--class-path` with its jar and those of what it needs: `korvai check --class-path 'lib/*' app.krv`.
 - `Java` and `Blocking` cannot be handled, and a deterministic run cannot call Java. Put it behind an effect of your own, which tests handle.
 
 ## Do not use what is not there

@@ -5,11 +5,14 @@ sealed class TomlValue {
     abstract val pos: Pos
     abstract val kind: String
 
+    /** Where it ends in the text, whose lines end with one character each. A table with a header of its own has no such place. */
+    internal var end = -1
+
     class Text(val text: String, override val pos: Pos) : TomlValue() { override val kind get() = "a text" }
     class Bool(val on: Boolean, override val pos: Pos) : TomlValue() { override val kind get() = "$on" }
     class Items(val items: List<TomlValue>, override val pos: Pos) : TomlValue() { override val kind get() = "a list" }
 
-    class Table(override val pos: Pos) : TomlValue() {
+    class Table(override var pos: Pos) : TomlValue() {
         /** In the order of the file, each with where its name is. */
         val entries = LinkedHashMap<String, Pair<Pos, TomlValue>>()
 
@@ -96,6 +99,7 @@ class Toml private constructor(private val file: String, text: String) {
                 table = path.fold(root) { t, (name, p) -> inside(t, name, p).also { if (it.made == Made.BRACES) complete(name, it, p) } }
                 if (table.made != Made.ON_THE_WAY) fail("[${path.joinToString(".") { it.first }}] is here twice", "put all of it in one place", at)
                 table.made = Made.HEADER
+                table.pos = at
             } else entry(table, "a value")
             if (i < src.length) next()
         }
@@ -143,8 +147,9 @@ class Toml private constructor(private val file: String, text: String) {
 
     private fun isBare(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '-'
 
-    private fun value(): TomlValue {
-        val at = pos
+    private fun value(): TomlValue = read(pos).also { it.end = i }
+
+    private fun read(at: Pos): TomlValue {
         return when {
             c == '"' || c == '\'' -> TomlValue.Text(text(), at)
             accept('[') -> {

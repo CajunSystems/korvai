@@ -9,26 +9,36 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
     val file get() = File(dir, NAME)
     val src get() = File(dir, "src")
 
-    /** Its Korvai files, in order. */
+    /** The Korvai files of the project itself, in order. */
     fun files(): List<File> = src.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile && it.extension == "krv" }.sortedBy { it.invariantSeparatorsPath }.toList()
 
-    /** A folder with a library, or a jar, and where the manifest says so. */
-    class Dependency(val file: File, val pos: Pos)
+    /** A folder with a library, or a jar, and where the manifest says so. If it comes from [git], the folder may not be there yet. */
+    class Dependency(val file: File, val pos: Pos, val git: GitSource? = null) {
+        val shown get() = git?.shown ?: shown(file)
+
+        fun same(other: Dependency) = if (git != null || other.git != null) git?.commit == other.git?.commit else file.canonicalFile == other.file.canonicalFile
+    }
 
     companion object {
         const val NAME = "korvai.toml"
         private val NAMES = Regex("[\\p{L}_][\\p{L}\\p{Nd}_]*")
 
         /** Throws [CompileErrors] with all that is wrong, as far as that can be told without looking at other files. */
-        fun read(dir: File): Manifest {
+        fun read(dir: File): Manifest = read(dir, text(dir))
+
+        fun text(dir: File): String {
             val file = shown(File(dir, NAME))
-            val text = try {
+            return try {
                 readStrictly(File(dir, NAME))
             } catch (e: CharacterCodingException) {
                 throw CompileErrors(listOf(KorvaiError(Pos(file, 1, 1), "this file is not in UTF-8")))
             } catch (e: IOException) {
                 throw CompileErrors(listOf(KorvaiError(Pos(file, 1, 1), "cannot read this file: ${e.message}")))
             }
+        }
+
+        fun read(dir: File, text: String): Manifest {
+            val file = shown(File(dir, NAME))
             val root = try {
                 Toml.read(file, text)
             } catch (e: KorvaiError) {
@@ -70,7 +80,7 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
                 text(project, "korvai")?.let(::version)
             }
             name?.let { checkName(it.text, it.pos) }
-            val libraries = dependencies("libraries", "folder") { n, at ->
+            val libraries = dependencies("libraries", "folder", listOf("git", "version", "commit")) { n, at ->
                 checkName(n, at)
                 if (n == name?.text) error(at, "a project cannot be a library of itself")
             }
@@ -107,7 +117,7 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
         }
 
         /** The table [section], where each entry has a path as its [kind]. */
-        fun dependencies(section: String, kind: String, check: (String, Pos) -> Unit): Map<String, Dependency> {
+        fun dependencies(section: String, kind: String, others: List<String> = emptyList(), check: (String, Pos) -> Unit): Map<String, Dependency> {
             val out = LinkedHashMap<String, Dependency>()
             for ((name, e) in table(root, section)?.entries.orEmpty()) {
                 val (at, v) = e
@@ -116,16 +126,39 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
                     error(v.pos, "'$name' has to say where it is, and not only ${v.kind}", "write $name = { $kind = \"...\" }")
                     continue
                 }
-                known(v, "'$name'", listOf(kind))
+                known(v, "'$name'", listOf(kind) + others)
+                if ("git" in others && kind !in v.entries && v.entries.keys.any { it in others }) {
+                    git(name, at, v)?.let { out[name] = Dependency(it.folder, v.entries.getValue("git").second.pos, it) }
+                    continue
+                }
+                v.entries.entries.firstOrNull { it.key in others }?.let { error(it.value.first, "'$name' is in a folder, so it has no '${it.key}'", "take out one of the two") }
                 if (kind !in v.entries) {
                     if (v.entries.isEmpty()) error(at, "'$name' does not say where it is", "write $name = { $kind = \"...\" }")
                     continue
                 }
                 val path = text(v, kind) ?: continue
                 if (path.text.isBlank() || '\u0000' in path.text) error(path.pos, "this is no path")
-                else out[name] = Dependency(File(path.text).let { if (it.isAbsolute) it else File(dir, path.text) }.absoluteFile.normalize(), path.pos)
+                else {
+                    val f = File(path.text).let { if (it.isAbsolute) it else File(dir, path.text) }.absoluteFile.normalize()
+                    // What is around it is only there for whoever wrote it.
+                    if (GitSource.isInHome(dir) && !(f.toPath().startsWith(dir.toPath()))) error(path.pos, "${path.text} is not in the repository of this library")
+                    else out[name] = Dependency(f, path.pos)
+                }
             }
             return out
+        }
+
+        fun git(name: String, at: Pos, v: TomlValue.Table): GitSource? {
+            if ("git" !in v.entries) return null.also { error(at, "'$name' does not say which repository it is from", "add git = \"https://...\"") }
+            val url = text(v, "git") ?: return null
+            GitSource.wrong(url.text)?.let { (msg, fix) -> return null.also { error(url.pos, msg, fix) } }
+            val version = text(v, "version")
+            if ("version" in v.entries && version == null) return null
+            if (version != null && !GitSource.isTag(version.text)) return null.also { error(version.pos, "'${version.text}' cannot be the name of a tag in git") }
+            if ("commit" !in v.entries) return null.also { error(at, "'$name' does not say which commit it is", "let korvai find it: korvai add ${url.text}${version?.let { " --version ${it.text}" } ?: ""}") }
+            val commit = text(v, "commit") ?: return null
+            if (!GitSource.isCommit(commit.text)) return null.also { error(commit.pos, "'${commit.text}' is not the whole name of a commit, which has 40 characters, or 64") }
+            return GitSource(url.text, commit.text, version?.text)
         }
     }
 }
@@ -143,7 +176,7 @@ internal fun shown(f: File): String {
  * A project with all the libraries that it needs, which have been found and read. In all of it a name stands for one library, also if several others
  * need it, and so does the name of a jar.
  */
-internal class Project private constructor(val manifest: Manifest, private val libraries: Map<String, Manifest>, val jars: List<File>) {
+internal class Project private constructor(val manifest: Manifest, private val libraries: Map<String, Manifest>, private val chosen: Map<String, Manifest.Dependency>, val jars: List<File>) {
     val name get() = manifest.name
     val main get() = File(manifest.src, "main.krv")
 
@@ -156,6 +189,34 @@ internal class Project private constructor(val manifest: Manifest, private val l
     fun allFiles() = (listOf(manifest) + libraries.values).flatMap { it.files() }
 
     fun isOurs(f: File) = f.absoluteFile.normalize().toPath().startsWith(manifest.src.toPath())
+
+    /** What to call [file] in a built program: the same on every machine, wherever the project and the libraries from git are there. */
+    fun place(file: String): String {
+        val f = File(file).absoluteFile.normalize()
+        for ((name, d) in chosen) if (d.git != null && f.toPath().startsWith(d.file.toPath())) return "$name-${d.git.commit.take(7)}/${f.relativeTo(d.file).invariantSeparatorsPath}"
+        return if (file == Natives.PRELUDE) file else (f.relativeToOrNull(manifest.dir) ?: f).invariantSeparatorsPath
+    }
+
+    /** For each module of the library [name] what its public functions have in their rows, or null if there is no such library. Throws [CompileErrors]. */
+    fun effects(name: String): Map<String, List<String>>? {
+        val m = libraries[name] ?: return null
+        val jars = if (jars.isEmpty()) Libraries.NONE else Libraries(jars)
+        return m.files().associate { f ->
+            val path = f.relativeTo(m.src).invariantSeparatorsPath.removeSuffix(".krv").replace('/', '.')
+            val module = Korvai.load(shown(f), f.readText(), emptySet(), jars, Inside(m, m.src, false, name) { it.readText() })
+            (if (path == name) name else "$name.$path") to module.decls.filterIsInstance<FunDecl>().filter { it.isPub && it.ruled == null }.flatMap { effects(it.row) + effects(it.result) }.distinct().sorted()
+        }
+    }
+
+    private fun effects(row: Row?) = row?.effects.orEmpty().map { it.name }
+
+    /** Also what a function does that is given back. */
+    private fun effects(t: TypeExpr?): List<String> = when (t) {
+        is FunType -> effects(t.row) + effects(t.result)
+        is NamedType -> t.args.flatMap(::effects)
+        is TupleType -> t.items.flatMap(::effects)
+        else -> emptyList()
+    }
 
     fun isMain(f: File) = f.absoluteFile.normalize() == main
 
@@ -198,7 +259,8 @@ internal class Project private constructor(val manifest: Manifest, private val l
         /** The project that [folder] is in, or null. Throws [CompileErrors]. */
         fun above(folder: File): Project? = Manifest.above(folder)?.let(::of)
 
-        private fun of(root: Manifest): Project {
+        /** Gets what is missing. */
+        fun of(root: Manifest): Project {
             val errors = ArrayList<KorvaiError>()
             val libraries = LinkedHashMap<String, Manifest>()
             val chosen = HashMap<String, Pair<Manifest, Manifest.Dependency>>()
@@ -214,7 +276,7 @@ internal class Project private constructor(val manifest: Manifest, private val l
                     }
                     val old = chosen[name]
                     if (old != null) {
-                        if (old.first !== root && !same(old.second.file, d.file)) errors += two("libraries", name, old, m to d, root)
+                        if (old.first !== root && !old.second.same(d)) errors += two("libraries", name, old, m to d, root)
                         continue
                     }
                     chosen[name] = m to d
@@ -228,27 +290,37 @@ internal class Project private constructor(val manifest: Manifest, private val l
                     if (old == null) {
                         jars[name] = m to d
                         Libraries.wrong(d.file)?.let { errors += KorvaiError(d.pos, it.replace(d.file.path, shown(d.file))) }
-                    } else if (old.first !== root && !same(old.second.file, d.file) && !(old.second.file.isFile && d.file.isFile && old.second.file.readBytes().contentEquals(d.file.readBytes()))) errors += two("jars", name, old, m to d, root)
+                    } else if (old.first !== root && !old.second.same(d) && !(old.second.file.isFile && d.file.isFile && old.second.file.readBytes().contentEquals(d.file.readBytes()))) errors += two("jars", name, old, m to d, root)
                 }
             }
             if (errors.isNotEmpty()) throw CompileErrors(errors)
-            return Project(root, libraries, jars.values.map { it.second.file })
+            return Project(root, libraries, chosen.mapValues { it.value.second }, jars.values.map { it.second.file })
         }
 
-        private fun same(a: File, b: File) = a.canonicalFile == b.canonicalFile
-
         private fun two(what: String, name: String, a: Pair<Manifest, Manifest.Dependency>, b: Pair<Manifest, Manifest.Dependency>, root: Manifest) = KorvaiError(
-            b.second.pos, "two $what called $name: ${a.first.name} needs ${shown(a.second.file)}, and ${b.first.name} needs ${shown(b.second.file)}", "say in ${shown(root.file)} which one to use",
+            b.second.pos, "two $what called $name: ${a.first.name} needs ${a.second.shown}, and ${b.first.name} needs ${b.second.shown}", "say in ${shown(root.file)} which one to use" + newer(a.second.git, b.second.git),
         )
+
+        /** How to choose the newer one. */
+        private fun newer(a: GitSource?, b: GitSource?): String {
+            val best = listOfNotNull(b, a).filter { it.version != null && it.version != GitSource.HEAD }.maxWithOrNull(compareBy(GitSource.ORDER) { GitSource.numbers(it.version!!) ?: listOf(-1, 0, 0) }) ?: return ""
+            return ", such as with korvai add ${best.url} --version ${best.version}"
+        }
 
         private fun library(name: String, d: Manifest.Dependency, errors: MutableList<KorvaiError>): Manifest? {
             val file = File(d.file, Manifest.NAME)
+            try {
+                d.git?.fetch(name)
+            } catch (e: GitProblem) {
+                errors += KorvaiError(d.pos, "cannot get $name from ${d.git!!.url}: ${e.message}")
+                return null
+            }
             if (!d.file.isDirectory) errors += KorvaiError(d.pos, "there is no folder ${shown(d.file)}")
-            else if (!file.isFile) errors += KorvaiError(d.pos, "${shown(d.file)} is not a project, as it has no ${Manifest.NAME}", "add one with [project] and name = \"$name\"")
+            else if (!file.isFile) errors += KorvaiError(d.pos, "${d.git?.url ?: shown(d.file)} is not a project, as it has no ${Manifest.NAME}", if (d.git != null) null else "add one with [project] and name = \"$name\"")
             else try {
                 val m = Manifest.read(d.file)
                 if (m.name == name) return m
-                errors += KorvaiError(d.pos, "the project in ${shown(d.file)} is called ${m.name}, and not $name", "call it ${m.name} here too")
+                errors += KorvaiError(d.pos, "the project in ${d.git?.url ?: shown(d.file)} is called ${m.name}, and not $name", "call it ${m.name} here too")
             } catch (e: CompileErrors) {
                 errors += e.errors
             }
