@@ -57,11 +57,16 @@ class JdkSymbolsTest {
         for (m in ModuleLayer.boot().modules()) for (pack in m.packages) {
             // Swing's way into other toolkits, which javac does not offer either.
             if (pack == "jdk.swing.interop") continue
-            assertEquals(m.isExported(pack), symbols.isExported(pack), pack)
+            if (Runtime.version().feature() == 25) assertEquals(m.isExported(pack), symbols.isExported(pack), pack)
             if (!m.isExported(pack)) continue
             val names = Files.list(root.resolve(m.name).resolve(pack.replace('.', '/'))).use { fs -> fs.map { it.fileName.toString() }.filter { it.endsWith(".class") }.toList() }
             for (name in names.map { "$pack.${it.removeSuffix(".class")}" }) {
                 val public = here.isPublic(here.get(name)!!)
+                // It always knows Java 25. A newer JDK has more, and some of it is different.
+                if (Runtime.version().feature() > 25) {
+                    if (public && there.get(name)?.let(there::isPublic) == true) compared++
+                    continue
+                }
                 assertEquals(public, there.get(name)?.let(there::isPublic) == true, name)
                 if (!public) continue
                 assertEquals(describe(here, name), describe(there, name), name)

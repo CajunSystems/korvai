@@ -1,0 +1,24 @@
+// A shop in memory, for tests.
+import money.{Money}
+import shop.{Order, Shop}
+
+record Item(price: Money, left: Int)
+
+pub fun withShelf[A, e](body: () -> A / {Shop | e}): A / e = {
+  var items: Map[String, Item] = emptyMap()
+  var orders: List[Order] = []
+  handle body() with Shop {
+    put(item, cents, count) -> { items = items.put(item, Item(Money(cents), count)); resume(()) }
+    price(item) -> resume(items.get(item).map { i -> i.price })
+    sell(item, count, price) -> match items.get(item) {
+      Some(Item(each, left)) if left >= count -> {
+        val order = Order(orders.size + 1, item, count, price)
+        items = items.put(item, Item(each, left - count))
+        orders = orders.append(order)
+        resume(Some(order))
+      }
+      _ -> resume(None)
+    }
+    find(id) -> resume(orders.find { o -> o.id == id })
+  }
+}

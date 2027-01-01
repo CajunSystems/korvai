@@ -1,0 +1,111 @@
+// The shop in a database, through JDBC. Its driver is a jar from Maven, which korvai.toml names.
+import money.{Money}
+import shop.{Order, Shop}
+
+extern type Connection = "java.sql.Connection"
+extern type Statement = "java.sql.PreparedStatement"
+extern type Rows = "java.sql.ResultSet"
+
+extern "java.sql.DriverManager" {
+  fun connect(url: String): Connection / {Blocking, Fail[JavaError]} = "getConnection"
+}
+
+extern "java.sql.Connection" {
+  fun prepare(c: Connection, sql: String): Statement / {Blocking, Fail[JavaError]} = "prepareStatement"
+  fun commitAlone(c: Connection, alone: Boolean): Unit / {Blocking, Fail[JavaError]} = "setAutoCommit"
+  fun commit(c: Connection): Unit / {Blocking, Fail[JavaError]}
+  fun close(c: Connection): Unit / {Blocking, Fail[JavaError]}
+}
+
+extern "java.sql.PreparedStatement" {
+  fun setText(s: Statement, index: Int, value: String): Unit / {Blocking, Fail[JavaError]} = "setString"
+  fun setInt(s: Statement, index: Int, value: Int): Unit / {Blocking, Fail[JavaError]}
+  fun run(s: Statement): Int / {Blocking, Fail[JavaError]} = "executeUpdate"
+  fun ask(s: Statement): Rows / {Blocking, Fail[JavaError]} = "executeQuery"
+}
+
+extern "java.sql.ResultSet" {
+  fun next(r: Rows): Boolean / {Blocking, Fail[JavaError]}
+  fun text(r: Rows, column: String): String / {Blocking, Fail[JavaError]} = "getString"
+  fun int(r: Rows, column: String): Int / {Blocking, Fail[JavaError]} = "getInt"
+}
+
+// Opens a connection for `body` and closes it in every case. If `body` fails or is cancelled, nothing of what it did stays.
+fun connected[A, e](url: String, body: (Connection) -> A / {Blocking, Fail[JavaError] | e}): A / {Blocking, Fail[JavaError] | e} = {
+  val c = connect(url)
+  try {
+    c.commitAlone(false)
+    val result = body(c)
+    c.commit()
+    result
+  } finally { c.close() }
+}
+
+pub fun createTables(url: String): Unit / {Blocking, Fail[JavaError]} = connected(url) { c ->
+  c.prepare("create table if not exists items (name varchar(80) primary key, cents int, count int)").run()
+  c.prepare("create table if not exists orders (id int auto_increment primary key, item varchar(80), count int, cents int)").run()
+  ()
+}
+
+// All that `body` does with the shop happens together, or not at all.
+pub fun withDatabase[A, e](url: String, body: () -> A / {Shop | e}): A / {Blocking, Fail[JavaError] | e} = connected(url) { c ->
+  handle body() with Shop {
+    put(item, cents, count) -> {
+      val s = c.prepare("merge into items values (?, ?, ?)")
+      s.setText(1, item)
+      s.setInt(2, cents)
+      s.setInt(3, count)
+      s.run()
+      resume(())
+    }
+    price(item) -> {
+      val s = c.prepare("select cents from items where name = ?")
+      s.setText(1, item)
+      val rows = s.ask()
+      resume(if rows.next() { Some(Money(rows.int("cents"))) } else { None })
+    }
+    sell(item, count, price) -> {
+      // One statement looks and takes, so two customers cannot get the same cup.
+      val s = c.prepare("update items set count = count - ? where name = ? and count >= ?")
+      s.setInt(1, count)
+      s.setText(2, item)
+      s.setInt(3, count)
+      resume(if s.run() == 0 { None } else { Some(Order(note(c, item, count, price), item, count, price)) })
+    }
+    find(id) -> {
+      val s = c.prepare("select item, count, cents from orders where id = ?")
+      s.setInt(1, id)
+      val rows = s.ask()
+      resume(if rows.next() { Some(Order(id, rows.text("item"), rows.int("count"), Money(rows.int("cents")))) } else { None })
+    }
+  }
+}
+
+// Gives the number of the new order.
+fun note(c: Connection, item: String, count: Int, price: Money): Int / {Blocking, Fail[JavaError]} = {
+  val s = c.prepare("select id from final table (insert into orders (item, count, cents) values (?, ?, ?))")
+  s.setText(1, item)
+  s.setInt(2, count)
+  s.setInt(3, price.cents)
+  val rows = s.ask()
+  rows.next()
+  rows.int("id")
+}
+
+test "orders stay, and what fails leaves nothing behind" {
+  val url = "jdbc:h2:mem:test;DB_CLOSE_DELAY=-1"
+  createTables(url)
+  withDatabase(url) { put("tea", 350, 5) }
+  val order = withDatabase(url) { sell("tea", 2, Money(700)) }
+  assert(order == Some(Order(1, "tea", 2, Money(700))))
+  recover({
+    withDatabase(url) { sell("tea", 3, Money(1050)); fail("the power is gone") }
+    ()
+  }) { e: String -> () }
+  withDatabase(url) {
+    assert(find(1) == order)
+    assert(find(2) == None)
+    assert(sell("tea", 4, Money(1400)) == None)
+    assert(sell("tea", 3, Money(1050)) != None)
+  }
+}

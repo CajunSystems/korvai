@@ -2,6 +2,8 @@
 
 Every file in `examples/`, complete. Each can also be fetched as it is, such as `{{site}}/examples/counter.krv`.
 
+For a program of several files, with a library and a database, see [Your first project](project.md).
+
 ## shop.krv
 
 The program that the front page starts with: one effect, a handler and a test. Begin here.

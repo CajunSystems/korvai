@@ -1,6 +1,6 @@
 # Projects
 
-How `korvai.toml` works, and why it is as it is. [The command line](https://cajunsystems.github.io/korvai/cli/#projects) shows how to use it. It is a part of the [roadmap](https://github.com/CajunSystems/korvai/blob/main/docs/roadmap.md#next-projects).
+How `korvai.toml` works, and why it is as it is. [Your first project](https://cajunsystems.github.io/korvai/project/) builds one step by step. [The command line](https://cajunsystems.github.io/korvai/cli/#projects) shows how to use it. 
 
 ```
 orders/
@@ -72,6 +72,6 @@ it uses the network. `korvai add` shows it, and `korvai update` what changed.
 | 1 | The manifest, with libraries in folders and jars in files, and commands that need no file | Done |
 | 2 | Libraries from git, pinned by their commit, and `korvai add` and `update`, which show their effects | Done |
 | 3 | Jars from Maven, pinned by hash, and `korvai add` and `update` for them | Done |
-| 4 | A version policy for the language and the JDK, a guide, and an example project | |
+| 4 | [A version policy](versions.md) for the language and the JDK, `korvai new`, [a guide](https://cajunsystems.github.io/korvai/project/), and [an example project](https://github.com/CajunSystems/korvai/tree/main/examples/teashop) | Done |
 
 Not planned for now: a registry, taking what a jar needs without asking, and functions that are only for a library itself but for all of its files.

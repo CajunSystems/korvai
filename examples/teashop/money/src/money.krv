@@ -1,0 +1,21 @@
+// Amounts of money. They are counted in cents, as a Double has no exact 0.1.
+pub value Money(cents: Int)
+
+pub fun plus(a: Money, b: Money): Money = Money(a.cents + b.cents)
+pub fun times(a: Money, count: Int): Money = Money(a.cents * count)
+
+pub fun shown(a: Money): String = {
+  val rest = a.cents % 100
+  "${a.cents / 100}.${if rest < 10 { "0" } else { "" }}${rest}"
+}
+
+test "shows amounts" {
+  assert(Money(1205).shown() == "12.05")
+  assert(Money(99).plus(Money(1)).shown() == "1.00")
+}
+
+test "counting is adding" {
+  val cup = Money(350)
+  assert(cup.times(3) == cup.plus(cup).plus(cup))
+  assert(cup.times(0) == Money(0))
+}

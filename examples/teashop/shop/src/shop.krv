@@ -1,0 +1,21 @@
+// What the shop does. It knows nothing of HTTP or of a database.
+import money.{Money, times}
+
+pub record NewOrder(item: String, count: Int) where count > 0
+pub record Order(id: Int, item: String, count: Int, price: Money)
+pub type ShopError = NoSuchItem(item: String) | NoSuchOrder(id: Int) | SoldOut(item: String)
+
+pub effect Shop {
+  put(item: String, cents: Int, count: Int): Unit
+  price(item: String): Option[Money]
+  // Takes them from the stock and notes the order, or does neither.
+  sell(item: String, count: Int, price: Money): Option[Order]
+  find(id: Int): Option[Order]
+}
+
+pub fun buy(new: NewOrder): Order / {Shop, Fail[ShopError]} = {
+  val each = price(new.item).orElse { fail(NoSuchItem(new.item)) }
+  sell(new.item, new.count, each.times(new.count)).orElse { fail(SoldOut(new.item)) }
+}
+
+pub fun order(id: Int): Order / {Shop, Fail[ShopError]} = find(id).orElse { fail(NoSuchOrder(id)) }

@@ -74,6 +74,18 @@ ok    greets by name
 1 passed, 0 failed
 ```
 
+## Start a project
+
+A program of more than one file is a project. `korvai new` makes one that works:
+
+```console skip
+$ korvai new hello
+made hello with korvai.toml and src/main.krv
+to try it: cd hello, and then korvai run or korvai test
+```
+
+[Your first project](project.md) goes on from there.
+
 ## Ship it
 
 ```console skip
@@ -87,6 +99,7 @@ With GraalVM for JDK 25.0.3 or later in `GRAALVM_HOME`, `korvai build --native h
 
 ## Next
 
+- [Your first project](project.md): several files, a library and a database
 - [Language tour](tour.md): the whole language on one page
 - [Layering errors](errors.md): how errors get from the bottom of a program to its edge
 - [Testing concurrency](testing.md): find a race with a seed

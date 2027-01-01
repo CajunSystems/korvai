@@ -39,6 +39,7 @@ class CompileErrors(val errors: List<KorvaiError>) : Exception(errors.joinToStri
 object Korvai {
     /** Of the language and its library. The manifest of a project says which one it is written for. */
     const val VERSION = "0.5"
+    const val CHANGES = "https://cajunsystems.github.io/korvai/versions/"
 
     /** Has checked the prelude, and nothing else. */
     private val base = Checker()
@@ -220,6 +221,10 @@ in a project, without a file:
   add <folder>            use a library that is in a folder
   add <group:artifact[:version]>...  use jars from Maven, in their newest versions or in these
   update [name]...        take the newest versions of these libraries and jars, or of all
+
+  new <folder>            make a project, with a program and a test
+  new --library <folder>  the same for a library, which others can add
+  --version               print which korvai this is, and its JDK
 
   agents                  put the guide for AI agents into AGENTS.md and CLAUDE.md of the current folder
   agents --check          only list those of the two that do not have the guide of this korvai
@@ -465,6 +470,11 @@ fun main(args: Array<String>) {
         exitCode { well = ClusterStatus.main(args.drop(2)) }
         end(if (well) 0 else 1)
     }
+    if (args.contentEquals(arrayOf("--version"))) {
+        println("korvai ${Korvai.VERSION}, ${if (isNative) "native, with" else "on"} JDK ${Runtime.version()}")
+        end(0)
+    }
+    if (args.firstOrNull() == "new") end(NewProject.main(args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     if (args.firstOrNull() == "fmt") end(fmt(args.drop(1)))
     if (args.firstOrNull() in setOf("add", "update")) end(Dependencies.main(args[0], args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     if (args.firstOrNull() == "agents") end(Agents.main(args.drop(1)) ?: 2.also { System.err.println(USAGE) })
@@ -477,10 +487,13 @@ fun main(args: Array<String>) {
         System.err.println(USAGE)
         exitProcess(2)
     }
+    var command: Command? = null
     val ok = try {
-        Command(options).run()
+        command = Command(options)
+        command.run()
     } catch (e: CompileErrors) {
         if (options.json) printJson(e.errors) else printErrors(e.errors)
+        command?.older?.let { System.err.println("korvai: $it") }
         false
     }
     end(if (ok) 0 else 1)
@@ -558,7 +571,18 @@ private class Command(private val options: Options) {
     /** Who a program is for other nodes, and what its jar is called: the same with and without naming the file. */
     private val name get() = project?.takeIf { it.isMain(file) }?.name ?: file.nameWithoutExtension
 
-    fun run(): Boolean = when {
+    fun run(): Boolean = try {
+        work()
+    } catch (e: CompileErrors) {
+        older = project?.older()
+        throw e
+    }
+
+    /** See [Project.older]. */
+    var older: String? = null
+        private set
+
+    private fun work(): Boolean = when {
         options.why != null -> why(options.why)
         options.command == "run" -> start(load(main()))
         options.command == "build" -> load(main()).let {

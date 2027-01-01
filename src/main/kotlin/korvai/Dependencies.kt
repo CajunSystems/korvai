@@ -189,11 +189,7 @@ internal object Dependencies {
         if (m.files().isNotEmpty()) checkProject()
     }
 
-    /** Before 1.0 the second number says it. */
-    private fun breaks(from: List<Int>?, to: List<Int>?): String {
-        val breaks = from != null && to != null && (from[0] != to[0] || to[0] == 0 && from.getOrNull(1) != to.getOrNull(1))
-        return if (breaks) ", which may break programs" else ""
-    }
+    private fun breaks(from: List<Int>?, to: List<Int>?) = if (from != null && to != null && mayBreak(from, to)) ", which may break programs" else ""
 
     /** What [find] finds, once it is here. */
     private fun get(name: String, url: String, find: () -> GitSource): Pair<GitSource, Manifest> = try {

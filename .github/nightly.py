@@ -16,8 +16,10 @@ for file in sorted(Path(sys.argv[1]).rglob("*.xml")):
 
 print(f"The commit is {os.environ.get('GITHUB_SHA', 'not known')}, and [the run]({os.environ.get('RUN_URL', '')}) has the whole output.")
 if not failed:
-    print("\nNo random test has reported a failure, so it is the stress test, or something that ended a job early.")
+    print("\nNo test has reported a failure, so it is the stress test, or something that ended a job early.")
 for task, name, test, message in failed[:MOST]:
+    if task == "newest-jdk":
+        task = "test -Pjdk=<the newest>"
     print(f"\n## {name.split('.')[-1]}: {test}\n")
     if seed := re.search(r"\bseed (-?\d+)", message):
         print(f"```bash\n./gradlew {task} -Pfirst={seed[1]} -Pseconds=0 --tests '{name}'\n```\n")

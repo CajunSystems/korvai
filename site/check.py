@@ -3,6 +3,7 @@
 
 What follows ```korvai on the fence says what to do:
   (nothing)  has to pass `korvai check`
+  same <file>  is in that file below examples/, part by part
   run, test  the same, and print what is in the ```output block that follows, if there is one
   error      has to be rejected, with the message in the ```output block that follows
   part       not a whole program, so it is not checked
@@ -170,7 +171,9 @@ def jobs():
         for i, m in enumerate(fences):
             where = f"{path.relative_to(ROOT)}, line {text[:m.start()].count(chr(10)) + 1} once filled in"
             mode = m[2].strip()
-            if m[1] == "korvai" and "part" not in mode.split():
+            if mode.startswith("same "):
+                yield where, "same", mode[5:], m[3], None
+            elif m[1] == "korvai" and "part" not in mode.split():
                 after = fences[i + 1] if i + 1 < len(fences) else None
                 yield where, "korvai", mode, m[3], after[3] if after and after[1] == "output" else None
             elif m[1] == "output" and mode:

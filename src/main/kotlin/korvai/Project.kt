@@ -5,7 +5,7 @@ import java.io.IOException
 import java.nio.charset.CharacterCodingException
 
 /** What the `korvai.toml` in [dir] says. Each name comes with where it is, for errors about it. */
-internal class Manifest(val dir: File, val name: String, val named: Pos, val libraries: Map<String, Dependency>, val jars: Map<String, Dependency>, val deny: Map<String, Pos>) {
+internal class Manifest(val dir: File, val name: String, val named: Pos, val libraries: Map<String, Dependency>, val jars: Map<String, Dependency>, val deny: Map<String, Pos>, val korvai: String? = null) {
     val file get() = File(dir, NAME)
     val src get() = File(dir, "src")
 
@@ -51,12 +51,19 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
             return Reading(dir, root).read()
         }
 
+        /** A name for a project that is like [name]. */
+        fun suggestion(name: String): String {
+            val n = name.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotEmpty() }.joinToString("_") { it.lowercase() }.trimStart { it.isDigit() || it == '_' }
+            return if (n.isEmpty() || n == "prelude" || n in KEYWORDS) "my_project" else n
+        }
+
         /** The one of the project that [folder] is in, or null. */
         fun above(folder: File): Manifest? = generateSequence(folder.absoluteFile.normalize()) { it.parentFile }.firstOrNull { File(it, NAME).isFile }?.let(::read)
     }
 
     private class Reading(val dir: File, val root: TomlValue.Table) {
         val errors = ArrayList<KorvaiError>()
+        var korvai: String? = null
 
         fun error(pos: Pos, msg: String, fix: String? = null) { errors += KorvaiError(pos, msg, fix) }
 
@@ -81,7 +88,7 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
             else {
                 known(project, "[project]", listOf("name", "korvai"))
                 if ("name" !in project.entries) error(project.pos, "the project has no name", "add name = \"${suggestion(dir.name)}\" below [project]")
-                text(project, "korvai")?.let(::version)
+                korvai = text(project, "korvai")?.also(::version)?.text
             }
             name?.let { checkName(it.text, it.pos) }
             val libraries = dependencies("libraries", "folder", "in a folder", listOf("git", "version", "commit"), { n, at, v -> git(n, at, v)?.let { Dependency(it.folder, v.entries.getValue("git").second.pos, git = it) } }) { n, at ->
@@ -99,7 +106,7 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
                 else for (e in v.items) if (e is TomlValue.Text) deny.putIfAbsent(e.text, e.pos) else error(e.pos, "this has to be the name of an effect in quotes, and not ${e.kind}")
             }
             if (errors.isNotEmpty()) throw CompileErrors(errors.sortedWith(compareBy({ it.pos.line }, { it.pos.col })))
-            return Manifest(dir, name!!.text, name.pos, libraries, jars, deny)
+            return Manifest(dir, name!!.text, name.pos, libraries, jars, deny, korvai)
         }
 
         /** As it starts imports, it has to be a name there. */
@@ -107,11 +114,6 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
             val good = NAMES.matches(name) && !name[0].isUpperCase() && name !in KEYWORDS
             if (!good) error(pos, "'$name' cannot be the name of a project, as imports start with it", suggestion(name).takeIf { it != name }?.let { "call it $it" })
             else if (name == "prelude") error(pos, "a project cannot be called prelude, which is Korvai's own", "choose another name")
-        }
-
-        fun suggestion(name: String): String {
-            val n = name.split(Regex("[^\\p{L}\\p{Nd}]+")).filter { it.isNotEmpty() }.joinToString("_") { it.lowercase() }.trimStart { it.isDigit() || it == '_' }
-            return if (n.isEmpty() || n == "prelude" || n in KEYWORDS) "my_project" else n
         }
 
         fun version(v: TomlValue.Text) {
@@ -180,6 +182,9 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
     }
 }
 
+/** Whether a program for the version [from] may not work with [to]. Before 1.0 the second number says it. */
+internal fun mayBreak(from: List<Int>, to: List<Int>) = from[0] != to[0] || to[0] == 0 && from.getOrNull(1) != to.getOrNull(1)
+
 /** How to name [f] to the user: from the current folder if it is in there or near. */
 internal fun shown(f: File): String {
     val here = File("").absoluteFile.toPath()
@@ -202,6 +207,14 @@ internal class Project private constructor(val manifest: Manifest, private val l
     val manifests get() = listOf(manifest.file) + libraries.values.map { it.file }
 
     fun files() = manifest.files()
+
+    /** What to know if the project does not compile: which of it is for an older Korvai, after which something broke. */
+    fun older(): String? {
+        fun numbers(v: String) = v.split(".").map { it.toInt() }
+        val old = (listOf(manifest) + libraries.values).filter { m -> m.korvai?.let { mayBreak(numbers(it), numbers(Korvai.VERSION)) } == true }
+        if (old.isEmpty()) return null
+        return old.joinToString(", and ") { "${if (it === manifest) "the project" else "the library"} ${it.name} is written for Korvai ${it.korvai}" } + "; this is ${Korvai.VERSION}, and ${Korvai.CHANGES} has what changed"
+    }
 
     /** Those of its libraries too. */
     fun allFiles() = (listOf(manifest) + libraries.values).flatMap { it.files() }

@@ -1,0 +1,22 @@
+// A tea shop that keeps its stock and its orders in a database. In the folder shop:
+//
+//   korvai run
+//   curl localhost:8080/orders -d '{"item": "tea", "count": 2}'
+import database.{createTables, withDatabase}
+import shop.{Shop}
+import web.{answer}
+
+fun main() = {
+  val url = "jdbc:h2:mem:shop;DB_CLOSE_DELAY=-1"
+  recover({
+    createTables(url)
+    withDatabase(url) { put("tea", 350, 5); put("cake", 1205, 2) }
+  }) { e: JavaError -> exit("no database: ${e.message}") }
+  serve(8080) { request ->
+    // Without a database one customer gets that answer, and the shop stays open.
+    recover({ withDatabase(url) { answer(request) } }) { e: JavaError ->
+      println("no database: ${e.message}")
+      textResponse(503, "please try again later")
+    }
+  }
+}
