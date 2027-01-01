@@ -388,7 +388,9 @@ class CancellationTest : KorvaiTest() {
               val alone = ${(liveWaits + liveEnds + liveCleanups).keys.joinToString(", ", "[", "]") { "\"$it\"" }}
               waits().forEach { y -> val (wait, w) = y
                 println("$STEP${'$'}{wait}")
-                par(ends()) { x -> val (end, by) = x; par(cleanups()) { z -> val (cleanup, c) = z; val apart = [end, wait, cleanup].filter { s -> alone.contains(s) }.size < 2; if apart { check(end, wait, cleanup, cell(by, w, c)) } } }
+                // All of these at once would hold millions of calls, more than there is memory for.
+                val atMost = if wait == "a deep call" { 6 } else { 1000 }
+                par(ends(), { x -> val (end, by) = x; par(cleanups()) { z -> val (cleanup, c) = z; val apart = [end, wait, cleanup].filter { s -> alone.contains(s) }.size < 2; if apart { check(end, wait, cleanup, cell(by, w, c)) } } }, atMost = atMost)
               }
               println("done")
             }
