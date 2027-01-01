@@ -106,7 +106,14 @@ class NewProjectTest {
     @Test
     fun `says its version`() {
         if (isNative) return // the test needs a JVM for the commands
-        assertEquals("korvai ${Korvai.VERSION}, on JDK ${Runtime.version()} 0", korvai(".", "--version"))
+        assertEquals("korvai ${Korvai.VERSION}, built from source, on JDK ${Runtime.version()} 0", korvai(".", "--version"))
+    }
+
+    @Test
+    fun `a project can need a newer one`() {
+        fun newer(wants: String, release: String?) = isNewer(wants.split(".").map { it.toInt() }, release)
+        for ((wants, release) in listOf("0.5" to "0.5.0", "0.5.0" to "0.5.0", "0.5.1" to "0.5.2", "0.5.9" to "0.6.0", "0.5.9" to "1.0.0", "${Korvai.VERSION}.7" to null)) assertFalse(newer(wants, release), "$wants on $release")
+        for ((wants, release) in listOf("0.5.1" to "0.5.0", "0.5.10" to "0.5.9", "0.6" to "0.5.9", "1.0" to "0.9.9", "99.0" to null)) assertTrue(newer(wants, release), "$wants on $release")
     }
 
     @Test

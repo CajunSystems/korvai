@@ -39,6 +39,8 @@ class CompileErrors(val errors: List<KorvaiError>) : Exception(errors.joinToStri
 object Korvai {
     /** Of the language and its library. The manifest of a project says which one it is written for. */
     const val VERSION = "0.5"
+    /** Such as 0.5.0. None if it was built from source, which can be anything after a release. */
+    val RELEASE: String? = Korvai::class.java.getResource("/korvai/release")!!.readText().trim().ifEmpty { null }
     const val CHANGES = "https://cajunsystems.github.io/korvai/versions/"
 
     /** Has checked the prelude, and nothing else. */
@@ -471,7 +473,7 @@ fun main(args: Array<String>) {
         end(if (well) 0 else 1)
     }
     if (args.contentEquals(arrayOf("--version"))) {
-        println("korvai ${Korvai.VERSION}, ${if (isNative) "native, with" else "on"} JDK ${Runtime.version()}")
+        println("korvai ${Korvai.RELEASE ?: "${Korvai.VERSION}, built from source"}, ${if (isNative) "native, with" else "on"} JDK ${Runtime.version()}")
         end(0)
     }
     if (args.firstOrNull() == "new") end(NewProject.main(args.drop(1)) ?: 2.also { System.err.println(USAGE) })

@@ -31,8 +31,9 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | What the [nightly run](done.md#random-programs-every-night) has found | S | Done. A `timeout` forgot one further out if a `finally` block failed |
-| 2 | A release on GitHub for each tag such as `v0.5.0` | M | A workflow runs all tests, and then builds a zip for every system with a JDK, native executables for Linux and macOS, and their checksums. The notes are from [`versions.md`](versions.md#changes) |
-| 3 | An easy way to install it | S | One command that gets the right file. "Get started" begins with it, and not with building from source |
+| 2 | A release on GitHub for each tag such as `v0.5.0` | M | Done. A workflow runs all tests, builds an archive for every system with a JDK and native executables for Linux and macOS, and tries each on a fresh machine. The notes are from [`versions.md`](versions.md#changes). See [how to make one](releasing.md) |
+| 3 | An easy way to install it | S | Done. One command, which gets the right file. "Get started" begins with it |
+| 4 | Release 0.5.0 | S | The tag |
 
 ## Clusters in production
 

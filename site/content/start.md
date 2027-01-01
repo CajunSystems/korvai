@@ -1,17 +1,29 @@
 # Get started
 
-You need JDK 25.0.3 or later, and Git. There are no releases yet, so you build Korvai from source.
-
 ## Install
 
+On Linux, or a Mac with an Apple chip:
+
 ```console skip
-$ git clone https://github.com/CajunSystems/korvai.git
-$ cd korvai
-$ ./gradlew installDist
-$ export PATH="$PWD/build/install/korvai/bin:$PATH"
+$ curl -fsSL https://cajunsystems.github.io/korvai/install.sh | sh
 ```
 
-The last line lets you type `korvai` in this terminal. Add it to your shell's profile, with the full path, to keep it.
+It puts Korvai into `~/.korvai`, changes no other file, and prints the line that lets you type `korvai` in every terminal. Run it again to update.
+
+There are two kinds, and it takes the one that fits your machine:
+
+| | For the JVM | Native |
+| --- | --- | --- |
+| You get it | with JDK 25.0.3 or later | without one |
+| Programs run | compiled | on an interpreter, which is slower |
+| Programs that call Java | run | can only be checked and built |
+| It starts | in half a second | at once |
+
+Both make the same jars. To choose, end the line with `sh -s -- --native` or `sh -s -- --jvm`. With `--version 0.5.0` after that, it takes that version.
+
+**On Windows**, install [JDK 25](https://adoptium.net), unpack `korvai.zip` from the [latest release](https://github.com/CajunSystems/korvai/releases/latest), and add its `bin` folder to your `PATH`. That is also the way for a Mac with an Intel chip.
+
+**To remove it**, delete `~/.korvai`. Libraries that it has fetched are in there too, and the secret of your clusters, if you have any.
 
 ## Run a program
 

@@ -7,6 +7,9 @@ plugins {
 
 repositories { mavenCentral() }
 
+/** Such as 0.5.0, which .github/workflows/release.yml gives. Nothing for a korvai that somebody builds. */
+val release = providers.gradleProperty("release").getOrElse("")
+
 // A library that examples/stock.krv uses. Not on the class path of the tests, as programs load their libraries themselves.
 val h2 by configurations.creating
 
@@ -29,7 +32,21 @@ application {
 }
 
 // `korvai agents` writes the page for AI agents into projects, so each korvai has the one that fits it.
-tasks.processResources { from("site/content/agents.md") { into("korvai") } }
+tasks.processResources {
+    from("site/content/agents.md") { into("korvai") }
+    filesMatching("korvai/release") { expand("release" to release) }
+    inputs.property("release", release)
+}
+
+// The name is also that of the folder in the archives.
+distributions.main {
+    distributionBaseName = if (release == "") "korvai" else "korvai-$release"
+    contents { from("LICENSE") }
+}
+tasks.distTar {
+    archiveExtension = "tar.gz"
+    compression = Compression.GZIP
+}
 
 tasks.withType<Test>().configureEach {
     // For the random tests alone: each goes on for so many seconds, with programs that no other run has.
@@ -128,6 +145,8 @@ fun Exec.nativeImage(name: String, main: String, classes: FileCollection, option
             "-H:ConfigurationFileDirectories=$settings", "-R:StackSize=16m",
             // As in the jars that korvai makes, see Build.kt.
             "--initialize-at-run-time=sun.net.InetAddressCachePolicy",
+            // By default, it is for processors from about 2015 on.
+            "-march=compatibility",
             "-cp", classes.asPath, main, "-o", out.get().asFile.path,
         ) + options
     })

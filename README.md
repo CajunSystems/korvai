@@ -70,8 +70,14 @@ The [website](https://cajunsystems.github.io/korvai/) goes through it step by st
 
 ## Try it
 
-You need JDK 25.0.3 or later. Korvai still uses virtual threads in some places, such as clusters and very many blocking Java calls at once, and earlier versions of JDK 25 can
-[lose the wake-up of one](https://bugs.openjdk.org/browse/JDK-8369227). There are no releases yet, so you build it:
+On Linux, or a Mac with an Apple chip:
+
+```bash
+curl -fsSL https://cajunsystems.github.io/korvai/install.sh | sh
+```
+
+[Get started](https://cajunsystems.github.io/korvai/start/) has the other ways, and goes on from there. To build it from source, you need JDK 25.0.3 or later, as earlier versions of JDK 25 can
+[lose the wake-up of a virtual thread](https://bugs.openjdk.org/browse/JDK-8369227):
 
 ```bash
 ./gradlew installDist
@@ -191,3 +197,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | [`docs/architecture.md`](docs/architecture.md) | How the scheduler works inside, for whoever wants to change it |
 | [`docs/runtime-rewrite.md`](docs/runtime-rewrite.md) | The design of the runtime, and what each step of building it found |
 | [`experiments/spindle/`](experiments/spindle/README.md) | The experiment that the runtime grew out of. [Spindle](https://cajunsystems.github.io/spindle/) is the library made from it |
+
+## License
+
+[Apache License 2.0](LICENSE). What Korvai contains of others is in [`THIRD-PARTY.txt`](src/dist/THIRD-PARTY.txt).
