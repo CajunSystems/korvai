@@ -3,6 +3,7 @@ package korvai
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** `par` with `atMost`. */
 class ParTest : KorvaiTest() {
@@ -21,9 +22,17 @@ class ParTest : KorvaiTest() {
         }
     """.trimIndent()
 
+    /** Checks that [out] is [expected]. On real threads, a number at the end of a line can also be smaller, as one may be done before the next begins. */
+    private fun same(expected: String, out: String, run: String) {
+        if (run != "Runtime.live") return assertEquals(expected, out, run)
+        fun split(text: String) = text.lines().map { it.substringBeforeLast(' ') to it.substringAfterLast(' ').toInt() }
+        assertEquals(split(expected).map { it.first }, split(out).map { it.first })
+        for ((most, got) in split(expected).zip(split(out))) assertTrue(got.second in minOf(1, most.second)..most.second, out)
+    }
+
     @Test
     fun `no more than that at the same time, and all in their order`() {
-        for (run in listOf("Runtime.live", "Runtime.deterministic(1)", "Runtime.deterministic(2)")) assertEquals(
+        for (run in listOf("Runtime.live", "Runtime.deterministic(1)", "Runtime.deterministic(2)")) same(
             listOf(1, 2, 4, 5, 5).joinToString("\n") { "[50, 10, 40, 20, 30] $it" } + "\n[] 0",
             main(
                 """
@@ -68,14 +77,20 @@ class ParTest : KorvaiTest() {
     )
 
     @Test
-    fun `inside itself, and very many`() = assertEquals(
-        "[[2, 3, 4], [3, 4, 5], [4, 5, 6]] 4\n5000150000",
+    fun `inside itself`() {
+        for (run in listOf("Runtime.live", "Runtime.deterministic(1)", "Runtime.deterministic(2)")) same(
+            "[[2, 3, 4], [3, 4, 5], [4, 5, 6]] 4",
+            main("$run.run { println(most { par([1, 2, 3], { a -> par([1, 2, 3], { b -> at(a + b) }, atMost = 2) }, atMost = 2) }) }", count),
+            run,
+        )
+    }
+
+    @Test
+    fun `very many`() = assertEquals(
+        "5000150000",
         main(
-            """
-            println(most { par([1, 2, 3], { a -> par([1, 2, 3], { b -> at(a + b) }, atMost = 2) }, atMost = 2) })
-            println(par(numbers(100000, []), { n -> n + 1 }, atMost = 7).fold(0, { a, b -> a + b }).toString)
-            """,
-            "$count\nfun numbers(n: Int, all: List[Int]): List[Int] = if n == 0 { all } else { numbers(n - 1, all.append(n)) }",
+            "println(par(numbers(100000, []), { n -> n + 1 }, atMost = 7).fold(0, { a, b -> a + b }).toString)",
+            "fun numbers(n: Int, all: List[Int]): List[Int] = if n == 0 { all } else { numbers(n - 1, all.append(n)) }",
         ),
     )
 

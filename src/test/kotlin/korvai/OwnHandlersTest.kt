@@ -96,7 +96,7 @@ class OwnHandlersTest : KorvaiTest() {
     }
 
     /** What [source] prints, or that it is refused, for the same reasons whatever the effects are called. */
-    private fun attempt(source: String) = try { run(source) } catch (e: CompileErrors) {
+    private fun attempt(source: String) = try { runUpTo(1_000_000, source) ?: "too much" } catch (e: CompileErrors) {
         "error: " + e.errors.map { if ("this handler gets nothing" in it.msg) "nothing" else it.msg }.toSet()
     }
 
@@ -112,6 +112,7 @@ class OwnHandlersTest : KorvaiTest() {
             val expected = attempt(many)
             // An own error and one of a callback, of two types, in one row: that is refused, see docs/handlers.md. With a single type it is not.
             if ("runs it where Fail is" in expected) { mixed++; return@forSeeds }
+            if (expected == "too much") return@forSeeds
             // In which order the functions are checked must not matter.
             val shuffled = one.trim().lines().shuffled(Random(seed)).joinToString("\n", postfix = "\n")
             for (source in listOf(one, shuffled)) attempt(source).let { if (it != expected) fail("seed $seed gives\n$it\ninstead of\n$expected\n$source\n$many") }

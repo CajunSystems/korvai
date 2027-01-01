@@ -133,7 +133,8 @@ public final class Regions {
                     }
                 }
                 case 1 -> {   // the body has ended
-                    if (x instanceof Aborted a) throw a.keep(cx, this);
+                    // What is in the outer one of a time limit is no code of the program, and says itself what that has come to.
+                    if (x instanceof Aborted a) throw isScope && join == Join.NONE ? a.keepWith(cx, this) : a.keep(cx, this);
                     if (x instanceof Killed) throw x;
                     cx.depth = depth;
                     result = v;

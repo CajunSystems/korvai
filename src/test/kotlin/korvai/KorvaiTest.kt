@@ -1,6 +1,7 @@
 package korvai
 
 import java.io.ByteArrayOutputStream
+import java.io.FilterOutputStream
 import java.io.File
 import java.io.PrintStream
 import java.time.Duration
@@ -50,6 +51,27 @@ internal inline fun forSeeds(count: Int, test: (Int) -> Unit) {
 abstract class KorvaiTest {
     /** Runs a program and returns what it printed. */
     protected fun run(source: String, input: List<String> = emptyList()): String = run(source, input) { _, _ -> }
+
+    /** What [source] prints, or null if that is more than [most] bytes, as a random program can call itself again and again. */
+    protected fun runUpTo(most: Int, source: String): String? {
+        val out = ByteArrayOutputStream()
+        var isTooMuch = false
+        val limited = object : FilterOutputStream(out) {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (out.size() + len > most) isTooMuch = true
+                check(!isTooMuch) { "printed too much" }
+                out.write(b, off, len)
+            }
+        }
+        val module = Korvai.load("test.krv", source)
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(20)) { program(module, Host(PrintStream(limited), PrintStream(ByteArrayOutputStream()))).runMain() }
+        } catch (e: Panic) {
+            if (!isTooMuch) throw e
+        }
+        return if (isTooMuch) null else out.toString().trimEnd()
+    }
 
     protected fun run(source: String, input: List<String>, check: (String, String) -> Unit): String {
         val out = ByteArrayOutputStream()
@@ -3545,21 +3567,26 @@ class ClusterTest : KorvaiTest() {
 
     @Test
     fun `a cancelled cluster cleans up on every node that is there`() {
-        val out = main(
-            """
-            val done = race([
-              { Runtime.deterministic(1).cluster(["a", "b", "c"]) { me -> {
-                if me == c { crash(c) }
-                try { loop { Clock.sleep(1.second) } } finally { println(me.name) }
-              } }; Some(1) },
-              { Clock.sleep(50.millis); None },
-            ])
-            println(done.toString)
-            """,
-            lib,
-        )
-        assertEquals("None", out.lines().last())
-        assertEquals(listOf("None", "a", "b"), out.lines().sorted())
+        val out = ByteArrayOutputStream()
+        // The cluster is cancelled when both nodes are in their bodies, however long that takes.
+        val host = Host(PrintStream(out), System.err) { while (out.toString().lines().count { it.startsWith("in ") } < 2) Thread.sleep(1); "go" }
+        val module = Korvai.load("test.krv", """
+            $lib
+            fun main() = {
+              val done = race([
+                { Runtime.deterministic(1).cluster(["a", "b", "c"]) { me -> {
+                  if me == c { crash(c) }
+                  try { println("in ${'$'}{me.name}"); loop { Clock.sleep(1.second) } } finally { println(me.name) }
+                } }; Some(1) },
+                { readLine(); None },
+              ])
+              println(done.toString)
+            }
+        """)
+        assertTimeoutPreemptively(Duration.ofSeconds(20)) { program(module, host).runMain() }
+        val lines = out.toString().trimEnd().lines()
+        assertEquals("None", lines.last())
+        assertEquals(listOf("None", "a", "b", "in a", "in b"), lines.sorted())
     }
 
     @Test

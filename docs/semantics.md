@@ -159,7 +159,8 @@ None
 ```
 
 - **What is over stays over.** If a body is cut off, a `handle` or `recover` in there that ends with a value while it cleans up does not bring
-  it back: the `timeout` still gives `None`.
+  it back: the `timeout` still gives `None`. So it is if the body waited for a fiber when the time ran out, and a clause for the `finally`
+  block of that fiber gives up later.
 - **The first problem counts, unless the next one ends more.** An error that is on its way out stays the reason if a `finally` block fails
   as well, itself or in a clause that it calls. The second one is printed. But if only a part was cut off, as by a `timeout`, and an error
   that nothing in the fiber handles comes out of its `finally` block, then that error counts, as it ends the fiber.
