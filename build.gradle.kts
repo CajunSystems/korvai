@@ -28,6 +28,9 @@ application {
     applicationDefaultJvmArgs = listOf("-Xss16m", "--enable-native-access=ALL-UNNAMED")
 }
 
+// `korvai agents` writes the page for AI agents into projects, so each korvai has the one that fits it.
+tasks.processResources { from("site/content/agents.md") { into("korvai") } }
+
 tasks.withType<Test>().configureEach {
     // For the random tests alone: each goes on for so many seconds, with programs that no other run has.
     val seconds = providers.gradleProperty("seconds").orNull?.toLong()
