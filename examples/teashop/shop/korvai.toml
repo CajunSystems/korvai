@@ -1,0 +1,12 @@
+[project]
+name = "shop"
+korvai = "0.5"
+
+[libraries]
+money = { folder = "../money" }
+
+[build]
+deny = ["Http"]                      # it answers requests, and sends none
+
+[java]
+h2 = { maven = "com.h2database:h2:2.4.240", sha256 = "29b70e427cc1c40cdc376283adbb0cc62853073797bb5fe5761f81fe73d57ce0" }

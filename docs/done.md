@@ -101,12 +101,14 @@ our own, which grows out of [`spindle`](../experiments/spindle/README.md), resum
 
 ## v0.5: Part of the JVM
 
-**Done,** but for the [manifest and the version policy](roadmap.md#next-projects). [`java.md`](java.md#in-which-steps) has the steps.
+**Done.** [`java.md`](java.md#in-which-steps) has the steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | Call Java through the effects `Java` and `Blocking` | L | Done. In the row, so `--deny Java` works. Not allowed in deterministic runs: programs put it behind an effect of their own, which tests handle. Exceptions and `null` become explicit. See [`java.md`](java.md) |
 | 2 | Call Korvai from Java | M | Done: `korvai build --library`. Only `pub` functions whose effects have default handlers, see [java.md](java.md#korvai-from-java) |
+| 3 | A manifest: what a project is called, what it needs, and how it is built | L | Done, in [four steps](projects.md#steps). Libraries from git are pinned by their commit and jars by their hash, so there is no lock file. `korvai add` and `update` show what a library can do |
+| 4 | [A version policy](versions.md) for the language and the JDK | S | Done. A project says which Korvai it is for, and a newer one says what changed if it does not compile. All tests run on the newest JDK every night |
 
 ## Everyday data
 

@@ -174,7 +174,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 
 | Path | What it is |
 | --- | --- |
-| `examples/` | The shop above, the same shop with a clerk and without one, the spec's counter, chat room and state handler, a planted race and a planted bug (their properties fail on purpose), a leader election, a ticket office that survives crashes, an actor that leaves a broken server alone, a server that takes orders over HTTP, a chat between nodes, and work shared between nodes |
+| `examples/` | The shop above, the same shop with a clerk and without one, the spec's counter, chat room and state handler, a planted race and a planted bug (their properties fail on purpose), a leader election, a ticket office that survives crashes, an actor that leaves a broken server alone, a server that takes orders over HTTP, a chat between nodes, work shared between nodes, and [a project](examples/teashop) with a library and a database |
 | `src/main/resources/korvai/prelude.krv` | The standard library, including supervision, written in Korvai |
 | [`site/`](site/README.md) | The website, with a guide for AI agents in [`site/content/agents.md`](site/content/agents.md) |
 | `src/main/kotlin/korvai/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |
@@ -183,6 +183,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | [`docs/java.md`](docs/java.md) | Calling Java, and Korvai from Java: how it is declared, what is checked, and what is not built yet |
 | [`docs/semantics.md`](docs/semantics.md) | What is guaranteed when things fail, are cancelled or are restarted |
 | [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |
+| [`docs/versions.md`](docs/versions.md) | What can break with a new Korvai or JDK, and what changed |
 | [`docs/projects.md`](docs/projects.md) | Projects with a `korvai.toml`: how libraries are found, and why there is no lock file |
 | [`docs/roadmap.md`](docs/roadmap.md) | What comes next, and what does not |
 | [`docs/done.md`](docs/done.md) | What is done, and the reasons for it |

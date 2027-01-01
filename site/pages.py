@@ -13,6 +13,7 @@ REPO_URL = "https://github.com/CajunSystems/korvai"
 GROUPS = [
     ("Learn", [
         ("start", "Get started", CONTENT / "start.md", "Install Korvai, then run, test and build a first program."),
+        ("project", "Your first project", CONTENT / "project.md", "Build a small web shop step by step: several files, a library of its own, a database from Maven, tests and a jar."),
         ("tour", "Language tour", CONTENT / "tour.md", "The whole language: values, types, effects, handlers, concurrency, actors and modules."),
         ("testing", "Testing concurrency", CONTENT / "testing.md", "Find races and deadlocks with seeded runs, and break simulated clusters."),
         ("errors", "Layering errors", CONTENT / "errors.md", "How errors get from the bottom of a program to its edge: several in one row, a case for each, and when to make one type of them."),
@@ -25,6 +26,7 @@ GROUPS = [
         ("agents", "For AI agents", CONTENT / "agents.md", "Rules for writing Korvai that checks the first time, and mistakes to avoid. Read this before writing any Korvai."),
     ]),
     ("In depth", [
+        ("versions", "Versions", ROOT / "docs" / "versions.md", "What can break with a new Korvai or a new JDK, what cannot, and what changed."),
         ("semantics", "What is guaranteed", ROOT / "docs" / "semantics.md", "Failure, cancellation, restarts and what `ask` can say: what a program can count on."),
         ("cluster", "Clusters", ROOT / "docs" / "cluster.md", "Running nodes, finding actors on other nodes, and what is guaranteed."),
         ("java", "Java interop", ROOT / "docs" / "java.md", "Calling Java, and Korvai from Java: how it is declared, what is checked, and what is not built yet."),

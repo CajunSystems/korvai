@@ -7,8 +7,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 | | Goal | Done when |
 | --- | --- | --- |
-| **Next** | [Projects](#next-projects) | A program in several folders, with a library of somebody else, builds the same on every machine with one command |
-| Then | [Clusters in production](#clusters-in-production) | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
+| **Next** | [Clusters in production](#next-clusters-in-production) | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -23,18 +22,10 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | **Tests** | Deterministic runs by a seed, generated inputs, shrinking, `replay`, and simulated clusters with faults |
 | **The world around it** | [Files](files.md), [JSON](json.md), [an HTTP client and server](http.md), [dates](formats.md), arguments and environment variables. Each with a handler for tests |
 | **The JVM** | [Java from Korvai, and Korvai from Java](java.md), small jars, [native executables](compiler.md#native-executables) |
+| **Projects** | [`korvai.toml`](projects.md): libraries from git and jars from Maven, the same on every machine, and [what can break with a new version](versions.md) |
 | **Tools** | `check` with a `fix` for errors, `why`, `fmt`, `--deny`, and `agents`, which puts the guide for AI agents into a project |
 
-## Next: projects
-
-A program with a library of somebody else should be the same on every machine.
-
-| | Item | Size | Notes |
-| --- | --- | --- | --- |
-| 1 | A manifest: what a project is called, what it needs, and how it is built | L | In [four steps](projects.md#steps), of which three are there: libraries from folders and from git, jars from Maven, and commands without a file. Then a guide and an example |
-| 2 | A version policy for the language and the JDK | S | What may break and when, and how a project says which Korvai it is for. There has to be one before the first release |
-
-## Clusters in production
+## Next: clusters in production
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |

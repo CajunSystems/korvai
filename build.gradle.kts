@@ -43,6 +43,8 @@ tasks.withType<Test>().configureEach {
     providers.gradleProperty("first").orNull?.toInt()?.let { systemProperty("korvai.first", it) }
     // Needs GraalVM; `nativeTest` runs it.
     exclude("korvai/NativeBuild*")
+    // A newer JDK than the one that korvai is built with, such as with -Pjdk=27.
+    providers.gradleProperty("jdk").orNull?.let { v -> javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(v) } }
     // The test classes share nothing, so each gets its own JVM when there are cores to spare.
     maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
     testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }

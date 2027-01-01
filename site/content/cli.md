@@ -16,7 +16,7 @@ A program that ends with [`exit(message, code)`](tour.md#arguments-and-environme
 
 ## Projects
 
-A folder with a `korvai.toml` is a project. In it, and in all folders below, no command needs a file:
+A folder with a `korvai.toml` is a project. `korvai new orders` makes one, and [Your first project](project.md) builds one step by step. In it, and in all folders below, no command needs a file:
 
 ```toml
 [project]
@@ -43,6 +43,7 @@ deny = ["Java"]
 | `korvai build` | Makes a jar in the folder of the project, with its name |
 | `korvai why Http` | Asks about `src/main.krv` |
 | `korvai fmt` | Lays out all files in `src` |
+| `korvai new <folder>` | Makes a new one there, with a program and a test, or with `--library` for others to use. The folder has to be empty |
 | `korvai add` and `korvai update` | [Libraries from git](#libraries-from-git) and [jars from Maven](#jars-from-maven) |
 
 Each still takes a file, and then does as it always did, with the libraries of the project that the file is in.
@@ -54,6 +55,7 @@ Each still takes a file, and then does as it always did, with the libraries of t
 - **A jar** can need others itself, which have to be there too. `korvai add` says which. `--class-path` adds to those of the manifest.
 - **`deny`** rules out effects, as [`--deny`](#denying-effects) does, for every program in `src`. If there is no `src/main.krv`, the project is a library, and it goes for all files.
 - **A file belongs to the project that it is in,** also if you name it: `korvai run examples/demo.krv` has the libraries and the `deny` of the nearest `korvai.toml` above it. So a mistake in that one is an error there too.
+- **`korvai`** is the version that it is written for. An older one does not take it. A newer one does, and if there are errors, it says [what changed](versions.md) since then.
 - **Only what is listed here** can be in a `korvai.toml`. A name that is not known is an error, so a misspelt one is noticed.
 
 [How it works, and why](projects.md) has more.

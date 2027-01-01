@@ -1,0 +1,44 @@
+// The edge: a response for every request, whatever goes wrong.
+import shop.{NewOrder, Shop, ShopError, buy, order}
+import shelf.{withShelf}
+
+pub fun answer(request: HttpRequest): HttpResponse / {Shop} = recover({ route(request) }) {
+  e: ShopError -> match e {
+    NoSuchItem(item) -> textResponse(404, "there is no ${item} here")
+    NoSuchOrder(id) -> textResponse(404, "there is no order ${id}")
+    SoldOut(item) -> textResponse(409, "there is not enough ${item} left")
+  }
+  e: Invalid[NewOrder] -> textResponse(400, e.message)
+}
+
+fun route(request: HttpRequest): HttpResponse / {Shop, Fail[ShopError | Invalid[NewOrder]]} =
+  match (request.method, request.path) {
+    ("POST", ["orders"]) -> jsonResponse(201, buy(request.json[NewOrder]()))
+    ("GET", ["orders", id]) -> jsonResponse(200, order(id.toInt.orElse { 0 }))
+    (_, ["orders", ..]) -> textResponse(405, "that is not possible here")
+    _ -> textResponse(404, "there is nothing here")
+  }
+
+fun asked(method: String, url: String, body: String = ""): String / {Shop} = {
+  val response = answer(HttpRequest(method, url, body = body.toBytes))
+  "${response.status} ${response.body.toText.orElse { "" }}"
+}
+
+test "an order is there after it was taken" {
+  withShelf {
+    put("tea", 350, 5)
+    assert(asked("POST", "/orders", "{\"item\": \"tea\", \"count\": 2}") == "201 {\"id\":1,\"item\":\"tea\",\"count\":2,\"price\":700}")
+    assert(asked("GET", "/orders/1") == "200 {\"id\":1,\"item\":\"tea\",\"count\":2,\"price\":700}")
+  }
+}
+
+test "what is wrong with an order" {
+  withShelf {
+    put("tea", 350, 5)
+    assert(asked("POST", "/orders", "{\"item\": \"tea\", \"count\": 0}") == "400 does not meet count > 0")
+    assert(asked("POST", "/orders", "{\"item\": \"tea\", \"count\": 6}") == "409 there is not enough tea left")
+    assert(asked("POST", "/orders", "{\"item\": \"beer\", \"count\": 1}") == "404 there is no beer here")
+    assert(asked("GET", "/orders/7") == "404 there is no order 7")
+    assert(asked("DELETE", "/orders/1") == "405 that is not possible here")
+  }
+}

@@ -57,6 +57,41 @@ jobs:
           # With the folder of the task: if there is only one artifact, it is downloaded without a folder of its own.
           path: build/test-results/*/*.xml
 
+  # docs/versions.md says that Korvai works on every newer JDK. It is still built with the oldest one that it supports.
+  newest-jdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        id: newest
+        with:
+          distribution: temurin
+          java-version: latest
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+          cache-dependency-path: |
+            **/*.gradle*
+            **/gradle-wrapper.properties
+            .github/workflows/check.yml
+      - run: ./gradlew --continue test "-Pjdk=${VERSION%%[.+]*}" "-Porg.gradle.java.installations.paths=$NEWEST"
+        env:
+          VERSION: ${{ steps.newest.outputs.version }}
+          NEWEST: ${{ steps.newest.outputs.path }}
+      # So that the report can tell it from the job with the other JDK.
+      - if: failure()
+        run: mv build/test-results/test build/test-results/newest-jdk
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: newest-jdk
+          path: build/test-results/*/*.xml
+
   # Many threads at once on the scheduler itself. It prints its seeds, but with threads those do not repeat a run.
   stress:
     runs-on: ubuntu-latest
@@ -77,7 +112,7 @@ jobs:
       - run: ./gradlew stress "-Pseconds=$SECONDS_EACH"
 
   report:
-    needs: [random, stress]
+    needs: [random, stress, newest-jdk]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
@@ -96,7 +131,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          TITLE: A random program fails in the nightly run
+          TITLE: A test fails in the nightly run
         run: |
           python3 .github/nightly.py results > report.md
           cat report.md >> "$GITHUB_STEP_SUMMARY"
