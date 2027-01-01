@@ -1,5 +1,6 @@
 package korvai
 
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Modifier
@@ -231,6 +232,12 @@ class NativeListTest {
             .filter { c -> !Modifier.isAbstract(c.modifiers) && c.methods.any { it.isAnnotationPresent(Test::class.java) } }
             .filter { it.kotlin !in NATIVE && it.kotlin !in NOT_NATIVE }
         assertEquals("", forgotten.map { it.simpleName }.sorted().joinToString(), "add these to NATIVE, or to NOT_NATIVE with the reason")
+    }
+
+    @Test
+    fun `nothing needs what only JUnit gives`() {
+        val given = NATIVE.flatMap { c -> c.java.declaredFields.filter { it.isAnnotationPresent(TempDir::class.java) } }
+        assertEquals("", given.joinToString { "${it.declaringClass.simpleName}.${it.name}" }, "main gives a folder only to a parameter, so make one and delete it in an @AfterTest")
     }
 }
 

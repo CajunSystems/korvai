@@ -1,9 +1,10 @@
 package korvai
 
-import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.nio.file.Files
 import java.util.jar.JarOutputStream
 import java.util.zip.ZipEntry
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -67,8 +68,12 @@ class TomlTest {
 
 /** Projects with a `korvai.toml`: what is found where, and the commands that need no file. */
 class ProjectTest {
-    @TempDir
-    lateinit var dir: File
+    private val dir = Files.createTempDirectory("korvai-project").toFile()
+
+    @AfterTest
+    fun clean() {
+        dir.deleteRecursively()
+    }
 
     private fun file(path: String, text: String) = File(dir, path).also { it.parentFile.mkdirs(); it.writeText(text) }
 
