@@ -110,6 +110,20 @@ class MavenTest {
     }
 
     @Test
+    fun `a jar that broke on this disk is had again`() {
+        if (isNative) return
+        app()
+        publish("org.x:db:1.0")
+        korvai("app", "add", "org.x:db")
+        val here = File(dir, "home/jars").walk().single { it.isFile }
+        for (broken in listOf("", "PK")) {
+            here.writeText(broken)
+            assertEquals("runs 0", korvai("app", "run"))
+            assertEquals(hash("repo/org/x/db/1.0/db-1.0.jar"), MavenSource.hash(here))
+        }
+    }
+
+    @Test
     fun `several are added at once, and it says what they need`() {
         if (isNative) return
         app()
@@ -269,6 +283,13 @@ class MavenTest {
             test("http://127.0.0.1:${server.localPort}/maven/")
         }
         return asked
+    }
+
+    @Test
+    fun `hosts that need no proxy`() {
+        fun isDirect(direct: String) = MavenRepository.isDirect("repo.x.org", direct)
+        for (d in listOf("*", "a, *", "x.org", ".x.org", "*.x.org", "repo.x.org", "a,repo.x.org ")) assertTrue(isDirect(d), d)
+        for (d in listOf("", ",", "po.x.org", "y.org", "a.repo.x.org", ".")) assertFalse(isDirect(d), d)
     }
 
     private fun answer(status: String, body: String = "") = "$status\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"

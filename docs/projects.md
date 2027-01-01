@@ -54,7 +54,8 @@ it uses the network. `korvai add` shows it, and `korvai update` what changed.
 
 ## Jars from Maven
 
-- **The hash decides.** `maven` says where a jar is from, and `sha256` which one it is. If the repository has another one under that name by now, it is not taken.
+- **The hash decides.** `maven` says where a jar is from, and `sha256` which one it is. If the repository has another one under that name by now, it is not taken. The one on this
+  disk is checked each time, and downloaded again if it broke.
 - **Nothing works out what a jar needs.** `korvai add` reads its description, and says what is missing, with the command that adds it. So the manifest has all jars of a program, and nobody has to ask which version
   won. Often a program needs less: an annotation for a compiler, or a way to write logs that is not used.
 - **A version cannot be told from every description,** as some are in yet another file. Then it is left out, and `korvai add` takes the newest.

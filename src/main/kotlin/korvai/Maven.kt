@@ -47,9 +47,9 @@ internal class MavenSource(val coordinates: Coordinates, val sha256: String) {
     /** Where it is, if it is there. What is in it is what the name of its folder says, so projects can share it. */
     val file get() = File(File(Home.folder("jars"), sha256), coordinates.jar)
 
-    /** Gets it, unless it is there already. Throws [MavenProblem]. */
+    /** Gets it, unless it is there already, and still the same. Throws [MavenProblem]. */
     fun fetch() {
-        if (file.isFile) return
+        if (file.isFile && hash(file) == sha256) return
         val now = MavenRepository.DEFAULT.get(coordinates, sha256).sha256
         if (now != sha256) throw MavenProblem("it is another jar there than the one that is written here: its sha256 is $now")
     }
@@ -181,8 +181,7 @@ internal class MavenRepository(address: String) {
         // As git does it. Java itself only looks at its own properties.
         fun env(name: String) = (System.getenv(name) ?: System.getenv(name.lowercase()))?.ifEmpty { null }
         val host = URI(address).host.orEmpty()
-        val direct = env("NO_PROXY").orEmpty().split(",").map { it.trim().removePrefix("*").removePrefix(".") }.any { it.isNotEmpty() && (host == it || host.endsWith(".$it")) }
-        val proxy = env("HTTPS_PROXY")?.takeIf { address.startsWith("https:") && !direct && System.getProperty("https.proxyHost") == null }
+        val proxy = env("HTTPS_PROXY")?.takeIf { address.startsWith("https:") && !isDirect(host, env("NO_PROXY").orEmpty()) && System.getProperty("https.proxyHost") == null }
         if (proxy != null) {
             val p = try { URI(if ("://" in proxy) proxy else "http://$proxy") } catch (_: URISyntaxException) { null }
             b.proxy(ProxySelector.of(InetSocketAddress(p?.host ?: throw MavenProblem("HTTPS_PROXY is not the address of a proxy"), if (p.port < 0) 80 else p.port)))
@@ -224,6 +223,9 @@ internal class MavenRepository(address: String) {
 
         private val VERSION = Regex("(\\d{1,9}(?:\\.\\d{1,9})*)(.*)")
         private val VALUE = Regex("\\$\\{([^}]*)}")
+
+        /** Whether [host] is among those of `NO_PROXY`, where `x.org` also stands for all below it, and `*` for all that there are. */
+        fun isDirect(host: String, direct: String) = direct.split(",").map { it.trim() }.any { it == "*" || it.removePrefix("*").removePrefix(".").let { d -> d.isNotEmpty() && (host == d || host.endsWith(".$d")) } }
 
         /** What is after the numbers of versions that are for everybody, unlike `-beta` and `-SNAPSHOT`. */
         private val FINAL = listOf("", ".Final", ".RELEASE", ".GA", "-jre")
