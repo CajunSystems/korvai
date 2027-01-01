@@ -870,7 +870,8 @@ class RuntimeSchedulerTest : RuntimeTest() {
         fun work(counts: Boolean) {
             val me = last.incrementAndGet()
             running += me
-            if (counts && running.size > threads) running.firstOrNull()?.let { others += it }
+            // Not its `size`, which still has one that somebody is just about to remove.
+            if (counts) running.iterator().asSequence().take(threads + 1).toList().let { if (it.size > threads) others += it.first() }
             val end = System.nanoTime() + 1_000
             while (System.nanoTime() < end) Thread.onSpinWait()
             running -= me
@@ -1086,6 +1087,27 @@ class RuntimeSchedulerTest : RuntimeTest() {
             val over = surplus(threads) { work -> repeat(threads + 1) { fork { repeat(20_000) { n -> work(n); yield() } } } }
             assertTrue(over < 2_000, "$over times more than $threads at once")
         }
+    }
+
+    /** So it ends no task in which it could notice that another worker took its place. */
+    @Test
+    fun `one that computed for long and then goes on alone has its place back at once`() {
+        val all = AtOnce(1)
+        live(1) {
+            repeat(60) {
+                val over = java.util.concurrent.atomic.AtomicBoolean()
+                scope {
+                    fork { while (!over.get()) { all.work(true); yield() } }
+                    // Now it is in the queue, and not in the slot for the one that was woken last.
+                    repeat(10) { yield() }
+                    compute(6)
+                    repeat(1_000) { all.work(true); yield() }
+                    over.set(true)
+                }
+            }
+        }
+        // If it does not notice, each time it is about half of what it does in a millisecond.
+        assertTrue(all.over < 5_000, "${all.over} times more than 1 at once")
     }
 
     @Test
