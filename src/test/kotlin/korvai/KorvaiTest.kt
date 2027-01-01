@@ -1839,7 +1839,7 @@ class CheckerTest : KorvaiTest() {
         Korvai.load("test.krv", source, deny.toSet()) { path -> modules[path.joinToString(".")]?.let { path.joinToString("/") + ".krv" to it } }
         emptyList()
     } catch (e: CompileErrors) {
-        e.errors.map { "${it.pos.file.removeSuffix(".krv")} ${it.pos.line}:${it.pos.col} ${it.msg.removeSuffix(", which --deny rules out")}" }
+        e.errors.map { "${it.pos.file.removeSuffix(".krv")} ${it.pos.line}:${it.pos.col} ${it.msg.removeSuffix(", which is denied")}" }
     }
 
     @Test

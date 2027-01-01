@@ -1,6 +1,6 @@
 # Rules on records
 
-Item 8 of [Everyday data](roadmap.md#everyday-data). `value` and `where` are there. For helpers and dates see [`formats.md`](formats.md).
+Item 8 of [Everyday data](done.md#everyday-data). `value` and `where` are there. For helpers and dates see [`formats.md`](formats.md).
 
 ## What a program looks like
 

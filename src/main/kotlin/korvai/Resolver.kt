@@ -13,6 +13,9 @@ class Module(
     val effects = HashMap<String, EffectDecl>()
     val tests = decls.filterIsInstance<TestDecl>()
 
+    /** Belongs to a library of Korvai, and not to the project itself. */
+    var foreign = false
+
     /** What is wrong with its types if that is only that `Mutation` is missing: who shares a `var` comes first. */
     var unsaid = emptyList<KorvaiError>()
 

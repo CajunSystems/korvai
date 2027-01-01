@@ -1,5 +1,6 @@
 package korvai
 
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Modifier
@@ -40,7 +41,7 @@ private val NATIVE = listOf(
     SyntaxTest::class, HandlerTest::class, CompilerTest::class, SharedHandlerTest::class, FiberTest::class, RaceTest::class,
     ActorTest::class, CheckerTest::class, SimulationTest::class, LifetimeTest::class, JdkTest::class, GenTest::class,
     CodecTest::class, NodeTest::class, ClusterTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
-    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, EnvTest::class, ExitTest::class, OptionTest::class, HabitsTest::class, AgentsTest::class, ParTest::class, TupleParamsTest::class, HttpTest::class, HttpServerTest::class, HttpTogetherTest::class, HttpResilienceTest::class, HttpReaderTest::class, JsonTest::class, ToRecordTest::class, RuleTest::class, FormTest::class, ErrorTest::class, InvalidTest::class, ErrorSetsTest::class, PassingErrorsTest::class, OwnHandlersTest::class, DateTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class, WithTest::class, ContinuationsTest::class,
+    ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, EnvTest::class, ExitTest::class, OptionTest::class, HabitsTest::class, AgentsTest::class, TomlTest::class, ProjectTest::class, ParTest::class, TupleParamsTest::class, HttpTest::class, HttpServerTest::class, HttpTogetherTest::class, HttpResilienceTest::class, HttpReaderTest::class, JsonTest::class, ToRecordTest::class, RuleTest::class, FormTest::class, ErrorTest::class, InvalidTest::class, ErrorSetsTest::class, PassingErrorsTest::class, OwnHandlersTest::class, DateTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class, WithTest::class, ContinuationsTest::class,
     RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
     RuntimeStressTest::class, RandomHandlersTest::class, MutationTest::class, NativeBuild::class,
 )
@@ -231,6 +232,12 @@ class NativeListTest {
             .filter { c -> !Modifier.isAbstract(c.modifiers) && c.methods.any { it.isAnnotationPresent(Test::class.java) } }
             .filter { it.kotlin !in NATIVE && it.kotlin !in NOT_NATIVE }
         assertEquals("", forgotten.map { it.simpleName }.sorted().joinToString(), "add these to NATIVE, or to NOT_NATIVE with the reason")
+    }
+
+    @Test
+    fun `nothing needs what only JUnit gives`() {
+        val given = NATIVE.flatMap { c -> c.java.declaredFields.filter { it.isAnnotationPresent(TempDir::class.java) } }
+        assertEquals("", given.joinToString { "${it.declaringClass.simpleName}.${it.name}" }, "main gives a folder only to a parameter, so make one and delete it in an @AfterTest")
     }
 }
 

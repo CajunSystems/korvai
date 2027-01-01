@@ -46,7 +46,7 @@ internal class JavaApi(main: Module, private val prelude: Module, name: String, 
     init {
         if (!this.pack.split('.').all(::isName)) throw NoLibrary("'${this.pack}' cannot be a package of Java; name another with --package")
         if (this.pack.substringBefore('.') == "java") throw NoLibrary("only Java itself has packages that start with java; name another with --package")
-        classes = (inOrder(main, prelude) - prelude).mapNotNull { m ->
+        classes = (inOrder(main, prelude) - prelude).filter { !it.foreign }.mapNotNull { m ->
             val methods = m.decls.filterIsInstance<FunDecl>().filter { it.isPub }.mapNotNull { d ->
                 try {
                     method(d)

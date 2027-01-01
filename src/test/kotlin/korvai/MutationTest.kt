@@ -94,7 +94,7 @@ class MutationTest : KorvaiTest() {
     fun `deny and why know it`() {
         val source = "fun counter() = { var n = 0; ({ n = n + 1; n }) }\nfun main() = { val add = counter(); add(); () }"
         val e = assertFailsWith<CompileErrors> { Korvai.load("test.krv", source, setOf("Mutation")) }.errors.single()
-        assertContains(e.msg, "add performs Mutation, which --deny rules out")
+        assertContains(e.msg, "add performs Mutation, which is denied")
         Korvai.load("test.krv", "fun main() = { var n = 0; [1].forEach { x -> n = n + x }; println(n.toString) }", setOf("Mutation"))
         assertEquals(
             "'main' performs Mutation:\n  test.krv:2:37: 'main' calls add\n  test.krv:1:33: the function uses the var 'n' from outside",

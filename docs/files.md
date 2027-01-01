@@ -1,6 +1,6 @@
 # Files
 
-How item 6 of [Everyday data](roadmap.md#everyday-data) works, and why it is as it is. [The tour](https://cajunsystems.github.io/korvai/tour/#files) shows how to use it.
+How item 6 of [Everyday data](done.md#everyday-data) works, and why it is as it is. [The tour](https://cajunsystems.github.io/korvai/tour/#files) shows how to use it.
 
 ## What a program looks like
 

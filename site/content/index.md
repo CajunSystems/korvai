@@ -248,7 +248,7 @@ Or run [`korvai agents`](cli.md#guide-for-ai-agents) in your project once: Codex
 
 Korvai is young: phases 1 to 5 of its draft spec are built, and there are no releases yet, so you build it from source.
 
-- **Works today:** type and effect checking, JVM bytecode and native executables, actors, supervision, bounded mailboxes, deterministic tests, and clusters, real and simulated. Programs call Java, the JDK as well as libraries, and [Java calls Korvai](java.md#korvai-from-java).
-- **Not yet:** a manifest for dependencies, and a network effect.
+- **Works today:** type and effect checking, JVM bytecode and native executables, actors, supervision, bounded mailboxes, deterministic tests, files, JSON, HTTP, and clusters, real and simulated. Programs call Java, the JDK as well as libraries, and [Java calls Korvai](java.md#korvai-from-java).
+- **Next:** libraries from git, and jars from Maven, for [projects](cli.md#projects). The [roadmap](https://github.com/CajunSystems/korvai/blob/main/docs/roadmap.md) has what comes after it.
 
 The [design notes](spec-review.md) keep the full list, with the reasons.

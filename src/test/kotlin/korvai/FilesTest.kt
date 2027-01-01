@@ -102,8 +102,8 @@ class FilesTest : KorvaiTest() {
         assertEquals("x", file("real").readText())
         val main = "fun main() = recover({ %s }) { e -> println(\"no\") }"
         fun denied(effect: String, body: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", main.format(body), setOf(effect)) }.message!!
-        assertContains(denied("Files", "println(readText(\"a\"))"), "which --deny rules out")
-        assertContains(denied("Blocking", "withFilesOnDisk { println(readText(\"a\")) }"), "which --deny rules out")
+        assertContains(denied("Files", "println(readText(\"a\"))"), "which is denied")
+        assertContains(denied("Blocking", "withFilesOnDisk { println(readText(\"a\")) }"), "which is denied")
         Korvai.load("test.krv", main.format("withFilesInMemory(emptyMap()) { println(readText(\"a\")) }"), setOf("Files", "Blocking"))
     }
 

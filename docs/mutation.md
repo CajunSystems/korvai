@@ -1,6 +1,6 @@
 # Mutation in the row
 
-How the [roadmap item](roadmap.md#mutation-in-the-row) of that name works, and why it is as it is.
+How the [roadmap item](done.md#mutation-in-the-row) of that name works, and why it is as it is.
 
 ## The rule
 

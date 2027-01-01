@@ -1,6 +1,6 @@
 # HTTP
 
-Item 9 of [Everyday data](roadmap.md#everyday-data), built over [JSON](json.md). The [tour](../site/content/tour.md#http) shows how to use it.
+Item 9 of [Everyday data](done.md#everyday-data), built over [JSON](json.md). The [tour](../site/content/tour.md#http) shows how to use it.
 
 ## What a program looks like
 
@@ -62,7 +62,7 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
   `Content-Type` and the like stay behind when a POST becomes a GET, and after five redirects the next one is the response.
 - **Korvai follows them itself,** with the client of the JDK for each step. That client can do it too, but does not say at which step a connection failed: a shop that took an
   order and sent the client on to a server that is down looked like one that was never reached.
-- **Nothing is tried again,** except that the client sends a GET once more if the server had closed a connection that was kept open. Only the program knows whether a POST may be sent twice, and [the problem says](#trying-again) what it has to know for that.
+- **Nothing is tried again,** with one exception: the client sends a `GET` or `HEAD` again if it lost the connection through no fault of its own, as the server had closed one that was kept open, or [another request was cancelled](#trying-again). Only the program knows whether a POST may be sent twice, and [the problem says](#trying-again) what it has to know for that.
 - **One client per process**, made at the first request, which keeps connections open.
 
 ## A server
@@ -149,6 +149,7 @@ JDK with virtual threads had about 95,000 with 64. With one connection, both tak
 | `BadBody` | Yes, and it answered | No, it would be the same again | No |
 | `OtherHttpProblem` | Maybe | No, it would be the same again | No |
 
+- **Cancelling one request does not fail those that read.** The client of the JDK can close a connection that it has just given to somebody else. A `GET` or `HEAD` that loses its connection in that way is sent again. Others are `Interrupted`, as the server may have them.
 - **`NoConnection` is a promise.** A redirect to a server that is not there is `Interrupted`, as the first one has the request.
 - **A `timeLimit` below 10 seconds can end while it still connects.** That is `TookTooLong`, although nobody has the request: the client does not say how far it came, and
   the cautious answer is the right one.

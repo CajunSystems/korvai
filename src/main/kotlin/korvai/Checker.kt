@@ -421,7 +421,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val left = deniedIn(d)
         if (left.isEmpty()) return
         for (l in labels(funs.getValue(d).type.row).first) if (l.key in left && ("'${d.name}'" to l.key) !in performed)
-            error(d.pos, "'${d.name}' has ${l.name} in its row, which --deny rules out", "remove ${l.name} from the row, or handle it inside '${d.name}'")
+            error(d.pos, "'${d.name}' has ${l.name} in its row, which is denied", "remove ${l.name} from the row, or handle it inside '${d.name}'")
     }
 
     private fun without(effects: Set<EffectDecl>, row: Ty): Ty =
@@ -1046,7 +1046,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun expect(found: Ty, wanted: Ty, pos: Pos) {
         val p = TypePrinter()
         val (w, f) = p.show(wanted) to p.show(found)
-        val fix = "handle ${denied.map { it.name }.distinct().joinToString()} inside it, which --deny rules out".takeIf { denied.isNotEmpty() && (prune(wanted) as? TFun)?.row === entryRow }
+        val fix = "handle ${denied.map { it.name }.distinct().joinToString()} inside it, which is denied".takeIf { denied.isNotEmpty() && (prune(wanted) as? TFun)?.row === entryRow }
         val whatever = (prune(wanted) as? TCon)?.takeIf { t -> t.args.singleOrNull()?.let { isCon(it, "Any") } == true && WITH_ANY.any { isCon(t, it) && isCon(found, it) } }
         val braces = "put it in braces, as in { ... }".takeIf { (prune(wanted) as? TFun)?.params?.isEmpty() == true && prune(found).let { it !is TFun && it !is Var } }
         val text = "write it in quotes, as in \"\${n}\"".takeIf { isCon(wanted, "String") && PLAIN.any { isCon(found, it) } }
@@ -1071,7 +1071,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val declared = labels(at.row).let { (ls, tail) -> TypePrinter().row(extend(ls.filter { it.key !is VarLabel }, tail)) }
         fun deny(effect: EffectDecl) {
             performed += at.owner to effect
-            error(pos, "$what performs ${effect.name}, which --deny rules out", if (effect === mutation) "do without the var, or keep it in the function that uses it" else "handle ${effect.name} here, or do without it")
+            error(pos, "$what performs ${effect.name}, which is denied", if (effect === mutation) "do without the var, or keep it in the function that uses it" else "handle ${effect.name} here, or do without it")
         }
         fun report(problem: Problem) = when (problem) {
             is NotAllowed -> when {
