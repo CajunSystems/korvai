@@ -63,7 +63,7 @@ In JSON they are texts as in ISO 8601. An `Instant` is read with any offset and 
 - **`Clock.now()` was a `Duration`.** **Breaking** for a program that used it as a number, which is `Clock.now().sinceEpoch.toMillis` now, or that handles `Clock` itself.
 - **A month that is too short** ends sooner: January 31 and one month is the last day of February.
 - **When clocks change,** `date.at` takes a time that they skip as much later, and the first one of a time that comes twice.
-- **A pattern or time zone that is written in the program is checked with it.** For input there is `text.isTimeZone`, as `at` and `toDate` panic without such a zone.
+- **A pattern or time zone that is written in the program is checked with it**, also if it is a `val`. For input, such as a file of settings, there are `text.isTimeZone`, `text.isPattern` and `text.isDatePattern`, as it is a panic to use one that makes no sense.
 - **Years go from 0 to 9999, for an `Instant` too.** Many APIs send 9999-12-31 for "never", and `until.at(Time(0, 0), "UTC") > Clock.now()` is right with it.
 - **What would be past an end is that end:** `Date(9999, 12, 31).plusDays(1)` is still that day. A panic would come from the input of somebody else, and an `Option` would be in the way in every other program.
 - **A `Duration` is up to 292 years long,** and what would be longer is the longest one. So a limit never turns negative: `2_000_000.hours + 2_000_000.hours` waits for as long as there is. This also goes for `later - earlier`.

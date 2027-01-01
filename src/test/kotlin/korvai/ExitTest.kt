@@ -3,9 +3,12 @@ package korvai
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import org.junit.jupiter.api.io.TempDir
 
 /** `exit`, which is an error that `main` may end with. */
@@ -33,7 +36,7 @@ class ExitTest : KorvaiTest() {
         assertEquals("||3", ends("fun main() = exit(\"\", 3)"))
         assertEquals("|no|2", ends("fun main() = fail(Exit(\"no\", 2))"))
         assertEquals("|no|1", ends("fun main(): Unit / {Fail[Exit]} = exit(\"no\")"))
-        for (code in listOf(-1, 256)) assertEquals("|korvai: an exit code is from 0 to 255, but this is $code|1", ends("fun main() = exit(\"no\", $code)"))
+        for (code in listOf(-1, 256)) assertEquals("|korvai: an exit code is from 0 to 255, but this is $code|1", ends("fun main() = exit(\"no\", code())\nfun code(): Int = $code"))
         // Whoever makes one without `exit` does not get a 0 out of it either.
         for (code in listOf(-1, 256, 300, 4294967296)) assertEquals("|no\nkorvai: an exit code is from 0 to 255, but this is $code|1", ends("fun main() = fail(Exit(\"no\", $code))"))
     }
@@ -72,6 +75,37 @@ class ExitTest : KorvaiTest() {
             assertEquals("a", p.inputStream.readBytes().decodeToString().trim())
             assertEquals(7, p.waitFor())
             assertEquals("no", err.readLines().filter { !it.startsWith("Picked up") }.joinToString("\n"))
+        }
+    }
+
+    /** What `| head` and a full disk do. */
+    @Test
+    fun `a program hears that nobody gets its output`(@TempDir dir: File) {
+        if (isNative || !File("/dev/full").exists()) return
+        val java = System.getProperty("java.home") + "/bin/java"
+        val endless = File(dir, "a.krv").apply { writeText("fun main() = try { loop { println(\"x\") } } finally { writeText(\"${File(dir, "late")}\", \"\") }") }
+        val short = File(dir, "b.krv").apply { writeText("fun main() = { println(\"x\"); println(\"y\"); writeText(\"${File(dir, "done")}\", \"\") }") }
+        for (f in listOf(endless, short)) f.writeText(f.readText().replace("fun main() = ", "fun main(): Unit / {Console, Files, Fail[FileError]} = "))
+        fun commands(source: File): List<List<String>> {
+            val jar = File(dir, source.nameWithoutExtension + ".jar")
+            buildJar(Korvai.load(source.name, source.readText()), Korvai.prelude, jar, source.nameWithoutExtension)
+            return listOf(listOf(java, "-cp", System.getProperty("java.class.path"), "korvai.MainKt", "run", source.path), listOf(java, "-jar", jar.path))
+        }
+        val err = File(dir, "err")
+        fun said() = err.readLines().filter { !it.startsWith("Picked up") }.joinToString("\n")
+        for (command in commands(endless)) {
+            val p = ProcessBuilder(command).redirectError(err).start()
+            p.inputStream.bufferedReader().use { assertEquals("x", it.readLine()) }
+            assertTrue(p.waitFor(20, TimeUnit.SECONDS).also { if (!it) p.destroyForcibly() }, "it goes on")
+            assertEquals(141, p.exitValue())
+            assertEquals("", said())
+            assertFalse(File(dir, "late").exists())
+        }
+        for (command in commands(short)) {
+            val p = ProcessBuilder(command).redirectError(err).redirectOutput(File("/dev/full")).start()
+            assertEquals(1, p.waitFor())
+            assertEquals("korvai: cannot write the output: No space left on device", said())
+            assertTrue(File(dir, "done").delete())
         }
     }
 }

@@ -220,6 +220,23 @@ class JavaTest : KorvaiTest() {
         assertEquals("'bits' got 2147483648 for 'n', which is not in the range of Java's int", panic("println(bits(2147483648).toString)", bits))
     }
 
+    /** A number often comes from somebody else, and for whoever calls Java it makes no difference which side finds that it is too large. */
+    @Test
+    fun `a number that does not fit is a failure for a function that can fail`() {
+        val java = """
+            extern type Wait = "java.util.concurrent.TimeUnit"
+            extern "java.lang.Integer" { fun bits(n: Int): Int / {Java, Fail[JavaError]} = "bitCount" }
+            extern "java.lang.Thread" { fun pause(ms: Int, nanos: Int): Unit / {Blocking, Fail[JavaError]} = "sleep" }
+            extern "java.time.Duration" { fun days(n: Int): Duration / {Java, Fail[JavaError]} = "ofDays" }
+        """.trimIndent().lines().drop(1).joinToString("\n")
+        fun message(call: String) = main("println(recover({ try { $call } finally { println(\"end\") } }) { e: JavaError -> \"${'$'}{e.kinds.get(0)} ${'$'}{e.message}\" })", java)
+        assertEquals("end\n32", message("bits(-1).toString"))
+        assertEquals("end\nSome(\"java.lang.ArithmeticException\") 'bits' got 2147483648 for 'n', which is not in the range of Java's int", message("bits(2147483648).toString"))
+        assertEquals("end\nSome(\"java.lang.ArithmeticException\") 'pause' got -2147483649 for 'nanos', which is not in the range of Java's int", message("pause(1, -2147483649).toString"))
+        assertEquals("end\nSome(\"java.lang.ArithmeticException\") 'days' got a Duration of PT4800000H from java.time.Duration.ofDays, which is too long", message("days(200000).toString"))
+        assertContains(panic("Runtime.deterministic(1).run { recover({ bits(2147483648); () }) { _: JavaError -> () } }", java), "a deterministic run cannot call Java")
+    }
+
     @Test
     fun `nothing in a deterministic run calls Java, but a handler around it can`() {
         val max = "extern \"java.lang.Math\" { fun max(a: Int, b: Int): Int / {Java} }\neffect Max { of(a: Int, b: Int): Int }"

@@ -74,9 +74,10 @@ extern fun String.toUpper(s: String): String
 
 // Checks for rules, as in `value Sku(text: String) where text.matches("[A-Z]{2}-[0-9]{4}")`. A pattern has to match all of the text. It can have
 // . [a-z] [^a-z] \d \w \s ( ) | ? * + {3} {2,5} {2,}, and takes time in proportion to the text, whatever the two are.
-extern fun String.matches(s: String, pattern: String): Boolean   // panics if the pattern makes no sense
-extern fun String.isEmail(s: String): Boolean                    // as browsers check it: whether the address exists only a message shows
-extern fun String.isUrl(s: String): Boolean                      // a whole http or https URL
+extern fun String.matches(s: String, pattern: String): Boolean   // panics if the pattern makes no sense, so ask isPattern about input
+extern fun String.isPattern(s: String): Boolean
+extern fun String.isEmail(s: String): Boolean   // as browsers check it: whether the address exists only a message shows
+extern fun String.isUrl(s: String): Boolean     // a whole http or https URL
 extern fun String.isUuid(s: String): Boolean
 
 extern fun String.toBytes(s: String): Bytes   // in UTF-8
@@ -202,7 +203,9 @@ pub type Weekday = Monday | Tuesday | Wednesday | Thursday | Friday | Saturday |
 
 extern fun isDay(year: Int, month: Int, day: Int): Boolean   // in the years from 0 to 9999
 
-// A pattern can have yyyy, MM, M, dd and d, where M and d have one digit or two, and signs between them: "MM/dd/yyyy".
+// A pattern can have yyyy, MM, M, dd and d, where M and d have one digit or two, and signs between them: "MM/dd/yyyy". One that makes no
+// sense is a panic, so ask isDatePattern about input. It wants all three, as toDate does.
+extern fun String.isDatePattern(s: String): Boolean
 extern fun String.toDate(s: String, pattern: String = "yyyy-MM-dd"): Option[Date]
 extern fun String.toTime(s: String): Option[Time]         // the seconds can be missing
 extern fun String.toInstant(s: String): Option[Instant]   // with Z or an offset such as +02:00

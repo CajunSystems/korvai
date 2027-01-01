@@ -146,7 +146,8 @@ class DateTest : KorvaiTest() {
             "\"\".toDate(\"dd/MM/yyyy dd\")" to "it has the day 2 times", "\"\".toDate(\"\")" to "it has no year", "$date.format(\"YYYY\")" to "there is no YYYY, only yyyy, MM, M, dd and d",
             "$date.format(\"Mdd\")" to "after M comes another number, so nobody knows where it ends; write MM",
         )) assertEquals(no + message, oneError(call))
-        assertEquals("the pattern \"yy\" makes no sense: there is no yy, only yyyy, MM, M, dd and d", panic("val p = \"yy\"\nprintln(Date(2026, 1, 1).format(p))"))
+        assertEquals("the pattern \"yy\" makes no sense: there is no yy, only yyyy, MM, M, dd and d", panic("val p = \"y\" + \"y\"\nprintln(Date(2026, 1, 1).format(p))"))
+        assertEquals("[true, true, false, false, false, false]", main("println([\"MM/dd/yyyy\", \"yyyy-M-d\", \"yyyy\", \"yy-MM-dd\", \"yyyy-mm-dd\", \"\"].map({ p -> p.isDatePattern }).toString)"))
     }
 
     // ---- Order and arithmetic ----
@@ -305,7 +306,7 @@ class DateTest : KorvaiTest() {
             ),
         )
         for (e in listOf("Clock.now().toDate(\"Paris\")", "Clock.now().toTime(\"Paris\")", "Date(2026, 1, 1).at(Time(0, 0), zone = \"Paris\")")) assertEquals("there is no time zone \"Paris\"", oneError(e))
-        assertEquals("there is no time zone \"Paris\"", panic("val z = \"Paris\"\nprintln(Clock.now().toDate(z).toString)"))
+        assertEquals("there is no time zone \"Paris\"", panic("val z = \"Par\" + \"is\"\nprintln(Clock.now().toDate(z).toString)"))
     }
 
     @Test

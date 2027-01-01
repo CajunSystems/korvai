@@ -193,11 +193,17 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         return Native { cx, args, pos ->
             Operations.java(cx, call.name, call.refusal, {
                 if (!canLoad) throw Panic("${call.unloaded}; put it behind an effect of your own to test without it, or use a korvai that runs on a JVM", pos)
-                val given = call.given(args, libraries, option, pos)
+                var tooLarge: ArithmeticException? = null
+                val given = try {
+                    call.given(args, libraries, option, pos)
+                } catch (e: ArithmeticException) {
+                    tooLarge = e
+                    emptyArray()
+                }
                 object : Foreign {
-                    private val blocks = call.blocks || !QuickJava.isQuickOn(call.kind, args) || libraries != null && !QuickJava.isQuickWithLibraries(call.member, args)
+                    private val blocks = tooLarge == null && (call.blocks || !QuickJava.isQuickOn(call.kind, args) || libraries != null && !QuickJava.isQuickWithLibraries(call.member, args))
                     override fun blocks() = blocks
-                    override fun call() = if (blocks) call.callBlocking(given, option, pos) else call.call(given, option, pos)
+                    override fun call() = if (tooLarge != null) throw tooLarge else if (blocks) call.callBlocking(given, option, pos) else call.call(given, option, pos)
                     override fun failure(e: Throwable): Any {
                         val (kinds, message) = call.failure(e, pos)
                         return library.data("JavaError", kinds.toPersistentList(), message)

@@ -97,7 +97,7 @@ The cost is typing. A `korvai bind <class>` that prints declarations to start fr
 
 | Korvai | Java | Notes |
 | --- | --- | --- |
-| `Int` | `long`, `int`, `short`, `byte` and their boxes | A number that does not fit the parameter is a panic |
+| `Int` | `long`, `int`, `short`, `byte` and their boxes | For a number that does not fit the parameter see [exceptions](#null-and-exceptions) |
 | `Double` | `double`, `float` and their boxes | `-0.0` becomes `0.0`, as everywhere |
 | `Boolean`, `Unit` | `boolean`, `void` | |
 | `String` | `String`; `CharSequence` as a parameter | |
@@ -122,6 +122,7 @@ The cost is typing. A `korvai bind <class>` that prints declarations to start fr
 | --- | --- | --- |
 | `null` | `Option[T]`: `None` | A panic that names the function |
 | An exception | `Fail[JavaError]`: a failure | A panic with the exception and its stack trace |
+| A number that does not fit, such as 5000000000 for an `int` | `Fail[JavaError]`: a failure, of the kind `java.lang.ArithmeticException` | A panic |
 | An `Error`, such as `OutOfMemoryError` | | Always a panic |
 
 A method that declares checked exceptions needs `Fail[JavaError]`; without it `korvai check` reports an error. For others the author chooses.

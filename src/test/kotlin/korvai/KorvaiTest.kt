@@ -366,7 +366,68 @@ class HandlerTest : KorvaiTest() {
     )
 
     @Test
-    fun `panics are not failures`() = assertEquals("division by zero", panic("recover({ 1 / 0 }) { _ -> 0 }"))
+    fun `panics are not failures`() = assertEquals("division by zero", panic("recover({ 1 / (1 - 1) }) { _ -> 0 }"))
+
+    /** Nobody can see in which order the vals are evaluated, so a program need not think of it. */
+    @Test
+    fun `vals can use those further down`() {
+        val vals = """
+            record R(n: Int, top: Int = limit)
+            record L(n: Int) where n < limit
+            val r = R(small())
+            val l = L(4)
+            val a = f() + 1
+            val fs = [{ late }]
+            val late = a * 2
+            val limit = 5 + three
+            fun small(): Int = three - 1
+            fun f(n: Int = b): Int = n
+            val b = 2
+            val three = 3
+            val even: (Int) -> Boolean = { n -> if n == 0 { true } else { odd(n - 1) } }
+            val odd: (Int) -> Boolean = { n -> if n == 0 { false } else { even(n - 1) } }
+        """.trimIndent()
+        assertEquals("3 R(2, 8) L(4) 6 [6] true", main("println(\"${'$'}{a} ${'$'}{r} ${'$'}{l} ${'$'}{late} ${'$'}{fs.map { g -> g() }} ${'$'}{even(10)}\")", vals))
+        // What only a type or an effect tells: the rules behind JSON and `copy`, and the default of an operation.
+        for ((value, shown) in listOf(
+            "recover({ \"{\\\"n\\\":3}\".parseJson[Small].toString }) { e -> e.message }" to "Small(3)",
+            "recover({ tiny.copy(n = 7).toString }) { e -> e.message }" to "Small(7)",
+            "(handle ask() with Ask { ask(n) -> resume(n + 1) }).toString" to "11",
+        )) assertEquals(shown, main("println(v)", "val v = $value\nval tiny = Small(3)\nval limit = 5 + 5\nrecord Small(n: Int) where n < limit\neffect Ask { ask(n: Int = limit): Int }"))
+        // Those that use each other only in functions, where the one that is further up needs the other at once.
+        assertEquals("12", main("println(go(1).toString)", "val go: (Int) -> Int = add(step)\nval step: (Int) -> Int = { n -> if n > 10 { n } else { go(n + 1) } }\nfun add(f: (Int) -> Int): (Int) -> Int = { n -> f(n + 1) }"))
+        fun error(vals: String) = assertFailsWith<CompileErrors> { main("()", vals) }.errors.joinToString("\n") { "${it.pos.line}:${it.pos.col} ${it.msg}" }
+        assertEquals("1:1 'a' needs its own value before it has one", error("val a: Int = a + 1"))
+        assertEquals("1:1 'a' and 'b' and 'c' need each other, so none of them can have its value first", error("val a: Int = b\nval b: Int = if true { 1 } else { c }\nval c: Int = [a].size"))
+        // What functions do is only known when they run.
+        assertEquals("'a' is used before it is defined", panic("()", "val a: Int = f()\nfun f(): Int = a + 1"))
+    }
+
+    @Test
+    fun `what cannot work with values that are known is refused`() {
+        fun errors(body: String, top: String = "") = try {
+            main(body, top)
+            emptyList()
+        } catch (e: CompileErrors) {
+            e.errors.map { it.msg }
+        }
+        val zero = "division by zero"
+        for (e in listOf("1 / 0", "1 % 0", "1.second / 0", "5 / -0", "1 / none", "1 % again", "1.second / again"))
+            assertEquals(listOf(zero), errors("println(($e).toString)", "val again = none\nval none = 0"), e)
+        assertEquals(listOf(zero), errors("val n = 0\nval m = n\nprintln((1 / m).toString)"))
+        assertEquals(listOf(zero), errors("if args().size == 0 { println((1 / 0).toString) }"))
+        // Not where it can work.
+        assertEquals(emptyList(), errors("println((1.0 / 0.0).toString)\nprintln((0 / 1).toString)"))
+        assertEquals(emptyList(), errors("var n = 0\nn = 1\nprintln((1 / n).toString)", "val n = 0"))
+        assertEquals(emptyList(), errors("[1].forEach { n -> println((1 / n).toString) }", "val n = 0"))
+        assertEquals(emptyList(), errors("val n = 0\n{ val n = 1; println((1 / n).toString) }"))
+        for (code in listOf("256", "code = -1", "high")) assertContains(errors("exit(\"no\", $code)", "val high = 300").single(), "an exit code is from 0 to 255, but this is ")
+        assertEquals(emptyList(), errors("recover({ exit(\"no\", 255) }) { _: Exit -> () }"))
+        assertEquals(emptyList(), errors("println(exit(\"no\", 256).toString)", "fun exit(s: String, n: Int): Int = s.size + n"))
+        assertEquals(listOf("this pattern makes no sense: it has a ( without a )"), errors("println(\"a\".matches(form).toString)", "val form = \"(a\""))
+        assertEquals(listOf("this pattern makes no sense: it has a ( without a )"), errors("val form = \"(a\"\nprintln(\"a\".matches(form).toString)"))
+        assertEquals(listOf("there is no time zone \"Mars\""), errors("println(Clock.now().toDate(home).toString)", "val home = \"Mars\""))
+    }
 
     @Test
     fun `failure in a clause of a direct handler ends its handle expression`() = assertEquals(
@@ -746,7 +807,7 @@ class CompilerTest : KorvaiTest() {
         buildJar(good, Korvai.prelude, again, "app")
         assertTrue(jar.readBytes().contentEquals(again.readBytes()))
 
-        buildJar(Korvai.load("bad.krv", "fun main() = {\n  val zero = 0\n  println((1 / zero).toString)\n}"), Korvai.prelude, jar, "app")
+        buildJar(Korvai.load("bad.krv", "fun main() = {\n  val zero = [].size\n  println((1 / zero).toString)\n}"), Korvai.prelude, jar, "app")
         val (code, _, err) = java(jar)
         assertEquals(1, code)
         assertTrue("division by zero (at bad.krv:3:" in err, err)
@@ -1619,7 +1680,7 @@ class ActorTest : KorvaiTest() {
             val z = spawn("z") { crash() }
             watch(z) { e -> ("z", e) }; println(receive().toString)
             """,
-            "$counter\nfun crash() = println((1 / 0).toString)",
+            "$counter\nfun crash() = println((1 / (1 - 1)).toString)",
         ).replace(Regex("at test.krv:\\d+:\\d+"), "at test.krv:18:27"),
     )
 
@@ -4453,7 +4514,7 @@ class DataTest : KorvaiTest() {
             ),
         )
         fun problem(body: String) = assertFailsWith<Exception> { main("println(($body).toString)") }.let { (it as? CompileErrors)?.errors?.single()?.msg ?: it.message!! }
-        assertContains(problem("1.minute / 0"), "division by zero")
+        assertContains(problem("1.minute / (1 - 1)"), "division by zero")
         // What would be longer than the longest one is that one, in both directions, and none turns around.
         val longest = "9223372036854775807ns"
         val lowest = "-9223372036854775808ns"

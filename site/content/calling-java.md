@@ -122,6 +122,7 @@ Put `shop.jar` on the class path like any other. Failures and panics become exce
 | --- | --- |
 | `no method 'of' of java.nio.file.Path takes (String)` | Take one of those that the error lists. `String...` is a last parameter `List[String]` |
 | A panic about `null` | The method can give `null`: declare its result as an `Option` |
+| `which is not in the range of Java's int` | Add `Fail[JavaError]` if the number comes from outside; then it is a failure and no panic |
 | A panic with a Java stack trace | It threw an exception: add `Fail[JavaError]` to its row |
 | `No suitable driver found` | The jar with the driver is not on the `--class-path` |
 | An empty message in a `JavaError` | Some exceptions have none. `kinds` has the class of the exception first, then those it extends |

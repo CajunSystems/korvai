@@ -223,7 +223,7 @@ class JavaApiTest {
     @Test
     fun `a top-level val that panics does so at every call`() = assertEquals(
         List(2) { "korvai.library.KorvaiPanic: division by zero (at bad.krv:1:16)" }.joinToString("\n"),
-        run(main("fails(() -> Bad.f()); fails(() -> Bad.f());"), build("bad", "com.acme", mapOf("bad" to "val v: Int = 1 / 0\npub fun f(): Int = v"))),
+        run(main("fails(() -> Bad.f()); fails(() -> Bad.f());"), build("bad", "com.acme", mapOf("bad" to "val v: Int = 1 / (1 - 1)\npub fun f(): Int = v"))),
     )
 
     /** They have the names, and most of them the parameters, of methods that every class inherits. Some of those are final. */
@@ -248,7 +248,7 @@ class JavaApiTest {
         val threads = "Thread.getAllStackTraces().keySet().stream().filter(t -> t.getName().startsWith(\"korvai\")).count()"
         val calls = "for (int i = 0; i < 5; i++) try { Bad.f(); } catch (KorvaiPanic e) { } long end = System.nanoTime() + 10_000_000_000L; " +
             "while ($threads > 0 && System.nanoTime() < end) Thread.sleep(10); System.out.println($threads);"
-        assertEquals("0", run(main(calls), build("bad", "com.acme", mapOf("bad" to "val v: Int = 1 / 0\npub fun f(): Int = v"))))
+        assertEquals("0", run(main(calls), build("bad", "com.acme", mapOf("bad" to "val v: Int = 1 / (1 - 1)\npub fun f(): Int = v"))))
     }
 
     private fun api(source: String, name: String = "lib", pack: String? = null) = JavaApi(load(name, mapOf(name to source)), Korvai.prelude, name, pack)

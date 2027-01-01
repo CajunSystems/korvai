@@ -382,6 +382,7 @@ internal fun replace(f: File, text: String) {
 }
 
 fun main(args: Array<String>) {
+    StandardOutput.install()
     fixOutput(always = "--json" in args && args[0] != "run")
     requireJdk()
     if (args.take(2) == listOf("cluster", "status")) {
