@@ -27,11 +27,11 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 ## Next: projects
 
-Now a program is a file and what it imports from folders below it. Jars have to be named on every command line, and a library in Korvai can only be copied.
+A program with a library of somebody else should be the same on every machine.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | A manifest: what a project is called, what it needs, and how it is built | L | The design comes first. Dependencies from folders and git, pinned by hash, without a registry. It names jars too, so `--class-path` need not be repeated |
+| 1 | A manifest: what a project is called, what it needs, and how it is built | L | In [four steps](projects.md#steps), of which the first is there: libraries from folders and jars, and commands without a file. Then libraries from git, and jars from Maven, pinned by hash, without a registry |
 | 2 | A version policy for the language and the JDK | S | What may break and when, and how a project says which Korvai it is for. There has to be one before the first release |
 
 ## Clusters in production

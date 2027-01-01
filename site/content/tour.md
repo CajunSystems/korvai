@@ -816,4 +816,6 @@ import geo.shapes.{Point, origin}
 fun main() = println((origin() == Point(0, 0)).toString)
 ```
 
+In a [project](cli.md#projects), which is a folder with a `korvai.toml`, paths start in its folder `src`, and those of a library start with its name: `import csv.write.{row}`.
+
 Imports come first in a file. The [standard library](library.md) needs none.

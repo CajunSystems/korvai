@@ -10,13 +10,53 @@
 | --- | --- |
 | 0 | All is well |
 | 1 | The program was rejected, failed or panicked, or a test failed |
-| 2 | The command could not be understood, or there is no such file |
+| 2 | The command could not be understood, or there is no such file or project |
 
 A program that ends with [`exit(message, code)`](tour.md#arguments-and-environment-variables) has its own code.
 
+## Projects
+
+A folder with a `korvai.toml` is a project. In it, and in all folders below, no command needs a file:
+
+```toml
+[project]
+name = "orders"
+korvai = "0.5"                       # the version that it is written for
+
+[libraries]
+csv = { folder = "../csv" }          # another project, by its name
+
+[java]
+postgresql = { file = "lib/postgresql.jar" }
+
+[build]
+deny = ["Java"]
+```
+
+| Command | What it does in a project |
+| --- | --- |
+| `korvai run` | Runs `src/main.krv`. Arguments for the program come after `--` |
+| `korvai test` | Runs the tests of all files in `src`, and says which file each is from |
+| `korvai check` | Checks all files in `src`, and lists the errors of all of them |
+| `korvai build` | Makes a jar in the folder of the project, with its name |
+| `korvai why Http` | Asks about `src/main.krv` |
+| `korvai fmt` | Lays out all files in `src` |
+
+Each still takes a file, and then does as it always did, with the libraries of the project that the file is in.
+
+- **Imports** start in `src`. Those of a library start with its name: `import csv.write.{row}` is from its `src/write.krv`, and `import csv.{parse}` from its `src/csv.krv`.
+- **Files outside of `src`,** such as examples, import what is next to them, and the project itself by its name.
+- **What a library needs** comes along: the libraries and jars that its own `korvai.toml` names. To import from one of these, name it in yours too.
+- **A name is one library** in all of a program. If two libraries need different ones of the same name, that is an error until your own `korvai.toml` says which to use. The same goes for jars.
+- **A jar** can need others itself. Nothing looks for these, so name them too. `--class-path` adds to those of the manifest.
+- **`deny`** rules out effects, as [`--deny`](#denying-effects) does, for every program in `src`. If there is no `src/main.krv`, the project is a library, and it goes for all files.
+- **Only what is listed here** can be in a `korvai.toml`. A name that is not known is an error, so a misspelt one is noticed.
+
+[How it works, and why](projects.md) has more, and what comes next: libraries from git, and jars from Maven.
+
 ## Arguments of a program
 
-`korvai run` takes its own options before the file. All that comes after it is for the program, which gets it from [`args()`](tour.md#arguments-and-environment-variables):
+`korvai run` takes its own options before the file. In a [project](#projects) without a file, `--` is in its place. All that comes after it is for the program, which gets it from [`args()`](tour.md#arguments-and-environment-variables):
 
 ```console skip
 $ korvai run --node ann chat.krv --color never
@@ -75,7 +115,7 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 
 [Files, HTTP and databases](calling-java.md) shows a program with a database driver.
 
-`--class-path` names the jars whose classes a program [declares](java.md), with all that they need themselves. Every command that reads the program needs it:
+`--class-path` names the jars whose classes a program [declares](java.md), with all that they need themselves. Every command that reads the program needs it, unless the `korvai.toml` of a [project](#projects) names them:
 
 ```console skip
 $ korvai run --class-path 'lib/*' orders.krv

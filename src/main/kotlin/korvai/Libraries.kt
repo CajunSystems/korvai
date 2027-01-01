@@ -22,6 +22,14 @@ class Libraries(val jars: List<File>) {
     companion object {
         val NONE = Libraries(emptyList())
 
+        /** Why [f] is no jar. */
+        internal fun wrong(f: File): String? = if (f.isDirectory) "$f is a folder" else if (!f.exists()) "no such file: $f" else try {
+            JarFile(f).close()
+            null
+        } catch (e: IOException) {
+            "$f is not a jar: ${e.message}"
+        }
+
         /** Reads class paths as the JVM takes them, where `lib/`+`*` means all jars in `lib`. */
         fun of(paths: List<String>): Libraries {
             val jars = paths.flatMap { it.split(File.pathSeparator) }.filter { it.isNotEmpty() }.flatMap { p ->
@@ -31,12 +39,7 @@ class Libraries(val jars: List<File>) {
             }
             for (f in jars) {
                 if (f.isDirectory) throw Panic("--class-path: $f is a folder; name jars, or all that are in it with $f${File.separator}*", null)
-                if (!f.exists()) throw Panic("--class-path: no such file: $f", null)
-                try {
-                    JarFile(f).close()
-                } catch (e: IOException) {
-                    throw Panic("--class-path: $f is not a jar: ${e.message}", null)
-                }
+                wrong(f)?.let { throw Panic("--class-path: $it", null) }
             }
             return if (jars.isEmpty()) NONE else Libraries(jars.distinctBy { it.canonicalFile })
         }

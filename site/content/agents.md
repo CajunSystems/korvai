@@ -5,7 +5,7 @@ Korvai is a new language, so it is probably not in your training data. It resemb
 ## Work in this loop
 
 1. Write or change the `.krv` file.
-2. Run `korvai check --json <file>`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
+2. Run `korvai check --json <file>`. In a project, which has a `korvai.toml`, leave out the file here and below: that checks all of `src`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
 3. Apply each `fix`. It is written for the exact error. Repeat from 2 until the list is empty.
 4. If the program must not do something, such as reach other machines, run `korvai check --deny Cluster <file>` with the effect for it. `korvai why Cluster <file>` shows the calls that lead to an effect. If a `var` "cannot be shared", `korvai why <var> <file>` shows how it gets to the other fiber.
 5. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
@@ -189,7 +189,7 @@ Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-jav
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.
 - A number that is too large for an `int` is a `JavaError` if the function has `Fail[JavaError]`, and a panic if not.
 - Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Bytes`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
-- For a library, give every command `--class-path` with its jar and those of what it needs: `korvai check --class-path 'lib/*' app.krv`.
+- For a library, name its jar and those of what it needs in `[java]` of `korvai.toml`: `h2 = { file = "lib/h2.jar" }`. Without a project, give every command `--class-path` with its jar and those of what it needs: `korvai check --class-path 'lib/*' app.krv`.
 - `Java` and `Blocking` cannot be handled, and a deterministic run cannot call Java. Put it behind an effect of your own, which tests handle.
 
 ## Do not use what is not there
