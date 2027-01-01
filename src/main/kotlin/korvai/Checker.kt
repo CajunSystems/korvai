@@ -1049,7 +1049,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val fix = "handle ${denied.map { it.name }.distinct().joinToString()} inside it, which --deny rules out".takeIf { denied.isNotEmpty() && (prune(wanted) as? TFun)?.row === entryRow }
         val whatever = (prune(wanted) as? TCon)?.takeIf { t -> t.args.singleOrNull()?.let { isCon(it, "Any") } == true && WITH_ANY.any { isCon(t, it) && isCon(found, it) } }
         val braces = "put it in braces, as in { ... }".takeIf { (prune(wanted) as? TFun)?.params?.isEmpty() == true && prune(found).let { it !is TFun && it !is Var } }
-        fun wrong(message: String, mutation: Boolean) = error(pos, message, fix ?: braces ?: SAY_SO.takeIf { mutation } ?: whatever?.let { "write .any after it, which makes it an ${TypePrinter().show(it)}" }, mutation)
+        val text = "write it in quotes, as in \"\${n}\"".takeIf { isCon(wanted, "String") && PLAIN.any { isCon(found, it) } }
+        fun wrong(message: String, mutation: Boolean) = error(pos, message, fix ?: braces ?: text ?: SAY_SO.takeIf { mutation } ?: whatever?.let { "write .any after it, which makes it an ${TypePrinter().show(it)}" }, mutation)
         reporting = { wrong("expected ${TypePrinter().show(wanted)} but found ${TypePrinter().show(found)}", isMutation((it as? NotAllowed)?.key)) }
         blamed = null
         if (!fits(found, wanted)) wrong("expected $w but found $f", isMutation(blamed))
@@ -1598,7 +1599,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun operands(t: Ty, allowed: Set<String>, op: String, pos: Pos) {
         fun test(): Boolean = when (val p = prune(t)) {
             is Var -> false
-            is TCon -> true.also { if (allowed.none { isCon(p, it) } && !isCon(p, "Nothing")) error(pos, "'$op' does not work on ${TypePrinter().show(p)}") }
+            is TCon -> true.also { if (allowed.none { isCon(p, it) } && !isCon(p, "Nothing")) error(pos, "'$op' does not work on ${TypePrinter().show(p)}", "write xs.concat(ys), or xs.prepend(x) for one item".takeIf { op == "+" && isCon(p, "List") }) }
             else -> true.also { error(pos, "'$op' does not work on ${TypePrinter().show(p)}") }
         }
         if (!test()) later += { if (!test()) unify(t, int) }
@@ -1633,7 +1634,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         if ((e.op == "/" || e.op == "%") && constant(e.right, env) == 0L) error(e.pos, "division by zero")
         val p = TypePrinter()
         if (isCon(t, "Duration") && (e.op == "*" || e.op == "/")) {
-            if (!unify(r, int)) error(e.pos, "'${e.op}' takes a Duration and an Int, but found ${p.show(t)} and ${p.show(r)}")
+            if (!unify(r, int)) error(e.pos, "'${e.op}' takes a Duration and an Int, but found ${p.show(t)} and ${p.show(r)}", "for a number, divide d1.toMillis by d2.toMillis".takeIf { e.op == "/" && isCon(r, "Duration") })
             return t
         }
         if (isCon(t, "Instant") && (e.op == "+" || e.op == "-")) {
@@ -1648,6 +1649,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 isCon(t, "String") || isCon(r, "String") -> "convert one side; .toString() makes a String"
                 e.op == "*" && isCon(t, "Int") && isCon(r, "Duration") -> "put the Duration first"
                 e.op == "+" && isCon(t, "Duration") && isCon(r, "Instant") -> "put the Instant first"
+                isCon(t, "Int") && isCon(r, "Double") || isCon(t, "Double") && isCon(r, "Int") -> "write .toDouble after the Int"
                 else -> null
             })
             return if (e.op in setOf("+", "-", "*", "/", "%")) t else bool
@@ -1681,6 +1683,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             }
             return Callee(name, t, params, decl, vars = map)
         }
+        if (typeArgs != null && (target is LocalTarget || (target as? DeclTarget)?.decl is ValDecl)) error(pos, "'$name' is a value, so it takes no types")
         return when (target) {
             LocalTarget -> env.find(name)!!.let { captured(it, name, env, at, pos); it.type } to null
             is OpTarget -> ops.getValue(target.op).let { null to known(it.effectVars + it.vars, it.type, target.op.params, target.op) }
@@ -1728,6 +1731,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val rec = t.decl.ctors.singleOrNull()?.takeIf { it.isRecord } ?: return null
         val i = rec.params.indexOfFirst { it.name == e.name }
         if (i < 0) return null
+        if (e.typeArgs != null) error(e.pos, "'${e.name}' is a field, so it takes no types")
         e.member = FieldMember(i, rec)
         val s = ctors.getValue(rec)
         return subst(s.type.params[i], s.vars.zip(t.args).toMap())
@@ -1776,7 +1780,9 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             if (t is Var) error(e.pos, "the type of this value is not known here, so '${e.name}' cannot be looked up", "write the type of the parameter or val")
             else error(
                 e.pos, "$type has no field or method '${e.name}'",
-                if (e.name != "copy" || t !is TCon || t.decl.ctors.isEmpty()) null
+                if (t is TTuple && Regex("_[0-9]+") matches e.name) Habits.TUPLE
+                else if (e.name != "copy") Habits.METHODS[e.name]?.takeIf { (name, _) -> t is TCon && module.method(t.decl.name, name) != null }?.second
+                else if (t !is TCon || t.decl.ctors.isEmpty()) null
                 else if (t.decl.ctors[0].isRecord) howToCopy(t.decl.ctors[0])
                 else "only a record can be copied with changes; match this, and make a new value",
             )
@@ -2282,6 +2288,9 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val KNOWN = mapOf(
             "String.matches" to "pattern", "String.toDate" to "pattern", "Date.format" to "pattern", "Instant.toDate" to "zone", "Instant.toTime" to "zone", "Date.at" to "zone",
         )
+
+        /** What is easily taken for a text. */
+        val PLAIN = setOf("Int", "Double", "Boolean", "Duration", "Date", "Time", "Instant")
 
         /** The types that have an order. */
         val ORDERED = setOf("Int", "Double", "String", "Duration", "Date", "Time", "Instant")

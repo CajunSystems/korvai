@@ -73,9 +73,10 @@ class Lexer(private val file: String, private val src: String) {
                     }
                     out += Token(type, word, pos, sig)
                 }
+                src.startsWith("/*", i) -> throw KorvaiError(pos, "a comment starts with //", Habits.BLOCK_COMMENT)
                 else -> {
                     val sym = SYMBOLS.firstOrNull { src.startsWith(it, i) }
-                        ?: throw KorvaiError(pos, "unexpected character '$c'")
+                        ?: throw KorvaiError(pos, "unexpected character '$c'", Habits.symbol(c))
                     i += sym.length
                     if (sym == "}" && inside != null && brackets.size <= outer) {
                         out += Token(T.SYMBOL, sym, pos, false)

@@ -129,8 +129,8 @@ class Resolver(private val module: Module) {
         var isFunction = false
     }
 
-    private fun error(pos: Pos, msg: String) {
-        errors += KorvaiError(pos, msg)
+    private fun error(pos: Pos, msg: String, fix: String? = null) {
+        errors += KorvaiError(pos, msg, fix)
     }
 
     private fun <D : Decl> declare(map: HashMap<String, D>, d: D, what: String) {
@@ -312,7 +312,7 @@ class Resolver(private val module: Module) {
         when {
             e.name == "resume" -> error(e.pos, "'resume' can only be used in a handler clause")
             module.effect(e.name) != null -> error(e.pos, "effect ${e.name} is not a value; call one of its operations")
-            else -> error(e.pos, "unknown name '${e.name}'")
+            else -> error(e.pos, "unknown name '${e.name}'", Habits.VALUES[e.name])
         }
     }
 
