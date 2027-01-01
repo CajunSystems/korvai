@@ -294,6 +294,8 @@ class HttpServerTest : HttpServing() {
         s.client().use { one ->
             s.client().use { two ->
                 assertEquals("200 ", one.get("/a"))
+                // The server notes the time of an answer just after it was sent. This one has to be idle for longer than the other.
+                Thread.sleep(200)
                 assertEquals("200 ", two.get("/a"))
                 s.client().use { three ->
                     assertEquals("200 ", three.get("/a"))

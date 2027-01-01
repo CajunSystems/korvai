@@ -10,8 +10,11 @@ What follows ```korvai on the fence says what to do:
 In README.md, what follows <!-- examples/<file> --> has to be in that file, declaration by declaration.
 In ```console blocks, `$ korvai check|run|test|why ...` runs in the repository; `...` stands for left out output.
 Those marked ```console skip need a terminal, a network or GraalVM.
+In the table "Mistakes to avoid" for agents, each `code` under "Do not write" has to be rejected with a fix, and each under "Write" has
+to pass. See MISTAKES.
 """
 
+import json
 import os
 import re
 import shlex
@@ -24,6 +27,69 @@ from pathlib import Path
 from pages import CONTENT, PAGES, ROOT, source
 
 KORVAI = str(ROOT / "build/install/korvai/bin/korvai")
+
+# What the code in the table is put into. It is a declaration if it begins with the word for one, and else a line of this function.
+AROUND = """record P(x: Int, y: Int)
+record Trip(day: Int, size: Int)
+type StoreError = Full
+effect A { a(): Int }
+effect B { b(): Int }
+fun load(): Int / {Fail[StoreError]} = fail(Full)
+%s
+fun t(xs: List[Int], ys: List[Int], p: P, n: Int, x: Option[Int], i: Int, pairs: List[(Int, Int)], d1: Duration, d2: Duration) = {
+  %s
+  ()
+}
+"""
+# Code in the table that is not a program as it stands, and what stands for it. None is for what compiles and is only worse, or is no code.
+MISTAKES = {
+    "return x": "return n",
+    '"n = $n"': None,  # a text with a dollar sign in it
+    "x :: rest": "match xs { x :: rest -> 1; _ -> 2 }",
+    "[x, *rest]": "match xs { [x, *rest] -> 1; _ -> 2 }",
+    "[x, ...rest]": "match xs { [x, ...rest] -> 1; _ -> 2 }",
+    "[x, ..rest]": "match xs { [x, ..rest] -> 1; _ -> 2 }",
+    "[x] + xs": "[n] + xs",
+    "xs.prepend(x)": "xs.prepend(n)",
+    "xs.sortWith { a, b -> ... }": "xs.sortWith { a, b -> a < b }",
+    "sortByDescending": "xs.sortByDescending { a -> a }",
+    "xs.sortBy { x -> (x.day, -x.size) }": "[Trip(1, 2)].sortBy { x -> (x.day, -x.size) }",
+    "fun Point.up(): Point": "fun P.up(): P = P(1, 2)",
+    "fun up(p: Point): Point": "fun up(p: P): P = p",
+    "p.up()": "fun up(p: P): P = p\nfun u(p: P): P = p.up()",
+    "for": "for v in xs { () }",
+    "while": "while (n > 0) { () }",
+    "xs.forEach { x -> ... }": "xs.forEach { x -> println(\"${x}\") }",
+    "fold": "xs.fold(0, { a, b -> a + b })",
+    "recover({ ... }) { err -> ... }": "recover({ load() }) { err -> 1 }",
+    "handle { ... } with x: StoreError -> ...": "handle { load() } with x: StoreError -> 1",
+    "handle { handle { ... } with A { ... } } with B { ... }": None,
+    "handle { ... } with A { ... } with B { ... }": "handle { a() + b() } with A { a() -> resume(1) } with B { b() -> resume(2) }",
+    "Option": None,
+    "Some(x)": "Some(n)",
+    "fail(...)": "recover({ fail(Full) }) { err -> 1 }",
+    "(x) => x + 1": "val f = (x) => x + 1",
+    "fn": "val f = fn(a) a",
+    "lambda": "val f = lambda a: a",
+    "{ (x) -> x + 1 }": "xs.map({ (x) -> x + 1 })",
+    "{ x -> x + 1 }": "xs.map({ x -> x + 1 })",
+    "p.0": "pairs.map { p -> p.0 }",
+    "{ 1 }": "fun g(): (() -> Int) = { 1 }",
+    "({ 1 })": "val f: () -> Int = ({ 1 })",
+    "class": "class C",
+    "interface": "interface C",
+    "object": "object C",
+    "record": "record C(n: Int)",
+    "value": "value C(n: Int)",
+    "type": "type C = D",
+    "effect": "effect C { c(): Int }",
+    "/* ... */": "/* a */",
+    "// ...": "// a",
+    "Int?": "val v: Int? = 1",
+    "List<Int>": "val v: List<Int> = xs",
+    "Option[Int]": "val v: Option[Int] = None",
+    "List[Int]": "val v: List[Int] = []",
+}
 
 
 def korvai(args, cwd):
@@ -65,6 +131,19 @@ def check(job):
             (Path(d) / file).write_text(text.replace(old, new))
             compare(code, korvai(["check", file], d)[2], "korvai check")
         return problems
+    if kind == "mistake":
+        declared = re.match(r"(fun|class|interface|object|record|value|type|effect) ", code)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "demo.krv").write_text(AROUND % ((code, "") if declared else ("", code)))
+            _, out, err = korvai(["check", "--json", "demo.krv"], d)
+        errors = json.loads(out)
+        if mode == "write" and errors:
+            return [f"{where}: {code} should pass, but: {errors[0]['message']}"]
+        if mode == "avoid" and not errors:
+            return [f"{where}: {code} should be rejected, but it passes"]
+        if mode == "avoid" and not errors[0]["fix"] and not errors[0]["message"].startswith("write "):
+            return [f"{where}: {code} is rejected without a fix: {errors[0]['message']}"]
+        return []
     name = re.search(r"(\S+\.krv)", mode)
     file = name[1] if name else "demo.krv"
     with tempfile.TemporaryDirectory() as d:
@@ -98,6 +177,16 @@ def jobs():
                 yield where, "output", mode, m[3], None
             elif m[1] == "console" and mode != "skip":
                 yield where, "console", mode, m[3], None
+    table = (CONTENT / "agents.md").read_text().split("## Mistakes to avoid\n")[1].split("\n## ")[0]
+    used = set()
+    for row in table.strip().splitlines()[2:]:
+        for mode, cell in zip(("avoid", "write"), row.strip("| ").split(" | ")):
+            for code in re.findall(r"`([^`]+)`", cell):
+                used.add(code)
+                if program := MISTAKES.get(code, code):
+                    yield f"agents.md, mistakes, `{code}`", "mistake", mode, program, None
+    if old := MISTAKES.keys() - used:
+        sys.exit(f"MISTAKES has what is not in the table of agents.md: {sorted(old)}")
     readme = (ROOT / "README.md").read_text()
     for file, code in re.findall(r"^<!-- examples/(\S+) -->\n```koka\n(.*?)^```$", readme, flags=re.M | re.S):
         yield "README.md", "same", file, code, None

@@ -238,6 +238,8 @@ No model has seen much Korvai, so guessing goes badly. Every page here is also p
 Read {{site}}/agents.md before you write any Korvai. After every change run `korvai check --json <file>` and apply the fixes it gives, then run `korvai test <file>`.
 ```
 
+Or run [`korvai agents`](cli.md#guide-for-ai-agents) in your project once: Codex, opencode, pi and Claude Code then find the rules by themselves.
+
 - [agents.md](agents.md): the rules, and the mistakes to avoid
 - [llms.txt]({{site}}/llms.txt): an index of every page
 - [llms-full.txt]({{site}}/llms-full.txt): all of them in one file

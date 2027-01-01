@@ -56,6 +56,21 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 - A file that is not in UTF-8 or cannot be written stays as it was. The others are still formatted, and the exit code is 1.
 - A changed file is replaced, not written over, so its folder has to be writable. A hard link to it keeps the old text, and the file belongs to whoever ran the command.
 
+## Guide for AI agents
+
+`korvai agents` puts the [guide for AI agents](agents.md) into the project in the current folder, and prints the names of the files that it made or changed:
+
+| File | Read by | What it gets |
+| --- | --- | --- |
+| `AGENTS.md` | Codex, opencode, pi and others | The guide that belongs to this `korvai` |
+| `CLAUDE.md` | Claude Code | The line `@AGENTS.md`, which includes it |
+
+- It writes between two comments, `korvai agents: begin` and `korvai agents: end`, and changes nothing outside of them. Write your own rules above or below these two: what is between them is replaced the next time.
+- Run it again after an update of `korvai`. `korvai agents --check` changes nothing, prints the names of the files that it would change, and exits with code 1 if there are any.
+- It changes neither file if one is not in UTF-8, has only one of the two comments, or has a copy of the guide that was pasted in. The exit code is then 1.
+- A `CLAUDE.md` that has the line already, or is a link to `AGENTS.md`, stays as it is.
+- `korvai agents --print` prints the guide and writes no file.
+
 ## Java libraries
 
 [Files, HTTP and databases](calling-java.md) shows a program with a database driver.

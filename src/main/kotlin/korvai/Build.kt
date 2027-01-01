@@ -106,7 +106,7 @@ private fun runtime(): TreeMap<String, ByteArray> {
     // These describe the jars that the classes came from, or are for the compiler.
     entries.keys.removeAll { n ->
         n == JarFile.MANIFEST_NAME || n.endsWith("module-info.class") || n.startsWith("META-INF/maven/") ||
-            n.endsWith(".kotlin_module") || n.endsWith(".kotlin_builtins") || n == "korvai/prelude.krv"
+            n.endsWith(".kotlin_module") || n.endsWith(".kotlin_builtins") || n == "korvai/prelude.krv" || n == "korvai/agents.md"
     }
     return entries
 }

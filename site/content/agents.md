@@ -61,7 +61,7 @@ ok    runs out of coffee
 | `"n = " + n`, `"n = $n"` | `"n = ${n}"` | `+` converts nothing, and `$` needs the braces |
 | `println(1 + 2)` | `println("${1 + 2}")` | `println` takes a `String` |
 | `{ ...p, x: 5 }`, `{ p with x = 5 }`, `p.x = 5` | `p.copy(x = 5, y = 6)` | Records never change, and `copy` needs the names of the fields. A `type` with several constructors has no `copy` |
-| `xs[0]`, `xs[i]` | `xs.first`, `xs.get(i)`, which are an `Option` | `[ ]` is for types and list literals |
+| `xs[0]`, `xs[i]` | `xs.first`, `xs.get(i)` | `[ ]` is for types and list literals. Both give an `Option`, as there may be no such item |
 | `x :: rest`, `[x, *rest]`, `[x, ...rest]` | `[x, ..rest]` | In patterns only, and the rest comes last. To build a list, use `rest.prepend(x)` |
 | `xs + ys`, `[x] + xs` | `xs.concat(ys)`, `xs.prepend(x)` | `+` is not for lists |
 | `xs.sortWith { a, b -> ... }`, `sortByDescending` | `xs.sortBy { x -> (x.day, -x.size) }` | The key is an `Int`, `Double`, `String`, `Duration`, `Date`, `Time` or `Instant`, or a tuple of these |
@@ -199,8 +199,10 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 ## Where to look
 
 - [tour.md]({{site}}/tour.md): the whole language, with examples that compile
+- [testing.md]({{site}}/testing.md): seeds, virtual time and simulated clusters, to find races and deadlocks
 - [errors.md]({{site}}/errors.md): several errors in one row, layers, and when to make one type
 - [calling-java.md]({{site}}/calling-java.md): files, HTTP and databases
+- [java.md]({{site}}/java.md): all that can be declared to call Java, and how Java calls Korvai
 - [library.md]({{site}}/library.md): every built-in signature
 - [examples.md]({{site}}/examples.md): complete programs
 - [cli.md]({{site}}/cli.md): commands, options, exit codes
@@ -208,8 +210,4 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 - [cluster.md]({{site}}/cluster.md): guarantees between nodes
 - [llms-full.txt]({{site}}/llms-full.txt): everything in one file
 
-To keep these rules in a project, save this page as its `AGENTS.md`:
-
-```console skip
-$ curl -o AGENTS.md {{site}}/agents.md
-```
+To keep these rules in a project, run `korvai agents` in its folder. It adds this page to `AGENTS.md`, and a line to `CLAUDE.md` that includes it, and keeps what else is there. Run it again when korvai is updated.
