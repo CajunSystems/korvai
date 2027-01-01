@@ -142,6 +142,29 @@ class ContinuationsTest : KorvaiTest() {
         check("= -1 3s", "orNone(timeout(1.second) { handle { try { Clock.sleep(1.hour); 1 } finally { Clock.sleep(2.seconds); p(1); () } } with O { p(n) -> 7 } })")
 
     @Test
+    fun `a limit further out stays over, also if the error of a finally block passes other limits`() {
+        for (late in listOf("f(5)", "p(5); f(5)", "q(5)")) for (inner in listOf("BODY", "orNone(timeout(5.seconds) { BODY })", "orNone(timeout(5.seconds) { orNone(timeout(4.seconds) { BODY }) })", "scope { orNone(timeout(5.seconds) { BODY }) }")) {
+            val body = inner.replace("BODY", "try { Clock.sleep(1.hour); 1 } finally { $late; () }")
+            // The handler of `q` fails for the block, and that comes to the same.
+            val fails = if (late == "q(5)") "handle { $body } with Q { q(n) -> f(n) }" else body
+            // With nothing after it, only the limit itself can tell that it is over.
+            for ((before, after) in listOf("" to "", "val r = " to "; say(r)")) for ((case, prints) in listOf("say(9)" to "9 = -1 1s", "{ Clock.sleep(1.millis); e.n }" to "= -1 1001ms")) check(
+                prints,
+                "handle { orNone(timeout(1.second) { ${before}recover({ $fails }) { e: E -> $case }$after }) } with O { p(n) -> resume(n) }",
+            )
+        }
+    }
+
+    @Test
+    fun `a body that waits for a fiber is cut off there, whatever a clause for that fiber gives later`() {
+        for (clause in listOf("{ Clock.sleep(3.seconds); 12 }", "{ Clock.sleep(3.seconds); val r = resume(n); r }"))
+            for (body in listOf("scope { join(fork { try { 1 } finally { p(1); () } }) }", "scope { fork { try { 1 } finally { p(1); () } }; 5 }"))
+                check("= -1 3s", "orNone(timeout(2.seconds) { handle { $body } with O { p(n) -> $clause } })")
+        // The block itself is not cut off, so it ends with a result.
+        check("= 12 3s", "orNone(timeout(2.seconds) { handle { try { 1 } finally { p(1); () } } with O { p(n) -> { Clock.sleep(3.seconds); 12 } } })")
+    }
+
+    @Test
     fun `an error of a finally block counts if only a part was cut off`() {
         fun late(body: String, clause: String) =
             check("9 = 9 3s", "recover({ scope { join(fork { orNone(timeout(1.second) { handle { try { Clock.sleep(3.seconds); 1 } finally { Clock.sleep(2.seconds); $body; () } } with O { p(n) -> $clause } }) }) } }) { _: E -> say(9) }")
@@ -364,8 +387,12 @@ private class Model {
         is Do.Forked -> noticing { stack += Frame.Fiber(); then { eval(d.body, g) } }
         is Do.Sleep -> noticing {
             val limit = limits().minByOrNull { it.at }
-            if (limits().any { it !== limit && it.at == limit!!.at && it.at in now + 1..<now + d.ms }) throw AtTheSameTime()
-            if (limit != null && limit.at < now + d.ms) { now = limit.at; leave(Exit(limit, -1)) } else { now += d.ms; 0 }
+            if (limit != null && limit.at < now + d.ms) {
+                // Also one that cannot end this, as it is noticed right after.
+                if (limit.at > now && everywhere().any { it is Frame.Limit && it !== limit && it.at == limit.at }) throw AtTheSameTime()
+                now = limit.at
+                leave(Exit(limit, -1))
+            } else { now += d.ms; 0 }
         }
     }
 
@@ -383,7 +410,14 @@ private class Model {
         // The end of a `timeout` and a `join` notice it too if something around them is over.
         is Frame.Limit, is Frame.Fiber -> noticing { v }
         // It did not resume. So the `handle` is over, and its body has to clean up.
-        is Frame.Clause -> if (f.body.isUsed) v else { f.body.isUsed = true; stack += f.body.frames; leave(Exit(f.body.frames[0], v)) }
+        is Frame.Clause -> if (f.body.isUsed) v else {
+            // While a clause for a `finally` block in another fiber ran, the body has waited for that fiber. So the time can have run out there.
+            val waits = f.body.frames.indexOfFirst { it is Frame.Fiber }.let { i -> i >= 0 && f.body.frames.subList(0, i).none { it is Frame.Cleaning } }
+            val limit = if (waits) limits().lastOrNull { it.at <= now } else null
+            f.body.isUsed = true
+            stack += f.body.frames
+            leave(if (limit != null) Exit(limit, -1) else Exit(f.body.frames[0], v))
+        }
     }
 
     /** Runs the clause of the handler at [i], for what is above that. */
@@ -437,6 +471,12 @@ private class Model {
         }
         add(stack)
         return all
+    }
+
+    /** All that is still to do, also what a clause has not resumed yet. */
+    private fun everywhere(): List<Frame> {
+        fun all(frames: List<Frame>): List<Frame> = frames.flatMap { f -> if (f is Frame.Clause && !f.body.isUsed) all(f.body.frames) + f else listOf(f) }
+        return all(stack)
     }
 
     /** Those that can end what runs now. */

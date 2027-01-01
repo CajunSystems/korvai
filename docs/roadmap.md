@@ -7,7 +7,8 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 | | Goal | Done when |
 | --- | --- | --- |
-| **Next** | [Clusters in production](#next-clusters-in-production) | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
+| **Next** | [The first release](#next-the-first-release) | Korvai can be installed without building it |
+| Then | [Clusters in production](#clusters-in-production) | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -25,7 +26,15 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | **Projects** | [`korvai.toml`](projects.md): libraries from git and jars from Maven, the same on every machine, and [what can break with a new version](versions.md) |
 | **Tools** | `check` with a `fix` for errors, `why`, `fmt`, `--deny`, and `agents`, which puts the guide for AI agents into a project |
 
-## Next: clusters in production
+## Next: the first release
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | What the [nightly run](done.md#random-programs-every-night) has found | S | Done. A `timeout` forgot one further out if a `finally` block failed |
+| 2 | A release on GitHub for each tag such as `v0.5.0` | M | A workflow runs all tests, and then builds a zip for every system with a JDK, native executables for Linux and macOS, and their checksums. The notes are from [`versions.md`](versions.md#changes) |
+| 3 | An easy way to install it | S | One command that gets the right file. "Get started" begins with it, and not with building from source |
+
+## Clusters in production
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
