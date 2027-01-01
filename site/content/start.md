@@ -16,7 +16,7 @@ There are two kinds, and it takes the one that fits your machine:
 | --- | --- | --- |
 | You get it | with JDK 25.0.3 or later | without one |
 | Programs run | compiled | on an interpreter, which is slower |
-| Programs that call Java | run | can only be checked and built |
+| Programs that call Java | run | do not run. To check and build them takes a JDK |
 | It starts | in half a second | at once |
 
 Both make the same jars. To choose, end the line with `sh -s -- --native` or `sh -s -- --jvm`. With `--version 0.5.0` after that, it takes that version.

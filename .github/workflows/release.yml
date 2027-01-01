@@ -146,15 +146,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { on: ubuntu-latest, kind: native }
+          # Those that come with a JDK that is good enough have to ask for the native one. On the others, install.sh finds that out.
+          - { on: ubuntu-latest, kind: native, options: --native }
           - { on: ubuntu-22.04, kind: native }
           - { on: ubuntu-24.04-arm, kind: native }
-          - { on: macos-latest, kind: native }
+          - { on: macos-latest, kind: native, options: --native }
           - { on: ubuntu-latest, kind: jvm }
           - { on: macos-latest, kind: jvm }
     env:
       VERSION: ${{ needs.version.outputs.version }}
       KIND: ${{ matrix.kind }}
+      OPTIONS: ${{ matrix.options }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -171,8 +173,7 @@ jobs:
       - run: |
           python3 -m http.server 8765 --directory releases > /dev/null 2>&1 &
           until curl -fs -o /dev/null http://localhost:8765/latest/download/SHA256SUMS; do sleep 0.2; done
-          # The Java that the machine comes with is too old. So for the native one this also tries that it is not taken.
-          KORVAI_RELEASES=http://localhost:8765 sh site/assets/install.sh
+          KORVAI_RELEASES=http://localhost:8765 sh site/assets/install.sh $OPTIONS
           echo "$HOME/.korvai/bin" >> "$GITHUB_PATH"
       - run: |
           korvai --version
@@ -188,6 +189,11 @@ jobs:
           korvai test
           korvai build
           korvai test "$GITHUB_WORKSPACE/examples/counter.krv"
+          # Only a release knows that it is older than that.
+          printf '[project]\nname = "hello"\nkorvai = "%s9"\n' "$VERSION" > korvai.toml
+          if said=$(korvai check 2>&1); then exit 1; fi
+          echo "$said"
+          case "$said" in *"and this one is $VERSION"*) ;; *) exit 1 ;; esac
 
   try-windows:
     name: try jvm, windows
@@ -241,5 +247,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          # One that is left from a run that failed in here. A release that is out stays as it is, and this fails.
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)" = true ]; then gh release delete "$TAG" --yes; fi
           gh release create "$TAG" files/* --verify-tag --draft --title "Korvai ${TAG#v}" --notes-file notes.md
           gh release edit "$TAG" --draft=false --latest
