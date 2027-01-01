@@ -506,8 +506,18 @@ class Parser(private val toks: List<Token>) {
 
     /** For `xs[0]`, with [e] before the `[`. */
     private fun notAnIndex(e: Expr): KorvaiError {
-        val index = if (toks[p + 2].isText("]")) toks[p + 1].text else "..."
-        return KorvaiError(tok.pos, "[ ] after a value is for types, and not for an item of a list or map", "write ${(e as? Name)?.name.orEmpty()}.get($index), which is an Option")
+        // What is in the brackets, as it was written. It has no end if the file is not finished.
+        var open = 0
+        val inside = toks.drop(p + 1).takeWhile { t ->
+            if (t.isText("[")) open++
+            if (t.isText("]")) open--
+            open >= 0 && t.type != T.EOF && t.pos.line == tok.pos.line
+        }
+        val closed = toks[p + 1 + inside.size].isText("]") && inside.isNotEmpty()
+        val index = inside.zip(listOf(tok) + inside) { t, before -> if (before !== tok && t.pos.col > before.pos.col + before.text.length) " " + t.text else t.text }.joinToString("")
+        val fix = if (!closed) "write xs.get(i), which is an Option"
+        else if (e is Name) "write ${e.name}.get($index), which is an Option" else "write .get($index) in place of [$index], which is an Option"
+        return KorvaiError(tok.pos, "[ ] after a value is for types, and not for an item of a list or map", fix)
     }
 
     private fun atTrailingLambda() = trailingLambda && at("{") && !tok.newlineBefore

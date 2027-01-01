@@ -16,11 +16,12 @@ class HabitsTest : KorvaiTest() {
         for ((code, fix) in listOf(
             "xs[0]" to "write xs.get(0), which is an Option",
             "xs[i]" to "write xs.get(i), which is an Option",
-            "xs[i + 1]" to "write xs.get(...), which is an Option",
-            "xs[-1]" to "write xs.get(...), which is an Option",
+            "xs[i + 1]" to "write xs.get(i + 1), which is an Option",
+            "xs[-1]" to "write xs.get(-1), which is an Option",
             "m[\"a\"]" to "write m.get(\"a\"), which is an Option",
-            "xs.reverse[i]" to "write .get(i), which is an Option",
-            "[1, 2][i]" to "write .get(i), which is an Option",
+            "xs.reverse[i]" to "write .get(i) in place of [i], which is an Option",
+            "xs[[1, 2].size - 1]" to "write xs.get([1, 2].size - 1), which is an Option",
+            "[1, 2][i]" to "write .get(i) in place of [i], which is an Option",
         )) {
             val e = inMain("val v = $code")
             assertEquals("[ ] after a value is for types, and not for an item of a list or map" to fix, e.msg to e.fix, code)
@@ -28,6 +29,14 @@ class HabitsTest : KorvaiTest() {
         // In a text, and as the result of a function, where the whole list was the answer.
         assertEquals("write xs.get(i), which is an Option", inMain("println(\"\${xs[i]}\")").fix)
         assertEquals("write xs.get(i), which is an Option", first("fun at(xs: List[Int], i: Int): List[Int] = xs[i]\nfun main() = ()").fix)
+    }
+
+    @Test
+    fun `a program that is not finished is an error and no crash`() {
+        for (line in listOf("val v = xs[i + 1]", "val v = xs[[1, 2].size]", "println(\"\${xs[0]}\")", "for (x in xs) { () }", "fn(x) x", "match xs { [x, ...r] -> 1 }", "val v: List<Int> = (1, 2).0", "xs += 1")) {
+            val src = "fun main() = {\n  $line"
+            for (n in 1..src.length) assertFailsWith<CompileErrors>(src.take(n)) { Korvai.load("test.krv", src.take(n)) }
+        }
     }
 
     @Test
