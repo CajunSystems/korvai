@@ -1,0 +1,255 @@
+name: release
+
+# A tag such as v0.5.0 on main makes a release. On a pull request that changes this, and when started by hand, all of it is built and
+# tried in the same way, and nothing is published.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/release.py
+      - site/assets/install.sh
+      - build.gradle.kts
+      - gradle/**
+      - LICENSE
+      - src/dist/**
+      - src/main/native/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: version
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          if [ -n "$TAG" ]; then git merge-base --is-ancestor HEAD origin/main || { echo "$TAG is not on main"; exit 1; }; fi
+          version=$(python3 .github/release.py version "$TAG")
+          python3 .github/release.py notes "$version" | tee notes.md
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: notes.md
+
+  # A pull request runs them anyway.
+  tests:
+    if: github.event_name != 'pull_request'
+    needs: version
+    uses: ./.github/workflows/check.yml
+
+  jvm:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      # Without the version in its name, the address of the latest one stays the same.
+      - run: |
+          ./gradlew distZip distTar "-Prelease=$VERSION"
+          cd build/distributions
+          mv "korvai-$VERSION.zip" korvai.zip
+          mv "korvai-$VERSION.tar.gz" korvai.tar.gz
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-jvm
+          path: build/distributions/korvai.*
+          if-no-files-found: error
+
+  native:
+    name: native, ${{ matrix.name }}
+    needs: version
+    # An executable needs the C library of the system that it was built on, or a newer one. So this is not the latest Linux.
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, on: ubuntu-22.04 }
+          - { name: linux-arm64, on: ubuntu-22.04-arm }
+          - { name: macos-arm64, on: macos-15 }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      NAME: korvai-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: graalvm/setup-graalvm@v1
+        with:
+          distribution: graalvm-community
+          # As in check.yml.
+          version: 25i-latest
+      - run: ./gradlew nativeKorvai "-Prelease=$VERSION"
+      - run: |
+          mkdir -p "out/korvai-$VERSION/bin"
+          cp build/native/korvai "out/korvai-$VERSION/bin/"
+          cp LICENSE src/dist/* "out/korvai-$VERSION/"
+          tar -czf "$NAME.tar.gz" -C out "korvai-$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.name }}
+          path: korvai-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  files:
+    needs: [jvm, native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - run: |
+          ls -l
+          [ "$(ls | wc -l)" = 5 ]
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: files
+          path: "*"
+
+  # What people get, on systems that did not build it, and installed in the way that they do it.
+  try:
+    name: try ${{ matrix.kinds }}, ${{ matrix.on }}
+    needs: [version, files]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Without `choose`, install.sh has to find out by itself which one fits.
+          - { on: ubuntu-latest, kinds: native, choose: true }
+          - { on: ubuntu-22.04, kinds: native }
+          - { on: ubuntu-24.04-arm, kinds: native }
+          - { on: ubuntu-latest, kinds: jvm }
+          # Both on one machine, as GitHub sometimes has none of these for a long time.
+          - { on: macos-latest, kinds: native jvm, choose: true }
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      KINDS: ${{ matrix.kinds }}
+      CHOOSE: ${{ matrix.choose }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: files
+          path: releases/latest/download
+      - if: contains(matrix.kinds, 'jvm')
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - run: |
+          python3 -m http.server 8765 --directory releases > /dev/null 2>&1 &
+          until curl -fs -o /dev/null http://localhost:8765/latest/download/SHA256SUMS; do sleep 0.2; done
+          export KORVAI_RELEASES=http://localhost:8765 PATH="$HOME/.korvai/bin:$PATH"
+          for kind in $KINDS; do
+            echo "== $kind"
+            if [ "$CHOOSE" = true ]; then sh site/assets/install.sh "--$kind"; else sh site/assets/install.sh; fi
+            case "$kind $(korvai --version)" in
+              "native korvai $VERSION, native,"* | "jvm korvai $VERSION, on JDK"*) ;;
+              *) korvai --version; exit 1 ;;
+            esac
+            mkdir "$RUNNER_TEMP/$kind"
+            cd "$RUNNER_TEMP/$kind"
+            korvai new hello
+            cd hello
+            korvai run
+            korvai test
+            korvai build
+            korvai test "$GITHUB_WORKSPACE/examples/counter.krv"
+            # Only a release knows that it is older than that.
+            printf '[project]\nname = "hello"\nkorvai = "%s9"\n' "$VERSION" > korvai.toml
+            if said=$(korvai check 2>&1); then exit 1; fi
+            echo "$said"
+            case "$said" in *"and this one is $VERSION"*) ;; *) exit 1 ;; esac
+            cd "$GITHUB_WORKSPACE"
+          done
+
+  try-windows:
+    name: try jvm, windows
+    needs: [version, files]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: files
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+      - shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          Expand-Archive korvai.zip -DestinationPath .
+          $env:PATH = "$PWD\korvai-$env:VERSION\bin;$env:PATH"
+          $said = korvai --version
+          $said
+          if (-not "$said".StartsWith("korvai $env:VERSION, on JDK")) { throw "not the right version" }
+          korvai new hello
+          Set-Location hello
+          korvai run
+          korvai test
+          korvai build
+          java -jar hello.jar
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, tests, files, try, try-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: files
+          path: files
+      - uses: actions/download-artifact@v8
+        with:
+          name: notes
+      # It is a draft until all files are there, so nobody gets half of it.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # One that is left from a run that failed in here. A release that is out stays as it is, and this fails.
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null)" = true ]; then gh release delete "$TAG" --yes; fi
+          gh release create "$TAG" files/* --verify-tag --draft --title "Korvai ${TAG#v}" --notes-file notes.md
+          gh release edit "$TAG" --draft=false --latest

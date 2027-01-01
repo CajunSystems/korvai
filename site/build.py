@@ -315,6 +315,7 @@ def main():
     for name in ("korvai-logo.svg", "korvai-logo-dark.svg", "favicon.svg", "favicon.ico", "apple-touch-icon.png", "korvai-avatar-512.png"):
         shutil.copy(ROOT / "assets/logo" / name, OUT / "assets")
     shutil.copytree(ROOT / "examples", OUT / "examples")
+    shutil.move(OUT / "assets/install.sh", OUT / "install.sh")
     version = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((SITE / "assets").glob("*.*")))).hexdigest()[:8]
     motion = OUT / "assets/motion.js"
     motion.write_text(motion.read_text().replace('"./cloth.js"', f'"./cloth.js?{version}"'))

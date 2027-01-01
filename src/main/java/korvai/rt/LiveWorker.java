@@ -148,7 +148,8 @@ final class LiveWorker extends Worker implements Runnable {
 
     /** Not if nobody waits here. The task would only wake another worker, which then takes it away from its caches. */
     @Override boolean letOthers(Ctx cx, Object what, Pos pos) {
-        // A fiber that is alone here takes no other task from the queue, so this has to look too.
+        // A fiber that is alone here takes no other task from the queue and ends none, so this has to look too.
+        if (isBlocked) live.goesOn(this);
         if (live.areTooMany()) return asks = true;
         if (slot != null || !local.isEmpty() || !live.injector.isEmpty() || live.shutdown || !timers.isEmpty() && timers.advance()) return true;
         cx.budget = BUDGET;

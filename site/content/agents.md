@@ -12,7 +12,7 @@ Korvai is a new language, so it is probably not in your training data. It resemb
 6. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
 7. Run `korvai fmt <file>` at the end. It does not change what the program does.
 
-Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. `korvai` is built with JDK 25.0.3 or later by `./gradlew installDist`, and is then `build/install/korvai/bin/korvai`.
+Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. If there is no `korvai`, `curl -fsSL https://cajunsystems.github.io/korvai/install.sh | sh` puts it into `~/.korvai/bin`, which is not on the `PATH` by itself: use `~/.korvai/bin/korvai`.
 
 ## A program to start from
 

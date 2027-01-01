@@ -246,7 +246,7 @@ Or run [`korvai agents`](cli.md#guide-for-ai-agents) in your project once: Codex
 
 ## Where it stands
 
-Korvai is young: phases 1 to 5 of its draft spec are built, and there are no releases yet, so you build it from source.
+Korvai is young: phases 1 to 5 of its draft spec are built, and 0.6 may still [break programs](versions.md).
 
 - **Works today:** type and effect checking, JVM bytecode and native executables, actors, supervision, bounded mailboxes, deterministic tests, files, JSON, HTTP, and clusters, real and simulated. Programs call Java, the JDK as well as libraries, and [Java calls Korvai](java.md#korvai-from-java).
 - **Projects:** [several files, libraries from git and jars from Maven](project.md), which are the same on every machine.

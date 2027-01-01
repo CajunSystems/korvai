@@ -421,9 +421,10 @@ class LiveClusterTest : KorvaiTest() {
               match receive() { End(Down(Failed(_))) -> println("failed"); End(Down(Crashed(s))) -> println("crashed"); _ -> println("?") }
             }
             fun wait(n: Int): Unit / {Cluster, Clock} = if nodes().size < n { sleep(20.millis); wait(n) }
+            fun alone(): Unit / {Cluster, Clock} = if nodes().size > 1 { sleep(20.millis); alone() }
             fun main() = handle {
               wait(2)
-              if node() == Node("a") { end(1); end(2); end(3) } else { sleep(4.seconds) }
+              if node() == Node("a") { end(1); end(2); end(3) } else { alone() }
             } with e: SpawnError -> println(e.toString)
         """
         val b = start(source, config("b", home))

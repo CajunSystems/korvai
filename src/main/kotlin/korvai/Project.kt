@@ -119,9 +119,7 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
         fun version(v: TomlValue.Text) {
             val wants = v.text.split(".").map { p -> p.takeIf { it.length in 1..6 && it.all { c -> c in '0'..'9' } }?.toInt() }
             if (wants.size !in 2..3 || null in wants) return error(v.pos, "'${v.text}' is not a version of Korvai", "write korvai = \"${Korvai.VERSION}\"")
-            val has = Korvai.VERSION.split(".").map { it.toInt() }
-            val order = (0..2).map { (wants.getOrNull(it) ?: 0) compareTo (has.getOrNull(it) ?: 0) }.firstOrNull { it != 0 } ?: 0
-            if (order > 0) error(v.pos, "this project is written for Korvai ${v.text}, and this one is ${Korvai.VERSION}", "update korvai")
+            if (isNewer(wants.filterNotNull(), Korvai.RELEASE)) error(v.pos, "this project is written for Korvai ${v.text}, and this one is ${Korvai.RELEASE ?: Korvai.VERSION}", "update korvai")
         }
 
         /** The table [section], where each entry has a path as its [kind], or is from elsewhere and has [others], which [read] takes. */
@@ -180,6 +178,12 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
             return MavenSource(c, hash.text).let { Dependency(it.file, jar.pos, maven = it) }
         }
     }
+}
+
+/** Whether a project for the version [wants] needs a newer Korvai than this [release]. One that was built from source has all of its 0.5. */
+internal fun isNewer(wants: List<Int>, release: String?): Boolean {
+    val has = (release ?: "${Korvai.VERSION}.${Int.MAX_VALUE}").split(".").map { it.toInt() }
+    return ((0..2).map { (wants.getOrNull(it) ?: 0) compareTo has[it] }.firstOrNull { it != 0 } ?: 0) > 0
 }
 
 /** Whether a program for the version [from] may not work with [to]. Before 1.0 the second number says it. */

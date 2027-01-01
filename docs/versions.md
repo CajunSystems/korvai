@@ -1,6 +1,6 @@
 # Versions
 
-What can break with a new Korvai, and what cannot. **There is no release yet:** 0.5 is what the branch `main` has, and it still changes. What is here holds from the first release on.
+What can break with a new Korvai, and what cannot. What is here holds from the first release on, which is 0.5.0.
 
 | | It can | It cannot |
 | --- | --- | --- |
@@ -59,10 +59,47 @@ Once all is well with the new one, write its number there.
 - **Newer ones work too.** Every night all tests run on the newest. If one of them has a problem, that is a mistake in Korvai, and not yours.
 - **A native executable** needs no JDK. To build one takes GraalVM for JDK 25.0.3 or later.
 
-`korvai --version` prints both versions.
+`korvai --version` prints both versions. One that was built from source says so, as it can be anything after the last release.
 
 ## Changes
 
-### 0.5
+### 0.5.0
 
-The first one with a number that means something. [What is built](https://github.com/CajunSystems/korvai/blob/main/docs/done.md) has what is in it.
+The first release. Korvai is a language for concurrent and fault-tolerant programs on the JVM. What a function can do besides giving a result is in its type, and the caller decides what that means:
+
+```korvai run
+effect Stock { left(item: String): Int }
+
+fun offer(item: String): String / {Stock} =
+  if left(item) > 0 { "${item} is there" } else { "${item} is sold out" }
+
+fun main() = println(handle offer("tea") with Stock { left(_) -> resume(3) })
+```
+
+**What is in it:**
+
+- **[Effects and handlers](https://cajunsystems.github.io/korvai/tour/):** files, the clock, the network and effects of your own can be replaced by a handler, such as in a test.
+- **[Typed errors](https://cajunsystems.github.io/korvai/errors/):** a function can fail in several ways, all of them in its type. Records can have rules, and say what is wrong with a value.
+- **Concurrency without `async`:** fibers in scopes, `race`, `timeout`, and actors with supervision, on a scheduler of its own.
+- **[Tests that repeat](https://cajunsystems.github.io/korvai/testing/):** a run depends only on its seed, so a race that one of them finds can be looked at again, also in a simulated cluster.
+- **[The library](https://cajunsystems.github.io/korvai/library/):** files, JSON, dates, and an HTTP client and server.
+- **[Java](https://cajunsystems.github.io/korvai/calling-java/):** programs call Java libraries, and Java programs call Korvai.
+- **[Projects](https://cajunsystems.github.io/korvai/project/):** several files, libraries from git and jars from Maven, the same on every machine.
+- **Small programs:** a jar, or a [native executable](https://cajunsystems.github.io/korvai/compiler/) that starts in milliseconds.
+
+**To install it** on Linux or macOS:
+
+```bash
+curl -fsSL https://cajunsystems.github.io/korvai/install.sh | sh
+```
+
+With JDK 25.0.3 or later, this takes the Korvai for the JVM, and else the native one, which needs no Java. On Windows, unpack `korvai.zip`, which needs that JDK. [Get started](https://cajunsystems.github.io/korvai/start/) goes on from there.
+
+**What to expect:**
+
+- It is young. 0.5.1 will not break a program, and 0.6 may: [Versions](https://cajunsystems.github.io/korvai/versions/) says what that means.
+- The native one runs programs on an interpreter, which is slower, and cannot run those that call Java. Everything else is the same.
+- [Clusters](https://cajunsystems.github.io/korvai/cluster/) are tested in simulation and on one machine, and not yet in a real Kubernetes cluster.
+- The HTTP server has no TLS, and needs a proxy in front of it for that.
+
+The license is the [Apache License 2.0](https://github.com/CajunSystems/korvai/blob/main/LICENSE). What goes wrong, or is hard to understand, is welcome as an [issue](https://github.com/CajunSystems/korvai/issues).
