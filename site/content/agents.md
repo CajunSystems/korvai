@@ -210,8 +210,4 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 - [cluster.md]({{site}}/cluster.md): guarantees between nodes
 - [llms-full.txt]({{site}}/llms-full.txt): everything in one file
 
-To keep these rules in a project, add this page to its `AGENTS.md`. This keeps what is there, and adds the page each time, so run it once:
-
-```console skip
-$ (echo; curl -fsS {{site}}/agents.md) >> AGENTS.md
-```
+To keep these rules in a project, run `korvai agents` in its folder. It adds this page to `AGENTS.md`, and a line to `CLAUDE.md` that includes it, and keeps what else is there. Run it again when korvai is updated.

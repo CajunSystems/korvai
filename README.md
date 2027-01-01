@@ -89,6 +89,7 @@ build/install/korvai/bin/korvai run examples/shop.krv
 | `korvai why Cluster <file>` | Shows the calls that lead to an effect |
 | `korvai build <file>` | Makes a jar for `java -jar`, or an executable with `--native` |
 | `korvai fmt <file>` | Puts a file in the standard layout |
+| `korvai agents` | Puts the guide for AI agents into `AGENTS.md` and `CLAUDE.md` of a project |
 
 **Status: phases 1 to 5 of the draft spec.** The language, both engines, native executables, clusters and deterministic tests work.
 Programs can call the JDK and Java libraries ([guide](https://cajunsystems.github.io/korvai/calling-java/)), and Java programs can call Korvai. [`docs/roadmap.md`](docs/roadmap.md) says what comes next.

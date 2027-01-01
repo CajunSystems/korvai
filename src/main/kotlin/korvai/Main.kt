@@ -170,6 +170,9 @@ private const val USAGE = """usage: korvai <command> <file>
   why <var> <file>        show how a var gets to another fiber, call by call
   fmt <file>...           put the files in the standard layout
   fmt --check <file>...   only list the files that are not in it
+  agents                  put the guide for AI agents into AGENTS.md and CLAUDE.md of the current folder
+  agents --check          only list those of the two that do not have the guide of this korvai
+  agents --print          print the guide
   cluster status          show the nodes on this machine and those they are connected to; or, with --join or
                           --discover, those found that way
   cluster status --json   the same as JSON
@@ -391,6 +394,7 @@ fun main(args: Array<String>) {
         end(if (well) 0 else 1)
     }
     if (args.firstOrNull() == "fmt") end(fmt(args.drop(1)))
+    if (args.firstOrNull() == "agents") end(Agents.main(args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     val options = try {
         options(args)
     } catch (e: Panic) {
