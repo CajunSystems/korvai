@@ -332,7 +332,8 @@ class MavenTest {
         }
         assertEquals("there is no org.x:db", problem(answer("404 Not Found")))
         assertEquals("@ answers with status 403", problem(answer("403 Forbidden")))
-        assertContains(problem(answer("200 OK", "<metadata>")), "@/org/x/db/maven-metadata.xml cannot be read: ")
+        for (odd in listOf("<metadata>", "", "<html><br></html>", "<!DOCTYPE x SYSTEM 'file:///etc/hosts'><metadata/>", "<metadata>&x;</metadata>"))
+            assertEquals("@/org/x/db/maven-metadata.xml is not in the form that it should have", problem(answer("200 OK", odd)), odd)
         assertContains(problem("200 OK\r\nContent-Length: 100\r\n\r\n<meta"), "cannot get it from @: ")
         for (bad in listOf("ftp://x/y", "x", "https://", "a b")) assertContains(assertFailsWith<MavenProblem> { MavenRepository(bad).newest(c) }.message!!, "is not the address of a repository", message = bad)
     }

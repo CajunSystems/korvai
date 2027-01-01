@@ -17,6 +17,7 @@ import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.time.Duration
 import java.util.HexFormat
+import java.util.MissingResourceException
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 import org.xml.sax.SAXException
@@ -169,8 +170,11 @@ internal class MavenRepository(address: String) {
             // It is from somebody else, and cannot say what other files to read.
             val factory = DocumentBuilderFactory.newInstance().apply { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             factory.newDocumentBuilder().apply { setErrorHandler(null) }.parse(from.readNBytes(LONGEST).inputStream()).documentElement
-        } catch (e: SAXException) {
-            throw MavenProblem("$address/$path cannot be read: ${e.message}")
+        } catch (_: SAXException) {
+            throw MavenProblem("$address/$path is not in the form that it should have")
+        } catch (_: MissingResourceException) {
+            // In an executable the parser does not have the texts of its errors, and fails with this when it looks for one.
+            throw MavenProblem("$address/$path is not in the form that it should have")
         }
     }
 
