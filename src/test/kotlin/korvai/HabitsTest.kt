@@ -17,6 +17,10 @@ class HabitsTest : KorvaiTest() {
             "xs[0]" to "write xs.get(0), which is an Option",
             "xs[i]" to "write xs.get(i), which is an Option",
             "xs[i + 1]" to "write xs.get(i + 1), which is an Option",
+            "xs[(i + 1)]" to "write xs.get((i + 1)), which is an Option",
+            "xs[{ 1 }]" to "write xs.get({ 1 }), which is an Option",
+            "m[Key(1)]" to "write m.get(Key(1)), which is an Option",
+            "m[Key(1), Key(2)]" to "write m.get(Key(1), Key(2)), which is an Option",
             "xs[Int.max]" to "write xs.get(Int.max), which is an Option",
             "xs[-1]" to "write xs.get(-1), which is an Option",
             "m[\"a\"]" to "write m.get(\"a\"), which is an Option",
@@ -34,7 +38,7 @@ class HabitsTest : KorvaiTest() {
 
     @Test
     fun `a program that is not finished is an error and no crash`() {
-        for (line in listOf("val v = xs[i + 1]", "val v = xs[[1, 2].size]", "val v = xs[Int.max]", "println(\"\${xs[0]}\")", "for (x in xs) { () }", "fn(x) x", "match xs { [x, ...r] -> 1 }", "val v: List<Int> = (1, 2).0", "xs += 1")) {
+        for (line in listOf("val v = xs[i + 1]", "val v = xs[[1, 2].size]", "val v = xs[Int.max]", "val v = xs[(i + 1)]", "val v = m[Key(1)]", "println(\"\${xs[0]}\")", "for (x in xs) { () }", "fn(x) x", "match xs { [x, ...r] -> 1 }", "val v: List<Int> = (1, 2).0", "xs += 1")) {
             val src = "fun main() = {\n  $line"
             for (n in 1..src.length) assertFailsWith<CompileErrors>(src.take(n)) { Korvai.load("test.krv", src.take(n)) }
         }
@@ -43,6 +47,9 @@ class HabitsTest : KorvaiTest() {
     @Test
     fun `a value takes no types`() {
         assertEquals("'xs' is a value, so it takes no types", inMain("val v = xs[Int]").msg)
+        assertEquals("for an item of a list or map, write m.get(Key), which is an Option", inMain("val v = m[Key]").fix)
+        // Here the types of a call are wrong.
+        assertEquals("write types in square brackets, as in List[Int]", inMain("val v = id[List<Int>](xs)").fix)
         assertEquals("'top' is a value, so it takes no types", first("val top = 1\nfun main() = println(\"\${top[Int]}\")").msg)
         assertEquals("'n' is a field, so it takes no types", first("record R(n: Int)\nfun main() = println(\"\${R(1).n[Int]}\")").msg)
         assertEquals("None [] 1", main("println(\"\${none[Int]()} \${empty[(Int, String)]()} \${same[{ x: Int }]}\")".replace("same[{ x: Int }]", "same[Int](1)"), "fun none[A](): Option[A] = None\nfun empty[A](): List[A] = []\nfun same[A](a: A): A = a"))

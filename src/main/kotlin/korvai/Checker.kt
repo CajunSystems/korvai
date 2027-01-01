@@ -1683,7 +1683,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             }
             return Callee(name, t, params, decl, vars = map)
         }
-        if (typeArgs != null && (target is LocalTarget || (target as? DeclTarget)?.decl is ValDecl)) error(pos, "'$name' is a value, so it takes no types")
+        if (typeArgs != null && (target is LocalTarget || (target as? DeclTarget)?.decl is ValDecl)) error(pos, "'$name' is a value, so it takes no types", item(name, typeArgs))
         return when (target) {
             LocalTarget -> env.find(name)!!.let { captured(it, name, env, at, pos); it.type } to null
             is OpTarget -> ops.getValue(target.op).let { null to known(it.effectVars + it.vars, it.type, target.op.params, target.op) }
@@ -1725,13 +1725,17 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun callee(e: Name, env: Env, at: Allowed) = callee(e.target!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
     private fun callee(e: Select, env: Env, at: Allowed) = callee(e.resolved!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
 
+    /** What to write for `m[Key]`, where a constructor looks like a type. */
+    private fun item(name: String, of: List<TypeExpr>) =
+        "for an item of a list or map, write $name.get(${(of.singleOrNull() as? NamedType)?.takeIf { it.args.isEmpty() }?.name ?: "..."}), which is an Option"
+
     /** The type of `value.name` if it is a record's field. */
     private fun field(e: Select, self: Ty): Ty? {
         val t = prune(self) as? TCon ?: return null
         val rec = t.decl.ctors.singleOrNull()?.takeIf { it.isRecord } ?: return null
         val i = rec.params.indexOfFirst { it.name == e.name }
         if (i < 0) return null
-        if (e.typeArgs != null) error(e.pos, "'${e.name}' is a field, so it takes no types")
+        if (e.typeArgs != null) error(e.pos, "'${e.name}' is a field, so it takes no types", item(e.name, e.typeArgs!!))
         e.member = FieldMember(i, rec)
         val s = ctors.getValue(rec)
         return subst(s.type.params[i], s.vars.zip(t.args).toMap())
