@@ -9,13 +9,13 @@ import korvai.Unwind;
 
 /**
  * One thread of {@link Live}. It looks for work in its slot, in its own queue, in the queue for all and in those of others, and
- * every 61st time in the queue for all first.
+ * every 61st time in the queue for all first, and every 8th while there are some in it.
  *
  * <p>The slot holds the task that was woken last. If A sends to B, B runs next on the same processor, whose caches still have the
  * message. Nobody else can steal it from there, and after 3 of these in a row it goes to the end of the queue.
  */
 final class LiveWorker extends Worker implements Runnable {
-    private static final int SLOT_POLLS = 3, INJECTOR_INTERVAL = 61, BUDGET = 128;
+    private static final int SLOT_POLLS = 3, INJECTOR_INTERVAL = 61, CROWDED_INTERVAL = 8, BUDGET = 128;
 
     /** What {@link Ctx#MAX_DEPTH} calls have to fit into. */
     static final long STACK = 16 << 20;
@@ -73,6 +73,12 @@ final class LiveWorker extends Worker implements Runnable {
         }
     }
 
+    /**
+     * There were some in the queue for all at the last look. Those in our own may always have something to do, and then the others would
+     * get one turn in 61. More often than every 8th time costs more than it gives, as all workers meet at that queue.
+     */
+    private boolean isCrowded;
+
     private Task next() {
         if (++tick % INJECTOR_INTERVAL == 0) {
             asks = true;
@@ -80,7 +86,12 @@ final class LiveWorker extends Worker implements Runnable {
             Driver d = live.driver;
             if (d != null) look(d, this);
             Task t = live.injector.poll();
+            isCrowded = t != null;
             if (t != null) return t;
+        } else if (isCrowded && tick % CROWDED_INTERVAL == 0) {
+            Task t = live.injector.poll();
+            if (t != null) return t;
+            isCrowded = false;
         }
         Task t = slot;
         if (t != null) {
