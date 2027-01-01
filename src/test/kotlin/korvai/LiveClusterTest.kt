@@ -374,6 +374,27 @@ class LiveClusterTest : KorvaiTest() {
     }
 
     @Test
+    fun `a node takes a message up to the limit from another and no more`() {
+        val at = Address("127.0.0.1", freePort())
+        val home = folder()
+        val a = start("fun main() = Clock.sleep(6.seconds)", config("a", home, secret, listen = at))
+        // Speaks like a node. The one with the lower name has the last word.
+        val b = Channel(Tls(secret.toByteArray()), connect(at), true, Hello(Purpose.MEMBER, "test", NodeId("b", 1), false, "127.0.0.1", freePort()), home)
+        b.write(byteArrayOf(0))
+        assertEquals(listOf<Byte>(0), b.read().toList())
+        fun heartbeat(size: Int) = b.output.run { writeInt(size); write(0); write(ByteArray(size)); flush() }
+        fun drops() = "node a drops its connection to b: it does not speak like a node" in a.err.toString()
+        heartbeat(MAX_MESSAGE)
+        heartbeat(0)
+        Thread.sleep(1000)
+        assertTrue("drops" !in a.err.toString(), a.err.toString())
+        runCatching { heartbeat(MAX_MESSAGE + 1) }
+        for (i in 1..300) if (!drops()) Thread.sleep(10)
+        assertTrue(drops(), a.err.toString())
+        a.output()
+    }
+
+    @Test
     fun `strangers who only wait cannot keep members out`() {
         val at = Address("127.0.0.1", freePort())
         val a = start(meet(2), config("a", folder(), secret, listen = at))
@@ -384,15 +405,16 @@ class LiveClusterTest : KorvaiTest() {
     }
 
     @Test
-    fun `an actor on another node can fail with a value of any depth`() {
+    fun `an actor on another node can fail with a value of any depth or size`() {
         val home = folder()
         val source = """
             type L = Nil | Cons(h: Int, t: L) | Next(l: L, n: Int)
             type M = Go | End(e: WatchEvent)
             fun list(n: Int, l: L): L = if n == 0 { l } else { list(n - 1, Cons(n, l)) }
             fun nest(n: Int, l: L): L = if n == 0 { l } else { nest(n - 1, Next(l, n)) }
-            val bad: Entry[Boolean, Int] = entry { b -> { receive(); if b { fail(list(1000000, Nil)) } else { fail(nest(1000000, Nil)) } } }
-            fun end(b: Boolean) = {
+            fun twice(s: String, n: Int): String = if n == 0 { s } else { twice(s + s, n - 1) }
+            val bad: Entry[Int, Int] = entry { b -> { receive(); if b == 1 { fail(list(1000000, Nil)) } else if b == 2 { fail(nest(1000000, Nil)) } else { fail(twice("x", 25)) } } }
+            fun end(b: Int) = {
               val r = spawnOn(Node("b"), bad, b)
               watch(r) { e -> End(e) }
               send(r, 1)
@@ -401,12 +423,12 @@ class LiveClusterTest : KorvaiTest() {
             fun wait(n: Int): Unit / {Cluster, Clock} = if nodes().size < n { sleep(20.millis); wait(n) }
             fun main() = handle {
               wait(2)
-              if node() == Node("a") { end(true); end(false) } else { sleep(4.seconds) }
+              if node() == Node("a") { end(1); end(2); end(3) } else { sleep(4.seconds) }
             } with e: SpawnError -> println(e.toString)
         """
         val b = start(source, config("b", home))
         val a = start(source, config("a", home))
-        assertEquals("crashed\ncrashed", a.output())
+        assertEquals("crashed\ncrashed\ncrashed", a.output())
         b.output()
     }
 

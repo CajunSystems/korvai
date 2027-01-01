@@ -13,6 +13,7 @@ import korvai.Korvai
 import korvai.MAX_MESSAGE
 import korvai.Natives
 import korvai.NodeId
+import korvai.Output
 import korvai.Panic
 import korvai.ProgramLoader
 import korvai.RemoteRef
@@ -229,6 +230,16 @@ class CodecTest {
         }
         assertEquals(show(errors(20)), show(Decoder(encode(errors(20), n), n).value()))
         assertContains(assertFailsWith<Panic> { encode(errors(101), n) }.msg, "too many errors inside each other")
+        // A node that sends them anyway gets no further with it.
+        val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
+        fun error(bytes: ByteArray) = Output().apply { string("Dot"); blob(bytes) }.toByteArray()
+        val one = encode(DataV(problem, arrayOf("", dot)), n)
+        val start = one.copyOf(one.size - error(encode(dot, n)).size)
+        for (count in listOf(1, 100, 101, 5_000)) {
+            var all = encode(7L, n)
+            repeat(count) { all = start + error(all) }
+            assertEquals("Problem(\"\", Unreadable(\"Dot\"))", show(Decoder(all, n).value()))
+        }
     }
 
     @Test
