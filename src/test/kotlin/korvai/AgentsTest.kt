@@ -80,6 +80,38 @@ class AgentsTest {
     }
 
     @Test
+    fun `each character outside of the two comments stays`() = inFolder { dir ->
+        for (before in listOf("", "\n", "a", "a  ", "a\n", "a\n\n", "a\n\n\n", "a\n \n", "a\nb\r\nc\n", "a\r\nb\n", "a\rb\n", "\uFEFFa\u2028b\u0085\n", "```\na")) {
+            dir.agents.writeText(before)
+            run(dir)
+            assertTrue(dir.agents.readText().startsWith(before), before)
+            for (after in listOf("", "\n", "b", "b\r\nc\n\n  ")) {
+                dir.agents.writeText("$before\n<!-- korvai agents: begin. Old. -->\nold\r\n${Agents.END}\n$after")
+                run(dir)
+                assertEquals("$before\n$section$after", dir.agents.readText())
+            }
+        }
+        // Without an end of the last line, and with line ends that are not those of the rest.
+        dir.agents.writeText("a\n<!-- korvai agents: begin. Old. -->\r\nold\n${Agents.END}")
+        run(dir)
+        assertEquals("a\n" + section.trimEnd().replace("\n", "\r\n"), dir.agents.readText())
+    }
+
+    @Test
+    fun `a line in a block of code includes nothing`() = inFolder { dir ->
+        for (code in listOf("```\n@AGENTS.md\n```\n", "~~~~ md\n```\n~~~\n@AGENTS.md\n~~~~\n")) {
+            dir.claude.writeText(code)
+            run(dir)
+            assertEquals("$code\n$include", dir.claude.readText())
+        }
+        for (right in listOf("```\na\n```\n@AGENTS.md\n", "@AGENTS.md\r\n")) {
+            dir.claude.writeText(right)
+            run(dir)
+            assertEquals(right, dir.claude.readText())
+        }
+    }
+
+    @Test
     fun `a file that includes the guide, or is it, stays as it is`() {
         inFolder { dir ->
             dir.claude.writeText("# Claude\n@AGENTS.md\nmore")
@@ -144,5 +176,33 @@ class AgentsTest {
     @Test
     fun `other options are not known`() {
         for (args in listOf(listOf("x"), listOf("--json"), listOf("--check", "--print"))) assertEquals(null, Agents.main(args))
+    }
+
+    @Test
+    fun `the command says what it did, or what is wrong`() = inFolder { dir ->
+        if (isNative) return@inFolder // which has no class path; what main does is the same
+        fun command(vararg args: String): Pair<Int, String> {
+            val err = File(dir, "err")
+            val p = ProcessBuilder(listOf(System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"), "korvai.MainKt", "agents") + args)
+                .directory(dir).redirectError(err).start()
+            val out = p.inputStream.readBytes().decodeToString()
+            return p.waitFor() to out + err.readLines().filter { !it.startsWith("Picked up") }.joinToString("\n")
+        }
+        command("--what").let { (code, out) ->
+            assertEquals(2, code)
+            assertTrue(out.startsWith("usage: korvai"), out)
+        }
+        assertEquals(1 to "AGENTS.md\nCLAUDE.md\n", command("--check"))
+        assertEquals(0 to Agents.guide, command("--print"))
+        assertEquals(0 to "AGENTS.md\nCLAUDE.md\n", command())
+        assertEquals(0 to "", command("--check"))
+        dir.claude.delete()
+        dir.claude.mkdir()
+        dir.agents.delete()
+        command().let { (code, out) ->
+            assertEquals(1, code)
+            assertContains(out, "korvai: nothing is changed, as cannot read CLAUDE.md")
+        }
+        assertFalse(dir.agents.exists())
     }
 }
