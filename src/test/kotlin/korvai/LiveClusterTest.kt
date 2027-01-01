@@ -528,6 +528,55 @@ class LiveClusterTest : KorvaiTest() {
         assertEquals("started with 7", a.output())
     }
 
+    /** A test in a simulated cluster has to find what would go wrong in a real one. */
+    @Test
+    fun `a message can be as large and as deep in a simulated cluster as in a real one`() {
+        val source = """
+            type T = L | N(l: T, v: Int, r: T)
+            type Msg = Data(text: String) | Deep(t: T) | Total(to: Ref[String])
+            val sink: Entry[String, Msg] = entry({ text -> count(text.size, 0) })
+            fun count(n: Int, d: Int): Unit / {Actor[Msg], Actors} = match receive() { Data(t) -> count(n + t.size, d); Deep(t) -> count(n, d + depth(t, 0)); Total(to) -> send(to, "${'$'}{n} ${'$'}{d}") }
+            fun depth(t: T, n: Int): Int = match t { L -> n; N(l, _, _) -> depth(l, n + 1) }
+            fun left(n: Int, t: T): T = if n == 0 { t } else { left(n - 1, N(t, n, L)) }
+            fun twice(s: String, n: Int): String = if n == 0 { s } else { twice(s + s, n - 1) }
+            fun await(n: Int): Unit / {Cluster, Clock} = if nodes().size != n { Clock.sleep(1.millis); await(n) }
+            fun crash(f: () -> Unit / {Actors, Cluster, Clock, Fail[SpawnError]}): String / {Fiber, Actors, Supervision, Cluster, Clock} = {
+              val w: Ref[Ref[String]] = spawn("w") {
+                val to = receive()
+                val a: Ref[Int] = spawn("a") { f() }
+                val _ = spawn("x") { watch(a, { d -> d.toString }); send(to, receive()) }
+                Clock.sleep(5.seconds)
+              }
+              recover({ ask(w, { r -> r }, 5.seconds) }) { e -> e.toString }
+            }
+            fun node(): Unit / {Fiber, Actors, Supervision, Cluster, Clock, Console} = handle {
+              await(2)
+              if Cluster.node() == Node("a") { stay() } else {
+                val large = twice("x", 24)
+                val s = spawnOn(Node("a"), sink, "four")
+                send(s, Data(twice("x", 23)))
+                send(s, Data(large.substring(0, 16777116)))
+                send(s, Deep(left(100000, L)))
+                println(recover({ ask(s, { to -> Total(to) }, 15.seconds) }) { e -> e.toString })
+                println(crash({ send(s, Data(large)) }))
+                println(crash({ spawnOn(Node("a"), sink, large); () }))
+              }
+            } with e: SpawnError -> println(e.toString)
+        """
+        val large = "Down(Crashed(\"a message to another node can have up to 16 MB, and this is larger: send it in parts, or send where to find it"
+        fun check(out: String) {
+            val lines = out.lines()
+            assertEquals(listOf("${(24 shl 20) - 96} 100000", large, large), lines.mapIndexed { i, l -> if (i == 0) l else l.take(large.length) }, out)
+        }
+        val home = folder()
+        val a = start("$source\nfun stay() = await(1)\nfun main() = node()", config("a", home))
+        check(start("$source\nfun stay() = await(1)\nfun main() = node()", config("b", home)).output(40))
+        assertEquals("", a.output())
+        val out = ByteArrayOutputStream()
+        program(Korvai.load("test.krv", "$source\nfun stay() = Clock.sleep(1.minute)\nfun main() = { Runtime.deterministic(1).cluster([\"a\", \"b\"]) { _ -> node() }; () }"), Host(PrintStream(out, true))).runMain()
+        check(out.toString().trimEnd())
+    }
+
     @Test
     fun `senders wait for a node that does not keep up`() {
         // 200 MB in all, far more than a connection may have queued.

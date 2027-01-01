@@ -385,7 +385,7 @@ public final class ClusterNode implements Directory {
                     byte[] m = message(Kind.SPAWN, e -> {
                         e.writeLong(number);
                         e.entry(entry);
-                        e.value(arg, 0);
+                        e.value(arg);
                     });
                     synchronized (ClusterNode.this) {
                         for (NodeId p : peers) if (p.getName().equals(node)) answer = new Answer(cx.fiber, p);
@@ -420,7 +420,7 @@ public final class ClusterNode implements Directory {
         Object a;
         try {
             EntryV e = d.entry();
-            Object arg = d.value(0);
+            Object arg = d.value();
             synchronized (this) { if (!current.getAsBoolean()) return; }
             a = start(e, arg, by);
         } catch (Undecodable e) {
@@ -570,7 +570,7 @@ public final class ClusterNode implements Directory {
         return message(Kind.DELIVER, e -> {
             e.writeLong(to.getId());
             e.bool(counted);
-            e.value(message, 0);
+            e.value(message);
         });
     }
 
@@ -721,20 +721,20 @@ public final class ClusterNode implements Directory {
     private byte[] eventBytes(Object event) {
         try {
             Encoder e = new Encoder(this);
-            e.value(event, 0);
+            e.value(event);
             byte[] all = e.toByteArray();
             if (all.length <= MAX_EVENT) return all;
-        } catch (Panic | StackOverflowError e) {
+        } catch (Panic e) {
             // The same.
         }
         Encoder e = new Encoder(this);
-        e.value(host.down(host.data("Crashed", "it failed with a value that cannot be sent to another node: " + ValuesKt.brief(event, false, 1_000))), 0);
+        e.value(host.down(host.data("Crashed", "it failed with a value that cannot be sent to another node: " + ValuesKt.brief(event, false, 1_000))));
         return e.toByteArray();
     }
 
     private Object eventOf(NodeId from, byte[] bytes) {
         try {
-            return new Decoder(bytes, this).value(0);
+            return new Decoder(bytes, this).value();
         } catch (Undecodable e) {
             return host.down(host.data("Crashed", "it ended on " + from.getName() + ", which runs another version of the program: " + e.getMessage()));
         }
@@ -787,7 +787,7 @@ public final class ClusterNode implements Directory {
                     boolean counted = d.bool();
                     Object m;
                     try {
-                        m = d.value(0);
+                        m = d.value();
                     } catch (Undecodable e) {
                         if (counted) synchronized (this) { if (current.getAsBoolean() && peers.contains(from)) accept(from, to, 1, by); }
                         throw e;

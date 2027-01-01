@@ -12,11 +12,11 @@ import kotlinx.collections.immutable.toPersistentList
 /** What arrived does not make sense here, most likely because the nodes run different versions of the program. */
 class Undecodable(message: String) : RuntimeException(message)
 
-/**
- * Values nested deeper than this are not sent, so that reading them cannot overflow the stack. The last field of a
- * constructor does not count, so a list made of data can have any length.
- */
-private const val MAX_DEPTH = 1_000
+/** So many bytes may be in one message, for whatever carries it. A node that gets it has to have room for all of it at once. */
+const val MAX_MESSAGE = 16 shl 20
+
+/** So many errors may be inside each other, each in a `Problem` of the one before. These take some of the stack, and no other values do. */
+private const val MAX_ERRORS = 100
 
 /** What a node knows that values need on their way between nodes. */
 interface Directory {
@@ -43,7 +43,8 @@ open class Output {
     private val bytes = ByteArrayOutputStream()
     private val out = DataOutputStream(bytes)
 
-    fun toByteArray(): ByteArray = bytes.toByteArray()
+    val size get() = bytes.size()
+    open fun toByteArray(): ByteArray = bytes.toByteArray()
 
     @JvmName("writeByte")
     fun byte(b: Int) = out.writeByte(b)
@@ -75,7 +76,9 @@ open class Output {
  * Writes values for another node to read. Every value says what it is, and data names its constructor, so this needs no
  * types. [node] is where the actors that a value refers to become known to others.
  */
-class Encoder(private val node: Directory) : Output() {
+class Encoder private constructor(private val node: Directory, private val errors: Int) : Output() {
+    constructor(node: Directory) : this(node, 0)
+
     private val ctors = HashMap<Ctor, Int>()
 
     fun ref(r: RemoteRef) {
@@ -98,31 +101,36 @@ class Encoder(private val node: Directory) : Output() {
 
     private fun tag(t: Tag) = byte(t.ordinal)
 
-    /** Throws a [Panic] if [v] holds something that means nothing on another node. */
-    fun value(v: Any?, depth: Int = 0) {
-        if (depth > MAX_DEPTH) throw Panic("this value is nested too deeply to be sent to another node", null)
-        var last = v
-        while (last is DataV) {
-            tag(Tag.DATA)
-            ctor(last.ctor)
-            val size = last.size
-            if (size == 0) return
-            for (i in 0 until size - 1) value(last[i], depth + 1)
-            if (last.ctor.type == PROBLEM) return error(last[size - 1], depth)
-            last = last[size - 1]
+    /** The error of a `Problem`. */
+    private class Error(val error: Any?)
+
+    /** Throws a [Panic] if [v] holds something that means nothing on another node, or is too large. It can be nested as deeply as any value. */
+    fun value(v: Any?) {
+        // What is still to be written of the values that the present one is in.
+        val open = ArrayList<Iterator<Any?>>()
+        var x = v
+        while (true) {
+            parts(x)?.let { if (it.hasNext()) open += it }
+            checkSize()
+            val all = open.lastOrNull() ?: return
+            x = all.next()
+            if (!all.hasNext()) open.removeLast()
         }
-        plain(last, depth)
     }
 
-    /** Writes the error of a `Problem` by itself and with its text, which is what is left of it where nobody knows its type. */
-    private fun error(v: Any?, depth: Int) {
-        tag(Tag.ERROR)
-        string(errorText(v))
-        blob(Encoder(node).also { it.value(v, depth + 1) }.toByteArray())
+    /** Before all of a value that is much too large is here. */
+    private fun checkSize() {
+        if (size > MAX_MESSAGE)
+            throw Panic("a message to another node can have up to ${MAX_MESSAGE shr 20} MB, and this is larger: send it in parts, or send where to find it", null)
     }
 
-    /** Writes anything but data. */
-    private fun plain(v: Any?, depth: Int) {
+    override fun toByteArray(): ByteArray {
+        checkSize()
+        return super.toByteArray()
+    }
+
+    /** Writes [v] up to the values in it, and gives those. */
+    private fun parts(v: Any?): Iterator<Any?>? {
         when (v) {
             Unit -> tag(Tag.UNIT)
             false -> tag(Tag.FALSE)
@@ -132,18 +140,29 @@ class Encoder(private val node: Directory) : Output() {
             is String -> { tag(Tag.STRING); string(v) }
             is DurationV -> { tag(Tag.DURATION); long(v.nanos) }
             is BytesV -> { tag(Tag.BYTES); blob(v.copy()) }
-            is PersistentList<*> -> { tag(Tag.LIST); count(v.size); v.forEach { value(it, depth + 1) } }
-            is PersistentMap<*, *> -> {
-                tag(Tag.MAP)
-                count(v.size)
-                for ((k, x) in v) { value(k, depth + 1); value(x, depth + 1) }
+            is DataV -> {
+                tag(Tag.DATA)
+                ctor(v.ctor)
+                return if (v.ctor.type == PROBLEM) listOf(v[0], Error(v[1])).iterator() else v.fields.iterator()
             }
-            is TupleV -> { tag(Tag.TUPLE); count(v.items.size); v.items.forEach { value(it, depth + 1) } }
+            is PersistentList<*> -> { tag(Tag.LIST); count(v.size); return v.iterator() }
+            is PersistentMap<*, *> -> { tag(Tag.MAP); count(v.size); return keysAndValues(v) }
+            is TupleV -> { tag(Tag.TUPLE); count(v.items.size); return v.items.iterator() }
+            is Error -> error(v.error)
             is RemoteRef -> { tag(Tag.REF); ref(v) }
             is ActorNameV -> { tag(Tag.ACTOR_NAME); name(v) }
             is EntryV -> { tag(Tag.ENTRY); entry(v) }
             else -> node.address(v)?.let { tag(Tag.REF); ref(it) } ?: throw Panic("${typeName(v)} cannot be sent to another node", null)
         }
+        return null
+    }
+
+    /** Writes the error of a `Problem` by itself and with its text, which is what is left of it where nobody knows its type. */
+    private fun error(v: Any?) {
+        if (errors == MAX_ERRORS) throw Panic("this value has too many errors inside each other to be sent to another node", null)
+        tag(Tag.ERROR)
+        string(errorText(v))
+        blob(Encoder(node, errors + 1).also { it.value(v) }.toByteArray())
     }
 
     /** Written out the first time and as a number after that. */
@@ -204,7 +223,9 @@ open class Input(bytes: ByteArray) {
 }
 
 /** Reads what an [Encoder] on another node wrote, or throws [Undecodable]. */
-class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
+class Decoder private constructor(bytes: ByteArray, private val node: Directory, private val errors: Int) : Input(bytes) {
+    constructor(bytes: ByteArray, node: Directory) : this(bytes, node, 0)
+
     private val ctors = ArrayList<Ctor>()
 
     fun ref() = RemoteRef(NodeId(string(), fixed()), long(), string(), long())
@@ -218,42 +239,55 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
         return e
     }
 
-    fun value(depth: Int = 0): Any? {
-        if (depth > MAX_DEPTH) throw Undecodable("a value is nested too deeply")
-        val tag = tag()
-        return if (tag == Tag.DATA) data(depth) else plain(tag, depth)
+    /** A value with [size] others in it, which are read next. The list grows as they arrive, since the size is only a claim. */
+    private class Open(val tag: Tag, val size: Int, val ctor: Ctor? = null) {
+        val parts = ArrayList<Any?>(minOf(size, 10))
     }
 
-    private fun tag() = Tag.entries.getOrNull(byte()) ?: throw Undecodable("a value of an unknown kind")
-
-    private fun data(depth: Int): DataV {
-        // Those of which each is the last field of the one before, as a long list has them. They are made from the inside out.
-        val open = ArrayList<Pair<Ctor, Array<Any?>>>()
+    /** It can be nested as deeply as any value. */
+    fun value(): Any? {
+        val open = ArrayList<Open>()
         while (true) {
-            val c = ctor()
-            val fields = arrayOfNulls<Any?>(c.arity)
-            open += c to fields
-            if (fields.isEmpty()) break
-            for (i in 0 until fields.size - 1) fields[i] = value(depth + 1)
-            val tag = tag()
-            if (tag != Tag.DATA) {
-                fields[fields.size - 1] = plain(tag, depth)
-                break
+            val tag = Tag.entries.getOrNull(byte()) ?: throw Undecodable("a value of an unknown kind")
+            val next = open(tag)
+            if (next != null && next.size > 0) {
+                open += next
+                continue
+            }
+            var v = if (next == null) plain(tag) else made(next)
+            while (true) {
+                val o = open.lastOrNull() ?: return v
+                o.parts += v
+                if (o.parts.size < o.size) break
+                open.removeLast()
+                v = made(o)
             }
         }
-        var made = make(open.removeLast())
-        while (open.isNotEmpty()) made = make(open.removeLast().also { it.second[it.second.size - 1] = made })
-        return made
     }
 
-    private fun make(data: Pair<Ctor, Array<Any?>>) = try {
+    /** Null for what has no values in it. */
+    private fun open(tag: Tag): Open? = when (tag) {
+        Tag.LIST, Tag.TUPLE -> Open(tag, count())
+        Tag.MAP -> Open(tag, count() * 2)
+        Tag.DATA -> ctor().let { Open(tag, it.arity, it) }
+        else -> null
+    }
+
+    private fun made(o: Open): Any? = when (o.tag) {
+        Tag.LIST -> o.parts.toPersistentList()
+        Tag.TUPLE -> TupleV(o.parts.toTypedArray())
+        Tag.MAP -> persistentMapOf<Any?, Any?>().builder().also { for (i in 0 until o.size step 2) it[o.parts[i]] = o.parts[i + 1] }.build()
+        else -> data(o.ctor!!, o.parts.toTypedArray())
+    }
+
+    private fun data(c: Ctor, fields: Array<Any?>) = try {
         // The rules of a program are not asked again, but the runtime itself counts on these.
-        data.first.make(data.second).also { if (!Dates.exists(it)) throw Undecodable("a ${data.first.name} that does not exist") }
+        c.make(fields).also { if (!Dates.exists(it)) throw Undecodable("a ${c.name} that does not exist") }
     } catch (_: ClassCastException) {
-        throw Undecodable("a field of ${data.first.name} has a value of the wrong type")
+        throw Undecodable("a field of ${c.name} has a value of the wrong type")
     }
 
-    private fun plain(tag: Tag, depth: Int): Any? = when (tag) {
+    private fun plain(tag: Tag): Any = when (tag) {
         Tag.UNIT -> Unit
         Tag.FALSE -> false
         Tag.TRUE -> true
@@ -261,37 +295,24 @@ class Decoder(bytes: ByteArray, private val node: Directory) : Input(bytes) {
         Tag.DOUBLE -> Double.fromBits(fixed())
         Tag.STRING -> string()
         Tag.DURATION -> DurationV(long())
-        Tag.LIST -> items(depth).toPersistentList()
-        Tag.MAP -> {
-            val m = persistentMapOf<Any?, Any?>().builder()
-            repeat(count()) { m[value(depth + 1)] = value(depth + 1) }
-            m.build()
-        }
-        Tag.TUPLE -> TupleV(items(depth).toTypedArray())
-        Tag.DATA -> data(depth)
         Tag.REF -> node.actorAt(ref())
         Tag.ACTOR_NAME -> name()
         Tag.ENTRY -> entry()
         Tag.BYTES -> BytesV(blob())
-        Tag.ERROR -> error(depth)
+        Tag.ERROR -> error()
+        Tag.LIST, Tag.TUPLE, Tag.MAP, Tag.DATA -> error("unreachable")
     }
 
-    private fun error(depth: Int): DataV {
+    private fun error(): DataV {
+        if (errors == MAX_ERRORS) throw Undecodable("too many errors inside each other")
         val text = string()
-        val error = Decoder(blob(), node)
+        val error = Decoder(blob(), node, errors + 1)
         return try {
             // A `match` here has no case for a type that only other programs give as an error.
-            (error.value(depth + 1) as? DataV)?.takeIf { it.ctor.isError }
+            (error.value() as? DataV)?.takeIf { it.ctor.isError }
         } catch (_: Undecodable) {
             null
         } ?: DataV(node.constructor("prelude.BuiltinError", "Unreadable")!!, arrayOf(text))
-    }
-
-    /** Grows as items arrive, since the count is only a claim. */
-    private fun items(depth: Int): List<Any?> {
-        val items = ArrayList<Any?>()
-        repeat(count()) { items += value(depth + 1) }
-        return items
     }
 
     private fun ctor(): Ctor {

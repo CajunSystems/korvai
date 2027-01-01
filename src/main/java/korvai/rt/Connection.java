@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLEngineResult;
 import korvai.Address;
+import korvai.CodecKt;
 import korvai.HandshakeKt;
 import korvai.Hello;
 import korvai.NodeId;
@@ -40,7 +41,7 @@ final class Connection extends Job {
     private static final long SECOND = 1_000_000_000L, ANSWER = 5 * SECOND, HANDSHAKE = 15 * SECOND, HEARTBEAT = SECOND;
     /** How long the other node goes unheard before it is given up. */
     private static final long SILENCE = 5 * SECOND;
-    private static final int MAX_HELLO = 1_024, MAX_FRAME = 16 << 20, RECORD = 1 << 14;
+    private static final int MAX_HELLO = 1_024, RECORD = 1 << 14;
     /** How many TLS records this takes in or sends before others have a turn. */
     private static final int TURN = 16;
     /**
@@ -240,7 +241,6 @@ final class Connection extends Job {
 
     /** With the lock of the node. */
     void send(Frame kind, byte[] bytes, Worker by) {
-        if (bytes.length > MAX_FRAME) throw Exits.panic("a message of " + bytes.length + " bytes is too large to be sent to another node");
         long before = queued.getAndAdd(bytes.length);
         if (before > MAX_QUEUED) return;   // it is being dropped
         if (before + bytes.length > HIGH) full = true;
@@ -378,7 +378,7 @@ final class Connection extends Job {
                 headSize += n;
                 if (headSize < size) return;
                 int length = ByteBuffer.wrap(head).getInt();
-                if (length < 0 || length > (frames ? MAX_FRAME : MAX_HELLO) || frames && (head[4] < 0 || head[4] >= FRAMES.length)) throw unlikeANode();
+                if (length < 0 || length > (frames ? CodecKt.MAX_MESSAGE : MAX_HELLO) || frames && (head[4] < 0 || head[4] >= FRAMES.length)) throw unlikeANode();
                 body = new byte[length];
                 bodySize = 0;
             }
