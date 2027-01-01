@@ -13,7 +13,23 @@ class Parser(private val toks: List<Token>) {
     private fun Token.isText(s: String) = (type == T.SYMBOL || type == T.KEYWORD) && text == s
     private fun at(s: String) = tok.isText(s)
     private fun accept(s: String) = at(s).also { if (it) p++ }
-    private fun fail(msg: String, t: Token = tok): Nothing = throw KorvaiError(t.pos, msg)
+    private fun fail(msg: String, t: Token = tok): Nothing = throw KorvaiError(t.pos, msg, habit(t))
+
+    /** What to write if [t], where something else has to be, is a habit from another language. */
+    private fun habit(t: Token): String? {
+        val i = toks.indexOf(t)
+        val before = toks.getOrNull(i - 1)
+        val after = toks.getOrNull(i + 1)
+        return when {
+            t.isText("=") && after?.isText(">") == true || t.isText(">") && before?.isText("=") == true -> Habits.ARROW
+            t.isText("=") && before != null && listOf("+", "-", "*", "/").any { before.isText(it) } -> "write n = n ${before.text} ..."
+            t.isText("return") -> Habits.RETURN
+            t.isText("..") -> Habits.SPREAD
+            t.isText("<") && before?.type == T.UPPER -> "write types in square brackets, as in List[Int]"
+            else -> null
+        }
+    }
+
     private fun expect(s: String) = if (at(s)) next() else fail("expected '$s' but found ${tok.describe()}")
     private fun lower(what: String) = if (tok.type == T.LOWER) next().text else fail("expected $what but found ${tok.describe()}")
     private fun upper(what: String) = if (tok.type == T.UPPER) next().text else fail("expected $what but found ${tok.describe()}")
@@ -35,7 +51,10 @@ class Parser(private val toks: List<Token>) {
             while (accept(";")) Unit
             return
         }
-        if (!at("}") && !tok.newlineBefore) fail("expected a line break or ';' before ${tok.describe()}")
+        if (at("}") || tok.newlineBefore) return
+        val message = "expected a line break or ';' before ${tok.describe()}"
+        if ((at("=") && !toks[p + 1].isText(">")) || at("with")) throw KorvaiError(tok.pos, message, Habits.CHANGE)
+        fail(message)
     }
 
     private fun <A> nested(trailing: Boolean, body: () -> A): A {
@@ -97,6 +116,7 @@ class Parser(private val toks: List<Token>) {
                 val params = commaList(")") { param() }
                 val result = if (accept(":")) type(allowRow = false) else null
                 val row = if (accept("/")) row() else null
+                if (at("{")) throw KorvaiError(tok.pos, "expected '=' but found '{'", "write = before the body")
                 expect("=")
                 FunDecl(name, receiver, tps, params, result, row, bodyExpr(), pos, pub)
             }
@@ -130,7 +150,7 @@ class Parser(private val toks: List<Token>) {
                 if (!at("{")) fail("expected '{'")
                 TestDecl(name, block(), pos)
             }
-            else -> fail("expected a declaration (fun, type, record, value, effect, val, test or property) but found ${tok.describe()}")
+            else -> throw KorvaiError(tok.pos, "expected a declaration (fun, type, record, value, effect, val, test or property) but found ${tok.describe()}", Habits.DECLARATIONS[tok.text])
         }
     }
 
@@ -454,11 +474,20 @@ class Parser(private val toks: List<Token>) {
                 at(".") -> {
                     next()
                     val at = tok.pos
+                    if (tok.type == T.INT || tok.type == T.DOUBLE) throw KorvaiError(at, "a tuple has no fields, so there is no ${tok.describe()}", Habits.TUPLE)
                     Select(e, lower("a field or method name"), at)
                 }
                 tok.newlineBefore -> return e
                 at("[") -> {
-                    val args = typeArgs()
+                    if (!atTypeArgs()) throw notAnIndex(e)
+                    val start = p
+                    val args = try {
+                        typeArgs()
+                    } catch (wrong: KorvaiError) {
+                        p = start
+                        // `m[Key(1)]`, but not `f[Lst[int]](1)`, where the types are wrong.
+                        throw if (isIndex()) notAnIndex(e) else wrong
+                    }
                     when (val f = e) {
                         is Name -> f.typeArgs = args
                         is Select -> f.typeArgs = args
@@ -469,12 +498,42 @@ class Parser(private val toks: List<Token>) {
                 at("(") -> {
                     next()
                     val args = nested(true) { commaList(")") { arg() } }
+                    // `fn(x) x`, as nothing else can follow a call on its line.
+                    if (e is Name && e.name in Habits.VALUES && tok.type in NAMES && !tok.newlineBefore) throw KorvaiError(e.pos, "unknown name '${e.name}'", Habits.VALUES[e.name])
                     Call(e, if (atTrailingLambda()) args + Arg(null, lambda()) else args, pos)
                 }
                 atTrailingLambda() -> Call(e, listOf(Arg(null, lambda())), pos)
                 else -> return e
             }
         }
+    }
+
+    /** Whether the `[` here can have types in it. A row does not begin one: functions find out their rows themselves. */
+    private fun atTypeArgs() = toks[p + 1].let { it.type == T.UPPER && !toks[p + 2].isText(".") || it.isText("(") || it.isText("{") || it.isText("]") || it.type == T.LOWER && it.text == "_" }
+
+    /** Whether the `[` here, with something in it that is no type, has an end and is not followed by the arguments of a call. */
+    private fun isIndex(): Boolean {
+        val end = afterType(p - 1)
+        return toks[end - 1].isText("]") && (!toks[end].isText("(") || toks[end].newlineBefore)
+    }
+
+    /** For `xs[0]`, with [e] before the `[`. */
+    private fun notAnIndex(e: Expr): KorvaiError {
+        // What is in the brackets, as it was written. It has no end if the file is not finished.
+        var open = 0
+        val inside = toks.drop(p + 1).takeWhile { t ->
+            if (t.isText("[")) open++
+            if (t.isText("]")) open--
+            open >= 0 && t.type != T.EOF && t.pos.line == tok.pos.line
+        }
+        val closed = toks[p + 1 + inside.size].isText("]") && inside.isNotEmpty()
+        val index = inside.zip(listOf(tok) + inside) { t, before -> if (before !== tok && t.pos.col > before.pos.col + before.text.length) " " + t.text else t.text }.joinToString("")
+        // `xs[1, 2]` is not for one item.
+        var depth = 0
+        val several = inside.any { t -> if (t.type == T.SYMBOL && t.text in "([{") depth++ else if (t.type == T.SYMBOL && t.text in ")]}") depth--; t.isText(",") && depth == 0 }
+        val fix = if (!closed || several) "write ${(e as? Name)?.name ?: "xs"}.get(i), which is an Option"
+        else if (e is Name) "write ${e.name}.get($index), which is an Option" else "write .get($index) in place of [$index], which is an Option"
+        return KorvaiError(tok.pos, "[ ] after a value is for types, and not for an item of a list or map", fix)
     }
 
     private fun atTrailingLambda() = trailingLambda && at("{") && !tok.newlineBefore
@@ -551,6 +610,9 @@ class Parser(private val toks: List<Token>) {
             T.TEMPLATE -> return template(next())
             T.LOWER, T.UPPER -> {
                 if (t.text == "_") fail("'_' can only be used in patterns and types")
+                // `for x in xs` and `for (x in xs)`, but not a function of the program that has that name.
+                val first = toks[p + 1].let { if (it.isText("(")) toks[p + 2] else it }
+                if (t.text in Habits.VALUES && first.type in NAMES && !toks[p + 1].newlineBefore && (first === toks[p + 1] || toks[p + 3].type in NAMES)) throw KorvaiError(t.pos, "unknown name '${t.text}'", Habits.VALUES[t.text])
                 return Name(next().text, t.pos)
             }
             T.EOF -> fail("unexpected end of file")
@@ -581,7 +643,7 @@ class Parser(private val toks: List<Token>) {
             accept("handle") -> handle(t.pos)
             accept("try") -> {
                 val body = block()
-                if (!at("finally")) fail("expected 'finally'; errors are caught with a Fail handler, not try")
+                if (!at("finally")) throw KorvaiError(tok.pos, "expected 'finally'; errors are caught with a Fail handler, not try", "write recover({ ... }) { err -> ... }")
                 next()
                 TryFinally(body, block(), t.pos)
             }
@@ -756,6 +818,7 @@ class Parser(private val toks: List<Token>) {
             t.type == T.LOWER -> {
                 val p = if (next().text == "_") WildPat(t.pos) else VarPat(t.text, t.pos)
                 if (!typed || !accept(":")) p
+                else if (at(":")) throw KorvaiError(tok.pos, "a list is not matched with ::", Habits.REST)
                 else if (tok.type != T.UPPER) fail("expected a type but found ${tok.describe()}")
                 else TypePat(p, next().text, t.pos)
             }
@@ -772,7 +835,7 @@ class Parser(private val toks: List<Token>) {
                 }
             }
             accept("[") -> listPattern(t.pos)
-            else -> fail("expected a pattern but found ${t.describe()}")
+            else -> throw KorvaiError(t.pos, "expected a pattern but found ${t.describe()}", Habits.REST.takeIf { t.isText("*") })
         }
     }
 
@@ -788,7 +851,7 @@ class Parser(private val toks: List<Token>) {
                     val name = tok
                     rest = if (at("]") || at(",")) WildPat(t.pos)
                     else if (name.type == T.LOWER) next().let { if (it.text == "_") WildPat(t.pos) else VarPat(it.text, it.pos) }
-                    else fail("expected a name for the rest of the list after '..', but found ${name.describe()}")
+                    else throw KorvaiError(name.pos, "expected a name for the rest of the list after '..', but found ${name.describe()}", Habits.REST)
                     null
                 }
             }
@@ -799,3 +862,6 @@ class Parser(private val toks: List<Token>) {
     private fun restNotLast(pos: Pos) =
         KorvaiError(pos, "the rest of a list has to be the last thing in its pattern", "for the end of a list, use `last`, or match `xs.reverse`")
 }
+
+/** What a name is as a token. */
+private val NAMES = setOf(T.LOWER, T.UPPER)

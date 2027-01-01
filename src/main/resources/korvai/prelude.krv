@@ -108,8 +108,8 @@ extern fun List.zip[A, B](xs: List[A], ys: List[B]): List[(A, B)]   // as long a
 extern fun List.join(xs: List[String], separator: String = ""): String
 extern fun List.toBytes(xs: List[Int]): Bytes   // a panic if one is not from 0 to 255
 
-// What has an order: Int, Double, String, Duration, and tuples of these, whose first items count first. Items that are equal
-// stay in their order. For the reverse of a number, sort by -n.
+// What has an order: Int, Double, String, Duration, Date, Time, Instant, and tuples of these, whose first items count first.
+// Items that are equal stay in their order. For the reverse of a number, sort by -n.
 extern fun List.sort[A](xs: List[A]): List[A]
 extern fun List.sortBy[A, K, e](xs: List[A], key: (A) -> K / e): List[A] / e
 

@@ -33,7 +33,7 @@ hi, 9 m; hi, 16 km
 - `Bytes` is for data that is no text. `"hi".toBytes` and `[104, 105].toBytes` make them, and `b.toText` is an `Option`, as not all bytes are text.
 - `Int` has 64 bits and wraps around. `Double` literals need digits on both sides of the point, and `10_000` is an `Int`. `Double` has the usual maths, such as `2.0.sqrt`, `x.pow(3.0)` and `x.round`.
 - Lists have `map`, `filter`, `fold`, `sortBy`, `groupBy`, `take`, `zip`, `join` and more, and `xs.get(0)` is an `Option`. All are in the [standard library](library.md).
-- What has an order can be sorted: numbers, strings, durations, and tuples of these. `trips.sortBy { t -> (t.day, -t.length) }` sorts by day, and the longest first within one.
+- What has an order can be sorted: numbers, strings, durations, dates, times, instants, and tuples of these. `trips.sortBy { t -> (t.day, -t.length) }` sorts by day, and the longest first within one.
 - `90.seconds` and `2.hours` are durations, of the type `Duration`. `d.toSeconds` makes an `Int` of it, and `d * 2` and `d / 2` are durations again.
 - Comments start with `//`. There is no other kind.
 
