@@ -141,6 +141,12 @@ jobs:
                - both engines: does the interpreter do the same as the compiler?
                - security: can input from outside reach where it should not?
                - claims: is each thing that the description, the comments and the docs promise true of the code?
+               - people and agents: people learn Korvai from site/content/tour.md, the other pages in site/content/ and docs/, and AI agents
+                 from site/content/agents.md. Both read the comments in prelude.krv, as the library page, and the `fix` of an error. If
+                 the diff changes what a program can do or must not do, or one of these texts, search all of them for it. A finding is:
+                 two that contradict each other, one that still says what was true before, a rule or a new feature that only one
+                 side is told of though the other needs it, and a row of "Do not write" in agents.md that compiles and does what
+                 was meant, or a "Write" that does not compile. agents.md is short on purpose: less detail there is no finding.
                - tests: is there new behaviour that no test would notice if it broke? If the diff adds, changes or removes
                  a feature, an effect, a function of the prelude or a part of the runtime, read
                  .claude/skills/scenarios/SKILL.md and follow it, except for step 4, as you cannot change the code or run its tests. A scenario that
