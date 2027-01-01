@@ -24,7 +24,8 @@ val EffectDecl.isMutation get() = tag.builtin && name == "Mutation"
  */
 fun IrFun.pausesAt(e: Ir): Boolean = runsAt(e) || mayPause && when (e) {
     is ICall -> e.fn.pausable
-    is ICallValue -> e.pauses
+    // Whatever its type says, it can come back to here, and so be part of a recursion.
+    is ICallValue -> true
     is ICallNative -> e.pauses
     is ICallJava -> true
     is IPerform -> e.op.effect.canPause
@@ -38,8 +39,8 @@ fun IrFun.pausesAt(e: Ir): Boolean = runsAt(e) || mayPause && when (e) {
 val RUNS = setOf("RuntimeStack.run", "DeterministicRuntime.run", "DeterministicRuntime.cluster", "forAllSeeds", "replay")
 
 /**
- * Whether [e] comes to one of [RUNS]. Only a function value can still hide that, or a function that is known by its type alone. Then
- * whoever calls it waits without giving up its stack (`Worker.await`).
+ * Whether [e] comes to one of [RUNS]. Only a function value can still hide that, whose calls can all pause. But where the runtime itself
+ * calls one that may not, such as what makes the request of an `ask`, that waits without giving up its stack (`Worker.await`).
  */
 private fun runsAt(e: Ir): Boolean = when (e) {
     is ICall -> e.fn.runs
@@ -50,8 +51,82 @@ private fun runsAt(e: Ir): Boolean = when (e) {
     else -> false
 }
 
+/**
+ * Lets those of [functions] pause that a recursion goes through, whatever their rows say. How deep it can go would depend on what the JIT
+ * has compiled otherwise. A function that only makes tail calls of itself is a loop.
+ */
+private fun findRecursive(functions: List<IrFun>) {
+    val own = functions.toSet()
+    val calls = functions.associateWith { f -> LinkedHashSet<IrFun>().also { called(f, f.body, true, it) }.filter { it in own } }
+    // Groups of functions that all come to each other, as Tarjan finds them.
+    val index = HashMap<IrFun, Int>()
+    val low = HashMap<IrFun, Int>()
+    val open = LinkedHashSet<IrFun>()
+    fun visit(f: IrFun) {
+        index[f] = index.size
+        low[f] = index.getValue(f)
+        open += f
+        for (g in calls.getValue(f)) {
+            if (g !in index) {
+                visit(g)
+                low[f] = minOf(low.getValue(f), low.getValue(g))
+            } else if (g in open) low[f] = minOf(low.getValue(f), index.getValue(g))
+        }
+        if (low[f] != index[f]) return
+        val group = ArrayList<IrFun>()
+        do group += open.removeLast() while (group.last() !== f)
+        if (group.size > 1 || f in calls.getValue(f)) for (g in group) {
+            g.mayPause = true
+            g.pausable = true
+        }
+    }
+    for (f in functions) if (f !in index) visit(f)
+    // A function value can come from anywhere, such as from a record, and lead back to whoever calls one.
+    val callers = HashMap<IrFun, MutableList<IrFun>>()
+    for ((f, gs) in calls) for (g in gs) callers.getOrPut(g) { ArrayList() } += f
+    val todo = ArrayDeque(functions.filter { f ->
+        any(f.body) { it is ICallValue || it is ICallNative && it.pauses || it is ICall && it.fn !in own && it.fn.pausable }
+    })
+    val seen = HashSet(todo)
+    while (todo.isNotEmpty()) {
+        val f = todo.removeLast()
+        f.mayPause = true
+        for (g in callers[f].orEmpty()) if (seen.add(g)) todo += g
+    }
+}
+
+/** Adds to [to] what [e] in [f] calls, or what is made there and may be called. A [tail] call of [f] itself goes back to its start. */
+private fun called(f: IrFun, e: Ir, tail: Boolean, to: MutableSet<IrFun>) {
+    fun visit(e: Ir, tail: Boolean = false) = called(f, e, tail, to)
+    when (e) {
+        is ICall -> if (!tail || e.fn !== f) to += e.fn
+        is ILambda -> to += e.fn
+        is IHandle -> (e.clauses + e.body + listOfNotNull(e.ret)).mapTo(to) { it.fn }
+        is ITryFinally -> to += listOf(e.body.fn, e.cleanup.fn)
+        is IConcat -> e.parts.mapTo(to) { it.fn }
+        else -> {}
+    }
+    when (e) {
+        is IBlock -> {
+            parts(e).dropLast(1).forEach { visit(it) }
+            visit(e.result, tail)
+        }
+        is IIf -> {
+            visit(e.cond)
+            visit(e.then, tail)
+            visit(e.otherwise, tail)
+        }
+        is IMatch -> for (arm in e.arms) {
+            arm.guard?.let { visit(it) }
+            visit(arm.body, tail)
+        }
+        else -> parts(e).forEach { visit(it) }
+    }
+}
+
 /** Finds out which of [functions] are [IrFun.pausable]. The others that they call are known. */
 fun findPausable(functions: List<IrFun>) {
+    findRecursive(functions)
     do {
         var changed = false
         for (f in functions) if (!f.runs && any(f.body, ::runsAt)) {
@@ -131,7 +206,7 @@ class Spill(private val f: IrFun) {
         is IListOf -> operands(e, e.items) { IListOf(it) }
         is ITupleOf -> operands(e, e.items) { ITupleOf(it) }
         is ICall -> operands(e, e.args) { ICall(e.fn, it, e.pos) }
-        is ICallValue -> operands(e, listOf(e.fn) + e.args) { ICallValue(it[0], it.drop(1), e.pos, e.pauses) }
+        is ICallValue -> operands(e, listOf(e.fn) + e.args) { ICallValue(it[0], it.drop(1), e.pos) }
         is ICallNative -> operands(e, e.args) { ICallNative(e.name, it, e.pos, e.pauses) }
         is ICallJava -> operands(e, e.args) { ICallJava(e.call, it, e.pos) }
         is INew -> operands(e, e.args) { INew(e.ctor, e.owner, it) }

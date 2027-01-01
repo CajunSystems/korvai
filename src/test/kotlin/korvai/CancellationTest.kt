@@ -64,8 +64,8 @@ class CancellationTest : KorvaiTest() {
         "a change to what may be there" to "num(Some(1).map { _ -> long() })",
         "two that may be there" to "num(Some(1).flatMap { _ -> Some(long()) })",
         "a runtime" to "Runtime.live.run { long() }",
-        "a runtime in a function that cannot pause" to "hide({ Runtime.live.run { long() } })",
-        "fibers of a runtime in a function that cannot pause" to
+        "a runtime that no type shows" to "hide({ Runtime.live.run { long() } })",
+        "fibers of a runtime that no type shows" to
             "hide({ var n = 0; handle Runtime.live.run { par([1, 2, 3]) { _ -> op() }; long() } with Op { op() -> { n = n + 1; resume(n) } } })",
         "a runtime that uses a handler around it" to "handle Runtime.live.run { op() } with Op { op() -> { long(); resume(1) } }",
         "a finally block" to "{ try { () } finally { Clock.sleep(20.millis) }; long() }",
@@ -158,7 +158,10 @@ class CancellationTest : KorvaiTest() {
         "a clause that fails" to "recover({ handle scope { fork { op() }; long(); () } with Op { op() -> failIn(\"s\") } }) { _: String -> () }",
         "a body in another fiber" to "handle { op(); Clock.sleep(1.millis) } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
         "a runtime" to "Runtime.live.run { Clock.sleep(1.millis) }",
-        "a runtime in a function that cannot pause" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
+        "a runtime that no type shows" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
+        "a runtime where a request is made, which blocks the thread" to
+            "scope { val a = echo(); recover({ ask(a, { r -> { hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); r } }, 1.minute); () }) { _ -> note(\"wrong\") } }",
+        "a deep recursion without effects" to "{ count(2500); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
         "what it was started with" to "withEnv(emptyMap().put(\"A\", \"1\")) { Clock.sleep(1.millis); if env(\"A\") != Some(\"1\") { note(\"wrong\") } }",
         "a request" to "withHttpAnswers({ r -> { Clock.sleep(1.millis); jsonResponse(200, r.url) } }) { recover({ val r = httpGet(\"a\").orBadStatus; if r.json[String]() != \"a\" || r.text == \"a\" { note(\"wrong\") } }) { _: HttpError -> note(\"wrong\") } }",
@@ -211,6 +214,27 @@ class CancellationTest : KorvaiTest() {
         "is a `fail`" to "exit",
     )
 
+    /** What makes a request cannot leave the stack, so the fiber blocks its thread. It is not in `waits`, as no handler further out can end it. */
+    @Test
+    fun `a runtime where a request is made can be cancelled`() {
+        for (rt in listOf("Runtime.live", "Runtime.deterministic(1)")) assertEquals("ended\ncleaned\nend", main("""
+            $rt.run {
+              handle scope {
+                fork {
+                  try {
+                    val a: Ref[Ref[Int]] = spawn("idle") { Clock.sleep(60.minutes) }
+                    recover({ ask(a, { r -> { hide({ Runtime.live.run { Clock.sleep(60.minutes); 1 } }); r } }, 60.minutes); () }) { _ -> () }
+                    println("late")
+                  } finally { println("cleaned") }
+                }
+                Clock.sleep(20.millis)
+                fail("no")
+              } with _: String -> println("ended")
+              println("end")
+            }
+        """, "fun hide(f: () -> Int): Int = f()"), rt)
+    }
+
     @Test
     fun `everything that can wait is in here`() {
         val decls = Korvai.prelude.decls
@@ -252,7 +276,7 @@ class CancellationTest : KorvaiTest() {
             // Nothing interrupts a clause that takes turns, and only virtual time is quick.
             fun turn(): Unit / {Clock} = Clock.sleep(${if (live) "5.millis" else "60.minutes"})
             fun deep(n: Int): Int / {Clock} = if n == 0 { long() } else { deep(n - 1) + 1 }
-            // By its type it does not wait, and nobody can see what it calls. So it blocks its thread.
+            // By its type it does not wait, and nobody can see what it calls.
             fun hide(f: () -> Int): Int = f()
             fun num(x: Option[Int]): Int = match x { Some(n) -> n; None -> 0 }
             fun failIn[A](s: String): A / {Fail[String]} = fail(s)
@@ -342,7 +366,8 @@ class CancellationTest : KorvaiTest() {
             false,
             """
             fun main() = {
-              ends().forEach { x -> val (end, by) = x; waits().forEach { y -> val (wait, w) = y; cleanups().forEach { z ->
+              // Each run is on one thread, so several of them can go on at once.
+              par(ends()) { x -> val (end, by) = x; waits().forEach { y -> val (wait, w) = y; cleanups().forEach { z ->
                 val (cleanup, c) = z
                 [1, 2, 3, 4, 5, 6].forEach { seed -> check(end, wait, cleanup, Runtime.deterministic(seed).run { cell(by, w, c) }) }
               } } }

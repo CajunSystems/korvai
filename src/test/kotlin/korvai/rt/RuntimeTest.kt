@@ -16,6 +16,7 @@ import korvai.rt.OnFull.DROP_OLDEST
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -1140,6 +1141,33 @@ class RuntimeSchedulerTest : RuntimeTest() {
                 return null
             }
             return v as Int + 1
+        }
+    }
+
+    /** Whoever joins the second fiber that fails would take its failure for a bug of their own otherwise. */
+    @Test
+    fun `a scope is cancelled for all that see its second failure, even if the first has not come to that yet`() {
+        val region = Region(null, null)
+        val group = Group(region, null, true, null)
+        Group::class.java.getDeclaredField("outcome").apply { isAccessible = true }.set(group, Panic("the first", null))
+        assertFalse(group.fail(Panic("the second", null), null))
+        assertTrue(region.cancelled)
+    }
+
+    /** Each time the first one has failed, but not cancelled the others yet. */
+    @Test
+    fun `joining the second fiber that fails is no failure of its own`() {
+        suspend fun Do.first() {
+            val group = call { it.env.group() } as Group
+            Group::class.java.getDeclaredField("outcome").apply { isAccessible = true }.set(group, Panic("the first", null))
+        }
+        gives(Crashed("the first")) { scope { first(); join(fork { fail("second") }) } }
+        gives(Crashed("the first")) { scope { first(); val t = fork { sleep(1); fail("second") }; scope { join(t) } } }
+        gives(Crashed("the first")) { scope { first(); val t = fork { sleep(1); fail("second") }; timeout(1000) { fork { join(t) }; join(t) } } }
+        // A `finally` block goes on.
+        always({ r -> scope { first(); val t = fork { sleep(1); fail("second") }; ensuring({ r.say(joinOption(t)); r.say("end") }) { join(t) } } }) {
+            assertEquals(listOf<Any?>(null, "end"), it.out)
+            assertEquals(Crashed("the first"), it.result)
         }
     }
 

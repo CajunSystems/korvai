@@ -47,7 +47,11 @@ final class Group {
     void win(Object value, Worker from) { decide(new Won(value), from); }
 
     private boolean decide(Object o, Worker from) {
-        if (!OUTCOME.compareAndSet(this, null, o)) return false;
+        if (!OUTCOME.compareAndSet(this, null, o)) {
+            // Whoever was first may not have come to that yet, and what this wakes next has to see it.
+            region.cancelled = true;
+            return false;
+        }
         region.cancel(from);
         return true;
     }

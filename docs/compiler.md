@@ -26,9 +26,10 @@ code that the JIT handles well.
 
 A call that nobody has to wait for leaves nothing on the heap. How a function pauses:
 
-- **Its row says whether it can.** Then it gets a second method, which goes on after a pause, and a class for its frame: the locals that are still needed, and where it was.
+- **Its row says whether it can,** or it is part of a recursion, or calls a function value. Then it gets a second method, which goes on after a pause, and a class for its frame: the locals that are still needed, and where it was.
 - **Whoever has to wait returns.** Each caller sees that, saves its own frame and returns too, until the fiber has left the thread. The frames are resumed one by one, the innermost first.
-- **More than 2,048 calls inside each other** move to the heap in the same way, so a recursion with effects does not need a deep stack.
+- **More than 2,048 calls inside each other** move to the heap in the same way, whatever effects they have, so a recursion does not need a deep stack. A function that
+  can come back to itself, also through others or through a function value, counts its calls for that. That costs a few nanoseconds at most for each.
 
 No thread belongs to a fiber, an actor or a handler, and nothing of this is internal to the JDK.
 [The design](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) says more.
@@ -130,5 +131,6 @@ an executable.
 - **Size.** The JVM takes 64 KB of code for a function and some 65,000 constants for a module. List literals and strings
   are split up as needed; for anything else that is too large there is an error, from `korvai check` as well.
 - **Captured variables** get to a lambda as parameters of a JVM method, which has room for 255. Beyond that they are in an array.
-- **A full stack** is a panic that ends the actor or program, never the JVM. How deep a program can go depends on what
-  the JIT has compiled. The threads that run programs have 16 MB each.
+- **A recursion can be about a million calls deep**, on every run. Beyond that it most likely has no end, and is a panic, `stack overflow`, that ends
+  the actor or program, never the JVM. Calls that go through `map` and others of the runtime's functions count more than once.
+- **Values can be nested as deeply.** `==`, `toString` and a map with such keys take no stack for it.

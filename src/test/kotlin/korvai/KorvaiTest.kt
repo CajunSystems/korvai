@@ -826,9 +826,9 @@ class SharedHandlerTest : KorvaiTest() {
         assertEquals("0", main("println(upTo(300).filter { seed -> Runtime.deterministic(seed).run { one(4) } != \"no 0 true\" }.size.toString)", log))
     }
 
-    /** `recover` cannot pause here by its type, so the fiber that has the handler blocks its thread until the run is over. */
+    /** By its type `recover` does not pause here. */
     @Test
-    fun `a run inside a handler inside a function that cannot pause`() {
+    fun `a run inside a handler inside a function whose type does not show it`() {
         val log = """
             effect Log { put(s: String): Unit; all(): List[String]; twice(): Int; no(): Int }
             fun keep[A, e](body: () -> A / {Log | e}): A / {Fail[String] | e} = {

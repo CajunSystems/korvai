@@ -59,7 +59,7 @@ internal class EndingHandlers(seed: Int, private val place: Place) {
     private val random = Random(seed)
     private val layers = random.nextInt(1, 5)
     private val isAround = place == Place.AROUND_SIMULATED || place == Place.AROUND_LIVE
-    /** A clause waits or forks. If none does, a function with a run in it cannot pause by its type, which is a case of its own. */
+    /** A clause waits or forks. If none does, a function with a run in it does not pause by its type, which is a case of its own. */
     private var waits = !isAround
     private val mayWait = !isAround || random.nextBoolean()
     /** A body that goes on in another fiber may not use a `var` from here. */

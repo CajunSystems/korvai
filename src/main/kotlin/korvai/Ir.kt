@@ -16,7 +16,10 @@ class IrFun(val owner: String, val name: String, val captures: List<Local>, val 
     /** Lambdas are called through [Fn], so they always return an object. */
     var isLambda = false
 
-    /** Its row has effects that can pause. If not, nothing in it pauses, though it may call what does elsewhere. */
+    /**
+     * Its row has effects that can pause, or it can be part of a recursion, which has to leave the stack when it gets deep. If not, nothing in
+     * it pauses, though it may call what does elsewhere.
+     */
     var mayPause = false
 
     /** It runs a whole runtime, so it pauses whatever its row says. */
@@ -47,8 +50,8 @@ class IConcat(val parts: List<ILambda>, val pos: Pos) : Ir()
 class ITupleOf(val items: List<Ir>) : Ir()
 
 class ICall(val fn: IrFun, val args: List<Ir>, val pos: Pos) : Ir()
+class ICallValue(val fn: Ir, val args: List<Ir>, val pos: Pos) : Ir()
 /** [pauses] says whether it can, by its type. */
-class ICallValue(val fn: Ir, val args: List<Ir>, val pos: Pos, val pauses: Boolean) : Ir()
 class ICallNative(val name: String, val args: List<Ir>, val pos: Pos, val pauses: Boolean) : Ir()
 class ICallJava(val call: JavaCall, val args: List<Ir>, val pos: Pos) : Ir()
 class INew(val ctor: CtorDecl, val owner: String, val args: List<Ir>) : Ir()
