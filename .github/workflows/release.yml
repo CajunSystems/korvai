@@ -138,7 +138,7 @@ jobs:
 
   # What people get, on systems that did not build it, and installed in the way that they do it.
   try:
-    name: try ${{ matrix.kind }}, ${{ matrix.on }}
+    name: try ${{ matrix.kinds }}, ${{ matrix.on }}
     needs: [version, files]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 10
@@ -146,17 +146,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Those that come with a JDK that is good enough have to ask for the native one. On the others, install.sh finds that out.
-          - { on: ubuntu-latest, kind: native, options: --native }
-          - { on: ubuntu-22.04, kind: native }
-          - { on: ubuntu-24.04-arm, kind: native }
-          - { on: macos-latest, kind: native, options: --native }
-          - { on: ubuntu-latest, kind: jvm }
-          - { on: macos-latest, kind: jvm }
+          # Without `choose`, install.sh has to find out by itself which one fits.
+          - { on: ubuntu-latest, kinds: native, choose: true }
+          - { on: ubuntu-22.04, kinds: native }
+          - { on: ubuntu-24.04-arm, kinds: native }
+          - { on: ubuntu-latest, kinds: jvm }
+          # Both on one machine, as GitHub sometimes has none of these for a long time.
+          - { on: macos-latest, kinds: native jvm, choose: true }
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      KIND: ${{ matrix.kind }}
-      OPTIONS: ${{ matrix.options }}
+      KINDS: ${{ matrix.kinds }}
+      CHOOSE: ${{ matrix.choose }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -165,7 +165,7 @@ jobs:
         with:
           name: files
           path: releases/latest/download
-      - if: matrix.kind == 'jvm'
+      - if: contains(matrix.kinds, 'jvm')
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -173,27 +173,29 @@ jobs:
       - run: |
           python3 -m http.server 8765 --directory releases > /dev/null 2>&1 &
           until curl -fs -o /dev/null http://localhost:8765/latest/download/SHA256SUMS; do sleep 0.2; done
-          KORVAI_RELEASES=http://localhost:8765 sh site/assets/install.sh $OPTIONS
-          echo "$HOME/.korvai/bin" >> "$GITHUB_PATH"
-      - run: |
-          korvai --version
-          case "$(korvai --version)" in
-            "korvai $VERSION, native,"*) [ "$KIND" = native ] ;;
-            "korvai $VERSION, on JDK"*) [ "$KIND" = jvm ] ;;
-            *) exit 1 ;;
-          esac
-          cd "$RUNNER_TEMP"
-          korvai new hello
-          cd hello
-          korvai run
-          korvai test
-          korvai build
-          korvai test "$GITHUB_WORKSPACE/examples/counter.krv"
-          # Only a release knows that it is older than that.
-          printf '[project]\nname = "hello"\nkorvai = "%s9"\n' "$VERSION" > korvai.toml
-          if said=$(korvai check 2>&1); then exit 1; fi
-          echo "$said"
-          case "$said" in *"and this one is $VERSION"*) ;; *) exit 1 ;; esac
+          export KORVAI_RELEASES=http://localhost:8765 PATH="$HOME/.korvai/bin:$PATH"
+          for kind in $KINDS; do
+            echo "== $kind"
+            if [ "$CHOOSE" = true ]; then sh site/assets/install.sh "--$kind"; else sh site/assets/install.sh; fi
+            case "$kind $(korvai --version)" in
+              "native korvai $VERSION, native,"* | "jvm korvai $VERSION, on JDK"*) ;;
+              *) korvai --version; exit 1 ;;
+            esac
+            mkdir "$RUNNER_TEMP/$kind"
+            cd "$RUNNER_TEMP/$kind"
+            korvai new hello
+            cd hello
+            korvai run
+            korvai test
+            korvai build
+            korvai test "$GITHUB_WORKSPACE/examples/counter.krv"
+            # Only a release knows that it is older than that.
+            printf '[project]\nname = "hello"\nkorvai = "%s9"\n' "$VERSION" > korvai.toml
+            if said=$(korvai check 2>&1); then exit 1; fi
+            echo "$said"
+            case "$said" in *"and this one is $VERSION"*) ;; *) exit 1 ;; esac
+            cd "$GITHUB_WORKSPACE"
+          done
 
   try-windows:
     name: try jvm, windows
