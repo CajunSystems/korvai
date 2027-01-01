@@ -559,7 +559,7 @@ extern fun httpAddress(host: String): HttpAddress / {HttpServer, Fail[Exit]}
 extern fun httpListen(address: HttpAddress, port: Int, limits: ServerLimits): HttpListening / {HttpServer, Fail[Exit]}
 extern fun httpNext(server: HttpListening): Option[HttpAsked] / {HttpServer}
 extern fun httpAnswer[e](asked: HttpAsked, answer: (HttpRequest) -> HttpResponse / e): Unit / {HttpServer | e}
-extern fun httpClose(server: HttpListening): Unit
+extern fun httpClose(server: HttpListening): Unit / {HttpServer}
 
 // ---- Files ----
 

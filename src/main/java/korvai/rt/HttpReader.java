@@ -218,7 +218,7 @@ final class HttpReader {
             isOld ? says(connection, "keep-alive") : !says(connection, "close"));
         at = At.START;
         head = bodySize = 0;
-        wasEmpty = false;
+        wasEmpty = expects = false;
         headers = new ArrayList<>();
         body = null;
         return r;

@@ -25,7 +25,7 @@ public final class HttpServer extends Job implements Opaque {
     public record Limits(int body, int head, int connections, long reading, long idle, long stopping) { }
 
     private static final int AT_ONCE = 64, BACKLOG = 1024;
-    private static final long RETRY = 100_000_000L;
+    private static final long RETRY = 100_000_000L, LOOK_AGAIN = 500_000;
 
     final Live live;
     final Limits limits;
@@ -36,7 +36,7 @@ public final class HttpServer extends Job implements Opaque {
     private final ConcurrentLinkedQueue<HttpConnection.Asked> asked = new ConcurrentLinkedQueue<>();
     /** The fiber that waits for the next request. */
     private volatile Fiber taker;
-    private volatile boolean stopping, closed;
+    private volatile boolean stopping, closed, isOver;
     private volatile long stopsAt;
     /** It has as many connections as it may have, and somebody waits for one to end: */
     private volatile boolean isFull;
@@ -149,11 +149,20 @@ public final class HttpServer extends Job implements Opaque {
         return Regions.apart(cx, Code.body(answer, new Object[] {host.httpRequest(r.method(), r.url(), r.headers(), r.body())}, pos), a);
     }
 
-    /** Ends this at once. Who asks for it twice gets nothing else. */
-    public static Object close(Ctx cx, Object server) {
-        ((HttpServer) server).close(cx.worker);
-        return Unit.INSTANCE;
+    /** Ends this at once, and returns when the port is free and the last connection closed: nobody would do that any more once the program has ended. */
+    public static Object close(Ctx cx, Object server, Pos pos) {
+        HttpServer s = (HttpServer) server;
+        return Operations.perform(cx, "httpClose", pos, c -> {
+            s.taker = c.fiber;
+            s.close(c.worker);
+            return s.gone.ready() ? s.gone.take(c) : c.pause(s.gone);
+        });
     }
+
+    private final Wait gone = new Wait() {
+        @Override boolean ready() { return isOver && connections.isEmpty(); }
+        @Override Object take(Ctx cx) { return Unit.INSTANCE; }
+    };
 
     // ---- For connections ----
 
@@ -216,7 +225,16 @@ public final class HttpServer extends Job implements Opaque {
             // One may have come in meanwhile.
             turnAway();
             for (HttpConnection c : connections) c.drop(w);
-            return over(w);
+            if (channel.isRegistered()) {
+                // The port is taken until the driver has seen that the channel is closed.
+                driver.changed();
+                wakeAt(w, System.nanoTime() + LOOK_AGAIN);
+                return Poll.PENDING;
+            }
+            over(w);
+            isOver = true;
+            wakeTaker(w);
+            return Poll.READY;
         }
         if (stopping) {
             turnAway();

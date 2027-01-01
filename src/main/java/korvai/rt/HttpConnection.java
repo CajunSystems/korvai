@@ -210,7 +210,7 @@ final class HttpConnection extends Job {
                     // What comes now is for later. But so this learns that the client is gone.
                     return (in == null || in.hasRemaining()) && read();
                 }
-                boolean keeps = asked.request.keeps() && !server.isStopping() && !says(a, "close");
+                boolean keeps = asked.request.keeps() && !server.isStopping();
                 write(a, asked.request.method(), keeps);
                 asked = null;
                 isUrgent = false;
@@ -284,12 +284,6 @@ final class HttpConnection extends Job {
 
     static Host.HttpAnswer plain(int status, String text) {
         return new Host.HttpAnswer(status, List.of("Content-Type", "text/plain; charset=utf-8"), ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8)));
-    }
-
-    private static boolean says(Host.HttpAnswer a, String what) {
-        for (int i = 0; i < a.headers().size(); i += 2)
-            if (a.headers().get(i).equalsIgnoreCase("Connection") && HttpReader.says(a.headers().get(i + 1), what)) return true;
-        return false;
     }
 
     /** What only this connection knows, so a program has no say in it, such as when it passes on the response of another server. */

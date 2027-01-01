@@ -124,7 +124,7 @@ An answer itself has no limit. `timeout(5.seconds) { ... }` in there sets one.
 ### How it ends
 
 With `SIGTERM` or Ctrl-C the server lets nobody in any more, closes idle connections, and answers what it was asked, with `Connection: close`. Then `serve` returns, and `main`
-goes on after it. A node of a cluster leaves that only afterwards.
+goes on after it. However it ends, `serve` returns only when its last connection is closed and the port is free again. A node of a cluster leaves that only afterwards.
 
 ### How it works
 
@@ -182,6 +182,10 @@ is not sent with GET, HEAD and DELETE: the client would say `Content-Length: 0`,
 - `HttpTest` has a server that is slow, cuts answers short, sends redirects in circles, wrong JSON and too much, and gets very many requests at once.
 - `HttpServerTest` has clients that are slow, leave, send nonsense, or are very many, and processes that are asked to end. `HttpReaderTest` reads random requests, right and wrong, in
   random pieces, which must not change anything.
+- `HttpTogetherTest` has the client and the server talk to each other: in one program with 200 requests at a time, through a chain of four servers that the end of one request goes
+  through, and with a server that restarts again and again, where no request may come twice.
+- `HttpResilienceTest` has 60 clients that do all kinds of wrong things while 30 others check every answer, many large bodies with little memory, a flood of connections, a process with too few
+  open files, one that stood still for a second, and one that is asked to end under load.
 - All run in the native binary too. Over https, it shakes hands with a server and refuses its certificate, which nobody has signed. No test asks a server on
   the internet.
 

@@ -8,6 +8,7 @@ import java.io.PrintStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
@@ -22,7 +23,7 @@ import org.junit.jupiter.api.io.TempDir
 
 private val LISTENS = Regex("listening on http://[^ ]*:(\\d+)")
 
-private fun eventually(what: String, seconds: Int = 20, isSo: () -> Boolean) {
+internal fun eventually(what: String, seconds: Int = 20, isSo: () -> Boolean) {
     val end = System.nanoTime() + seconds * 1_000_000_000L
     while (!isSo()) {
         if (System.nanoTime() > end) throw AssertionError("not within $seconds seconds: $what")
@@ -31,7 +32,7 @@ private fun eventually(what: String, seconds: Int = 20, isSo: () -> Boolean) {
 }
 
 /** A client that writes what it wants, as one that keeps to the rules cannot do what is wrong. */
-private class Client(port: Int) : AutoCloseable {
+class Client(port: Int) : AutoCloseable {
     val socket = Socket(InetAddress.getLoopbackAddress(), port).apply { soTimeout = 20_000; tcpNoDelay = true }
     private val input: InputStream = socket.getInputStream().buffered()
 
@@ -60,14 +61,17 @@ private class Client(port: Int) : AutoCloseable {
     /** Status and body. */
     fun next(): String = response()?.let { (s, _, b) -> "$s $b" } ?: "closed"
     fun get(path: String): String = send("GET $path HTTP/1.1\nHost: x\n\n").next()
-    fun isClosed() = try { input.read() < 0 } catch (_: IOException) { true }
+
+    /** Without anything more to read. Waiting for that in vain is no end. */
+    fun isClosed() = try { input.read() < 0 } catch (_: SocketTimeoutException) { false } catch (_: IOException) { true }
 
     override fun close() = socket.close()
 }
 
-class HttpServerTest : KorvaiTest() {
+/** Programs that serve, in here or as a process. */
+abstract class HttpServing : KorvaiTest() {
     /** A program that serves until it is closed. */
-    private inner class Served(source: String) : AutoCloseable {
+    protected inner class Served(source: String) : AutoCloseable {
         private val outBytes = ByteArrayOutputStream()
         private val errBytes = ByteArrayOutputStream()
         val out get() = outBytes.toString().trim()
@@ -106,11 +110,29 @@ class HttpServerTest : KorvaiTest() {
         }
     }
 
-    private val open = ArrayList<Served>()
+    protected val open = ArrayList<Served>()
 
     @AfterTest
     fun close() = open.forEach { it.close() }
 
+    /** With no more than so many open [files]. */
+    protected fun process(dir: File, source: String, files: Int? = null, body: (Process, Int, File) -> Unit) {
+        val file = File(dir, "a.krv").apply { writeText(source) }
+        val log = File(dir, "log")
+        val korvai = if (isNative) listOf(NATIVE_KORVAI) else listOf(System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"), "korvai.MainKt")
+        val command = korvai + listOfNotNull("run", "--interpret".takeIf { System.getProperty("korvai.interpret") != null }, file.path)
+        val p = ProcessBuilder(if (files == null) command else listOf("sh", "-c", "ulimit -n $files; exec \"\$@\"", "sh") + command).redirectErrorStream(true).redirectOutput(log).start()
+        try {
+            eventually("it listens", 60) { LISTENS.containsMatchIn(log.readText()) || !p.isAlive }
+            body(p, LISTENS.find(log.readText())?.groupValues?.get(1)?.toInt() ?: throw AssertionError(log.readText()), log)
+        } finally {
+            p.destroyForcibly().waitFor()
+        }
+    }
+
+}
+
+class HttpServerTest : HttpServing() {
     private fun serving(cases: String, decls: String = "", args: String = "0") =
         Served("$decls\nfun main() = serve($args) { r -> match (r.method, r.path) {\n$cases\n_ -> textResponse(404, \"nothing here\") } }").also { open += it }
 
@@ -192,6 +214,11 @@ class HttpServerTest : KorvaiTest() {
             c.send("POST /a HTTP/1.1\nHost: x\nContent-Length: 2\nExpect: 100-continue\n\n")
             assertEquals(100, c.response()!!.first)
             assertEquals("200 a hi", c.send("hi").next())
+            // Nobody waits for that word here, and it is not for the next request either.
+            assertEquals("200 a hi", c.send("POST /a HTTP/1.1\nHost: x\nContent-Length: 2\nExpect: 100-continue\n\nhi").next())
+            c.send("POST /a HT")
+            Thread.sleep(50)
+            assertEquals("200 a hi", c.send("TP/1.1\nHost: x\nContent-Length: 2\n\nhi").next())
             assertEquals("200 b ", c.send("GET http://other/b HTTP/1.1\nHost: x\n\n").next())
         }
     }
@@ -390,11 +417,41 @@ class HttpServerTest : KorvaiTest() {
         assertEquals("in\nout\nend", s.out)
         ServerSocket(s.port, 1, InetAddress.getLoopbackAddress()).close()
         // Again and again at the same port.
-        assertEquals("done", main("[1, 2, 3, 4, 5].forEach { _ -> recover({ timeout(20.millis) { serve(${s.port}) { _ -> HttpResponse(200) } }; () }) { e: Exit -> println(e.message) } }\nprintln(\"done\")"))
+        assertEquals("done", main("${List(100) { it }}.forEach { _ -> recover({ timeout(3.millis) { serve(${s.port}) { _ -> HttpResponse(200) } }; () }) { e: Exit -> println(e.message) } }\nprintln(\"done\")"))
         // A crash in a clause is one of the `handle` that the server is in.
         val t = Served("effect Op { op(): Int }\nfun main() = handle { serve(0) { r -> textResponse(200, op().toString) } } with Op { op() -> resume(1 / [].size) }").also { open += it }
         t.client().use { c -> c.send("GET / HTTP/1.1\nHost: x\n\n"); assertTrue(c.isClosed()) }
         assertContains((t.ended() as Panic).msg, "division by zero")
+    }
+
+    /** Whatever ends the server while requests are being answered, and while some of them wait for a handler around it. */
+    @Test
+    fun `everything that ends a server cleans up after all requests`() {
+        val serve = """serve(0) { r -> try { println("in"); match r.path { ["end"] -> stop(); ["ask"] -> { loop { turn() } }; _ -> Clock.sleep(1.hour) }; HttpResponse(200) } finally { Clock.sleep(3.millis); println("out") } }"""
+        // The clause of `turn` takes some time, so that several requests wait for it when the end comes.
+        fun around(stop: String, body: String = serve) = "handle { $body } with Stop { stop() -> $stop } with Turn { turn() -> { Clock.sleep(1.millis); resume(()) } }"
+        val ways = mapOf(
+            "a clause gives up" to around("()"),
+            "a clause gives up later" to around("{ Clock.sleep(5.millis); () }"),
+            "a clause fails" to "recover({ ${around("fail(\"s\")")} }) { _: String -> () }",
+            "a sibling fails" to "recover({ ${around("resume(())", "scope { fork { $serve }; Clock.sleep(700.millis); fail(\"s\") }")} }) { _: String -> () }",
+            "a sibling wins" to around("resume(())", "race([{ $serve }, { Clock.sleep(700.millis) }])"),
+            "a cancel" to around("resume(())", "scope { val t = fork { $serve }; Clock.sleep(700.millis); cancel(t) }"),
+            "a timeout" to around("resume(())", "{ timeout(700.millis) { $serve }; () }"),
+        )
+        for ((name, code) in ways) repeat(3) {
+            val s = Served("effect Stop { stop(): Unit }\neffect Turn { turn(): Unit }\nfun main() = { $code; println(\"after\") }")
+            open += s
+            val clients = List(12) { s.client() }
+            clients.forEachIndexed { i, c -> c.send("GET /${if (i % 2 == 0) "ask" else "sleep"} HTTP/1.1\nHost: x\n\n") }
+            eventually("$name: all are in: ${s.out}") { s.out.lines().count { it == "in" } == 12 || s.out.endsWith("after") }
+            if ("clause" in name) s.client().use { it.send("GET /end HTTP/1.1\nHost: x\n\n"); assertTrue(it.isClosed(), name) }
+            clients.forEachIndexed { i, c -> c.use { assertEquals("closed", try { it.next() } catch (_: SocketTimeoutException) { "nothing" } catch (_: IOException) { "closed" }, "$name, client $i: ${s.out.lines()} ${s.err}") } }
+            assertEquals(null, s.ended(), name)
+            val lines = s.out.lines()
+            assertEquals("after", lines.last(), name)
+            assertEquals(lines.count { it == "in" }, lines.count { it == "out" }, name)
+        }
     }
 
     @Test
@@ -456,19 +513,6 @@ class HttpServerTest : KorvaiTest() {
 
     // ---- The end of the process ----
 
-    private fun process(dir: File, source: String, body: (Process, Int, File) -> Unit) {
-        val file = File(dir, "a.krv").apply { writeText(source) }
-        val log = File(dir, "log")
-        val korvai = if (isNative) listOf(NATIVE_KORVAI) else listOf(System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"), "korvai.MainKt")
-        val p = ProcessBuilder(korvai + listOfNotNull("run", "--interpret".takeIf { System.getProperty("korvai.interpret") != null }, file.path)).redirectErrorStream(true).redirectOutput(log).start()
-        try {
-            eventually("it listens", 60) { LISTENS.containsMatchIn(log.readText()) || !p.isAlive }
-            body(p, LISTENS.find(log.readText())?.groupValues?.get(1)?.toInt() ?: throw AssertionError(log.readText()), log)
-        } finally {
-            p.destroyForcibly().waitFor()
-        }
-    }
-
     @Test
     fun `a process that is asked to end answers what it was asked`(@TempDir dir: File) = process(
         dir,
@@ -481,7 +525,8 @@ class HttpServerTest : KorvaiTest() {
                 eventually("it is asked") { "in" in log.readLines() }
                 p.destroy()
                 assertTrue(idle.isClosed())
-                assertFailsWith<IOException> { Client(port).close() }
+                // The port itself is given back only when the selector has come to that.
+                eventually("nobody new gets in") { try { Client(port).close(); false } catch (_: IOException) { true } }
                 val r = c.response()!!
                 assertEquals("slow" to "close", r.third to r.second["connection"])
             }

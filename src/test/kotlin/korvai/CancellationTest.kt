@@ -174,9 +174,10 @@ class CancellationTest : KorvaiTest() {
         "fail" to "failIn(\"cleanup\")",
     )
 
-    /** These cannot be in a deterministic run. They are not combined with each other, as none of them can be in another one. */
     /** What `serve` answers, and who leaves before it does, is in HttpServerTest. */
     private val serving = "recover({ serve(0) { _ -> HttpResponse(200) } }) { _: Exit -> () }"
+
+    /** These cannot be in a deterministic run. They are not combined with each other, as none of them can be in another one. */
     private val liveWaits = mapOf(
         "a deterministic run that uses a handler around it" to "handle Runtime.deterministic(1).run { op() } with Op { op() -> { long(); resume(1) } }",
         "fibers of a deterministic run that use a handler around it" to

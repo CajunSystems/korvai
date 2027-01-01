@@ -42,7 +42,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "httpAddress" to Native { cx, a, pos -> HttpServer.address(cx, a[0], pos) },
         "httpNext" to Native { cx, a, pos -> HttpServer.next(cx, a[0], pos) },
         "httpAnswer" to Native { cx, a, pos -> HttpServer.answer(cx, a[0], a[1] as Fn, pos) },
-        "httpClose" to Native { cx, a, _ -> HttpServer.close(cx, a[0]) },
+        "httpClose" to Native { cx, a, pos -> HttpServer.close(cx, a[0], pos) },
         "HttpRequest.header" to Native { _, a, pos -> library.option(header(list((a[0] as DataV)[2]), string(a[1], pos))) },
         "HttpRequest.path" to Native { _, a, _ -> HttpForms.path((a[0] as DataV)[1] as String).toPersistentList() },
         "HttpRequest.query" to Native { _, a, _ -> HttpForms.fields(HttpForms.query((a[0] as DataV)[1] as String)) },
