@@ -65,6 +65,79 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 - **Nothing is tried again,** except that the client sends a GET once more if the server had closed a connection that was kept open. Only the program knows whether a POST may be sent twice, and [the problem says](#trying-again) what it has to know for that.
 - **One client per process**, made at the first request, which keeps connections open.
 
+## A server
+
+```korvai
+fun main() = withStock { serve(8080) { request -> answer(request) } }
+
+fun answer(request: HttpRequest): HttpResponse / {Shop} = recover({ shop(request) }) {
+  e: ShopError -> match e { NoSuchOrder(id) -> textResponse(404, "there is no order ${id}"); SoldOut(item, left) -> textResponse(409, "only ${left} left") }
+  e: Invalid[NewOrder] -> textResponse(400, e.message)
+}
+
+fun shop(request: HttpRequest): HttpResponse / {Shop, Fail[ShopError | Invalid[NewOrder]]} =
+  match (request.method, request.path) {
+    ("POST", ["orders"]) -> jsonResponse(201, add(request.json[NewOrder]()))
+    ("GET", ["orders", id]) -> jsonResponse(200, order(id))
+    _ -> textResponse(404, "there is nothing here")
+  }
+```
+
+All of it, with tests: [`examples/orders-server.krv`](../examples/orders-server.krv).
+
+| | |
+| --- | --- |
+| `serve(port, answer, host, limits)` | Answers each request with what `answer` gives for it. Goes on until the process is asked to end, or this is cancelled |
+| `request.path`, `request.query` | `["orders", "a b"]` for `/orders/a%20b?x=1`, and a map with `x`. Without empty parts, and only the first value of a name that comes twice |
+| `request.json[A]()`, `request.form` | The body, as with `parseJson`, and that of an HTML form as a map. `request.query.toRecord[Search]()` checks a map |
+| `request.header(name)` | In any case |
+| `jsonResponse(status, value)`, `textResponse(status, text)` | Or `HttpResponse(status, headers, body)` |
+
+- **There is no router, as `match` is one.** It takes paths apart, and the checker knows what `id` is.
+- **The function that answers cannot fail.** One bad request would end the server for all others, so it is an error of the checker, even if something around `serve` would
+  recover. A function that only passes its parameter on to `serve` is not looked through.
+- **Each request has a fiber**, and all of them are in the scope of `serve`. So they can use the handlers around it, and whatever ends it ends them, with their `finally` blocks.
+- **A client that leaves cancels its request.** That includes one that only closes its side to say that it is done, as some tools do: nobody can tell these apart, and
+  other servers do the same.
+- **A crash is a 500** for the client, which hears nothing else about it, and is printed for whoever runs the server. Everybody else goes on. A response that cannot be
+  sent, such as one with a line break in a header, is a crash too. But a crash in a clause of a handler *around* `serve` ends that `handle`, and so the server.
+- **`host` is `127.0.0.1`** unless the program says otherwise, so that a program which somebody tries out is not open to the whole network. In a container: `serve(8080, answer, host = "0.0.0.0")`.
+- **`HttpServer` in the row** says that a function opens a port. Nothing can handle it, and `korvai check --deny HttpServer` rules it out. A test does not have it: it calls `answer`, or
+  asks it with `withHttpAnswers(answer) { httpGet("http://shop/orders/1") }`.
+- **If it cannot listen**, `serve` fails with an `Exit`, which ends `main` with a message. Port 0 is any that is free. Which one it is, is only printed.
+
+### Limits
+
+`serve(8080, answer, limits = ServerLimits(maxBody = 10000000))`
+
+| | Default | After that |
+| --- | --- | --- |
+| `maxBody` | 1,000,000 bytes | 413, without reading the rest |
+| `maxHeaders` | 16,384 bytes, with the first line | 431, or 414 if that line is too long |
+| `maxConnections` | 10,000 | The one that has been idle for the longest time has to go. If none is idle, new ones wait |
+| `requestTime` | 30 seconds | 408 if a request is not complete. Or the connection ends, if the client takes none of its response for that time |
+| `idleTime` | 60 seconds | A connection without a request ends |
+| `stopTime` | 10 seconds | What is still not answered when the process is asked to end is cancelled |
+
+An answer itself has no limit. `timeout(5.seconds) { ... }` in there sets one.
+
+### How it ends
+
+With `SIGTERM` or Ctrl-C the server lets nobody in any more, closes idle connections, and answers what it was asked, with `Connection: close`. Then `serve` returns, and `main`
+goes on after it. However it ends, `serve` returns only when its last connection is closed and the port is free again. A node of a cluster leaves that only afterwards.
+
+### How it works
+
+It is our own, on the sockets and the scheduler that clusters use. The one of the JDK would need a thread for each request that waits for its body, and does not say when a client has left.
+
+- A connection is a task without a fiber or thread, so an idle one costs little.
+- It speaks HTTP/1.1, keeps connections open, and answers requests that come one after the other in their order. A client has one request at a time in the program.
+- It refuses what two readers could understand in two ways, such as two lengths of a body or a line that ends with only `\n`: a proxy in front of it may be the other reader.
+- `Content-Length`, `Connection` and the like are its own, also if the response has them. So a program can pass on a response that it got from somewhere else.
+
+**Measured** on 4 processors, which the clients shared, with a response of 5 bytes: about 90,000 requests per second with 64 connections, and 85,000 with 1,000. The server of the
+JDK with virtual threads had about 95,000 with 64. With one connection, both take 0.1 ms for a request.
+
 ## Trying again
 
 | `e.problem` | Did a server get the request? | A GET | A POST |
@@ -107,10 +180,16 @@ is not sent with GET, HEAD and DELETE: the client would say `Content-Length: 0`,
 
 - `CancellationTest`: a request that waits, one in the middle of the body and one in a `finally` block, over the network and with answers of a test.
 - `HttpTest` has a server that is slow, cuts answers short, sends redirects in circles, wrong JSON and too much, and gets very many requests at once.
-- Both run in the native binary too. Over https, it shakes hands with a server and refuses its certificate, which nobody has signed. No test asks a server on
+- `HttpServerTest` has clients that are slow, leave, send nonsense, or are very many, and processes that are asked to end. `HttpReaderTest` reads random requests, right and wrong, in
+  random pieces, which must not change anything.
+- `HttpTogetherTest` has the client and the server talk to each other: in one program with 200 requests at a time, through a chain of four servers that the end of one request goes
+  through, and with a server that restarts again and again, where no request may come twice.
+- `HttpResilienceTest` has 60 clients that do all kinds of wrong things while 30 others check every answer, many large bodies with little memory, a flood of connections, a process with too few
+  open files, one that stood still for a second, and one that is asked to end under load.
+- All run in the native binary too. Over https, it shakes hands with a server and refuses its certificate, which nobody has signed. No test asks a server on
   the internet.
 
 ## Later
 
-Streams for large bodies, multipart forms, cookies, a server. And measuring a program with HTTP, files and computation, for
+Streams for large bodies, multipart forms, cookies. For the server also TLS, WebSockets and HTTP/2, which a proxy in front of it can do until then. And measuring a program with HTTP, files and computation, for
 [`limit` and `compute`](roadmap.md#mixed-workloads).

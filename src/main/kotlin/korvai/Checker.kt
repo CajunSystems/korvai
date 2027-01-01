@@ -1998,6 +1998,17 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             recovered = null
             e.instead = recover(e, it, c.type)
         }
+        if (c.decl === prelude.values["serve"]) later += {
+            // One request that goes wrong would end the server for all others.
+            labels((prune(c.type.params[1]) as TFun).row).first.firstOrNull { it.key === fail }?.let { l ->
+                val p = TypePrinter()
+                val open = errorsIn(l.args[0])?.first
+                if (open?.isEmpty() != true) error(
+                    e.pos, "the function that answers can still fail with ${open?.joinToString(" | ", transform = p::show) ?: p.show(l.args[0])}, which would end the server",
+                    "recover from it in there, and give a response",
+                )
+            }
+        }
         if (c.decl === liveRun) at.place?.let { trace?.runs?.add(e.pos to it.since(start)) }
         if (f is Name && c.decl === prelude.values["actorName"]) later += { (prune(result) as? TCon)?.let { messageStructure(it.args[0], f) } }
         if (f is Name && c.decl === prelude.values["entry"]) (prune(result) as? TCon)?.let { entry(e, f, it) }
@@ -2273,10 +2284,10 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 
     private companion object {
         /** The effects for which there is something in the runtime, and no handler. */
-        val NO_HANDLERS = setOf("Fiber", "Actor", "Actors", "Supervision", "Mutation", "Gen")
+        val NO_HANDLERS = setOf("Fiber", "Actor", "Actors", "Supervision", "Mutation", "Gen", "HttpServer")
 
         /** The methods that read or make JSON. Each has one type parameter, which says for what. */
-        val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json", "Map.toRecord")
+        val JSON = listOf("String.parseJson", "Json.to", "Any.toJson", "HttpResponse.json", "HttpRequest.json", "Map.toRecord")
 
         /** The methods whose first type parameter is a type of errors. */
         val ERRORS = listOf("RuleError.to", "Invalid.errors")
@@ -2310,4 +2321,4 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
 
 /** The effects with a default handler that a test does not have, so that it cannot delete a file or call a server by accident, and passes on every computer. */
-private val HAS_TO_ASK = setOf("Files", "Http", "Env")
+private val HAS_TO_ASK = setOf("Files", "Http", "Env", "HttpServer")

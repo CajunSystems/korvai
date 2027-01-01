@@ -48,6 +48,8 @@ class TestHost : Host {
     override fun readLine() = ""
     override fun disk(operation: String, args: Array<Any?>) = error("no disk")
     override fun http(args: Array<Any?>) = error("no network")
+    override fun httpRequest(method: String, url: String, headers: List<String>, body: ByteArray) = throw UnsupportedOperationException()
+    override fun httpAnswer(response: Any) = throw UnsupportedOperationException()
     override fun env(name: String) = none()
     override fun args() = listOf<Any?>()
     override fun report(actor: String, exit: Exit) = report("$actor: ${describe(exit)}")

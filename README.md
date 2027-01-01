@@ -173,7 +173,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 
 | Path | What it is |
 | --- | --- |
-| `examples/` | The shop above, the same shop with a clerk and without one, the spec's counter, chat room and state handler, a planted race and a planted bug (their properties fail on purpose), a leader election, a ticket office that survives crashes, an actor that leaves a broken server alone, a chat between nodes, and work shared between nodes |
+| `examples/` | The shop above, the same shop with a clerk and without one, the spec's counter, chat room and state handler, a planted race and a planted bug (their properties fail on purpose), a leader election, a ticket office that survives crashes, an actor that leaves a broken server alone, a server that takes orders over HTTP, a chat between nodes, and work shared between nodes |
 | `src/main/resources/korvai/prelude.krv` | The standard library, including supervision, written in Korvai |
 | [`site/`](site/README.md) | The website, with a guide for AI agents in [`site/content/agents.md`](site/content/agents.md) |
 | `src/main/kotlin/korvai/` | Lexer, parser, name resolver, checker, compiler, interpreter and runtime |

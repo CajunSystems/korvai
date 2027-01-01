@@ -178,6 +178,9 @@ ok    every message counts
 - A request fails with `TookTooLong` after 30 seconds, body included. For more or less: `httpGet(url, timeLimit = 5.minutes)`. Nothing is tried again by itself. A POST may only be sent again after `NoConnection`: after `Interrupted` or `TookTooLong` the server may have it.
 - In tests: `withHttpAnswers({ request -> jsonResponse(200, value) }) { ... }`. For a server that is not there: `withHttpAnswers({ _ -> fail(NoConnection) }) { ... }`.
 
+- A server: `fun main() = serve(8080) { request -> answer(request) }`. `answer` gives an `HttpResponse` for every request and cannot fail: it has a `recover` with a case for each error around a function that is a `match (request.method, request.path) { ("GET", ["orders", id]) -> jsonResponse(200, order(id)); _ -> textResponse(404, "...") }`. There is no router to look for.
+- `request.json[NewOrder]()`, `request.query`, `request.form` and `request.header(name)` read a request. Put handlers, such as for a database, around `serve`. Tests call `answer(HttpRequest("GET", "/orders/1"))` and open no port. In a container it needs `host = "0.0.0.0"`.
+
 ## Calling Java
 
 Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-java.md) has declarations for JDBC to copy. Files and HTTP need none. `korvai check` compares it with the class.

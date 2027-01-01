@@ -10,6 +10,7 @@ import korvai.rt.Ctx
 import korvai.rt.Fn
 import korvai.rt.Foreign
 import korvai.rt.Lists
+import korvai.rt.HttpServer
 import korvai.rt.Live
 import korvai.rt.Native
 import korvai.rt.Nodes
@@ -37,6 +38,18 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
         "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
         *FILES.map { op -> "disk${op.replaceFirstChar(Char::uppercase)}" to Native { cx, a, pos -> Operations.disk(cx, op, pos, *a) } }.toTypedArray(),
+        "httpListen" to Native { cx, a, pos -> HttpServer.listen(cx, a[0], a[1], limits(a[2] as DataV, pos), pos) },
+        "httpAddress" to Native { cx, a, pos -> HttpServer.address(cx, a[0], pos) },
+        "httpNext" to Native { cx, a, pos -> HttpServer.next(cx, a[0], pos) },
+        "httpAnswer" to Native { cx, a, pos -> HttpServer.answer(cx, a[0], a[1] as Fn, pos) },
+        "httpClose" to Native { cx, a, pos -> HttpServer.close(cx, a[0], pos) },
+        "HttpRequest.header" to Native { _, a, pos -> library.option(header(list((a[0] as DataV)[2]), string(a[1], pos))) },
+        "HttpRequest.path" to Native { _, a, _ -> HttpForms.path((a[0] as DataV)[1] as String).toPersistentList() },
+        "HttpRequest.query" to Native { _, a, _ -> HttpForms.fields(HttpForms.query((a[0] as DataV)[1] as String)) },
+        "HttpRequest.form" to Native { _, a, _ -> HttpForms.fields(((a[0] as DataV)[3] as BytesV).text().orEmpty()) },
+        "HttpRequest.json" to json(::invalid) { a, _ ->
+            jsons.parse(((a[0] as DataV)[3] as BytesV).text() ?: throw JsonProblems(listOf("" to library.data("Unreadable", "the body is no text in UTF-8"))))
+        },
         "networkHttpSend" to Native { cx, a, pos -> Operations.network(cx, pos, a[0]) },
         "String.parseJson" to json(::invalid) { a, pos -> jsons.parse(string(a[0], pos)) },
         "Json.to" to json(::invalid) { a, _ -> a[0] as DataV },
@@ -49,7 +62,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
                 Operations.fail(cx, badBody(a, e), pos)
             }
         },
-        "HttpResponse.header" to Native { _, a, pos -> library.option(header(a[0] as DataV, string(a[1], pos))) },
+        "HttpResponse.header" to Native { _, a, pos -> library.option(header(list((a[0] as DataV)[1]), string(a[1], pos))) },
         "HttpResponse.orBadStatus" to Native { cx, a, pos ->
             val r = a[0] as DataV
             if (int(r[0], pos) in 200..299) r else Operations.fail(cx, library.data("HttpError", r[3], library.data("BadStatus", r)), pos)
@@ -103,15 +116,26 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
 
     // ---- HTTP ----
 
+    private fun limits(l: DataV, pos: Pos): HttpServer.Limits {
+        fun count(i: Int, name: String, range: LongRange) =
+            int(l[i], pos).also { if (it !in range) throw Panic("$name is from ${range.first} to ${range.last}, but this is $it", pos) }.toInt()
+        fun time(i: Int, name: String, least: Long) =
+            (l[i] as DurationV).nanos.also { if (it < least) throw Panic("$name is too short", pos) }.coerceAtMost(MAX_TIME)
+        return HttpServer.Limits(
+            count(0, "maxBody", 0L..1_000_000_000), count(1, "maxHeaders", 100L..1_000_000), count(2, "maxConnections", 1L..1_000_000),
+            time(3, "requestTime", 1), time(4, "idleTime", 1), time(5, "stopTime", 0),
+        )
+    }
+
     /** The `HttpError` for the response that is the first argument. */
     private fun badBody(args: Array<Any?>, e: JsonProblems) = library.data("HttpError", (args[0] as DataV)[3], library.data("BadBody", invalid(args, e)))
 
-    private fun header(response: DataV, name: String): String? =
-        list(response[1]).firstNotNullOfOrNull { h -> (h as TupleV).items.let { (n, value) -> (value as String).takeIf { name.equals(n as String, ignoreCase = true) } } }
+    private fun header(headers: List<Any?>, name: String): String? =
+        headers.firstNotNullOfOrNull { h -> (h as TupleV).items.let { (n, value) -> (value as String).takeIf { name.equals(n as String, ignoreCase = true) } } }
 
     /** The body as text, in the encoding that the server says or else in UTF-8, and without a byte order mark. */
     private fun text(response: DataV): String {
-        val encoding = header(response, "Content-Type")?.split(';')?.drop(1)?.map { it.trim() }?.firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+        val encoding = header(list(response[1]), "Content-Type")?.split(';')?.drop(1)?.map { it.trim() }?.firstOrNull { it.startsWith("charset=", ignoreCase = true) }
             ?.substring("charset=".length)?.trim('"', ' ') ?: "UTF-8"
         val charset = try {
             Charset.forName(encoding)
@@ -159,21 +183,24 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     /** Runs the program's main function. */
     fun main(body: Fn, pos: Pos) {
         val cluster = host.cluster?.let { korvai.rt.LiveCluster(it, live!!) }
-        if (cluster == null) {
-            root(body, pos)
-            return
+        // When the process is asked to end. Without it a node would leave its file behind too. What is asked last may still need the cluster.
+        val hook = Thread {
+            live!!.stopServers()
+            cluster?.stop()
         }
-        // Without this the node would leave its file behind when it is interrupted.
-        val hook = Thread(cluster::stop)
         Runtime.getRuntime().addShutdownHook(hook)
         try {
+            if (cluster == null) {
+                root(body, pos)
+                return
+            }
             val join = {
                 cluster.start()
                 report("node ${cluster.node().name()} of cluster ${host.cluster.cluster} listens on ${cluster.address()}")
             }
             live!!.run(Nodes.program(cluster.node(), join, Code.body(body, pos)), cluster.node())
         } finally {
-            cluster.stop()
+            cluster?.stop()
             try {
                 Runtime.getRuntime().removeShutdownHook(hook)
             } catch (_: IllegalStateException) {
@@ -181,6 +208,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             }
         }
     }
+
     /** [v] as an `Option`, where null is `None`. */
     fun option(v: Any?) = library.option(v)
 
@@ -234,6 +262,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     override fun println(line: String) = host.out.println(line)
     override fun disk(operation: String, args: Array<Any?>) = disk.perform(operation, args)
     override fun http(args: Array<Any?>) = web.send(args[0] as DataV)
+    override fun httpRequest(method: String, url: String, headers: List<String>, body: ByteArray): Any =
+        library.data("HttpRequest", method, url, headers.chunked(2) { TupleV(arrayOf<Any?>(it[0], it[1])) }.toPersistentList(), BytesV(body), DurationV(30_000_000_000))
+    override fun httpAnswer(response: Any) = HttpForms.answer(response as DataV)
     override fun env(name: String): Any = library.option(host.env(name))
     override fun args(): Any = host.args.toPersistentList()
 
@@ -248,6 +279,9 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
 
     companion object {
         const val PRELUDE = "prelude.krv"
+
+        /** A hundred years, so that no sum of two times is too large. */
+        private const val MAX_TIME = 3_155_760_000_000_000_000L
 
         /** The operations of the effect `Files`. */
         private val FILES = listOf("fileRead", "fileWrite", "fileList", "fileStat", "folderCreate", "fileDelete", "fileMove")

@@ -11,6 +11,7 @@ import korvai.Killed;
 import korvai.Panic;
 import korvai.Pos;
 import korvai.Unwind;
+import kotlin.Unit;
 
 /** {@code scope}, {@code race}, {@code timeout} and {@code finally}. */
 public final class Regions {
@@ -183,6 +184,59 @@ public final class Regions {
                     return leaves ? leave(cx, result, first, first == exit) : new End(result, first, first == exit);
                 }
             }
+        }
+    }
+
+    /** What runs for somebody outside of the program, who can give it up, and whom its bugs are for. */
+    interface Apart {
+        /** Before it starts. To cancel {@code r} is to give it up. */
+        void runs(Region r, Worker w);
+        /** Can find that this is a bug too, by throwing a {@link Panic}. */
+        void ended(Object result, Worker w);
+        void crashed(Panic p, Worker w);
+    }
+
+    /** Runs {@code body} like a scope in this same fiber. If it panics or is given up, this goes on all the same. */
+    static Object apart(Ctx cx, Body body, Apart by) { return new ApartFrom(body, by).start(cx); }
+
+    private static final class ApartFrom extends Machine {
+        private final Body body;
+        private final Apart by;
+        private Region limit;
+
+        ApartFrom(Body body, Apart by) {
+            this.body = body;
+            this.by = by;
+        }
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            if (at++ == 0) {
+                limit = new Region(cx.env.region(), cx.fiber).link();
+                by.runs(limit, cx.worker);
+                try {
+                    v = new Scope(body, limit, Join.ALL, false, true).start(cx);
+                } catch (Aborted a) {
+                    x = a;
+                }
+                if (cx.unwinding) {
+                    cx.push(this);
+                    return null;
+                }
+            }
+            if (x instanceof Aborted a) throw a.keepWith(cx, this);
+            limit.close();
+            if (x != null) throw x;
+            End e = (End) v;
+            if (e.exit() instanceof Panic p) by.crashed(p, cx.worker);
+            else if (!(e.exit() instanceof Left l) || l.ends(cx.env.region())) {
+                Object result = leave(cx, e.result(), e.exit(), e.isOwn());
+                try {
+                    by.ended(result, cx.worker);
+                } catch (Panic p) {
+                    by.crashed(p, cx.worker);
+                }
+            }
+            return Unit.INSTANCE;
         }
     }
 
