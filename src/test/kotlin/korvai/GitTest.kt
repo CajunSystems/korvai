@@ -24,7 +24,8 @@ class GitTest {
 
     private fun execute(at: File, vararg command: String): String {
         val p = ProcessBuilder(*command).directory(at).redirectErrorStream(true).apply {
-            environment() += mapOf("KORVAI_HOME" to File(dir, "home").path, "GIT_CONFIG_GLOBAL" to File(dir, "none").path, "GIT_CONFIG_SYSTEM" to File(dir, "none").path) +
+            // A roundabout way to say where the home is, as somebody could have.
+            environment() += mapOf("KORVAI_HOME" to File(dir, "./x/../home").path, "GIT_CONFIG_GLOBAL" to File(dir, "none").path, "GIT_CONFIG_SYSTEM" to File(dir, "none").path) +
                 listOf("AUTHOR", "COMMITTER").flatMap { listOf("GIT_${it}_NAME" to "a", "GIT_${it}_EMAIL" to "a@example.com") }
         }.start()
         p.outputStream.close()

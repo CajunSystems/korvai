@@ -54,7 +54,7 @@ internal class GitSource(val url: String, val commit: String, val version: Strin
     }
 
     companion object {
-        private val HOME = File(System.getenv("KORVAI_HOME") ?: (System.getProperty("user.home") + "/.korvai"), "libraries").absoluteFile
+        private val HOME = File(System.getenv("KORVAI_HOME") ?: (System.getProperty("user.home") + "/.korvai"), "libraries").absoluteFile.normalize()
         private val URL = Regex("(https|ssh|file)://[^\\s\\p{Cntrl}\"\\\\]+|[\\w.][\\w.-]*@[\\w.][\\w.-]*:[^\\s\\p{Cntrl}\"\\\\]+")
         private val COMMIT = Regex("[0-9a-f]{40}|[0-9a-f]{64}")
         private val TAG = Regex("[^-\\s\\p{Cntrl}~^:?*\\[\\\\\"][^\\s\\p{Cntrl}~^:?*\\[\\\\\"]*")
