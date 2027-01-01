@@ -218,7 +218,8 @@ in a project, without a file:
   add <repository>        use a library from git, in its newest version: writes it into korvai.toml
   add --version <tag> <repository>  the same, in that version, which can also be a commit
   add <folder>            use a library that is in a folder
-  update [name]...        take the newest versions of these libraries from git, or of all
+  add <group:artifact[:version]>...  use jars from Maven, in their newest versions or in these
+  update [name]...        take the newest versions of these libraries and jars, or of all
 
   agents                  put the guide for AI agents into AGENTS.md and CLAUDE.md of the current folder
   agents --check          only list those of the two that do not have the guide of this korvai

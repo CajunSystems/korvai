@@ -234,7 +234,7 @@ class GitTest {
         assertContains(korvai("app", "add", "nothing"), "korvai: there is no folder nothing, and it is not the address of a git repository 1")
         for (bad in listOf("ext::sh -c x", "http://a/b", "git://a/b", "https://me:secret@a/b")) assertTrue(korvai("app", "add", bad).endsWith(" 1"), bad)
         assertContains(korvai("app", "add"), "usage: korvai")
-        assertContains(korvai("app", "update", "csv"), "korvai: korvai.toml has no library called csv 1")
+        assertContains(korvai("app", "update", "csv"), "korvai: korvai.toml has no library and no jar called csv 1")
         assertContains(korvai("plain", "add", url("csv")), "there is no korvai.toml in this folder")
         assertEquals(before, manifest)
         assertEquals("added csv from ../csv\n  csv: pure 0", korvai("app/src", "add", "../../csv"))
@@ -276,7 +276,7 @@ class GitTest {
 
     @Test
     fun `what is wrong with a library from git in a manifest`() {
-        assertEquals("4:1 'a' does not say which commit it is = let korvai find it: korvai add https://x.y/z --version v1", errors("a = { git = 'https://x.y/z', version = 'v1' }"))
+        assertEquals("4:1 'a' does not say which commit it is = take it out, and let korvai write it: korvai add https://x.y/z --version v1", errors("a = { git = 'https://x.y/z', version = 'v1' }"))
         assertEquals("4:39 'v1' is not the whole name of a commit, which has 40 characters, or 64", errors("a = { git = 'https://x.y/z', commit = 'v1' }"))
         assertEquals("4:1 'a' does not say which repository it is from = add git = \"https://...\"", errors("a = { commit = '$c' }"))
         assertEquals("4:22 'a' is in a folder, so it has no 'git' = take out one of the two", errors("a = { folder = '..', git = 'https://x.y/z', commit = '$c' }"))
@@ -292,7 +292,7 @@ class GitTest {
 
     private fun put(text: String, name: String = "a"): String {
         file("m/korvai.toml", text)
-        return Dependencies.ManifestText(Manifest.read(File(dir, "m"))).put(name, entry)
+        return Dependencies.ManifestText(Manifest.read(File(dir, "m"))).put("libraries", name, entry)
     }
 
     @Test

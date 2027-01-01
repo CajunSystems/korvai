@@ -284,7 +284,7 @@ try {
 | --- | --- |
 | v0.4, `race` and `timeout` | The loser's Java call may ignore the interrupt, and then the result waits for it. The documentation of both has to say so |
 | v0.4, actors that outlive a handler | Done. Callbacks need the same rule |
-| v0.5, the manifest | [There](projects.md) for jars in a folder. Those from Maven come pinned by hash |
+| v0.5, the manifest | [There](projects.md), for jars in a folder and for those from Maven, pinned by hash |
 | Smaller jars (done) | Libraries stay whole, and so does Kotlin's library if one of them needs it |
 | `Bytes` in the prelude | Done. Files and sockets need it. An opaque `byte[]` can only be passed on |
 | `sqrt`, `pow` and the like in the prelude | Done, so that arithmetic does not need `Java` |
