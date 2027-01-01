@@ -148,12 +148,12 @@ them, see [`formats.md`](formats.md#not-in-this-round).
 
 ### Mixed workloads
 
-After 9, and only once a measurement shows the need: an HTTP client next to files, a database and long computations is the first program to measure. The name
-is not settled.
+A server that answers small requests, reads files and computes [was measured](runtime.md#long-computations). Small requests waited for half a second if there
+were as many computations as processors.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | `compute { ... }`: long computations on threads of their own | M | A computation without effects keeps its worker until it ends. If all workers have one, every other fiber waits. In a deterministic run it is a plain call |
+| 1 | Long computations hold up nobody | M | Done. If all workers compute for about 3 ms, others take their place. It was to be `compute { ... }`, but then a program has to know what takes long, and a forgotten one stops all others |
 
 ## v0.6: Clusters in production
 
@@ -188,6 +188,7 @@ A new rule goes into `semantics.md` first, then into the model, and then into th
 | 4 | Rules on parameters and results, which the compiler proves where it can | XL | Refinement types, in [four steps](rules.md#later-rules-that-the-compiler-proves) that are each useful alone. What it cannot prove is checked at run time, as rules are now. No solver, and no dependent types in general |
 | 5 | A handler takes only what is meant for it. **There. Breaking** | L | What a callback does goes to its caller, unless its type names the effect, for errors and all others. So a library cannot take an error or a log line by accident, see [`handlers.md`](handlers.md) |
 | 6 | Several `with` parts on one `handle`, for errors too, and `main` refuses an error that nobody handles unless its type names it. **There. Breaking** | L | One way to handle everything, see [`handlers.md`](handlers.md#several-parts). `recover` stays, as the short way for errors. A callback can name one of its errors, and the others go to the caller. [Layering errors](https://cajunsystems.github.io/korvai/errors/#handle-errors-and-effects-together) shows when to use which |
+| 7 | `architecture.md`: how the scheduler of the runtime works | M | For whoever wants to change it or to know why it is so: workers and their queues, how a fiber pauses and is woken, timers, sockets, `Blocking`, and who helps when all workers compute. [`runtime.md`](runtime.md) tells the story and the measurements, and [`runtime-rewrite.md`](runtime-rewrite.md) how it was built, step by step. Neither describes it as it is now |
 
 ## At any time
 

@@ -70,7 +70,7 @@ The [website](https://cajunsystems.github.io/korvai/) goes through it step by st
 
 ## Try it
 
-You need JDK 25.0.3 or later. Korvai still uses virtual threads in some places, such as blocking Java calls and clusters, and earlier versions of JDK 25 can
+You need JDK 25.0.3 or later. Korvai still uses virtual threads in some places, such as clusters and very many blocking Java calls at once, and earlier versions of JDK 25 can
 [lose the wake-up of one](https://bugs.openjdk.org/browse/JDK-8369227). There are no releases yet, so you build it:
 
 ```bash

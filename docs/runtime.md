@@ -93,10 +93,13 @@ You write no `async`, and there are no two kinds of functions: `list.map(f)` wor
 
 - **The same scheduler runs your tests.** `Runtime.deterministic(seed)` has one worker, a virtual clock, and a seed that decides who is next. That is how
   Korvai [finds races](https://cajunsystems.github.io/korvai/testing/) and replays them.
-- **A long computation does not hold up its neighbours.** Code without effects cannot be stopped in the middle. If one keeps its thread for over a millisecond, a
-  thread that watches gives what waited behind it to others, and fires its timers.
-- **Calls that block are marked.** A Java method that may block has `Blocking` in its row, and gets a virtual thread. That is what they are good at. If nobody
-  else needs the worker, it makes the call itself, which is cheaper.
+- **A long computation does not hold up others.** Code without effects cannot be stopped in the middle. If one keeps its thread for over a millisecond, a
+  thread that watches gives what waited behind it to others, and fires its timers. If that goes on for about 3 ms on all threads at once, others take their
+  place until they are done, and the system shares the processors among them. So you need not mark what takes long, or know. See
+  [the measurements](#long-computations).
+- **Calls that block are marked.** A Java method that may block has `Blocking` in its row, and gets a thread of its own. If nobody else needs the worker, it
+  makes the call itself, which is cheaper. Up to 256 such calls get a real thread, and only beyond that virtual ones, of which no more can compute at once than
+  there are processors.
 - **Actors, supervision and handlers are part of it.** A mailbox is one atomic swap for each message, and a handler is an object that is passed along.
 
 ## Where it stands
@@ -123,6 +126,21 @@ Before you quote these:
 - **An `ask` is a little slower than with Tokio**, and far from what Spindle shows is possible. A part of that is what it does more: it has a timeout, and it hears if the actor ends.
 
 [How it was built](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) has the design, what each step found, and what went wrong on the way.
+
+## Long computations
+
+A server on 4 cores that answers small requests and reads files, while some of its requests compute for about half a second each. Half of the small ones took no longer
+than this, in milliseconds:
+
+| At once | A small request, before | now | One that reads a file, before | now |
+| --- | --- | --- | --- | --- |
+| 4 computations | 46 | 0.2 | 173 | 0.4 |
+| 8 computations | 480 | 0.3 | 990 | 0.5 |
+| 8 that compute in Java, with `Blocking` | 0.6 | 0.3 | 550 | 0.5 |
+
+- **The computations take a little longer**, as the others now get their part of the processors.
+- **There is a limit:** 8 more threads for each processor. If even more compute, the rest waits as before. So `par` over a list whose items each need much memory
+  should say how many run at once: `par(xs, f, atMost = 4)`.
 
 ## Thanks
 

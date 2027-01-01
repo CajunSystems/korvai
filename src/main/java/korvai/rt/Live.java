@@ -19,6 +19,9 @@ import java.util.concurrent.locks.LockSupport;
  * by which at most half of them search at once and nobody is woken while somebody searches.
  */
 public final class Live extends Scheduler {
+    /** How many more threads than usual there may be for long computations, for each usual one. */
+    private static final int MOST_FOR_EACH = 8;
+
     /** Changes only if there are more, see {@link #blocks}. */
     volatile LiveWorker[] workers;
     private final int threads;
@@ -135,13 +138,41 @@ public final class Live extends Scheduler {
      * A worker is about to block its thread. There are as many others as ever, if need be with a new one. That one stays for the next
      * such call, but no more than {@link #threads} are ever busy for long, see {@link #isFull} and {@link #leave}.
      */
-    synchronized void blocks() {
-        blocked++;
+    synchronized void blocks(LiveWorker w) {
+        w.isInCall = true;
+        count(w);
         replace();
         notifyParked();
     }
 
-    synchronized void goesOn() { blocked--; }
+    synchronized void goesOn(LiveWorker w) {
+        w.isInCall = false;
+        if (!w.isBlocked) return;
+        w.isBlocked = false;
+        blocked--;
+    }
+
+    private void count(LiveWorker w) {
+        if (w.isBlocked) return;   // it has computed for long before
+        w.isBlocked = true;
+        blocked++;
+    }
+
+    /**
+     * The same for one that computes for long, as others would have to wait for its end. It does not know of this, so the system has
+     * to share the processors among more threads than there are. Not without end, as each may also need memory: what comes then waits.
+     */
+    synchronized void computes(LiveWorker w, long polls) {
+        if (w.isBlocked || w.polls() != polls || blocked >= MOST_FOR_EACH * threads || !hasWork()) return;
+        count(w);
+        replace();
+        notifyParked();
+    }
+
+    /** It was counted just as its task ended, and may not have seen that. */
+    synchronized void computesNoMore(LiveWorker w) {
+        if (w.isBlocked && !w.isInCall) goesOn(w);
+    }
 
     private void replace() {
         LiveWorker[] all = workers;
@@ -154,10 +185,11 @@ public final class Live extends Scheduler {
     }
 
     /** The same for a worker that has nothing in its queue, unless another one is blocked already: every call would need one more. */
-    boolean tryCall() {
+    boolean tryCall(LiveWorker w) {
         synchronized (this) {
             if (blocked != 0) return false;
-            blocked = 1;
+            w.isInCall = true;
+            count(w);
             replace();
             calling = true;
         }
@@ -166,9 +198,9 @@ public final class Live extends Scheduler {
         return true;
     }
 
-    void called() {
+    void called(LiveWorker w) {
         synchronized (this) {
-            blocked--;
+            goesOn(w);
             calling = false;
         }
         monitor.workerWoken();
@@ -181,7 +213,7 @@ public final class Live extends Scheduler {
     }
 
     /** How many are neither idle nor blocked. */
-    private int busy() { return workers.length - blocked - idleCount; }
+    int busy() { return workers.length - blocked - idleCount; }
 
     /**
      * As many are busy as there should be, so nobody is woken for new work: they find it, at the latest when they look at every queue

@@ -416,8 +416,8 @@ class JavaTest : KorvaiTest() {
             """,
             blocking + """
             extern type Thread = "java.lang.Thread"
-            extern "java.lang.Thread" { fun thread(): Thread / {Blocking} = "currentThread"; fun isVirtual(t: Thread): Boolean / {Blocking} }
-            fun stays(n: Int): Boolean / {Blocking} = n > 0 && (!isVirtual(thread()) || stays(n - 1))
+            extern "java.lang.Thread" { fun thread(): Thread / {Blocking} = "currentThread"; fun getName(t: Thread): String / {Blocking} }
+            fun stays(n: Int): Boolean / {Blocking} = n > 0 && (getName(thread()) != "korvai-call" || stays(n - 1))
             """.trimIndent() + "\n",
         ),
     )

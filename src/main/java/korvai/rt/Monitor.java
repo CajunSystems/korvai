@@ -5,11 +5,14 @@ import korvai.Pos;
 
 /**
  * Helps the tasks of a worker that is busy with a single one for long, as code without effects cannot be made to stop. What is
- * in its queue others steal anyway. This adds what is in its slot to the queue for all, and fires its timers. It takes nothing
- * from the worker, which goes on as if this did not exist: a task's state decides who gets to run it.
+ * in its queue others steal anyway. This adds what is in its slot to the queue for all, and fires its timers. If it takes longer,
+ * another worker takes its place. This takes nothing from the worker, which goes on as if this did not exist: a task's state
+ * decides who gets to run it.
  */
 final class Monitor extends Worker implements Runnable {
     private static final long INTERVAL = 1_000_000;
+    /** After so many looks at the same task of a worker, another one takes its place. */
+    private static final int LONG = 3;
 
     private final Live live;
     final Thread thread;
@@ -25,6 +28,7 @@ final class Monitor extends Worker implements Runnable {
     @Override public void run() {
         while (!live.shutdown) {
             // While all are idle there is nothing to do, and no reason to keep a processor from sleeping.
+            for (LiveWorker w : live.workers) if (w.isBlocked && (w.polls() & 1) == 0) live.computesNoMore(w);
             asleep = true;
             while (live.allIdle() && !live.shutdown) {
                 // The last one to park may have found this at the driver. Another one that wakes up takes it.
@@ -45,6 +49,7 @@ final class Monitor extends Worker implements Runnable {
             if (d != null) LiveWorker.look(d, null);
             if (!timers.isEmpty()) timers.advance();
             boolean allStuck = true;
+            int forLong = 0;
             for (LiveWorker w : live.workers) {
                 long polls = w.polls();
                 boolean stuck = (polls & 1) == 1 && polls == w.seen;
@@ -52,14 +57,19 @@ final class Monitor extends Worker implements Runnable {
                 if (!stuck) {
                     allStuck = false;
                     w.handed = null;
+                    w.looks = 0;
+                    if (w.isBlocked) live.computesNoMore(w);
                     continue;
                 }
+                if (++w.looks >= LONG && !w.isBlocked) forLong++;
                 w.timers.fireFor();
                 Task t = w.slot();
                 if (t == null || t == w.handed || !t.isScheduled()) continue;
                 w.handed = t;
                 live.inject(t);
             }
+            // Not as soon as one does: while another goes on, all have their turn. And on a busy machine one may just not get a processor.
+            if (forLong > 0 && forLong >= live.busy()) for (LiveWorker w : live.workers) if (w.looks >= LONG) live.computes(w, w.seen);
             // Other nodes must not think that this one is gone.
             if (allStuck && d != null) for (Job j : live.jobs) if (j.isScheduled()) j.run(this);
         }

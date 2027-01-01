@@ -38,6 +38,11 @@ final class LiveWorker extends Worker implements Runnable {
     // What Monitor saw last.
     long seen;
     Task handed;
+    int looks;
+    /** It is counted as blocked, since it computes for long or is in a call. Changes with the lock of {@link Live}. */
+    volatile boolean isBlocked;
+    /** Only its own thread says when that is over. */
+    boolean isInCall;
 
     private static final class WorkerThread extends Thread {
         WorkerThread(Runnable r, String name) { super(null, r, name, STACK); }
@@ -70,6 +75,10 @@ final class LiveWorker extends Worker implements Runnable {
             t.run(this);
             Thread.interrupted();   // is not meant for the next task
             POLLS.setOpaque(this, polls + 1);
+            if (isBlocked) {
+                live.goesOn(this);
+                asks = true;   // there is one more now
+            }
         }
     }
 
@@ -121,19 +130,19 @@ final class LiveWorker extends Worker implements Runnable {
         Task t = slot;
         SLOT.setOpaque(this, null);
         if (t != null) live.inject(t);
-        live.blocks();
+        live.blocks(this);
         try {
             if (f.block(f, w, live)) return;
             // Nobody waits for this program any more. The next operation gives up the turn, for good.
             f.cx.budget = 0;
             throw new Unwind();
         } finally {
-            live.goesOn();
+            live.goesOn(this);
         }
     }
 
-    @Override boolean tryCall() { return slot == null && local.isEmpty() && timers.isEmpty() && live.injector.isEmpty() && live.tryCall(); }
-    @Override void called() { live.called(); }
+    @Override boolean tryCall() { return slot == null && local.isEmpty() && timers.isEmpty() && live.injector.isEmpty() && live.tryCall(this); }
+    @Override void called() { live.called(this); }
 
     @Override int budget() { return BUDGET; }
 

@@ -226,11 +226,11 @@ class LibrariesTest {
 
     @Test
     fun `calls that may run code of a library do not hold up a fiber that others need`() {
-        // Each looks whether it has the thread of a worker, which is not virtual. That may only be where nobody can need the fiber.
+        // Each looks whether it has the thread of a worker, whose name has its number. That may only be where nobody can need the fiber.
         val slow = jar(
             "slow.jar",
             mapOf(
-                "slow/S.java" to "package slow; public class S implements Comparable<S> { static boolean ok = true; static void look() { ok &= Thread.currentThread().isVirtual(); } " +
+                "slow/S.java" to "package slow; public class S implements Comparable<S> { static boolean ok = true; static void look() { ok &= Thread.currentThread().getName().equals(\"korvai-call\"); } " +
                     "public S() { look(); } public int compareTo(S s) { look(); return 0; } public boolean equals(Object o) { look(); return true; } public int hashCode() { look(); return 1; } " +
                     "public static java.util.ArrayList<Object> list() { return new java.util.ArrayList<>(java.util.List.of(new S(), new S())); } " +
                     "public static java.util.TreeMap<Object, Object> map() { return new java.util.TreeMap<>((a, b) -> { look(); return 0; }); } " +
