@@ -187,7 +187,9 @@ A call with `Blocking` holds up only its own fiber:
 What a cancelled call returned is lost, so if it opened something, nothing closes that. Java closes a `Socket` or `FileChannel` that a fiber
 is interrupted in. Reading from `System.in` or a plain file does not notice interrupts.
 
-`ThreadLocal`s do not carry over from one call to the next, since a fiber's calls can run on different threads.
+**A `ThreadLocal` is only good within one call.** Calls take turns on the same threads, as in any Java server with a pool: the next call of a fiber may be on another
+thread and not find what you set, and one of another fiber may find it. So let one method of Java set it, use it and remove it. A thread for each call would avoid
+that, but made 20,000 small file reads by many fibers about 8 times slower.
 
 ## Running and building
 

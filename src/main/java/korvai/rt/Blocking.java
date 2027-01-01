@@ -23,7 +23,7 @@ public final class Blocking {
     /**
      * Not virtual ones from the start: of those only as many run at once as there are processors. So a few calls that compute, such
      * as to resize a picture, would hold up all others, also those that only read a file. Most calls wait, so if there are very many,
-     * the others get virtual ones.
+     * the others get virtual ones. And not a new one for each call: that takes 8 times as long for small files, and more for less.
      */
     private static final int THREADS = 256;
 
