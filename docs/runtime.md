@@ -125,7 +125,7 @@ Before you quote these:
 - **Compare within a table only.** The machine was slower on the second day.
 - **An `ask` is a little slower than with Tokio**, and far from what Spindle shows is possible. A part of that is what it does more: it has a timeout, and it hears if the actor ends.
 
-[How it was built](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) has the design, what each step found, and what went wrong on the way.
+[How the scheduler works](architecture.md) goes into its parts, for whoever wants to change it. [How it was built](https://github.com/CajunSystems/korvai/blob/main/docs/runtime-rewrite.md) has the design, what each step found, and what went wrong on the way.
 
 ## Long computations
 
