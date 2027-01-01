@@ -143,11 +143,11 @@ $ java -jar orders.jar
 
 ```console
 $ korvai check --deny Clock examples/counter.krv
-examples/counter.krv:32:22: error: app performs Clock, which --deny rules out
+examples/counter.krv:32:22: error: app performs Clock, which is denied
  32 |   Runtime.live.run { app() }
     |                      ^
     = fix: handle Clock here, or do without it
-examples/counter.krv:35:21: error: Actors.spawn performs Clock, which --deny rules out
+examples/counter.krv:35:21: error: Actors.spawn performs Clock, which is denied
  35 |   val c = findChild(spawn("sup") { supervisor() }, counterKey, 1.second)
     |                     ^
     = fix: handle Clock here, or do without it

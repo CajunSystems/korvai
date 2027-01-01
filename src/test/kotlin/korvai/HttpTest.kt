@@ -410,8 +410,8 @@ class HttpTest : KorvaiTest() {
         val m = Korvai.load("test.krv", "$decls\ntest \"a\" { withHttpAnswers({ _ -> HttpResponse(500) }) { withHttpOnNetwork { assert(told { httpGet(at(\"/hello\")).text } == \"hello\") } } }")
         program(m).runTest(m.tests.single())
         fun denied(effect: String, body: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "$decls\nfun main() = println($body)", setOf(effect)) }.message!!
-        assertContains(denied("Http", "told { httpGet(\"a\") }"), "which --deny rules out")
-        assertContains(denied("Blocking", "withHttpOnNetwork { told { httpGet(\"a\") } }"), "which --deny rules out")
+        assertContains(denied("Http", "told { httpGet(\"a\") }"), "which is denied")
+        assertContains(denied("Blocking", "withHttpOnNetwork { told { httpGet(\"a\") } }"), "which is denied")
         Korvai.load("test.krv", "$decls\nfun main() = println(withHttpAnswers({ _ -> HttpResponse(500) }) { told { httpGet(\"a\") } })", setOf("Http", "Blocking"))
         assertContains(panic("Runtime.deterministic(1).run { recover({ httpGet(\"a\").status }) { e -> 0 } }"), "a deterministic run cannot use the network; handle Http, as withHttpAnswers does")
     }

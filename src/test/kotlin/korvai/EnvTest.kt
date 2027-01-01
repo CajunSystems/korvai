@@ -141,7 +141,7 @@ class EnvTest : KorvaiTest() {
     @Test
     fun `nothing hides that a program asks`() {
         val asks = "fun f(): Int / {Env} = args().size\nfun main() = println(f().toString)"
-        assertContains(assertFailsWith<CompileErrors> { Korvai.load("test.krv", asks, setOf("Env")) }.message!!, "which --deny rules out")
+        assertContains(assertFailsWith<CompileErrors> { Korvai.load("test.krv", asks, setOf("Env")) }.message!!, "which is denied")
         Korvai.load("test.krv", "fun main() = println(withEnv(emptyMap()) { args().size }.toString)", setOf("Env"))
         assertContains(Korvai.why("test.krv", asks, "Env").joinToString("\n"), "'f' calls Env.args")
         assertEquals(listOf("1:14 Env.args performs Env, but 'f' must be pure"), errors("fun f(): Int = args().size").map { it.replace(Regex("^1:\\d+"), "1:14") })

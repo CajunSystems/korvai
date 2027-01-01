@@ -274,9 +274,10 @@ private fun options(args: Array<String>): Options? {
         i++
     }
     if (library && native || pack != null && !library) return null
-    val why = if (command == "why") files.removeFirstOrNull()?.ifEmpty { return null } else null
+    // Without a name, the file would be taken for one.
+    val why = if (command == "why") files.removeFirstOrNull()?.takeIf { w -> w.isNotEmpty() && w.all { it.isLetterOrDigit() || it == '_' } } ?: return null else null
     if (from != null && why?.first()?.isUpperCase() == false) return null
-    return if (files.size > 1 || command == "why" && why == null) null else files.firstOrNull().let { Options(command, it, json, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath).jars, args.drop(i)) }
+    return if (files.size > 1) null else files.firstOrNull().let { Options(command, it, json, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath).jars, args.drop(i)) }
 }
 
 private fun printErrors(errors: List<KorvaiError>) {
@@ -517,18 +518,27 @@ private class Command(private val options: Options) {
         }
     }
 
-    private fun load(f: File): Module = Korvai.load(f.path, text(f), denied(f), libraries, finder(f))
+    private fun load(f: File): Module = Korvai.load(f.path, text(f), denied(f), libraries, finder(f)).also { m ->
+        // A misspelt name would look like a promise that is kept. It is none if it is in another file than those of this program.
+        if (isForOthers(f)) (deny - inOrder(m, Korvai.prelude).flatMap { it.effects.keys }.toSet()).filter { it.key !in elsewhere }
+            .map { KorvaiError(it.value, "cannot deny ${it.key}: neither the project nor the prelude has an effect of that name") }.let { if (it.isNotEmpty()) throw CompileErrors(it) }
+    }
+
+    /** The effects of all files of the project and its libraries. */
+    private val elsewhere by lazy { project!!.allFiles().flatMap { f -> parsed(f).filterIsInstance<EffectDecl>().map { it.name } }.toSet() }
+
+    private fun parsed(f: File): List<Decl> = try {
+        Parser(Lexer(f.path, text(f)).lex()).run { imports(); program() }
+    } catch (e: KorvaiError) {
+        emptyList()
+    }
 
     private fun denied(f: File) = if (isForOthers(f)) options.deny + deny.keys else if (options.file != null) options.deny else emptySet()
 
     /** If not, it is a part of a program, which may do what is denied as long as the program handles it. */
     private fun isForOthers(f: File) = project == null || options.command == "build" || !project.main.isFile || isProgram(f)
 
-    private fun isProgram(f: File) = try {
-        Parser(Lexer(f.path, text(f)).lex()).run { imports(); program() }.any { it is FunDecl && it.name == "main" }
-    } catch (e: KorvaiError) {
-        false
-    }
+    private fun isProgram(f: File) = parsed(f).any { it is FunDecl && it.name == "main" }
 
     /** The file that the command is about, of which a project can have none. */
     private fun main(): File = file.takeIf { it.isFile } ?: wrong("the project ${project!!.name} has no ${shown(file)}; name a file")
@@ -582,10 +592,8 @@ private class Command(private val options: Options) {
             modules += all
             if (files.size > 1) all.forEach { m -> m.decls.firstOrNull()?.let { seen += it.pos.file } }
         }
-        // Or a misspelt name would look like a promise that is kept.
-        fun unknown(name: String) = modules.none { name in it.effects }
-        options.deny.firstOrNull(::unknown)?.let { wrong("cannot deny $it: neither the program nor the prelude has an effect of that name") }
-        deny.entries.filter { unknown(it.key) }.map { KorvaiError(it.value, "cannot deny ${it.key}: neither the project nor the prelude has an effect of that name") }.let { if (it.isNotEmpty()) throw CompileErrors(it) }
+        // The same as for the manifest.
+        options.deny.firstOrNull { name -> modules.none { name in it.effects } }?.let { wrong("cannot deny $it: neither the program nor the prelude has an effect of that name") }
         if (options.json) printJson(emptyList())
         return true
     }

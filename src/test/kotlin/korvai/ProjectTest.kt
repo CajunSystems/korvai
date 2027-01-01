@@ -281,14 +281,18 @@ class ProjectTest {
         assertEquals("built x.jar 0", korvai("orders/src", "build", "-o", "x.jar"))
         assertContains(korvai("orders", "build", "-o", "korvai.toml"), "one of the files that the program is made from")
         assertContains(korvai(".", "run"), "korvai: name a file, as there is no korvai.toml in this folder or one above it 2")
-        assertContains(korvai("orders", "why"), "usage: korvai")
+        for (wrong in listOf(listOf("why"), listOf("why", "src/main.krv"))) assertContains(korvai("orders", *wrong.toTypedArray()), "usage: korvai")
     }
 
     @Test
     fun `check finds what is wrong in every file, once`() {
         if (isNative) return
         orders("[build]\ndeny = ['Nope']")
-        assertContains(korvai("orders", "check"), "korvai.toml:4:9: error: cannot deny Nope: neither the project nor the prelude has an effect of that name")
+        for (command in listOf("check", "run", "test", "build")) assertContains(korvai("orders", command), "korvai.toml:4:9: error: cannot deny Nope: neither the project nor the prelude has an effect of that name", message = command)
+        // It is known if only another file has it.
+        file("orders/src/log.krv", "pub effect Nope { nope(): Unit }")
+        for (command in listOf("check", "run")) assertContains(korvai("orders", command), if (command == "run") "3 [] 0" else "0", message = command)
+        File(dir, "orders/src/log.krv").delete()
         orders()
         file("orders/src/report/totals.krv", "pub fun total(xs: List[Int]): Int = nothing\n")
         file("orders/src/other.krv", "import report.totals.{total}\nval a = 1\n")
@@ -304,7 +308,7 @@ class ProjectTest {
     @Test
     fun `what a manifest denies goes for programs, or for all files if there is none`() {
         if (isNative) return
-        val denied = "which --deny rules out"
+        val denied = "which is denied"
         project("app", "[build]\ndeny = ['Clock']", "src/main.krv" to "import part.{later}\nfun main() = println(\"a\")", "src/part.krv" to "pub fun later(): Unit / {Clock} = Clock.sleep(1.second)", "src/alone.krv" to "pub fun more(): Unit / {Clock} = Clock.sleep(1.second)")
         assertEquals("0", korvai("app", "check").trim())
         file("app/src/second.krv", "import part.{later}\nfun main() = later()")

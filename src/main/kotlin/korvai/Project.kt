@@ -9,6 +9,9 @@ internal class Manifest(val dir: File, val name: String, val named: Pos, val lib
     val file get() = File(dir, NAME)
     val src get() = File(dir, "src")
 
+    /** Its Korvai files, in order. */
+    fun files(): List<File> = src.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile && it.extension == "krv" }.sortedBy { it.invariantSeparatorsPath }.toList()
+
     /** A folder with a library, or a jar, and where the manifest says so. */
     class Dependency(val file: File, val pos: Pos)
 
@@ -147,8 +150,10 @@ internal class Project private constructor(val manifest: Manifest, private val l
     /** All manifests that say what the program is made from. */
     val manifests get() = listOf(manifest.file) + libraries.values.map { it.file }
 
-    /** The Korvai files of the project itself, in order. */
-    fun files(): List<File> = manifest.src.walkTopDown().onEnter { !it.name.startsWith(".") }.filter { it.isFile && it.extension == "krv" }.sortedBy { it.invariantSeparatorsPath }.toList()
+    fun files() = manifest.files()
+
+    /** Those of its libraries too. */
+    fun allFiles() = (listOf(manifest) + libraries.values).flatMap { it.files() }
 
     fun isOurs(f: File) = f.absoluteFile.normalize().toPath().startsWith(manifest.src.toPath())
 
