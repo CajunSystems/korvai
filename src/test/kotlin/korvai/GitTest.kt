@@ -90,6 +90,7 @@ class GitTest {
         assertContains(korvai("app", "add", url("csv"), "--version", new), "added csv ${new.take(7)}")
         assertEquals("2 0", korvai("app", "run"))
         assertEquals(1, Regex("csv = ").findAll(manifest).count())
+        korvai("app", "add", url("csv"), "--version", "v1.10.0")
         // What is here needs no repository any more.
         File(dir, "csv").renameTo(File(dir, "away"))
         assertEquals("2 0", korvai("app", "run"))
@@ -118,7 +119,7 @@ class GitTest {
         val one = commit("csv", "stable", "src/csv.krv" to what(1), format = "sha256")
         app(main = asks)
         korvai("app", "add", url("csv"))
-        assertContains(manifest, "csv\", commit = \"$one\" }")
+        assertContains(manifest, "csv\", version = \"HEAD\", commit = \"$one\" }")
         assertEquals(64, one.length)
         val two = commit("csv", null, "src/csv.krv" to what(2))
         assertContains(korvai("app", "update"), "csv ${one.take(7)} -> ${two.take(7)}\n  the effects of csv are the same 0")
@@ -129,6 +130,49 @@ class GitTest {
         git("csv", "tag", "-f", "stable")
         assertContains(korvai("app", "update"), "csv stable -> stable")
         assertContains(manifest, two)
+    }
+
+    @Test
+    fun `an update leaves a commit alone that somebody asked for`() {
+        if (isNative) return
+        val one = commit("csv", "v1.0.0", "src/csv.krv" to what(1))
+        commit("csv", "v1.1.0", "src/csv.krv" to what(2))
+        app(main = asks)
+        assertContains(korvai("app", "add", url("csv"), "--version", one), "added csv ${one.take(7)}\n")
+        assertContains(manifest, "csv\", commit = \"$one\" }")
+        val before = manifest
+        File(dir, "csv").renameTo(File(dir, "away"))
+        assertEquals("csv stays at ${one.take(7)}, as no version is written there; for the newest: korvai add @csv 0", korvai("app", "update"))
+        assertEquals(before, manifest)
+    }
+
+    @Test
+    fun `an update that breaks a program is taken back`() {
+        if (isNative) return
+        val t1 = commit("text", "v1.0.0", "src/text.krv" to what(1))
+        val t2 = commit("text", "v1.1.0", "src/text.krv" to what(2))
+        fun needs(c: String, v: String) = "[libraries]\ntext = { git = '${url("text")}', version = '$v', commit = '$c' }"
+        commit("csv", "v1.0.0", "src/csv.krv" to what(1), more = needs(t1, "v1.0.0"))
+        commit("mail", "v1.0.0", "src/mail.krv" to "", more = needs(t1, "v1.0.0"))
+        app("# mine\r\n", main = asks)
+        korvai("app", "add", url("csv"))
+        korvai("app", "add", url("mail"))
+        val before = manifest
+        commit("csv", "v1.1.0", more = needs(t2, "v1.1.0"))
+        val conflict = korvai("app", "update")
+        assertContains(conflict, "error: two libraries called text")
+        assertContains(conflict, "korvai: korvai.toml stays as it was, as that does not work with csv v1.1.0 1")
+        assertEquals(before, manifest)
+        // One that does not compile.
+        commit("csv", "v1.2.0", "src/csv.krv" to "nonsense", more = needs(t1, "v1.0.0"))
+        assertContains(korvai("app", "update"), "stays as it was, as that does not work with csv v1.2.0 1")
+        assertEquals(before, manifest)
+        assertEquals("1 0", korvai("app", "run"))
+        // If nothing worked before, an update may be what helps.
+        commit("csv", "v1.3.0", "src/csv.krv" to what(3))
+        korvai("app", "add", url("csv"), "--version", "v1.2.0")
+        assertContains(korvai("app", "update"), "csv v1.2.0 -> v1.3.0")
+        assertEquals("3 0", korvai("app", "run"))
     }
 
     @Test
@@ -213,8 +257,10 @@ class GitTest {
         assertEquals("korvai: getting v1.1.0 from @link\nadded link v1.1.0 0", korvai("app", "add", url("link")))
         // Hooks that somebody has for all repositories are not for these.
         file("hooks/post-checkout", "#!/bin/sh\ntouch ${dir.path}/ran").setExecutable(true)
-        file("none", "[core]\n\thooksPath = ${dir.path}/hooks\n")
-        commit("more", "v1.0.0")
+        for (hook in listOf("reference-transaction", "post-index-change")) File(dir, "hooks/post-checkout").copyTo(File(dir, "hooks/$hook")).setExecutable(true)
+        // And a library can say that its files go through a filter.
+        commit("more", "v1.0.0", ".gitattributes" to "* filter=x\n")
+        file("none", "[core]\n\thooksPath = ${dir.path}/hooks\n[filter \"x\"]\n\tsmudge = touch ${dir.path}/ran && cat\n\tprocess = touch ${dir.path}/ran\n")
         File(dir, "ran").delete()
         assertContains(korvai("app", "add", url("more")), "added more")
         assertFalse(File(dir, "ran").exists())

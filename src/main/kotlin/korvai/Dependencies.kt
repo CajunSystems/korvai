@@ -49,7 +49,7 @@ internal object Dependencies {
             val (git, library) = get(where, where) { GitSource.at(where, version) }
             name = library.name
             entry = entry(git)
-            what = "$name ${git.version ?: git.commit.take(7)}"
+            what = "$name ${git.short}"
         }
         if (name == m.name) throw Refused("the library is called $name, as is this project itself")
         write(m, ManifestText(m).put(name, entry))
@@ -68,7 +68,9 @@ internal object Dependencies {
             val old = d.git?.takeIf { names.isEmpty() || name in names } ?: continue
             val (git, library) = get(name, old.url) { newest(name, old) }
             if (library.name != name) throw Refused("$name is called ${library.name} in ${git.shown}; take it out of ${shown(m.file)}, and run korvai add ${git.url}")
-            if (git.commit != old.commit) new[name] = old to git else println("$name ${old.version ?: old.commit.take(7)} is the newest")
+            if (git.commit != old.commit) new[name] = old to git
+            else if (old.version == null) println("$name stays at ${old.short}, as no version is written there; for the newest: korvai add ${old.url}")
+            else println("$name ${old.short} is the newest")
         }
         if (new.isEmpty()) return 0
         // If it cannot be read, there is nothing to compare with, and that may be why there is an update.
@@ -76,19 +78,28 @@ internal object Dependencies {
             val project = Project.of(m)
             new.keys.associateWith { project.effects(it) }
         } catch (_: CompileErrors) {
-            emptyMap()
+            null
         }
         write(m, new.entries.fold(text) { t, (name, git) -> t.also { it.put(name, entry(git.second)) } }.text)
+        val after = try {
+            val project = Project.of(Manifest.read(m.dir))
+            new.keys.associateWith { project.effects(it).orEmpty() }
+        } catch (e: CompileErrors) {
+            if (before == null) throw e
+            // While what the errors are about is still there to be shown.
+            printErrors(e.errors)
+            write(m, text.original)
+            throw Refused("${shown(m.file)} stays as it was, as that does not work with ${new.entries.joinToString { (name, git) -> "$name ${git.second.short}" }}")
+        }
         for ((name, git) in new) {
             val (old, now) = git
             val (from, to) = listOf(old, now).map { s -> s.version?.let(GitSource::numbers) }
             // Before 1.0 the second number says it.
             val breaks = from != null && to != null && (from[0] != to[0] || to[0] == 0 && from[1] != to[1])
-            println("$name ${old.version ?: old.commit.take(7)} -> ${now.version ?: now.commit.take(7)}" + if (breaks) ", which may break programs" else "")
+            println("$name ${old.short} -> ${now.short}" + if (breaks) ", which may break programs" else "")
         }
-        val project = Project.of(Manifest.read(m.dir))
-        for (name in new.keys) {
-            val (old, now) = (before[name] ?: continue) to project.effects(name).orEmpty()
+        for ((name, now) in after) {
+            val old = before?.get(name) ?: continue
             for (module in (old.keys + now.keys).sorted()) {
                 val (a, b) = old[module] to now[module]
                 if (b == null) println("  $module: is gone")
@@ -112,10 +123,10 @@ internal object Dependencies {
 
     /** What is newer than [old], or [old] itself. */
     private fun newest(name: String, old: GitSource): GitSource {
+        val version = old.version ?: return old
         val there = GitSource.remote(old.url)
-        val version = old.version
-        // It follows what it was added as: no version, or a tag such as `stable`.
-        val numbers = version?.let(GitSource::numbers) ?: return (there[version ?: "HEAD"] ?: throw GitProblem("it has no ${version ?: "commits"} any more")).let { GitSource(old.url, it, version) }
+        // It follows what it was added as, also a tag such as `stable`.
+        val numbers = GitSource.numbers(version) ?: return GitSource(old.url, there[version] ?: throw GitProblem("it has no $version any more"), version)
         val best = there.keys.filter { GitSource.numbers(it) != null }.maxWithOrNull(compareBy(GitSource.ORDER) { GitSource.numbers(it)!! })
         if (best != null && GitSource.ORDER.compare(GitSource.numbers(best), numbers) > 0) return GitSource(old.url, there.getValue(best), best)
         there[version]?.takeIf { it != old.commit }?.let { System.err.println("korvai: $version of $name is another commit by now, ${it.take(7)}; it stays at ${old.commit.take(7)}") }
@@ -139,7 +150,7 @@ internal object Dependencies {
 
     /** The text of the manifest [m], in which libraries can be put. */
     internal class ManifestText(private val m: Manifest) {
-        private val original = Manifest.text(m.dir)
+        val original = Manifest.text(m.dir)
         private var lines: String = original.removePrefix("\uFEFF").replace("\r\n", "\n")
 
         val text: String get() = (if (original.startsWith("\uFEFF")) "\uFEFF" else "") + if ("\r\n" in original) lines.replace("\n", "\r\n") else lines
@@ -172,7 +183,8 @@ internal object Dependencies {
             }
             // It was written by people, so better no change than a wrong one.
             val after = Manifest.read(m.dir, lines)
-            check(after.libraries.keys == before.libraries.keys + name && before.libraries.all { (n, d) -> n == name || after.libraries.getValue(n).let { it.file == d.file && it.git?.url == d.git?.url } } && after.jars.keys == before.jars.keys && after.deny.keys == before.deny.keys)
+            val right = after.libraries.keys == before.libraries.keys + name && before.libraries.all { (n, d) -> n == name || after.libraries.getValue(n).let { it.file == d.file && it.git?.url == d.git?.url } } && after.jars.keys == before.jars.keys && after.deny.keys == before.deny.keys
+            if (!right) throw Refused("cannot find out how to change ${shown(m.file)}; write this below [libraries]: $value")
             return text
         }
     }

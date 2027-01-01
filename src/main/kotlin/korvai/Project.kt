@@ -303,7 +303,7 @@ internal class Project private constructor(val manifest: Manifest, private val l
 
         /** How to choose the newer one. */
         private fun newer(a: GitSource?, b: GitSource?): String {
-            val best = listOfNotNull(b, a).filter { it.version != null }.maxWithOrNull(compareBy(GitSource.ORDER) { GitSource.numbers(it.version!!) ?: listOf(-1, 0, 0) }) ?: return ""
+            val best = listOfNotNull(b, a).filter { it.version != null && it.version != GitSource.HEAD }.maxWithOrNull(compareBy(GitSource.ORDER) { GitSource.numbers(it.version!!) ?: listOf(-1, 0, 0) }) ?: return ""
             return ", such as with korvai add ${best.url} --version ${best.version}"
         }
 
