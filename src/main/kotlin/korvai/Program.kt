@@ -57,10 +57,10 @@ object Standalone {
         if (asksStatus) {
             var well = false
             exitCode { well = ClusterStatus.main(args.drop(2)) }
-            exitProcess(if (well) 0 else 1)
+            end(if (well) 0 else 1)
         }
         fun resource(name: String) = Standalone::class.java.getResource("/$name")!!.readText()
-        exitProcess(
+        end(
             exitCode {
                 val cluster = ClusterOptions()
                 var i = 0
@@ -124,8 +124,13 @@ fun exitCode(program: () -> Unit): Int {
         // `exit` has looked at it, but a program can make an `Exit` itself. A shell would see 256 as 0, so as if all went well.
         if (asks in 0..255) asks.toInt() else 1.also { System.err.println("korvai: an exit code is from 0 to 255, but this is $asks") }
     }
+    return code
+}
+
+/** Ends the process with [code], but not as if all went well if some of the output is lost. */
+internal fun end(code: Int): Nothing {
     System.out.flush()
-    return if (code == 0 && StandardOutput.failed) 1 else code
+    exitProcess(if (code == 0 && StandardOutput.failed) 1 else code)
 }
 
 /**

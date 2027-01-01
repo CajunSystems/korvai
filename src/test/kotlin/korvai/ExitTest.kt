@@ -107,5 +107,11 @@ class ExitTest : KorvaiTest() {
             assertEquals("korvai: cannot write the output: No space left on device", said())
             assertTrue(File(dir, "done").delete())
         }
+        val korvai = listOf(java, "-cp", System.getProperty("java.class.path"), "korvai.MainKt")
+        for (command in listOf(listOf("check", "--json"), listOf("why", "Files"), listOf("build", "-o", File(dir, "c.jar").path), listOf("test"))) {
+            val p = ProcessBuilder(korvai + command + short.path).redirectError(err).redirectOutput(File("/dev/full")).start()
+            assertEquals(1, p.waitFor(), command[0])
+            assertEquals("korvai: cannot write the output: No space left on device", said())
+        }
     }
 }
