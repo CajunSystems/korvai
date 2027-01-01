@@ -58,6 +58,14 @@ Reads orders as CSV, asks a server about each, no more than 20 at a time, and wr
 {{examples/fulfil.krv}}
 ```
 
+## orders-server.krv
+
+A shop that takes orders over HTTP. The shop itself knows nothing of that, and the tests need no port.
+
+```korvai
+{{examples/orders-server.krv}}
+```
+
 ## links.krv
 
 Reads a file of links and asks the servers which do not work. The tests need neither the network nor a file. [Files, HTTP and databases](calling-java.md) takes it apart.

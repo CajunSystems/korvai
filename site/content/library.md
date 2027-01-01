@@ -6,6 +6,6 @@ How to read them:
 
 - `fun List.map[A, B, e](xs: List[A], ...)` is called as a method: `xs.map { x -> ... }`.
 - `/ e` means that the function performs whatever the function it was given performs.
-- `main`, `test` and `property` have handlers for the built-in effects. A test has none for `Files`, `Http` and `Env`, and says which files, servers and arguments it means: `withFilesInMemory` or `withFilesOnDisk`, `withHttpAnswers` or `withHttpOnNetwork`, and `withEnv`. Only `main` has one for `Cluster`, and needs `--node` for it. `Network` exists only in a simulated cluster.
+- `main`, `test` and `property` have handlers for the built-in effects. A test has none for `HttpServer`, `Files`, `Http` and `Env`, and says which files, servers and arguments it means: `withFilesInMemory` or `withFilesOnDisk`, `withHttpAnswers` or `withHttpOnNetwork`, and `withEnv`. Only `main` has one for `Cluster`, and needs `--node` for it. `Network` exists only in a simulated cluster.
 
 {{library}}

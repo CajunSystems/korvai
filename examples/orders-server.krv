@@ -1,0 +1,97 @@
+// A shop that takes orders over HTTP. The tests need no port.
+//
+//   korvai run examples/orders-server.krv
+//   curl localhost:8080/orders -d '{"item": "tea", "count": 2}'
+
+fun main() = withStock(emptyMap().put("tea", 5)) { serve(8080) { request -> answer(request) } }
+
+// ---- The edge: a response for every request, whatever goes wrong ----
+
+fun answer(request: HttpRequest): HttpResponse / {Shop} = recover({ shop(request) }) {
+  e: ShopError -> match e {
+    NoSuchOrder(id) -> textResponse(404, "there is no order ${id}")
+    SoldOut(item, left) -> textResponse(409, "there are only ${left} of ${item}")
+  }
+  e: Invalid[NewOrder] -> textResponse(400, e.message)
+}
+
+fun shop(request: HttpRequest): HttpResponse / {Shop, Fail[ShopError | Invalid[NewOrder]]} =
+  match (request.method, request.path) {
+    ("POST", ["orders"]) -> jsonResponse(201, add(request.json[NewOrder]()))
+    ("GET", ["orders", id]) -> jsonResponse(200, order(id))
+    (_, ["orders", ..]) -> textResponse(405, "that is not possible here")
+    _ -> textResponse(404, "there is nothing here")
+  }
+
+// ---- The shop, which knows nothing of HTTP ----
+
+record NewOrder(item: String, count: Int) where count > 0
+record Order(id: String, item: String, count: Int)
+type ShopError = NoSuchOrder(id: String) | SoldOut(item: String, left: Int)
+type Sale = Taken(order: Order) | TooFew(left: Int)
+
+effect Shop {
+  take(item: String, count: Int): Sale
+  find(id: String): Option[Order]
+}
+
+fun add(new: NewOrder): Order / {Shop, Fail[ShopError]} = match take(new.item, new.count) {
+  Taken(order) -> order
+  TooFew(left) -> fail(SoldOut(new.item, left))
+}
+fun order(id: String): Order / {Shop, Fail[ShopError]} = find(id).orElse { fail(NoSuchOrder(id)) }
+
+// Requests are answered at the same time, but this does one thing after the other, so nobody gets the last tea twice.
+fun withStock[A, e](stock: Map[String, Int], body: () -> A / {Shop | e}): A / e = {
+  var left = stock
+  var orders: Map[String, Order] = emptyMap()
+  handle { body() } with Shop {
+    take(item, count) -> {
+      val there = left.get(item).orElse { 0 }
+      if there < count {
+        resume(TooFew(there))
+      } else {
+        val order = Order("${orders.size + 1}", item, count)
+        left = left.put(item, there - count)
+        orders = orders.put(order.id, order)
+        resume(Taken(order))
+      }
+    }
+    find(id) -> resume(orders.get(id))
+  }
+}
+
+// ---- Tests ----
+
+fun asked(method: String, url: String, body: String = ""): String / {Shop} = {
+  val response = answer(HttpRequest(method, url, body = body.toBytes))
+  "${response.status} ${response.body.toText.orElse { "" }}"
+}
+
+test "an order is there after it was taken" {
+  withStock(emptyMap().put("tea", 5)) {
+    assert(asked("GET", "/orders/1") == "404 there is no order 1")
+    assert(asked("POST", "/orders", "{\"item\": \"tea\", \"count\": 2}") == "201 {\"id\":\"1\",\"item\":\"tea\",\"count\":2}")
+    assert(asked("GET", "/orders/1") == "200 {\"id\":\"1\",\"item\":\"tea\",\"count\":2}")
+  }
+}
+
+test "what is wrong with an order" {
+  withStock(emptyMap().put("tea", 5)) {
+    assert(asked("POST", "/orders", "{\"item\": \"tea\", \"count\": 0}") == "400 does not meet count > 0")
+    assert(asked("POST", "/orders", "{\"item\": \"tea\", \"count\": 6}") == "409 there are only 5 of tea")
+    assert(asked("DELETE", "/orders/1") == "405 that is not possible here")
+    assert(asked("GET", "/") == "404 there is nothing here")
+  }
+}
+
+property "nobody gets the last tea twice" {
+  forAllSeeds(100) { seed ->
+    Runtime.deterministic(seed).run {
+      withStock(emptyMap().put("tea", 3)) {
+        val answers = par([1, 2, 3, 4, 5]) { _ -> asked("POST", "/orders", "{\"item\": \"tea\", \"count\": 1}") }
+        assert(answers.filter { a -> a.startsWith("201") }.size == 3)
+      }
+    }
+  }
+}

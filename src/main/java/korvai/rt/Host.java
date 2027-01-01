@@ -1,5 +1,7 @@
 package korvai.rt;
 
+import java.nio.ByteBuffer;
+import java.util.List;
 import korvai.Ctor;
 import korvai.EntryV;
 import korvai.Exit;
@@ -40,6 +42,14 @@ public interface Host {
 
     /** Sends the request that is the argument, and gives what came of it. It may block, and stops if it is interrupted. */
     Object http(Object[] args);
+
+    /** An {@code HttpRequest}. {@code headers} are names and values in turn. */
+    Object httpRequest(String method, String url, List<String> headers, byte[] body);
+
+    record HttpAnswer(int status, List<String> headers, ByteBuffer body) { }
+
+    /** What to send for an {@code HttpResponse}, or a {@link korvai.Panic} if that cannot be sent. */
+    HttpAnswer httpAnswer(Object response);
 
     /** The environment variable of that name as an {@code Option}. */
     Object env(String name);
