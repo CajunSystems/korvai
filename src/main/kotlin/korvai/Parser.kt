@@ -528,7 +528,10 @@ class Parser(private val toks: List<Token>) {
         }
         val closed = toks[p + 1 + inside.size].isText("]") && inside.isNotEmpty()
         val index = inside.zip(listOf(tok) + inside) { t, before -> if (before !== tok && t.pos.col > before.pos.col + before.text.length) " " + t.text else t.text }.joinToString("")
-        val fix = if (!closed) "write xs.get(i), which is an Option"
+        // `xs[1, 2]` is not for one item.
+        var depth = 0
+        val several = inside.any { t -> if (t.type == T.SYMBOL && t.text in "([{") depth++ else if (t.type == T.SYMBOL && t.text in ")]}") depth--; t.isText(",") && depth == 0 }
+        val fix = if (!closed || several) "write ${(e as? Name)?.name ?: "xs"}.get(i), which is an Option"
         else if (e is Name) "write ${e.name}.get($index), which is an Option" else "write .get($index) in place of [$index], which is an Option"
         return KorvaiError(tok.pos, "[ ] after a value is for types, and not for an item of a list or map", fix)
     }

@@ -210,8 +210,8 @@ These appear in the draft spec or in similar languages, and are not built: `Chan
 - [cluster.md]({{site}}/cluster.md): guarantees between nodes
 - [llms-full.txt]({{site}}/llms-full.txt): everything in one file
 
-To keep these rules in a project, add this page to its `AGENTS.md`, which keeps what is there:
+To keep these rules in a project, add this page to its `AGENTS.md`. This keeps what is there, and adds the page each time, so run it once:
 
 ```console skip
-$ curl -fsS {{site}}/agents.md >> AGENTS.md
+$ (echo; curl -fsS {{site}}/agents.md) >> AGENTS.md
 ```
