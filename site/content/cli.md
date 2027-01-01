@@ -65,7 +65,7 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 | `AGENTS.md` | Codex, opencode, pi and others | The guide that belongs to this `korvai` |
 | `CLAUDE.md` | Claude Code | The line `@AGENTS.md`, which includes it |
 
-- It writes between two comments, `korvai agents: begin` and `korvai agents: end`, and changes nothing outside of them. Keep your own rules there.
+- It writes between two comments, `korvai agents: begin` and `korvai agents: end`, and changes nothing outside of them. Write your own rules above or below these two: what is between them is replaced the next time.
 - Run it again after an update of `korvai`. `korvai agents --check` changes nothing, prints the names of the files that it would change, and exits with code 1 if there are any.
 - It changes neither file if one is not in UTF-8, has only one of the two comments, or has a copy of the guide that was pasted in. The exit code is then 1.
 - A `CLAUDE.md` that has the line already, or is a link to `AGENTS.md`, stays as it is.
