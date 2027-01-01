@@ -29,6 +29,7 @@ GROUPS = [
         ("cluster", "Clusters", ROOT / "docs" / "cluster.md", "Running nodes, finding actors on other nodes, and what is guaranteed."),
         ("java", "Java interop", ROOT / "docs" / "java.md", "Calling Java, and Korvai from Java: how it is declared, what is checked, and what is not built yet."),
         ("runtime", "The runtime", ROOT / "docs" / "runtime.md", "How fibers and actors run: a scheduler after Tokio's, why it is not virtual threads, and measurements."),
+        ("architecture", "The scheduler", ROOT / "docs" / "architecture.md", "How the scheduler works inside: what runs next, how fibers pause and wake, long computations, and the rules that keep it correct."),
         ("compiler", "The compiler", ROOT / "docs" / "compiler.md", "How programs become bytecode or native executables, and the limits."),
         ("spec-review", "Design notes", ROOT / "docs" / "spec-review.md", "Problems found in the draft spec, the decisions made, and what is not built yet."),
     ]),

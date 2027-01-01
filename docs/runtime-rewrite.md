@@ -7,6 +7,8 @@ the profiling notes and the Korvai benchmark program this document cites, so you
 Korvai is early, so **breaking changes are allowed**,
 to the language, the runtime and the generated code. Where a choice belongs to the maintainers, it says so (section 10).
 
+**How the scheduler is now** is in [`architecture.md`](architecture.md), which also has the rules of section 7 as they are today.
+
 ## 0. How to use this document
 
 - Read sections 1–3 for context, 4 for the design, 7 for the rules that keep it correct. Section 6 is the plan.

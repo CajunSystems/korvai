@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="kv" viewBox="0 0 760 500">
+<style>.kv text{font:14px var(--font-text,ui-sans-serif,system-ui,sans-serif)}.kv .m{font-size:13px}.kv .h{font-weight:700;font-size:15px}.kv .c{font:700 13px var(--font-code,ui-monospace,monospace)}.kv .mid{text-anchor:middle}.kv .end{text-anchor:end}.kv .dash{stroke-dasharray:5 5}.kv .bg{fill:var(--color-paper,#fdf5f3)}.kv .box{fill:var(--color-paper-2,#f6e9e6);stroke:var(--color-rule,#dccbc7)}.kv .cell{fill:var(--color-paper,#fdf5f3);stroke:var(--color-rule,#dccbc7)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#6b0f2e)}.kv .line{fill:none;stroke:var(--color-maroon,#6b0f2e);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#6b0f2e);stroke-width:2;fill:var(--color-paper,#fdf5f3)}.kv text{fill:var(--color-ink,#2d0a15)}.kv .m{fill:var(--color-muted,#6a4d55)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#fdf5f3)}@media(prefers-color-scheme:dark){.kv .bg{fill:var(--color-paper,#1a0d11)}.kv .box{fill:var(--color-paper-2,#28161b);stroke:var(--color-rule,#483238)}.kv .cell{fill:var(--color-paper,#1a0d11);stroke:var(--color-rule,#483238)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#e6ccd2)}.kv .line{fill:none;stroke:var(--color-maroon,#e6ccd2);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#e6ccd2);stroke-width:2;fill:var(--color-paper,#1a0d11)}.kv text{fill:var(--color-ink,#f2e8e5)}.kv .m{fill:var(--color-muted,#bca8ae)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#1a0d11)}}</style>
+<rect class="bg" width="760" height="500" rx="8"/>
+<rect class="hot" x="24" y="16" width="92" height="32" rx="16"/>
+<text x="70.0" y="37" class="on mid">a fiber</text>
+<rect class="hot" x="130" y="16" width="96" height="32" rx="16"/>
+<text x="178.0" y="37" class="on mid">an actor</text>
+<rect class="hot" x="240" y="16" width="124" height="32" rx="16"/>
+<text x="302.0" y="37" class="on mid">a connection</text>
+<text x="380" y="37" class="m">each is a task, without a thread</text>
+<rect class="box" x="24" y="92" width="316" height="166" rx="6"/>
+<text x="40" y="118" class="c">LiveWorker</text>
+<text x="136" y="118" class="m">a thread for each processor</text>
+<text x="40" y="152">slot</text>
+<rect class="cell" x="100" y="136" width="24" height="24" rx="4"/>
+<text x="136" y="152" class="m">the task woken last</text>
+<circle class="hot" cx="112" cy="148" r="6"/>
+<text x="40" y="190">queue</text>
+<rect class="cell" x="100" y="174" width="24" height="24" rx="4"/>
+<circle class="hot" cx="112" cy="186" r="6"/>
+<rect class="cell" x="127" y="174" width="24" height="24" rx="4"/>
+<circle class="hot" cx="139" cy="186" r="6"/>
+<rect class="cell" x="154" y="174" width="24" height="24" rx="4"/>
+<circle class="hot" cx="166" cy="186" r="6"/>
+<rect class="cell" x="181" y="174" width="24" height="24" rx="4"/>
+<circle class="hot" cx="193" cy="186" r="6"/>
+<rect class="cell" x="208" y="174" width="24" height="24" rx="4"/>
+<circle class="hot" cx="220" cy="186" r="6"/>
+<rect class="cell" x="235" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="262" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="289" y="174" width="24" height="24" rx="4"/>
+<text x="40" y="230">timers</text>
+<circle class="cell" cx="112" cy="226" r="12"/>
+<path class="line" d="M112 226V218M112 226L118 229"/>
+<text x="136" y="230" class="m">a wheel</text>
+<rect class="box" x="420" y="92" width="316" height="166" rx="6"/>
+<text x="436" y="118" class="c">LiveWorker</text>
+<text x="532" y="118" class="m">another</text>
+<text x="436" y="152">slot</text>
+<rect class="cell" x="496" y="136" width="24" height="24" rx="4"/>
+<text x="532" y="152" class="m">the task woken last</text>
+<text x="436" y="190">queue</text>
+<rect class="cell" x="496" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="523" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="550" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="577" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="604" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="631" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="658" y="174" width="24" height="24" rx="4"/>
+<rect class="cell" x="685" y="174" width="24" height="24" rx="4"/>
+<text x="436" y="230">timers</text>
+<circle class="cell" cx="508" cy="226" r="12"/>
+<path class="line" d="M508 226V218M508 226L514 229"/>
+<text x="532" y="230" class="m">a wheel</text>
+<path class="line" d="M70 48V88"/>
+<path class="line" d="M65 81L70 88L75 81"/>
+<text x="82" y="74" class="m">a wake</text>
+<path class="line" d="M344 186H416"/>
+<path class="line" d="M409 181L416 186L409 191"/>
+<text x="380" y="174" class="mid">steals half</text>
+<rect class="box" x="24" y="312" width="712" height="80" rx="6"/>
+<text x="40" y="338" class="c">Live</text>
+<text x="82" y="338" class="m">what all share</text>
+<text x="40" y="372">queue for all</text>
+<rect class="cell" x="136" y="356" width="24" height="24" rx="4"/>
+<circle class="hot" cx="148" cy="368" r="6"/>
+<rect class="cell" x="163" y="356" width="24" height="24" rx="4"/>
+<circle class="hot" cx="175" cy="368" r="6"/>
+<rect class="cell" x="190" y="356" width="24" height="24" rx="4"/>
+<circle class="hot" cx="202" cy="368" r="6"/>
+<rect class="cell" x="217" y="356" width="24" height="24" rx="4"/>
+<rect class="cell" x="244" y="356" width="24" height="24" rx="4"/>
+<rect class="cell" x="271" y="356" width="24" height="24" rx="4"/>
+<rect class="cell" x="298" y="356" width="24" height="24" rx="4"/>
+<rect class="cell" x="325" y="356" width="24" height="24" rx="4"/>
+<text x="470" y="372">asleep</text>
+<circle class="edge" cx="534" cy="368" r="11"/>
+<circle class="edge" cx="564" cy="368" r="11"/>
+<text x="594" y="372" class="m">workers without work</text>
+<path class="line" d="M150 258V308"/>
+<path class="line" d="M145 301L150 308L155 301"/>
+<text x="162" y="288" class="m">when its queue is full</text>
+<path class="line" d="M480 312V262"/>
+<path class="line" d="M475 269L480 262L485 269"/>
+<text x="492" y="288" class="m">when it has nothing, and now and then</text>
+<rect class="box" x="24" y="412" width="220" height="72" rx="6"/>
+<text x="40" y="436" class="c">Monitor</text>
+<text x="40" y="456" class="m">helps if a worker is busy</text>
+<text x="40" y="473" class="m">with one task for long</text>
+<rect class="box" x="270" y="412" width="220" height="72" rx="6"/>
+<text x="286" y="436" class="c">Driver</text>
+<text x="286" y="456" class="m">waits for sockets, on the</text>
+<text x="286" y="473" class="m">thread of a worker at rest</text>
+<rect class="box" x="516" y="412" width="220" height="72" rx="6"/>
+<text x="532" y="436" class="c">Blocking</text>
+<text x="532" y="456" class="m">threads for calls of Java</text>
+<text x="532" y="473" class="m">that may block</text>
+</svg>

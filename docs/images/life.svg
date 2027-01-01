@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="kv" viewBox="0 0 760 270">
+<style>.kv text{font:14px var(--font-text,ui-sans-serif,system-ui,sans-serif)}.kv .m{font-size:13px}.kv .h{font-weight:700;font-size:15px}.kv .c{font:700 13px var(--font-code,ui-monospace,monospace)}.kv .mid{text-anchor:middle}.kv .end{text-anchor:end}.kv .dash{stroke-dasharray:5 5}.kv .bg{fill:var(--color-paper,#fdf5f3)}.kv .box{fill:var(--color-paper-2,#f6e9e6);stroke:var(--color-rule,#dccbc7)}.kv .cell{fill:var(--color-paper,#fdf5f3);stroke:var(--color-rule,#dccbc7)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#6b0f2e)}.kv .line{fill:none;stroke:var(--color-maroon,#6b0f2e);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#6b0f2e);stroke-width:2;fill:var(--color-paper,#fdf5f3)}.kv text{fill:var(--color-ink,#2d0a15)}.kv .m{fill:var(--color-muted,#6a4d55)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#fdf5f3)}@media(prefers-color-scheme:dark){.kv .bg{fill:var(--color-paper,#1a0d11)}.kv .box{fill:var(--color-paper-2,#28161b);stroke:var(--color-rule,#483238)}.kv .cell{fill:var(--color-paper,#1a0d11);stroke:var(--color-rule,#483238)}.kv .hot{fill:var(--color-gold,#f2b134)}.kv .dark{fill:var(--color-maroon,#e6ccd2)}.kv .line{fill:none;stroke:var(--color-maroon,#e6ccd2);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.kv .edge{stroke:var(--color-maroon,#e6ccd2);stroke-width:2;fill:var(--color-paper,#1a0d11)}.kv text{fill:var(--color-ink,#f2e8e5)}.kv .m{fill:var(--color-muted,#bca8ae)}.kv .on{fill:var(--color-on-gold,#2d0a15)}.kv .rev{fill:var(--color-paper,#1a0d11)}}</style>
+<rect class="bg" width="760" height="270" rx="8"/>
+<rect class="edge" x="24" y="112" width="100" height="40" rx="20"/>
+<text x="74.0" y="137" class="c mid">IDLE</text>
+<rect class="edge" x="228" y="112" width="128" height="40" rx="20"/>
+<text x="292.0" y="137" class="c mid">SCHEDULED</text>
+<rect class="hot" x="468" y="112" width="120" height="40" rx="20"/>
+<text x="528.0" y="137" class="on c mid">RUNNING</text>
+<rect class="edge" x="660" y="112" width="80" height="40" rx="20"/>
+<text x="700.0" y="137" class="c mid">DONE</text>
+<rect class="edge" x="468" y="206" width="120" height="40" rx="20"/>
+<text x="528.0" y="231" class="c mid">NOTIFIED</text>
+<path class="line" d="M124 132H224"/>
+<path class="line" d="M217 127L224 132L217 137"/>
+<text x="174" y="122" class="m mid">a wake</text>
+<path class="line" d="M356 132H464"/>
+<path class="line" d="M457 127L464 132L457 137"/>
+<text x="410" y="152" class="m mid">a worker takes it</text>
+<path class="line" d="M588 132H656"/>
+<path class="line" d="M649 127L656 132L649 137"/>
+<text x="622" y="122" class="m mid">over</text>
+<path class="line" d="M500 112C480 66 340 66 312 108"/>
+<path class="line" d="M307 101L312 108L317 101"/>
+<text x="406" y="66" class="m mid">lets others go first</text>
+<path class="line" d="M540 112C520 6 110 6 74 108"/>
+<path class="line" d="M69 101L74 108L79 101"/>
+<text x="306" y="26" class="m mid">has to wait</text>
+<path class="line" d="M528 152V202"/>
+<path class="line" d="M523 195L528 202L533 195"/>
+<text x="540" y="182" class="m">a wake</text>
+<path class="line" d="M468 226H330C300 226 292 200 292 156"/>
+<path class="line" d="M287 163L292 156L297 163"/>
+<text x="384" y="246" class="m mid">then it runs again</text>
+</svg>
