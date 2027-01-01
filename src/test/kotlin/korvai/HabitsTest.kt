@@ -17,6 +17,7 @@ class HabitsTest : KorvaiTest() {
             "xs[0]" to "write xs.get(0), which is an Option",
             "xs[i]" to "write xs.get(i), which is an Option",
             "xs[i + 1]" to "write xs.get(i + 1), which is an Option",
+            "xs[Int.max]" to "write xs.get(Int.max), which is an Option",
             "xs[-1]" to "write xs.get(-1), which is an Option",
             "m[\"a\"]" to "write m.get(\"a\"), which is an Option",
             "xs.reverse[i]" to "write .get(i) in place of [i], which is an Option",
@@ -33,7 +34,7 @@ class HabitsTest : KorvaiTest() {
 
     @Test
     fun `a program that is not finished is an error and no crash`() {
-        for (line in listOf("val v = xs[i + 1]", "val v = xs[[1, 2].size]", "println(\"\${xs[0]}\")", "for (x in xs) { () }", "fn(x) x", "match xs { [x, ...r] -> 1 }", "val v: List<Int> = (1, 2).0", "xs += 1")) {
+        for (line in listOf("val v = xs[i + 1]", "val v = xs[[1, 2].size]", "val v = xs[Int.max]", "println(\"\${xs[0]}\")", "for (x in xs) { () }", "fn(x) x", "match xs { [x, ...r] -> 1 }", "val v: List<Int> = (1, 2).0", "xs += 1")) {
             val src = "fun main() = {\n  $line"
             for (n in 1..src.length) assertFailsWith<CompileErrors>(src.take(n)) { Korvai.load("test.krv", src.take(n)) }
         }
@@ -71,6 +72,7 @@ class HabitsTest : KorvaiTest() {
             "val v = xs + xs" to "write xs.concat(ys), or xs.prepend(x) for one item",
             "val v = xs.sortByDescending { x -> x }" to Habits.METHODS.getValue("sortedBy").second,
             "val v = xs.first.getOrElse(0)" to Habits.METHODS.getValue("getOrElse").second,
+            "val v = xs.sorted" to "write sort",
             "val v = xs.length" to "write size",
             "val v = (1, 2)._1" to Habits.TUPLE,
             "val v = (1, 2).0" to Habits.TUPLE,

@@ -38,7 +38,8 @@ internal object Habits {
 
     /** Methods of other languages: the one that a value may have here, and how to write it. */
     val METHODS: Map<String, Pair<String, String>> = buildMap {
-        for (n in listOf("sortWith", "sortByDescending", "sortedBy", "sortedWith", "sorted")) put(n, "sortBy" to "write sortBy { x -> ... }, which gives what to sort by; for the largest number first, -x")
+        for (n in listOf("sortWith", "sortByDescending", "sortedBy", "sortedWith")) put(n, "sortBy" to "write sortBy { x -> ... }, which gives what to sort by; for the largest number first, -x")
+        put("sorted", "sort" to "write sort")
         for (n in listOf("getOrElse", "getOrDefault", "unwrapOr", "unwrap_or", "orDefault")) put(n, "orElse" to "write orElse { ... }, whose block only runs for None")
         for (n in listOf("day", "days")) put(n, "hours" to "write 24.hours for one, or date.plusDays(1)")
         for (n in listOf("length", "len")) put(n, "size" to "write size")

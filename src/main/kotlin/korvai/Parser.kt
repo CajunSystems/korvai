@@ -502,7 +502,7 @@ class Parser(private val toks: List<Token>) {
     }
 
     /** Whether the `[` here can have types in it. A row does not begin one: functions find out their rows themselves. */
-    private fun atTypeArgs() = toks[p + 1].let { it.type == T.UPPER || it.isText("(") || it.isText("{") || it.isText("]") || it.type == T.LOWER && it.text == "_" }
+    private fun atTypeArgs() = toks[p + 1].let { it.type == T.UPPER && !toks[p + 2].isText(".") || it.isText("(") || it.isText("{") || it.isText("]") || it.type == T.LOWER && it.text == "_" }
 
     /** For `xs[0]`, with [e] before the `[`. */
     private fun notAnIndex(e: Expr): KorvaiError {
