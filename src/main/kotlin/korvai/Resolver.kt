@@ -52,8 +52,19 @@ class Module(
     /** Built-in methods by receiver type and name. */
     val methods = HashMap<String, FunDecl>()
 
-    /** The functions and vals that each declaration of this module refers to, and the checks of constructors with rules. */
+    /** What each declaration of this module refers to, but not the types that it only names. The checker adds the rules that it finds by type. */
     val uses = HashMap<Decl, LinkedHashSet<Decl>>()
+
+    /** Those of [uses] that are not only in a function that the declaration makes, so that it needs them as soon as it is evaluated. */
+    val needs = HashMap<Decl, LinkedHashSet<Decl>>()
+
+    /**
+     * The vals in the order in which they are evaluated: after those that they use, also in functions that they call. They have no
+     * effects, so nobody can see it. Those that use each other can still work, if that is in functions that are called later.
+     */
+    val vals by lazy {
+        components(decls, uses).flatMap { group -> components(group.filterIsInstance<ValDecl>(), needs).flatten() }.map { it as ValDecl }
+    }
 
     /** Constructors that two imported types share, with both types. */
     private val clashes = HashMap<String, Pair<CtorDecl, CtorDecl>>()
@@ -151,6 +162,7 @@ class Resolver(private val module: Module) {
             else if (d is FunDecl && d.receiver != null && module.parent != null)
                 error(d.pos, "write fun ${d.name}(...), whose first parameter is of type ${d.receiver}; any function can be called as a method of its first argument")
             module.uses[d] = LinkedHashSet()
+            module.needs[d] = LinkedHashSet()
             when (d) {
             is FunDecl -> params(d.params, null).let { s -> d.body?.let { expr(it, s) } }
             is ValDecl -> d.value?.let { expr(it, Scope(null)) }
@@ -159,6 +171,11 @@ class Resolver(private val module: Module) {
             is EffectDecl -> d.ops.forEach { params(it.params, null) }
             is CtorDecl -> Unit
             }
+        }
+        for (group in components(module.decls.filterIsInstance<ValDecl>(), module.needs)) {
+            val d = group.first() as ValDecl
+            if (group.size > 1) error(d.pos, "${group.joinToString(" and ") { "'${(it as ValDecl).name}'" }} need each other, so none of them can have its value first")
+            else if (d in module.needs.getValue(d)) error(d.pos, "'${d.name}' needs its own value before it has one")
         }
         return errors.distinctBy { it.pos to it.msg }.sortedWith(compareBy({ it.pos.line }, { it.pos.col }))
     }
@@ -202,8 +219,12 @@ class Resolver(private val module: Module) {
 
     private fun used(d: Decl): Target {
         module.uses.getValue(current) += d
+        if (lambdas == 0) module.needs.getValue(current) += d
         return DeclTarget(d)
     }
+
+    /** How many functions without a name this is in. */
+    private var lambdas = 0
 
     /** Only where a value's type is known can it become JSON, so for a function that takes [JSON_OF_ANY] that happens at its call. */
     private fun json(e: Call) {
@@ -234,7 +255,11 @@ class Resolver(private val module: Module) {
                 json(e)
             }
             is Select -> select(e, s, isCall = false)
-            is Lambda -> expr(e.body, params(e.params, Scope(s).also { it.isFunction = true }))
+            is Lambda -> {
+                lambdas++
+                expr(e.body, params(e.params, Scope(s).also { it.isFunction = true }))
+                lambdas--
+            }
             is Block -> block(e, Scope(s))
             is If -> {
                 expr(e.cond, s)
@@ -276,6 +301,8 @@ class Resolver(private val module: Module) {
             s.find(e.name) != null -> LocalTarget
             e.name[0].isUpperCase() -> ctor(e.name, e.pos)?.let { c ->
                 c.check?.let(::used)
+                // It may leave out fields, whose defaults are in the type.
+                module.uses.getValue(current) += c.type
                 DeclTarget(c)
             } ?: global()
             else -> global()
@@ -299,6 +326,8 @@ class Resolver(private val module: Module) {
 
     private fun target(op: OpDecl): OpTarget {
         if (op.name == "args" && op.effect === (module.parent ?: module).effects["Env"]) module.readsArgs = true
+        // It may leave out arguments, whose defaults are in the effect.
+        module.uses.getValue(current) += op.effect
         return OpTarget(op)
     }
 
@@ -423,4 +452,37 @@ class Resolver(private val module: Module) {
         val JSON_OF_ANY = setOf("httpPostJson", "httpPutJson", "jsonResponse")
         const val RESUME_TAKEN = "'resume' is what a handler clause goes on with, so nothing else in it can have that name"
     }
+}
+
+/** Groups those of [ds] that use each other, and has each group after all that it uses (Tarjan). Otherwise they stay in their order. */
+fun components(ds: List<Decl>, uses: Map<Decl, Set<Decl>>): List<List<Decl>> {
+    val todo = ds.toSet()
+    val index = HashMap<Decl, Int>()
+    val low = HashMap<Decl, Int>()
+    val stack = ArrayList<Decl>()
+    val onStack = HashSet<Decl>()
+    val out = ArrayList<List<Decl>>()
+    fun visit(d: Decl) {
+        index[d] = index.size
+        low[d] = index.getValue(d)
+        stack += d
+        onStack += d
+        for (u in uses[d].orEmpty()) if (u in todo) {
+            if (u !in index) {
+                visit(u)
+                low[d] = minOf(low.getValue(d), low.getValue(u))
+            } else if (u in onStack) low[d] = minOf(low.getValue(d), index.getValue(u))
+        }
+        if (low[d] == index[d]) {
+            val group = ArrayList<Decl>()
+            do {
+                val u = stack.removeAt(stack.size - 1)
+                onStack -= u
+                group += u
+            } while (u !== d)
+            out += group.reversed()
+        }
+    }
+    ds.forEach { if (it !in index) visit(it) }
+    return out
 }

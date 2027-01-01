@@ -1,9 +1,15 @@
 package korvai
 
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.OutputStream
 import java.io.PrintStream
 import java.lang.invoke.MethodHandles
 import java.lang.reflect.InvocationTargetException
+import java.nio.file.Files
+import java.nio.file.Path
 import korvai.rt.Native
 import kotlin.system.exitProcess
 
@@ -45,15 +51,16 @@ object Standalone {
     fun main(args: Array<String>) {
         // For containers, which have the jar but not the korvai command.
         val asksStatus = args.take(2) == listOf("cluster", "status")
+        StandardOutput.install()
         fixOutput(always = asksStatus && "--json" in args)
         requireJdk()
         if (asksStatus) {
             var well = false
             exitCode { well = ClusterStatus.main(args.drop(2)) }
-            exitProcess(if (well) 0 else 1)
+            end(if (well) 0 else 1)
         }
         fun resource(name: String) = Standalone::class.java.getResource("/$name")!!.readText()
-        exitProcess(
+        end(
             exitCode {
                 val cluster = ClusterOptions()
                 var i = 0
@@ -117,8 +124,45 @@ fun exitCode(program: () -> Unit): Int {
         // `exit` has looked at it, but a program can make an `Exit` itself. A shell would see 256 as 0, so as if all went well.
         if (asks in 0..255) asks.toInt() else 1.also { System.err.println("korvai: an exit code is from 0 to 255, but this is $asks") }
     }
-    System.out.flush()
     return code
+}
+
+/** Ends the process with [code], but not as if all went well if some of the output is lost. */
+internal fun end(code: Int): Nothing {
+    System.out.flush()
+    exitProcess(if (code == 0 && StandardOutput.failed) 1 else code)
+}
+
+/**
+ * The standard output of the process, which says so when nobody gets it. A [PrintStream] keeps that to itself, so a program would go
+ * on for ever after `| head` has seen enough, and one whose disk is full would seem to have done all that it should.
+ */
+internal object StandardOutput : OutputStream() {
+    private val out = FileOutputStream(FileDescriptor.out)
+
+    /** What was to be written is lost. */
+    @Volatile var failed = false
+        private set
+
+    fun install() = System.setOut(PrintStream(this, false, System.out.charset()))
+
+    override fun write(b: Int) = write(byteArrayOf(b.toByte()))
+    override fun write(b: ByteArray, off: Int, len: Int) = try {
+        out.write(b, off, len)
+    } catch (e: IOException) {
+        // As for any other program, which gets the signal SIGPIPE for it. No `finally` block runs, as with that.
+        if (isPipe()) exitProcess(128 + 13)
+        // A service should survive this. It may well get room again.
+        if (!failed) System.err.println("korvai: cannot write the output: ${e.message}")
+        failed = true
+    }
+
+    /** A pipe or a socket, which only fails if nobody reads it any more. The message of the error is in the language of the system. */
+    private fun isPipe() = try {
+        (Files.getAttribute(Path.of("/dev/stdout"), "unix:mode") as Int and 0xf000).let { it == 0x1000 || it == 0xc000 }
+    } catch (_: Exception) {
+        false
+    }
 }
 
 /** [modules] starts with the prelude. */

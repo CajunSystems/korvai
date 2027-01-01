@@ -103,6 +103,14 @@ class Library(prelude: List<Ctor>) {
                 throw Panic("the pattern ${brief(pattern, true)} makes no sense: ${e.message}", pos)
             }
         },
+        "String.isPattern" to Simple { a, pos ->
+            try {
+                TextPattern.of(string(a[0], pos))
+                true
+            } catch (_: BadPattern) {
+                false
+            }
+        },
         "String.isEmail" to Simple { a, pos -> string(a[0], pos).let { it.length <= 254 && EMAIL.matches(it) } },
         "String.isUrl" to Simple { a, pos -> isUrl(string(a[0], pos)) },
         "String.isUuid" to Simple { a, pos -> UUID.matches(string(a[0], pos)) },

@@ -78,7 +78,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
     init {
         val modules = inOrder(main, prelude)
         natives.running {
-            for (m in modules) for (d in m.decls) if (d is ValDecl && (budget == null || d in budget.vals)) {
+            for (m in modules) for (d in m.vals) if (budget == null || d in budget.vals) {
                 globals[d] = (if (d.value == null) natives.externVal(d.name) else natives.root(Closure(emptyList(), d.value, null), d.pos))!!
             }
         }

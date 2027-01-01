@@ -119,7 +119,8 @@ ok    runs out of coffee
 - `ask` fails with `TimedOut` or `Gone(reason)`; `sendWithin` fails with `Timeout`. `lookup` gives `Found(ref)`, `NotFound` or `OtherType(node)`.
 - `par(xs, { x -> ... }, atMost = 20)` runs no more than 20 at the same time. Use it for requests, files and databases. Without `atMost` all run at once.
 - `timeout(d) { ... }` gives an `Option` and doesn't fail. `race([{ ... }, { ... }])` goes to the first function to end, also if it fails.
-- `recover` doesn't catch panics, such as division by zero. Check before dividing.
+- `recover` doesn't catch panics, such as division by zero. Check before dividing. What is known to go wrong does not compile: `n / 0`, `text.matches("(a")`, `exit("no", 256)`, also with a `val` that is such a constant.
+- Top-level `val`s can use each other in any order, as functions can.
 - In `forAllSeeds`, make up inputs with `Gen.int(from, to)`, `Gen.bool()`, `Gen.oneOf(xs)`, `Gen.string(max)` and `Gen.list(max) { ... }`, not with `Random`: a failure is then reported with the simplest inputs.
 - Don't `sleep` in tests to wait for something. Use `Runtime.deterministic(seed).run { }`, where time is virtual.
 
@@ -183,6 +184,7 @@ Declare what you call, with Korvai types; [calling-java.md]({{site}}/calling-jav
 
 - Every such function has `Blocking` in its row, or `Java` if it never waits for anything: `korvai check` allows that for classes like `Math`, `String`, `StringBuilder`, collections and `java.time`. It also has `Fail[JavaError]` if the method throws a checked exception. No type parameters and no other effects.
 - A result that can be `null` is an `Option`. Without it, `null` is a panic.
+- A number that is too large for an `int` is a `JavaError` if the function has `Fail[JavaError]`, and a panic if not.
 - Only `Int`, `Double`, `Boolean`, `String`, `Duration`, `Bytes`, `Unit`, `Option`, `List`, `Map` and `extern` types go in and out. No functions, records or tuples.
 - For a library, give every command `--class-path` with its jar and those of what it needs: `korvai check --class-path 'lib/*' app.krv`.
 - `Java` and `Blocking` cannot be handled, and a deterministic run cannot call Java. Put it behind an effect of your own, which tests handle.

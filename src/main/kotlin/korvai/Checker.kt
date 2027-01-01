@@ -64,10 +64,14 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             else -> Unit
         }
         val (known, inferred) = m.decls.filter { it is FunDecl || it is ValDecl }.partition(::declareSignature)
-        for (group in components(inferred)) inferGroup(group)
+        for (group in components(inferred, module.uses)) inferGroup(group)
         for (d in known) checkKnown(d)
-        for (d in m.decls) if (d is TypeDecl) checkDefaults(d) else if (d is EffectDecl) checkDefaults(d)
+        for (d in m.decls) {
+            current = d
+            if (d is TypeDecl) checkDefaults(d) else if (d is EffectDecl) checkDefaults(d)
+        }
         for (t in m.tests) {
+            current = t
             val not = if (m.name.isEmpty()) denied else emptySet()
             infer(t.body, Env(null), Allowed(without(not, defaults()), "a test", not, place(t, "the test")))
             finish()
@@ -262,7 +266,11 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         }
     }
 
+    /** The declaration that is being checked. */
+    private lateinit var current: Decl
+
     private fun checkKnown(d: Decl) {
+        current = d
         if (d is ValDecl) {
             if (d.value != null) value(d)
         } else if (d is FunDecl) {
@@ -330,11 +338,14 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 
         unsettled = group.flatMap { d -> funs[d]?.type?.let { it.params + it.result } ?: listOf(vals.getValue(d)) }
         circle = group.filter { it is FunDecl && it.result == null && it.row == null }.associateWith { funs.getValue(it).type.row }
-        for (d in group) if (d is FunDecl) {
-            val s = funs.getValue(d)
-            checkParamDefaults(d.params, s.type.params, scopes.getValue(d))
-            body(d, d.body!!, s.type, scopes.getValue(d))
-        } else value(d as ValDecl)
+        for (d in group) {
+            current = d
+            if (d is FunDecl) {
+                val s = funs.getValue(d)
+                checkParamDefaults(d.params, s.type.params, scopes.getValue(d))
+                body(d, d.body!!, s.type, scopes.getValue(d))
+            } else value(d as ValDecl)
+        }
         finish(inferring = true)
         unsettled = emptyList()
         circle = emptyMap()
@@ -379,39 +390,6 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             if (tail is Var) tail.link = REmpty
             ls.forEach { l -> l.args.forEach(::close) }
         }
-    }
-
-    /** Groups declarations that depend on each other, dependencies first (Tarjan). */
-    private fun components(ds: List<Decl>): List<List<Decl>> {
-        val todo = ds.toSet()
-        val index = HashMap<Decl, Int>()
-        val low = HashMap<Decl, Int>()
-        val stack = ArrayList<Decl>()
-        val onStack = HashSet<Decl>()
-        val out = ArrayList<List<Decl>>()
-        fun visit(d: Decl) {
-            index[d] = index.size
-            low[d] = index.getValue(d)
-            stack += d
-            onStack += d
-            for (u in module.uses.getValue(d)) if (u in todo) {
-                if (u !in index) {
-                    visit(u)
-                    low[d] = minOf(low.getValue(d), low.getValue(u))
-                } else if (u in onStack) low[d] = minOf(low.getValue(d), index.getValue(u))
-            }
-            if (low[d] == index[d]) {
-                val group = ArrayList<Decl>()
-                do {
-                    val u = stack.removeAt(stack.size - 1)
-                    onStack -= u
-                    group += u
-                } while (u !== d)
-                out += group.reversed()
-            }
-        }
-        ds.forEach { if (it !in index) visit(it) }
-        return out
     }
 
     private fun checkMain(d: Decl) {
@@ -667,7 +645,10 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     // ---- Environments ----
 
     /** A `var` has a [label]. While tracing, [values] is where the expressions are that it can have the value of. */
-    private class Local(val type: Ty, val mutable: Boolean, val fiber: Int, val values: MutableList<Trace.Span>, val label: VarLabel?)
+    private class Local(val type: Ty, val mutable: Boolean, val fiber: Int, val values: MutableList<Trace.Span>, val label: VarLabel?) {
+        /** See [constant]. */
+        var constant: Any? = null
+    }
 
     /** [fiber] counts the `fork`s and `spawn`s between here and the top of the function. */
     private class Env(val parent: Env?, val types: Map<String, Ty> = parent?.types ?: emptyMap(), val fiber: Int = parent?.fiber ?: 0) {
@@ -1575,7 +1556,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                     val start = at.traced
                     check(s.value, t, env, at)
                     pattern(s.pattern, t, env, s.mutable, at.place?.since(start))
-                    if (s.mutable) at = around.with(env.labels)
+                    if (s.mutable) at = around.with(env.labels) else (s.pattern as? VarPat)?.let { env.find(it.name)!!.constant = constant(s.value, env) }
                     if (s.pattern !is VarPat) Exhaustive().missing(listOf(s.pattern))?.let { error(s.pattern.pos, "this pattern does not match $it; use match") }
                 }
                 is Assign -> env.find(s.name)!!.let { v ->
@@ -1649,6 +1630,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         }
         val t = infer(e.left, env, at)
         val r = infer(e.right, env, at)
+        if ((e.op == "/" || e.op == "%") && constant(e.right, env) == 0L) error(e.pos, "division by zero")
         val p = TypePrinter()
         if (isCon(t, "Duration") && (e.op == "*" || e.op == "/")) {
             if (!unify(r, int)) error(e.pos, "'${e.op}' takes a Duration and an Int, but found ${p.show(t)} and ${p.show(r)}")
@@ -1804,7 +1786,13 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         e.member = FunMember(target)
         val (type, c) = callee(target, e.name, e.typeArgs, env, at, e.pos)
         e.vars = c?.vars
-        if (c != null && JSON.any { prelude.methods[it] === c.decl }) later += { shape(e, c.vars!!.values.first()) }
+        if (c != null && JSON.any { prelude.methods[it] === c.decl }) {
+            val by = current
+            later += {
+                shape(e, c.vars!!.values.first())
+                module.uses.getValue(by) += e.checks
+            }
+        }
         if (c != null && ERRORS.any { prelude.methods[it] === c.decl }) later += { errorType(e, c.vars!!.values.first(), c.vars.values.last()) }
         if (c != null) return Callee(c.name, c.type, c.params, c.decl, self)
         return (prune(type!!) as? TFun)?.let { Callee(e.name, it, null, null, self) }
@@ -1898,12 +1886,33 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         }
     }
 
-    /** Finds mistakes in a pattern or time zone that is written in the call [e] of [method]. */
-    private fun written(e: Call, method: Any?) {
-        val name = WRITTEN.keys.firstOrNull { prelude.methods[it] === method } ?: return
-        val parameter = WRITTEN.getValue(name)
-        val text = (e.args.firstOrNull { it.name == parameter } ?: e.args.lastOrNull { it.name == null })?.value as? Lit ?: return
-        val value = text.value as? String ?: return
+    /** The value of [e] if it is a number or text that is known here, maybe under a name. */
+    private fun constant(e: Expr, env: Env): Any? = when (e) {
+        is Lit -> e.value
+        is Unary -> if (e.op == "-") (constant(e.operand, env) as? Long)?.let { -it } else null
+        is Name -> if (e.target == LocalTarget) env.find(e.name)?.constant else ((e.target as? DeclTarget)?.decl as? ValDecl)?.let { d ->
+            // Null while it is looked for, as vals can go round in a circle.
+            if (d !in constants) {
+                constants[d] = null
+                constants[d] = d.value?.let { constant(it, Env(null)) }
+            }
+            constants[d]
+        }
+        else -> null
+    }
+    private val constants = HashMap<ValDecl, Any?>()
+
+    /** Finds mistakes in a pattern, time zone or exit code that is known where [method] is called by [e]. */
+    private fun known(e: Call, method: Any?, env: Env) {
+        if (method === prelude.values["exit"]) {
+            val code = e.args.firstOrNull { it.name == "code" } ?: e.args.getOrNull(1)?.takeIf { it.name == null } ?: return
+            (constant(code.value, env) as? Long)?.let { if (it !in 0..255) error(code.value.pos, "an exit code is from 0 to 255, but this is $it") }
+            return
+        }
+        val name = KNOWN.keys.firstOrNull { prelude.methods[it] === method } ?: return
+        val parameter = KNOWN.getValue(name)
+        val text = (e.args.firstOrNull { it.name == parameter } ?: e.args.lastOrNull { it.name == null })?.value ?: return
+        val value = constant(text, env) as? String ?: return
         try {
             when {
                 parameter == "zone" -> if (Dates.zone(value) == null) error(text.pos, Dates.noZone(value), "write one such as \"Europe/Paris\" or \"UTC\"")
@@ -1943,7 +1952,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             e.args.forEach { infer(it.value, env, at) }
             return Var(false)
         }
-        written(e, c.decl)
+        known(e, c.decl, env)
         // A function can be called from a scope. These two are not, and what they pass to others is a function.
         prelude.effects["Fiber"]?.let { fiber ->
             if (c!!.decl === fiber.op("fork") && fiber !in at.handled && (at.owner == "'main'" || at.owner == "a test"))
@@ -2269,8 +2278,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         /** Those that have a method `any`. */
         val WITH_ANY = listOf("Invalid", "Problem")
 
-        /** The methods whose last parameter, which is this one, is checked if it is written in the call. */
-        val WRITTEN = mapOf(
+        /** The methods whose last parameter, which is this one, is checked if it is known at the call. */
+        val KNOWN = mapOf(
             "String.matches" to "pattern", "String.toDate" to "pattern", "Date.format" to "pattern", "Instant.toDate" to "zone", "Instant.toTime" to "zone", "Date.at" to "zone",
         )
 

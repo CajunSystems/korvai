@@ -382,14 +382,15 @@ internal fun replace(f: File, text: String) {
 }
 
 fun main(args: Array<String>) {
+    StandardOutput.install()
     fixOutput(always = "--json" in args && args[0] != "run")
     requireJdk()
     if (args.take(2) == listOf("cluster", "status")) {
         var well = false
         exitCode { well = ClusterStatus.main(args.drop(2)) }
-        exitProcess(if (well) 0 else 1)
+        end(if (well) 0 else 1)
     }
-    if (args.firstOrNull() == "fmt") exitProcess(fmt(args.drop(1)))
+    if (args.firstOrNull() == "fmt") end(fmt(args.drop(1)))
     val options = try {
         options(args)
     } catch (e: Panic) {
@@ -422,12 +423,11 @@ fun main(args: Array<String>) {
                 System.err.println("korvai: ${e.msg}")
                 exitProcess(2)
             }
-            System.out.flush()
-            exitProcess(0)
+            end(0)
         }
         val module = Korvai.load(options.file, source, options.deny, options.libraries, sources)
         when (options.command) {
-            "run" -> exitProcess(exitCode {
+            "run" -> end(exitCode {
                 // Before it has done half of its work. In tests the calls may well be handled, so there each says it for itself.
                 if (isNative) inOrder(module, Korvai.prelude).firstNotNullOfOrNull { m -> m.decls.firstNotNullOfOrNull { (it as? FunDecl)?.java?.call } }?.let {
                     throw Panic("${it.unloaded}; build the program with korvai build, or run it with a korvai that runs on a JVM", null)
@@ -458,6 +458,5 @@ fun main(args: Array<String>) {
         if (options.json) printJson(e.errors) else printErrors(e.errors)
         false
     }
-    System.out.flush()
-    exitProcess(if (ok) 0 else 1)
+    end(if (ok) 0 else 1)
 }

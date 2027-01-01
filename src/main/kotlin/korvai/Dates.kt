@@ -49,6 +49,14 @@ class Dates(private val library: Library) {
     fun natives(): Map<String, Simple> = mapOf(
         "isDay" to Simple { a, pos -> isDate(int(a[0], pos), int(a[1], pos), int(a[2], pos)) },
         "String.toDate" to Simple { a, pos -> library.option(read(string(a[0], pos), pattern(string(a[1], pos), true, pos))) },
+        "String.isDatePattern" to Simple { a, pos ->
+            try {
+                DatePattern.of(string(a[0], pos), true)
+                true
+            } catch (_: BadPattern) {
+                false
+            }
+        },
         "String.toTime" to Simple { a, pos -> library.option(read("Time", string(a[0], pos))) },
         "String.toInstant" to Simple { a, pos -> library.option(read("Instant", string(a[0], pos))) },
         "String.isTimeZone" to Simple { a, pos -> zone(string(a[0], pos)) != null },

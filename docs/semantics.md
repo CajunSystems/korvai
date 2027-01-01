@@ -23,7 +23,8 @@ This page is for looking things up. The [language tour](https://cajunsystems.git
 
 ## What a row leaves out
 
-No row means that a function performs no effects. A panic is not an effect, since it is a bug, so no row tells of it.
+No row means that a function performs no effects. A top-level `val` never has one, so nobody can see when it is evaluated, and it can use those further down.
+Those that need each other's value are an error where the `val`s themselves show it. If they only do so in a function or a lambda, which may run later or never, it is a panic when it happens. A panic is not an effect, since it is a bug, so no row tells of it.
 
 A `var` that a function uses only inside itself is nobody else's business, so no row tells of that either. A function value that uses a `var` from
 outside is another matter: it can remember something from one call to the next, so the same argument can give another result. Its row has the

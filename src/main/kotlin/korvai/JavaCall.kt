@@ -106,7 +106,13 @@ class JavaCall(val encoded: String) {
     /** Why a native `korvai` does not call it. */
     val unloaded get() = "'$function' calls Java, and a native korvai cannot load classes"
 
-    /** What Java gets for [args]. [libraries] has the classes that are not the JDK's, and [option] makes an `Option` of what can be null. */
+    /** What a program gets for a number that the other side has no room for is the same as for what Java itself throws then. */
+    private fun tooLarge(message: String, at: Pos) = if (fails) ArithmeticException(message) else Panic(message, at)
+
+    /**
+     * What Java gets for [args], or throws what [failure] takes if one of them is too large. [libraries] has the classes that are not the
+     * JDK's, and [option] makes an `Option` of what can be null.
+     */
     fun given(args: Array<Any?>, libraries: LibraryLoader?, option: (Any?) -> Any?, pos: Pos): Array<Any?> {
         val r = try {
             ready(libraries)
@@ -187,7 +193,7 @@ class JavaCall(val encoded: String) {
     }
 
     private fun number(param: String, type: String, min: Int, max: Int, make: (Long) -> Any) = Conversion { v, _, at ->
-        if (v as Long !in min.toLong()..max.toLong()) throw Panic("'$function' got $v for '$param', which is not in the range of Java's $type", at)
+        if (v as Long !in min.toLong()..max.toLong()) throw tooLarge("'$function' got $v for '$param', which is not in the range of Java's $type", at)
         make(v)
     }
 
@@ -202,7 +208,7 @@ class JavaCall(val encoded: String) {
             try {
                 (v as? Duration)?.let { DurationV(it.toNanos()) }
             } catch (_: ArithmeticException) {
-                throw Panic("'$function' got a Duration of $v from $name, which is too long", at)
+                throw tooLarge("'$function' got a Duration of $v from $name, which is too long", at)
             }
         }
         'Y' -> result("Bytes") { v, _, _ -> (v as? ByteArray)?.let { BytesV(it.clone()) } }

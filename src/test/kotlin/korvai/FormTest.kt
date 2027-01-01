@@ -84,7 +84,8 @@ class FormTest : KorvaiTest() {
             assertTrue(e.endsWith(" this pattern makes no sense: it has a ( without a )"), e)
         }
         assertEquals("true", main("val p = \"a+\"\nprintln(\"aa\".matches(p).toString)"))
-        assertEquals("the pattern \"(a\" makes no sense: it has a ( without a )", panic("val p = \"(a\"\nprintln(\"aa\".matches(p).toString)"))
+        assertEquals("the pattern \"(a\" makes no sense: it has a ( without a )", panic("val p = \"(\" + \"a\"\nprintln(\"aa\".matches(p).toString)"))
+        assertEquals("[true, true, false, false, false]", main("println([\"[a-z]+\", \"\", \"(a\", \"a{2,1}\", \"a**\"].map({ p -> p.isPattern }).toString)"))
     }
 
     // ---- Ready-made ones ----

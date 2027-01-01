@@ -176,6 +176,8 @@ private class RandomHandlers(seed: Int) {
               val it = $body
               println("= ${'$'}{it}")
             }
+            // To divide by, as it does not compile with a 0. It is as long, for the columns in what is expected.
+            val o = [].size
         """
     }
 
@@ -214,7 +216,7 @@ private class RandomHandlers(seed: Int) {
                 2 -> "{ val $r = resume(${e()}); ${mark()}; $r + ${e()} }"
                 3 -> "if $x % 2 == 0 { resume(${e()}) } else { ${e()} }"
                 4 -> "recover({ resume(${e()}) }, { $r -> ${e()} })"
-                5 -> "{ ${mark()}; resume(7 / ${random.nextInt(4)}) }"
+                5 -> "{ ${mark()}; resume(7 / ${random.nextInt(4).let { if (it == 0) "o" else "$it" }}) }"
                 6 -> "try { resume(${e()}) } finally { ${mark()} }"
                 7 -> "scope { resume(${e()}) }"
                 8 -> fork("resume(${e()})")

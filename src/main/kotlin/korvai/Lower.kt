@@ -84,10 +84,10 @@ class Lower(private val module: Module) {
             is FunDecl -> d.params.forEach(::lowerDefault)
             is TypeDecl -> d.ctors.forEach { it.params.forEach(::lowerDefault) }
             is EffectDecl -> d.ops.forEach { it.params.forEach(::lowerDefault) }
-            is ValDecl -> vals += d to d.value?.let { root("val\$${d.name}", it) }
             is TestDecl -> tests += root("test\$${tests.size}", d.body)
-            is CtorDecl -> Unit
+            is ValDecl, is CtorDecl -> Unit
         }
+        for (d in module.vals) vals += d to d.value?.let { root("val\$${d.name}", it) }
         findBounces()
         findPausable(functions)
     }
