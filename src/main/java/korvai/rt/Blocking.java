@@ -132,7 +132,7 @@ public final class Blocking {
                 thrown = x;
             }
             end();
-            t.setContextClassLoader(null);   // the thread may live longer than the program
+            t.setContextClassLoader(ClassLoader.getSystemClassLoader());   // the thread may live longer than the program
             done = true;
             fiber.wake(null);
         }

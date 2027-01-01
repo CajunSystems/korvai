@@ -1028,6 +1028,20 @@ class RuntimeSchedulerTest : RuntimeTest() {
         assertEquals(listOf<Any?>("done"), r.out)
     }
 
+    /** It is null for no thread of a usual program, and code of Java may ask a thread that it has seen before. */
+    @Test
+    fun `the thread of a call keeps a class loader, but not that of the program`() {
+        val own = object : ClassLoader() { }
+        val r = live(1) { r ->
+            java.util.concurrent.atomic.AtomicReference<Thread>().let { seen ->
+                Thread.currentThread().contextClassLoader = own
+                blocking { seen.set(Thread.currentThread()); r.say(Thread.currentThread().contextClassLoader === own) }
+                r.say(seen.get().contextClassLoader === ClassLoader.getSystemClassLoader())
+            }
+        }
+        assertEquals(listOf<Any?>(true, true), r.out)
+    }
+
     /** They have the same threads one after the other. */
     @Test
     fun `cancelling a call does not disturb the next one`() {
