@@ -63,6 +63,18 @@ class NewProjectTest {
     }
 
     @Test
+    fun `a library in a folder called main is no program`() {
+        if (isNative) return // the test needs a JVM for the commands
+        korvai(".", "new", "--library", "main")
+        assertEquals(listOf("my_library.krv"), File(dir, "main/src").list()!!.toList())
+        korvai(".", "new", "app")
+        assertEquals("added my_library from ../main\n  my_library: pure 0", korvai("app", "add", "../main"))
+        // A program can have that name.
+        korvai(".", "new", "b/main")
+        assertEquals("hello, korvai 0", korvai("b/main", "run"))
+    }
+
+    @Test
     fun `new leaves alone what is there`() {
         if (isNative) return // the test needs a JVM for the commands
         file("app/notes.txt", "mine")
@@ -121,6 +133,12 @@ class NewProjectTest {
         for (command in listOf("run", "test", "check", "build")) assertContains(korvai("app", command), "\nkorvai: the project app is written for Korvai 0.1, and the library lib is written for Korvai 0.1$ends 1")
         projects(now, old)
         assertContains(korvai("app", "check"), "\nkorvai: the library lib is written for Korvai 0.1$ends 1")
+        // Also one that only a library needs.
+        file("old/korvai.toml", "[project]\nname = 'old'\n$old")
+        file("old/src/old.krv", "pub fun two(): Int = 2")
+        projects(now, "$now\n[libraries]\nold = { folder = '../old' }")
+        file("lib/src/lib.krv", "import old.{two}\npub fun one(): Int = two()")
+        assertContains(korvai("app", "check"), "\nkorvai: the library old is written for Korvai 0.1$ends 1")
         // Nobody knows about one that says nothing.
         for (app in listOf(now, "")) {
             projects(app, now)

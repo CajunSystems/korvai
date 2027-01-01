@@ -11,7 +11,8 @@ internal object NewProject {
         val folder = args.filter { it != "--library" }.singleOrNull()?.takeIf { !it.startsWith("-") && it.isNotBlank() } ?: return null
         val dir = File(folder).absoluteFile.normalize()
         if (dir.isFile || dir.list()?.isNotEmpty() == true) return 1.also { System.err.println("korvai: $folder is there already, and not empty") }
-        val name = Manifest.suggestion(dir.name)
+        // With a src/main.krv it would be a program.
+        val name = Manifest.suggestion(dir.name).let { if (library && it == "main") "my_library" else it }
         val files = linkedMapOf(
             Manifest.NAME to "[project]\nname = \"$name\"\nkorvai = \"${Korvai.VERSION}\"\n",
             "src/${if (library) name else "main"}.krv" to if (library) LIBRARY else PROGRAM,
