@@ -125,7 +125,8 @@ internal class GitSource(val url: String, val commit: String, val version: Strin
                     for (v in listOf("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_TEMPLATE_DIR")) remove(v)
                     if (alone) {
                         this["GIT_CONFIG_NOSYSTEM"] = "1"
-                        this["GIT_CONFIG_GLOBAL"] = "${log.path}.none"
+                        // Before 2.32 git only knows where the home is.
+                        for (v in listOf("GIT_CONFIG_GLOBAL", "HOME", "XDG_CONFIG_HOME")) this[v] = "${log.path}.none"
                         for (v in listOf("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS")) remove(v)
                     }
                     this["GIT_TERMINAL_PROMPT"] = "0"
