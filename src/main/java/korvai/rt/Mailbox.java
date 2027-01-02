@@ -18,7 +18,7 @@ final class Mailbox<M> {
         Node(M value) { this.value = value; }
     }
 
-    private Node<M> head;              // consumer only
+    private Node<M> head;              // consumer only, but for length()
     @SuppressWarnings("unused")
     private volatile Node<M> tail;     // producers swap it
 
@@ -42,15 +42,16 @@ final class Mailbox<M> {
     M poll() {
         Node<M> n = head.next;
         if (n == null) return null;
-        head = n;
+        HEAD.setOpaque(this, n);   // the same as a plain write, except that length() sees it soon
         M v = n.value;
         n.value = null;
         return v;
     }
 
     /** How many there are about now, for anybody. Takes as long as there are many. */
+    @SuppressWarnings("unchecked")
     long length() {
-        Node<M> n = head, end = tail;   // in this order, so that the second one is not behind
+        Node<M> n = (Node<M>) HEAD.getOpaque(this), end = tail;   // in this order, so that the second one is not behind
         long count = 0;
         // Those that are taken out meanwhile still lead to the next one.
         while (n != end && (n = n.next) != null) count++;
@@ -59,6 +60,7 @@ final class Mailbox<M> {
 
     /** Consumer only. */
     boolean isEmpty() { return head.next == null; }
+    private static final VarHandle HEAD = Handles.of(MethodHandles.lookup(), "head", Node.class);
 
     private static final VarHandle TAIL = Handles.of(MethodHandles.lookup(), "tail", Node.class);
 }

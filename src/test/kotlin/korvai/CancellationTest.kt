@@ -68,6 +68,10 @@ class CancellationTest : KorvaiTest() {
         "fibers of a runtime that no type shows" to
             "hide({ var n = 0; handle Runtime.live.run { par([1, 2, 3]) { _ -> op() }; long() } with Op { op() -> { n = n + 1; resume(n) } } })",
         "a runtime that uses a handler around it" to "handle Runtime.live.run { op() } with Op { op() -> { long(); resume(1) } }",
+        "a metric that is sent elsewhere" to "handle { count(\"n\", 1); 1 } with Metrics { count(_, _) -> { long(); resume(()) }; gauge(_, _) -> resume(()); metrics() -> resume([]) }",
+        "a gauge that is sent elsewhere" to "handle { gauge(\"n\", 1); 1 } with Metrics { count(_, _) -> resume(()); gauge(_, _) -> { long(); resume(()) }; metrics() -> resume([]) }",
+        "metrics from elsewhere" to "handle metrics().size with Metrics { count(_, _) -> resume(()); gauge(_, _) -> resume(()); metrics() -> { long(); resume([]) } }",
+        "metrics that several fibers send" to "{ var n = 0; handle { par([1, 2, 3]) { _ -> count(\"n\", 1) }; long() } with Metrics { count(_, _) -> { n = n + 1; turn(); resume(()) }; gauge(_, _) -> resume(()); metrics() -> resume([]) } }",
         "a finally block" to "{ try { () } finally { Clock.sleep(20.millis) }; long() }",
         "a clause that gives up" to "handle { op(); 1 } with Op { op() -> long() }",
         "a clause, past a handler for the same" to "handle pastOp({ op() }) with Op { op() -> resume(long()) }",
@@ -106,6 +110,7 @@ class CancellationTest : KorvaiTest() {
         "a rule is broken" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(3 * begins()) }) { e: Invalid[Any] -> e.message }; () } }) { _: String -> () }",
         "a copy breaks a rule" to "recover({ scope { fork { body() }; begun(); mapFail({ Even(2).copy(n = 3 * begins()) }) { e: Invalid[Any] -> e.message }; () } }) { _: String -> () }",
         "a clause gives up" to "handle scope { fork { begun(); stop() }; body(); () } with Stop { stop() -> () }",
+        "a clause for a metric gives up" to "handle scope { fork { begun(); count(\"end\", 1) }; fork { begun(); count(\"end\", 1) }; body(); () } with Metrics { count(n, _) -> if n == \"end\" { () } else { resume(()) }; gauge(_, _) -> resume(()); metrics() -> resume([]) }",
         "a clause gives up that was asked past a handler" to "handle scope { fork { begun(); pastStop({ stop() }) }; body(); () } with Stop { stop() -> () }",
         "a clause gives up around a handler that is passed" to "{ val _: Int = handle pastStop({ scope { fork { begun(); stop() }; body() } }) with Stop { stop() -> 0 }; () }",
         "a fiber fails past a recover" to "recover({ scope { fork { begun(); pastFail({ failIn(\"s\") }) }; fork { pastFail(body) }; () } }) { _: String -> () }",
@@ -161,10 +166,12 @@ class CancellationTest : KorvaiTest() {
         "a runtime that no type shows" to "{ hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); () }",
         "a runtime where a request is made, which blocks the thread" to
             "scope { val a = echo(); recover({ ask(a, { r -> { hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); r } }, 1.minute); () }) { _ -> note(\"wrong\") } }",
-        "a deep recursion without effects" to "{ count(2500); () }",
+        "a deep recursion without effects" to "{ steps(2500); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
         "what it was started with" to "withEnv(emptyMap().put(\"A\", \"1\")) { Clock.sleep(1.millis); if env(\"A\") != Some(\"1\") { note(\"wrong\") } }",
         "a request" to "withHttpAnswers({ r -> { Clock.sleep(1.millis); jsonResponse(200, r.url) } }) { recover({ val r = httpGet(\"a\").orBadStatus; if r.json[String]() != \"a\" || r.text == \"a\" { note(\"wrong\") } }) { _: HttpError -> note(\"wrong\") } }",
+        "metrics" to "{ count(\"n\", 1); gauge(\"g\", 2); metrics(); () }",
+        "metrics that are sent elsewhere" to "handle { count(\"n\", 1); gauge(\"n\", 1); if metrics() != [] { note(\"wrong\") } } with Metrics { count(_, _) -> { Clock.sleep(1.millis); resume(()) }; gauge(_, _) -> { yield(); resume(()) }; metrics() -> { Clock.sleep(1.millis); resume([]) } }",
         "JSON that is wrong" to "{ recover({ \"[1, x]\".parseJson[List[Int]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
         "a rule in JSON that is broken" to "{ recover({ \"[2, 3]\".parseJson[List[Even]]; note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
         "a rule for a record of texts that is broken" to "{ recover({ emptyMap().put(\"n\", \"3\").toRecord[Evens](); note(\"wrong\") }) { _: Invalid[Any] -> Clock.sleep(1.millis) }; () }",
@@ -206,7 +213,7 @@ class CancellationTest : KorvaiTest() {
      * above. If it cannot be there, a test of its own has to show what happens if it is cancelled, and is named here.
      */
     private val elsewhere = mapOf(
-        "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation uptime gauge metrics",
+        "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation uptime",
         "only for searches, as `a search` is there" to "replay int bool string oneOf list",
         "waits for a person: `a cancelled readLine leaves the line to the next one`" to "readLine",
         "a cluster: `a cancelled cluster cleans up on every node that is there`, the same in a storm in StormTest, and LiveClusterTest" to
@@ -259,7 +266,7 @@ class CancellationTest : KorvaiTest() {
     private fun table(cases: Map<String, String>, param: String) = "[\n" + cases.entries.joinToString(",\n") { (name, code) -> "(\"$name\", { $param$code })" } + ",\n]"
 
     private fun source(live: Boolean, main: String): String {
-        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]${if (live) ", Blocking, HttpServer, Shutdown" else ""}}"
+        val row = "{Fiber, Actors, Supervision, Clock, Metrics, Log, Quit, Fail[String]${if (live) ", Blocking, HttpServer, Shutdown" else ""}}"
         return """
             effect Log { note(s: String): Unit; drop(s: String): Unit; seen(s: String): Boolean }
             effect Quit { quit(): Int }
@@ -274,8 +281,8 @@ class CancellationTest : KorvaiTest() {
             value Even(n: Int) where n % 2 == 0
             record Evens(n: Even)
             record Deeps(n: Deep)
-            value Deep(n: Int) where count(n) == n
-            fun count(n: Int): Int = if n == 0 { 0 } else { 1 + count(n - 1) }
+            value Deep(n: Int) where steps(n) == n
+            fun steps(n: Int): Int = if n == 0 { 0 } else { 1 + steps(n - 1) }
             // Not a constant, so that the program asks the rule.
             fun begins(): Int = [1].fold(0, { a, b -> a + b })
             fun long(): Int / {Clock} = { Clock.sleep(60.minutes); 1 }
@@ -312,7 +319,7 @@ class CancellationTest : KorvaiTest() {
               try {
                 try { note("in"); wait(); note("late"); 1 } finally { note("a"); cleanup(); note("b") }
               } finally { note("c") }
-            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock${if (live) ", Blocking, HttpServer, Shutdown" else ""}} = {
+            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock, Metrics${if (live) ", Blocking, HttpServer, Shutdown" else ""}} = {
               var log = []
               handle {
                 handle (recover({ end({ work(wait, cleanup) }); 0 }) { _ -> 0 }) with Quit { quit() -> 0 }

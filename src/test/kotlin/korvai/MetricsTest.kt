@@ -16,6 +16,11 @@ class MetricsTest : HttpServing() {
         type Msg = Hi(n: Int) | Boom | Stop
         fun of(name: String): Int / {Metrics} = metrics().find { m -> m.name == name }.map { m -> m.value }.orElse { -1 }
         fun all(names: List[String]): String / {Metrics} = names.map { n -> of("korvai." + n).toString }.join(" ")
+        // Once they are so, as a live run can take its time. And what they are in the end if that never happens.
+        fun soon(names: List[String], expected: String, tries: Int = 5000): String / {Metrics, Clock} = {
+          val now = all(names)
+          if now == expected || tries == 0 { now } else { Clock.sleep(2.millis); soon(names, expected, tries - 1) }
+        }
         fun idle(): Unit / {Clock} = Clock.sleep(1.hour)
         fun worker(): Unit / {Actor[Msg], Fail[String]} = match receive() { Hi(_) -> worker(); Boom -> fail("boom"); Stop -> () }
     """
@@ -47,7 +52,7 @@ class MetricsTest : HttpServing() {
         """
         par(until(20)) { _ -> until(200).forEach { _ -> count("n", 1) } }
         until(20).forEach { i -> spawn("a${'$'}{i}") { count("actors", 1) } }
-        Clock.sleep(50.millis)
+        soon(["actors", "fibers"], "0 0")
         println("${'$'}{of("n")} ${'$'}{of("actors")}")
         """,
         "fun until(n: Int): List[Int] = if n == 0 { [] } else { until(n - 1).concat([n]) }",
@@ -58,9 +63,14 @@ class MetricsTest : HttpServing() {
         "1 0",
         """
         count("late", 0)
-        timeout(1.millis) { try { idle(); count("late", 1) } finally { count("closed", 1) } }
+        scope {
+          val t = fork { try { gauge("in", 1); idle(); count("late", 1) } finally { count("closed", 1) } }
+          begun()
+          cancel(t)
+        }
         println("${'$'}{of("closed")} ${'$'}{of("late")}")
         """,
+        "fun begun(): Unit / {Metrics, Clock} = if of(\"in\") != 1 { Clock.sleep(1.millis); begun() }",
     )
 
     @Test
@@ -139,7 +149,7 @@ class MetricsTest : HttpServing() {
         """
         assertEquals("1\nfalse\n-1 1 0", main(code, lib))
         // A live one is a part of the program.
-        assertEquals("1 2", main("Runtime.live.run { count(\"n\", 1); spawn(\"a\") { idle() }; spawn(\"b\") { idle() }; Clock.sleep(20.millis); println(\"${'$'}{of(\"n\")} ${'$'}{of(\"korvai.actors\")}\") }", lib))
+        assertEquals("1 2", main("Runtime.live.run { count(\"n\", 1); spawn(\"a\") { idle() }; spawn(\"b\") { idle() }; soon([\"actors\"], \"2\"); println(\"${'$'}{of(\"n\")} ${'$'}{of(\"korvai.actors\")}\") }", lib))
     }
 
     @Test
@@ -156,31 +166,29 @@ class MetricsTest : HttpServing() {
     fun `actors and fibers wherever they are`() = both(
         "start 0 0\nactors 3 0\nfibers 5 4\none has ended 5 3\nin a timeout 5 4\nafter the scope 3 0\nend 0 0",
         """
-        show("start")
+        show("start", "0 0")
         scope {
           spawn("outer") { spawn("inner") { spawn("innermost") { idle() }; idle() }; idle() }
-          Clock.sleep(20.millis)
-          show("actors")
+          show("actors", "3 0")
           scope {
             val a = fork { spawn("of a fiber") { idle() }; idle() }
             val b = fork { handle { spawn("in a handler") { idle() }; scope { fork { idle() }; () } } with Op { op() -> resume(()) } }
-            val c = fork { Clock.sleep(40.millis) }
-            Clock.sleep(20.millis)
-            show("fibers")
-            Clock.sleep(40.millis)
-            show("one has ended")
+            val c = fork { idle() }
+            show("fibers", "5 4")
+            cancel(c)
+            show("one has ended", "5 3")
             // It has one that watches the time.
-            timeout(1.hour) { show("in a timeout") }
-            a.cancel()
-            b.cancel()
+            timeout(1.hour) { show("in a timeout", "5 4") }
+            cancel(a)
+            cancel(b)
           }
-          show("after the scope")
+          show("after the scope", "3 0")
         }
-        show("end")
+        show("end", "0 0")
         """,
         """
         effect Op { op(): Unit }
-        fun show(at: String): Unit / {Metrics, Console} = println("${'$'}{at} ${'$'}{all(["actors", "fibers"])}")
+        fun show(at: String, expected: String): Unit / {Metrics, Console, Clock} = println("${'$'}{at} ${'$'}{soon(["actors", "fibers"], expected)}")
         """,
     )
 
@@ -224,8 +232,8 @@ class MetricsTest : HttpServing() {
     fun `a body that goes on somewhere else is still one fiber`() = both(
         "2 1\n1 0",
         """
-        handle { spawn("a") { idle() }; op(); println(all(["actors", "fibers"])) } with Op {
-          op() -> scope { spawn("of the clause") { idle() }; Clock.sleep(10.millis); timeout(1.hour) { resume(()) }; () }
+        handle { spawn("a") { idle() }; op(); println(soon(["actors", "fibers"], "2 1")) } with Op {
+          op() -> scope { spawn("of the clause") { idle() }; timeout(1.hour) { resume(()) }; () }
         }
         println(all(["actors", "fibers"]))
         """,
@@ -257,45 +265,46 @@ class MetricsTest : HttpServing() {
         "9 5 0\n7 3 3\n0 0 3",
         """
         scope {
-          val a = spawn("a") { Clock.sleep(50.millis); worker() }
-          val b = spawn("b") { Clock.sleep(50.millis); worker() }
+          val a = spawn("a") { gate(1); worker() }
+          val b = spawn("b") { gate(1); worker() }
           [1, 2, 3, 4, 5].forEach { n -> send(a, Hi(n)) }
           [1, 2, 3, 4].forEach { n -> send(b, Hi(n)) }
           println(all(["mailbox.waiting", "mailbox.longest", "mailbox.dropped"]))
-          Clock.sleep(100.millis)
-          val c = spawn("c", mailbox = Bounded(3, DropNewest)) { Clock.sleep(50.millis); worker() }
-          val d = spawn("d", mailbox = Bounded(2, DropOldest)) { Clock.sleep(50.millis); worker() }
-          val e = spawn("e", mailbox = Bounded(2)) { Clock.sleep(50.millis); worker() }
+          gauge("go", 1)
+          soon(["mailbox.waiting", "mailbox.longest", "mailbox.dropped"], "0 0 0")
+          val c = spawn("c", mailbox = Bounded(3, DropNewest)) { gate(2); worker() }
+          val d = spawn("d", mailbox = Bounded(2, DropOldest)) { gate(2); worker() }
+          val e = spawn("e", mailbox = Bounded(2)) { gate(2); worker() }
           [1, 2, 3, 4, 5].forEach { n -> send(c, Hi(n)) }
           [1, 2, 3].forEach { n -> send(d, Hi(n)) }
           [1, 2].forEach { n -> send(e, Hi(n)) }
           println(all(["mailbox.waiting", "mailbox.longest", "mailbox.dropped"]))
-          Clock.sleep(100.millis)
-          println(all(["mailbox.waiting", "mailbox.longest", "mailbox.dropped"]))
+          gauge("go", 2)
+          println(soon(["mailbox.waiting", "mailbox.longest", "mailbox.dropped"], "0 0 3"))
         }
         """,
+        "fun gate(n: Int): Unit / {Metrics, Clock} = if of(\"go\") < n { Clock.sleep(1.millis); gate(n) }",
     )
 
     @Test
     fun `failures and restarts`() = both(
-        "1 1 0\n1 3 2\n1 3 2",
+        "0 1 0\n2 1 0\n2 3 2\n2 3 2",
         """
         spawn("ends") { () }
         spawn("fails") { fail("x") }
-        Clock.sleep(20.millis)
+        println(soon(["actors", "failures", "restarts"], "0 1 0"))
         scope {
           val key: ChildKey[Msg] = childKey("w")
           val s = spawn("sup") { supervise(OneForOne(5, 1.minute), [child(key) { worker() }]) }
           val w = recover({ findChild(s, key, 5.seconds) }) { _: AskError -> exit("no") }
-          println("${'$'}{of("korvai.actors") - 1} ${'$'}{all(["failures", "restarts"])}")
+          println(soon(["actors", "failures", "restarts"], "2 1 0"))
           send(w, Boom)
           send(w, Boom)
-          Clock.sleep(50.millis)
-          println("${'$'}{of("korvai.actors") - 1} ${'$'}{all(["failures", "restarts"])}")
+          println(soon(["actors", "failures", "restarts"], "2 3 2"))
           // A failure that somebody handles is none.
           recover({ fail("fine") }) { _: String -> () }
           timeout(1.millis) { idle() }
-          println("${'$'}{of("korvai.actors") - 1} ${'$'}{all(["failures", "restarts"])}")
+          println(soon(["actors", "failures", "restarts"], "2 3 2"))
         }
         """,
     )
@@ -359,10 +368,10 @@ class MetricsTest : HttpServing() {
           val sup = spawn("sup") { supervise(OneForOne(5, 1.minute), [child(key) { worker() }]) }
           val w = recover({ findChild(sup, key, 5.seconds) }) { _: AskError -> exit("no") }
           // The first event is once somebody records, which can take a moment.
-          Clock.sleep(1500.millis)
+          Clock.sleep(3.seconds)
           send(w, Boom)
           send(s, Hi(4))
-          Clock.sleep(1500.millis)
+          Clock.sleep(3.seconds)
           println("end")
         }
     """
@@ -397,8 +406,8 @@ class MetricsTest : HttpServing() {
         val to = File(dir, "r.jfr").toPath()
         Recording().use { r ->
             r.start()
-            main("count(\"first\", 1); Clock.sleep(1500.millis)")
-            main("count(\"second\", 1); Clock.sleep(2500.millis)")
+            main("count(\"first\", 1); Clock.sleep(3.seconds)")
+            main("count(\"second\", 1); Clock.sleep(3.seconds)")
             r.dump(to)
         }
         val seen = RecordingFile.readAllEvents(to).filter { it.eventType.name == "korvai.Metric" }.groupBy({ it.getString("name") }, { it.startTime })
