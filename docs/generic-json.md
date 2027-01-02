@@ -120,7 +120,7 @@ Each call of `toJson` and the like has a hidden argument: a text such as `lr0.;O
 ## What it does not solve
 
 **A type with several constructors still has no JSON,** so `step` cannot give a `Status = Open | Done(at: Int)`. The reason is that [APIs differ](json.md#which-types-have-json). But what a program writes for
-itself to read again needs no certain form, only some form. That is a question of its own, and the one that comes next: it may have been part of why the first program wrote its conversions by hand.
+itself to read again needs no certain form, only some form. [`json-constructors.md`](json-constructors.md) is the design for that.
 
 ## Not in the first version
 
@@ -148,7 +148,3 @@ Nothing breaks, so it can come in any version.
 - **Values that know their type at run time.** Every list and every record would carry it, for the few that become JSON. And reading needs the type before there is a value.
 - **Code for each type,** as in Rust. Larger programs, and the interpreter would need it too.
 - **Type classes.** They solve this and order, equality and more. They also bring instances, where these may be declared, and which one counts. Much to learn for one need.
-
-## To decide
-
-- **Types with several constructors:** whether they get a form of their own right after this, for what a program reads back itself.

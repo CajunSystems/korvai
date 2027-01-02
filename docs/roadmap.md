@@ -82,6 +82,7 @@ time, as rules are now. No solver, and no dependent types in general.
 ## Small, at any time
 
 - **Numbers in a row:** there is no `range`, so a program that wants the numbers from 1 to 10 has to write a function for it.
+- **JSON for types with several constructors,** such as `Open | Done(at: Instant)`. There is [a design](json-constructors.md).
 - **New JDKs.** Try each early build.
 
 ## When a program needs it
