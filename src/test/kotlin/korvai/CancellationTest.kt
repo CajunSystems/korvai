@@ -205,11 +205,11 @@ class CancellationTest : KorvaiTest() {
      * above. If it cannot be there, a test of its own has to show what happens if it is cancelled, and is named here.
      */
     private val elsewhere = mapOf(
-        "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation",
+        "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation uptime",
         "only for searches, as `a search` is there" to "replay int bool string oneOf list",
         "waits for a person: `a cancelled readLine leaves the line to the next one`" to "readLine",
-        "a cluster: `a cancelled cluster cleans up on every node that is there`, and LiveClusterTest" to
-            "DeterministicRuntime.cluster entry spawnOn partition heal crash",
+        "a cluster: `a cancelled cluster cleans up on every node that is there`, the same in a storm in StormTest, and LiveClusterTest" to
+            "DeterministicRuntime.cluster entry spawnOn partition heal crash restart shiftClock",
         "calls that block: `a file that nobody writes to can be cancelled, and holds up nobody` and `files in a finally block`" to
             "fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove",
         "ends in one of the operations of Files" to "readBytes writeBytes appendText createFolder fileInfo deleteFile moveFile",

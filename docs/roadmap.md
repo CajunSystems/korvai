@@ -1,14 +1,14 @@
 # Roadmap
 
-What comes next, in this order. Revised on 1 January 2027. Sizes are S, M, L and XL. Only the next item is settled: after each one comes a look at this list.
+What comes next, in this order. Revised on 2 January 2027. Sizes are S, M, L and XL. Only the next item is settled: after each one comes a look at this list.
 
 **Direction:** a JVM language for concurrent and fault-tolerant programs, not a general replacement for Java or Kotlin.
 When two items compete, the one that makes a guarantee clearer or easier to test goes first.
 
 | | Goal | Done when |
 | --- | --- | --- |
-| **Next** | [The first release](#next-the-first-release) | Korvai can be installed without building it |
-| Then | [Clusters in production](#clusters-in-production) | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
+| Done | [The first release](#done-the-first-release) | Korvai can be installed without building it |
+| **Next** | [Clusters in production](#next-clusters-in-production) | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -26,22 +26,23 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | **Projects** | [`korvai.toml`](projects.md): libraries from git and jars from Maven, the same on every machine, and [what can break with a new version](versions.md) |
 | **Tools** | `check` with a `fix` for errors, `why`, `fmt`, `--deny`, and `agents`, which puts the guide for AI agents into a project |
 
-## Next: the first release
+## Done: the first release
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | What the [nightly run](done.md#random-programs-every-night) has found | S | Done. A `timeout` forgot one further out if a `finally` block failed |
 | 2 | A release on GitHub for each tag such as `v0.5.0` | M | Done. A workflow runs all tests, builds an archive for every system with a JDK and native executables for Linux and macOS, and tries each on a fresh machine. The notes are from [`versions.md`](versions.md#changes). See [how to make one](releasing.md) |
 | 3 | An easy way to install it | S | Done. One command, which gets the right file. "Get started" begins with it |
-| 4 | Release 0.5.0 | S | The tag |
+| 4 | [Release 0.5.0](https://github.com/CajunSystems/korvai/releases/tag/v0.5.0) | S | Done |
 
-## Clusters in production
+## Next: clusters in production
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | The first tests "the older claim wins"; the last tests that an old `Ref` never reaches a new node |
-| 2 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
-| 3 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
+| 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | Done. [Storms](cluster.md#storms). They found no mistake in clusters, but a supervisor went by the clock: if that was set back an hour, a child with a `Backoff` stayed down for as long |
+| 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | As a virtual machine or a long garbage collection does. A classic cause of two leaders |
+| 3 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
+| 4 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
 
 ## Finding what nobody thought of
 

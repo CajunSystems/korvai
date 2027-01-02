@@ -45,6 +45,8 @@ public final class ClusterNode implements Directory {
     private static final int REMEMBER = 1_000, MAX_EVENT = 1 << 20;
 
     final NodeId id;
+    /** How much later the clock of its machine is than that of the run, in nanoseconds. Only in a simulation. */
+    long ahead;
     private final Transport transport;
     private final Host host;
     private final TreeSet<NodeId> peers = new TreeSet<>();
@@ -467,7 +469,7 @@ public final class ClusterNode implements Directory {
         RemoteRef ref = addressOf(actor);
         Claim held = holder(n.getName());
         if (held != null) return held.name.equals(n) && held.ref.equals(ref);
-        Claim claim = new Claim(n, ref, transport.now());
+        Claim claim = new Claim(n, ref, transport.now() + ahead);
         claims.add(claim);
         holders.put(claim, new Holder(actor, lost));
         tellAll(claimed(claim), by);
@@ -840,6 +842,12 @@ public final class ClusterNode implements Directory {
     }
 
     // ---- Membership ----
+
+    /** Whether it believes that a node of that name can be reached. */
+    synchronized boolean knowsName(String name) {
+        for (NodeId p : peers) if (p.getName().equals(name)) return true;
+        return false;
+    }
 
     synchronized void peerUp(NodeId p, Worker by) {
         if (!peers.add(p)) return;

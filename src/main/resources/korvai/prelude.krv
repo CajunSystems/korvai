@@ -397,15 +397,19 @@ pub effect Cluster {
 pub effect Network {
   partition(a: Node, b: Node): Unit   // noticed after 5 to 6 seconds
   heal(a: Node, b: Node): Unit
-  crash(n: Node): Unit   // no `finally` block on it runs
+  crash(n: Node): Unit                      // no `finally` block on it runs, and the others notice after 5 to 6 seconds
+  restart(n: Node): Unit                    // runs the body on a new node of that name, which the others take once they have given up the old one
+  shiftClock(n: Node, by: Duration): Unit   // sets its clock ahead, or back if `by` is negative. Only `now` and the age of a claim to a name go by it
 }
 
 // Runs the body on each of the named nodes, connected by a network with random delays. Gives the results in the same
-// order once all are done, with None for a node that crashed.
+// order once all are done, with None for a node that crashed. For as long as the `storm` lasts, links break and heal, nodes crash and
+// start again, and clocks are up to a minute ahead or behind, all by themselves. After that every link is whole and every node runs.
 extern fun DeterministicRuntime.cluster[A, M, e](
   r: DeterministicRuntime,
   nodes: List[String],
-  body: (Node) -> A / {Cluster, Network, Fiber, Actor[M], Actors, Supervision, Clock, Random | e}
+  body: (Node) -> A / {Cluster, Network, Fiber, Actor[M], Actors, Supervision, Clock, Random | e},
+  storm: Duration = 0.seconds
 ): List[Option[A]] / e
 
 // ---- Java ----
@@ -863,6 +867,7 @@ pub effect Supervision {
   restartChild[e](r: AnyRef, boot: Boot[e]): Unit / e
   releaseChild(r: AnyRef, reason: Reason): Unit   // close the mailbox, tell the watchers
   incarnation(r: AnyRef): Int
+  uptime(): Duration   // since some moment. Nobody can set it, as they can a clock
 }
 
 record Child[e](spec: ChildSpec[e], ref: AnyRef)
@@ -876,15 +881,15 @@ pub fun supervise[e](strategy: Strategy, children: List[ChildSpec[e]], backoff: 
   superviseLoop(strategy, backoff, children.map { c -> Child(c, startChild(c.name, c.boot)) }, [], [])
 
 // Children that are halted until it is time to start them again.
-record Pending[e](due: Instant, children: List[Child[e]])
+record Pending[e](due: Duration, children: List[Child[e]])
 
 fun superviseLoop[e](
-  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Instant], pending: List[Pending[e]]
+  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]]
 ): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
   if pending.isEmpty {
     supervised(receive(), strategy, backoff, children, restarts, pending)
   } else {
-    val now = Clock.now()
+    val now = uptime()
     pending.forEach { p -> if p.due <= now { p.children.forEach { c -> restartChild(c.ref, c.spec.boot) } } }
     val later = pending.filter { p -> p.due > now }
     val wait = later.fold(1.minute) { least, p -> if p.due - now < least { p.due - now } else { least } }
@@ -895,7 +900,7 @@ fun superviseLoop[e](
   }
 
 fun supervised[e](
-  msg: SupervisorMsg, strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Instant], pending: List[Pending[e]]
+  msg: SupervisorMsg, strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]]
 ): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} =
   match msg {
     LookupChild(key, replyTo) -> {
@@ -917,7 +922,7 @@ fun isPending[e](pending: List[Pending[e]], ref: AnyRef): Boolean =
   (pending.find { p -> (p.children.find { c -> c.ref == ref }) != None }) != None
 
 fun childDown[e](
-  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Instant], pending: List[Pending[e]],
+  strategy: Strategy, backoff: Backoff, children: List[Child[e]], restarts: List[Duration], pending: List[Pending[e]],
   child: Child[e], reason: Reason
 ): Unit / {Actor[SupervisorMsg], Actors, Supervision, Clock, Fail[SupervisorGaveUp] | e} = {
   val directive = match reason {
@@ -939,7 +944,7 @@ fun childDown[e](
         OneForAll(n, d) -> (n, d)
         RestForOne(n, d) -> (n, d)
       }
-      val now = Clock.now()
+      val now = uptime()
       val recent = restarts.filter { t -> now - t < within }
       if recent.size >= limit {
         fail(SupervisorGaveUp(child.spec.name, reason))
@@ -958,7 +963,7 @@ fun childDown[e](
         Backoff(first, max) -> {
           // Some of them may have been waiting already; now they all wait for this one.
           val others = pending.filter { p -> (p.children.find { c -> (affected.find { a -> a.ref == c.ref }) != None }) == None }
-          val due = Clock.now() + doubled(first, max, recent.size)
+          val due = uptime() + doubled(first, max, recent.size)
           superviseLoop(strategy, backoff, children, recent.append(now), others.append(Pending(due, affected)))
         }
       }

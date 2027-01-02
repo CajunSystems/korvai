@@ -119,4 +119,6 @@ ok    every node agrees on the leader after a partition
 1 passed, 0 failed
 ```
 
+From 0.6 on, `cluster(names, storm = 60.seconds)` makes up the faults: for that long links break, nodes crash and start again, and clocks disagree. If the test fails, the report has only the faults that it takes. See [Storms](cluster.md#storms).
+
 [What the simulation leaves out](cluster.md#what-the-simulation-leaves-out) lists the differences from real nodes.

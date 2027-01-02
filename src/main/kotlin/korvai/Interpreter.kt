@@ -461,10 +461,13 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
             "Network.partition" to Native { cx, a, pos -> Operations.partition(cx, a[0], a[1], pos) },
             "Network.heal" to Native { cx, a, pos -> Operations.heal(cx, a[0], a[1], pos) },
             "Network.crash" to Native { cx, a, pos -> Operations.crash(cx, a[0], pos) },
+            "Network.restart" to Native { cx, a, pos -> Operations.restart(cx, a[0], pos) },
+            "Network.shiftClock" to Native { cx, a, pos -> Operations.shiftClock(cx, a[0], a[1], pos) },
             "Supervision.startChild" to Native { cx, a, pos -> Operations.startChild(cx, a[0], a[1], pos) },
             "Supervision.haltChild" to Native { cx, a, pos -> Operations.haltChild(cx, a[0], pos) },
             "Supervision.restartChild" to Native { cx, a, pos -> Operations.restartChild(cx, a[0], a[1], pos) },
             "Supervision.releaseChild" to Native { cx, a, pos -> Operations.releaseChild(cx, a[0], a[1], pos) },
+            "Supervision.uptime" to Native { cx, _, pos -> Operations.uptime(cx, pos) },
             "Supervision.incarnation" to Native { cx, a, pos -> Operations.incarnation(cx, a[0], pos) },
         )
     }

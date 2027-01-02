@@ -5,7 +5,9 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.function.Predicate;
 import korvai.Exit;
+import korvai.Exploration;
 import korvai.Pos;
 import korvai.Unwind;
 import kotlinx.collections.immutable.ExtensionsKt;
@@ -66,6 +68,7 @@ public final class Nodes {
     static final class Simulated extends Machine {
         private final Sim sim;
         private final List<String> names;
+        private final long storm;
         private final Fn body;
         private final Pos pos;
         private Env outer;
@@ -76,9 +79,10 @@ public final class Nodes {
         private final ArrayList<Fiber> done = new ArrayList<>();
         private Exit failure;
 
-        Simulated(Sim sim, List<String> names, Object body, Pos pos) {
+        Simulated(Sim sim, List<String> names, long storm, Object body, Pos pos) {
             this.sim = sim;
             this.names = names;
+            this.storm = storm;
             this.body = (Fn) body;
             this.pos = pos;
         }
@@ -89,8 +93,16 @@ public final class Nodes {
             fiber.wake(by);
         }
 
+        /** Whether nobody is left, if {@code isOver} says who has gone. */
+        private boolean isLast(Predicate<ClusterNode> isOver) {
+            return failure != null || !network.isStormy() && network.nodes().stream().allMatch(n -> isOver.test(n) || network.isCrashed(n));
+        }
+
+        /** What is to be in the report of a failure. */
+        List<Exploration.Fault> faults() { return storm > 0 && network != null ? network.faults() : List.of(); }
+
         private final Wait end = new Wait() {
-            @Override boolean ready() { return failure != null || network.nodes.stream().allMatch(n -> closed.contains(n) || network.isCrashed(n)); }
+            @Override boolean ready() { return isLast(closed::contains); }
             @Override Object take(Ctx cx) { return null; }
         };
 
@@ -99,14 +111,8 @@ public final class Nodes {
                 outer = cx.env;
                 fiber = cx.fiber;
                 sim.cluster = this;
-                network = new Network(sim, names);
-                for (ClusterNode n : network.nodes) new Root(sim, n) {
-                    @Override void over(Worker w) {
-                        fail(exit());
-                        closed.add(n);
-                        changed(w);
-                    }
-                }.start(cx.worker, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
+                network = new Network(sim, names, storm, this);
+                network.start(cx.worker);
                 // To be cancelled is to wait until the nodes are.
                 cx.env = outer.masked(cx.fiber);
                 return pause(cx, end);
@@ -116,7 +122,26 @@ public final class Nodes {
             if (failure != null) throw failure;
             cx.check();
             Host h = sim.host;
-            return ExtensionsKt.toPersistentList(network.nodes.stream().map(n -> results.containsKey(n) ? h.some(results.get(n)) : h.none()).toList());
+            return ExtensionsKt.toPersistentList(network.nodes().stream().map(n -> results.containsKey(n) ? h.some(results.get(n)) : h.none()).toList());
+        }
+
+        /** Another one has taken its place. */
+        void forget(ClusterNode n) {
+            results.remove(n);
+            done.removeIf(f -> f.dropped);
+        }
+
+        boolean isCancelled() { return outer.region().cancelled; }
+
+        /** Runs the body on {@code n}. */
+        void launch(ClusterNode n, Worker by) {
+            new Root(sim, n) {
+                @Override void over(Worker w) {
+                    fail(exit());
+                    closed.add(n);
+                    changed(w);
+                }
+            }.start(by, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
         }
 
         private void fail(Exit x) { if (failure == null && x != null && !(x instanceof Unwind)) failure = x; }
@@ -129,7 +154,7 @@ public final class Nodes {
             OnNode(ClusterNode node) { this.node = node; }
 
             private final Wait all = new Wait() {
-                @Override boolean ready() { return failure != null || network.nodes.stream().allMatch(n -> results.containsKey(n) || network.isCrashed(n)); }
+                @Override boolean ready() { return isLast(results::containsKey); }
                 @Override Object take(Ctx cx) { return null; }
             };
 
@@ -202,5 +227,18 @@ public final class Nodes {
         c.network.crash(n);
         c.changed(cx.worker);
         return cx.fiber.dropped ? cx.pause(NEVER) : v;
+    }
+
+    /** The same: a caller on that node is part of the one that is gone. */
+    static Object restart(Ctx cx, String name, Object v) {
+        Simulated c = cluster(cx);
+        c.network.restart(node(c, name), cx.worker);
+        c.changed(cx.worker);
+        return cx.fiber.dropped ? cx.pause(NEVER) : v;
+    }
+
+    static void shiftClock(Ctx cx, String name, long by) {
+        Simulated c = cluster(cx);
+        c.network.shiftClock(node(c, name), by);
     }
 }
