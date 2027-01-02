@@ -74,7 +74,7 @@ internal object Dependencies {
 
     private fun addJar(m: Manifest, c: Coordinates): MavenSource {
         val source = try {
-            MavenRepository.DEFAULT.run { get(if (c.version != null) c else c.copy(version = newest(c))) }
+            MavenRepositories.DEFAULT.run { get(if (c.version != null) c else c.copy(version = newest(c))) }
         } catch (e: MavenProblem) {
             throw Refused("cannot get $c: ${e.message}")
         }
@@ -94,7 +94,7 @@ internal object Dependencies {
         for (jar in jars) {
             val name = jar.coordinates.name
             val needs = try {
-                MavenRepository.DEFAULT.needs(jar.coordinates)
+                MavenRepositories.DEFAULT.needs(jar.coordinates)
             } catch (e: MavenProblem) {
                 System.err.println("korvai: cannot find out what $name needs: ${e.message}")
                 continue
@@ -131,9 +131,9 @@ internal object Dependencies {
             val old = d.maven?.takeIf { names.isEmpty() || name in names } ?: continue
             val c = old.coordinates
             try {
-                val version = MavenRepository.DEFAULT.newest(c)
+                val version = MavenRepositories.DEFAULT.newest(c)
                 if (version == c.version) println("$name $version is the newest")
-                else jars[name] = old to MavenRepository.DEFAULT.get(c.copy(version = version))
+                else jars[name] = old to MavenRepositories.DEFAULT.get(c.copy(version = version))
             } catch (e: MavenProblem) {
                 throw Refused("cannot get a newer $name, $c: ${e.message}")
             }

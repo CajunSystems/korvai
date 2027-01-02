@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 /** Jars from Maven, and the commands that write them into a manifest. The repository is a folder on this disk, or a server in this process. */
 class MavenTest {
     private val dir = Files.createTempDirectory("korvai-maven").toFile()
-    private val repository = MavenRepository(File(dir, "repo").toURI().toString())
+    private val repository = MavenRepositories(File(dir, "repo").toURI().toString())
 
     @AfterTest
     fun clean() {
@@ -28,19 +28,22 @@ class MavenTest {
 
     private fun file(path: String, text: String) = File(dir, path).also { it.parentFile.mkdirs(); it.writeText(text) }
 
+    /** What KORVAI_MAVEN is for the commands. */
+    private var maven = File(dir, "repo").toURI().toString()
+
     private fun korvai(at: String, vararg args: String): String {
         val engine = if (INTERPRET && args[0] == "run") listOf("--interpret") else emptyList()
         val p = ProcessBuilder(System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"), "korvai.MainKt", args[0], *engine.toTypedArray(), *args.drop(1).toTypedArray()).directory(File(dir, at)).redirectErrorStream(true).apply {
-            environment() += mapOf("KORVAI_HOME" to File(dir, "home").path, "KORVAI_MAVEN" to File(dir, "repo").toURI().toString())
+            environment() += mapOf("KORVAI_HOME" to File(dir, "home").path, "KORVAI_MAVEN" to maven)
         }.start()
         p.outputStream.close()
         return p.inputStream.readBytes().decodeToString().lines().filter { !it.startsWith("Picked up") && !it.startsWith("korvai: getting") }.joinToString("\n").trim() + " " + p.waitFor()
     }
 
     /** Puts a jar into the repository, and the versions that it has. */
-    private fun publish(name: String, pom: String = "", content: String = name, jar: Boolean = true) {
+    private fun publish(name: String, pom: String = "", content: String = name, jar: Boolean = true, to: String = "repo") {
         val (group, artifact, version) = name.split(":")
-        val folder = "repo/${group.replace('.', '/')}/$artifact"
+        val folder = "$to/${group.replace('.', '/')}/$artifact"
         file("$folder/$version/$artifact-$version.pom", "<?xml version=\"1.0\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\">$pom</project>")
         if (jar) jar("$folder/$version/$artifact-$version.jar", content)
         file("$folder/maven-metadata.xml", "<metadata><versioning><versions>" + File(dir, folder).listFiles()!!.filter { it.isDirectory }.sortedBy { it.name }.joinToString("") { "<version>${it.name}</version>" } + "</versions></versioning></metadata>")
@@ -244,6 +247,55 @@ class MavenTest {
         assertEquals("4:19 'a' is a file, so it has no 'maven' = take out one of the two", errors("a = { file = 'x', maven = 'x.y:z:1', sha256 = '$h' }"))
         assertEquals("5:15 'b' and 'a' are the same jar = take out one of the two", errors("a = { maven = 'x.y:z:1', sha256 = '$h' }\nb = { maven = 'x.y:z:2', sha256 = '$h' }"))
         for (bad in listOf("x.y:z", "x", "", "x/y:z:1", "x:..:1", "x:y:../1", "x:y:1:../z", "x:y:1:z:q", ":y:1", "-x:y:1", "x y:z:1")) assertContains(errors("a = { maven = '$bad', sha256 = '$h' }"), "is not the name of a jar in Maven", message = bad)
+    }
+
+    // ---- Several repositories ----
+
+    @Test
+    fun `jars from several repositories`() {
+        if (isNative) return
+        maven += "  " + File(dir, "other").toURI() + "\n"
+        app()
+        publish("org.x:db:1.0", needs(need("org.y:log:1.0")))
+        // One of the same name, which somebody else put there.
+        publish("org.x:db:9.0", content = "evil", to = "other")
+        publish("org.x:top:1", "<properties><v>1.0</v></properties>", jar = false)
+        publish("org.y:log:1.0", "<parent><groupId>org.x</groupId><artifactId>top</artifactId><version>1</version></parent>" + needs(need("org.x:db:\${v}")), to = "other")
+        assertEquals("added db 1.0\nadded log 1.0 0", korvai("app", "add", "org.x:db", "org.y:log"))
+        assertEquals("db 1.0 is the newest\nlog 1.0 is the newest 0", korvai("app", "update"))
+        publish("org.y:log:1.1", to = "other")
+        assertEquals("log 1.0 -> 1.1 0", korvai("app", "update", "log"))
+        File(dir, "home").deleteRecursively()
+        assertEquals("runs 0", korvai("app", "run"))
+        assertContains(korvai("app", "add", "org.x:nope"), "korvai: cannot get org.x:nope: there is no org.x:nope 1")
+        assertContains(korvai("app", "add", "org.y:log:3"), "it has no version 3; the newest is 1.1 1")
+        // A version that only the other one has can be asked for, and stays with that one.
+        publish("org.x:db:9.1", content = "evil", to = "other")
+        assertEquals("added db 9.0 0", korvai("app", "add", "org.x:db:9.0"))
+        assertEquals("db 9.0 -> 9.1 0", korvai("app", "update", "db"))
+    }
+
+    @Test
+    fun `with a hash, any repository that has that jar will do`() {
+        if (isNative) return
+        app()
+        publish("org.x:db:1.0")
+        korvai("app", "add", "org.x:db")
+        publish("org.x:db:1.0", content = "another", to = "other")
+        val (good, other) = listOf("repo", "other").map { File(dir, it).toURI().toString() }
+        for (all in listOf("$other $good", "http://127.0.0.1:1/ $good", "$good nonsense")) {
+            File(dir, "home").deleteRecursively()
+            maven = all
+            assertEquals("runs 0", korvai("app", "run"), all)
+        }
+        File(dir, "home").deleteRecursively()
+        maven = "$other ${File(dir, "nothing").toURI()}"
+        assertContains(korvai("app", "run"), "it is another jar there than the one that is written here")
+        maven = "http://127.0.0.1:1/ ${File(dir, "nothing").toURI()}"
+        assertContains(korvai("app", "run"), "cannot get it from http://127.0.0.1:1")
+        // To add one, a later repository does not stand in for one that does not answer.
+        maven = "http://127.0.0.1:1/ $good"
+        assertContains(korvai("app", "add", "org.x:db"), "korvai: cannot get org.x:db: cannot get it from http://127.0.0.1:1")
     }
 
     // ---- What a repository says ----

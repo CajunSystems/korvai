@@ -5,8 +5,12 @@ data class Pos(val file: String, val line: Int, val col: Int) {
     override fun toString() = "$file:$line:$col"
 }
 
-/** A problem found before the program runs, and how it could be [fix]ed, if that is known. With [mutation], all that is wrong is that a row does not have `Mutation`. */
-class KorvaiError(val pos: Pos, val msg: String, val fix: String? = null, val mutation: Boolean = false) : Exception("$pos: error: $msg")
+/**
+ * A problem found before the program runs, and how it could be [fix]ed, if that is known. With [mutation], all that is wrong is that a row does not have `Mutation`.
+ * One that [isWarning] is never thrown.
+ */
+class KorvaiError(val pos: Pos, val msg: String, val fix: String? = null, val mutation: Boolean = false, val isWarning: Boolean = false) :
+    Exception("$pos: ${if (isWarning) "warning" else "error"}: $msg")
 
 /** A TEMPLATE is a string with `${ }` in it. Its value is a list of its parts: Strings, and [Token] lists that end in `}`. */
 enum class T { INT, DOUBLE, STRING, TEMPLATE, LOWER, UPPER, KEYWORD, SYMBOL, EOF }

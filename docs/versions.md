@@ -65,8 +65,17 @@ Once all is well with the new one, write its number there.
 
 ### 0.6.1
 
+**What is new:**
+
+- **[Jars from several repositories](https://cajunsystems.github.io/korvai/cli/#jars-from-maven):** `KORVAI_MAVEN` can have more than one address, such as those of Maven Central and JitPack.
+- **[Files that survive a power cut](https://cajunsystems.github.io/korvai/tour/#files):** `syncFile(path)` waits until a file is on the disk, and its name too. `replaceText(path, text)` gives a file another content so that the old or the new one is there, whenever the power goes. Both have an effect of their own, `Sync`, so a handler of `Files` needs no change.
+- **[Tests that cut the power](https://cajunsystems.github.io/korvai/testing/#cut-the-power):** `forAllPowerCuts { disk -> ... }` stops a program before and after each change that it makes to the disk, and starts it again with what can be left of the files.
+- **[`korvai show`](https://cajunsystems.github.io/korvai/cli/#looking-up-a-name)** prints what has a name, such as `korvai show appendText` or a module of a library: the signature and its comment.
+- **[`korvai check --warn`](https://cajunsystems.github.io/korvai/cli/#errors-that-nobody-sees)** lists where a program drops any error unseen, as `recover({ ... }) { _ -> None }` does. That is no error, and the exit code stays 0.
+
 **What is fixed:**
 
+- `{ (a: Int, b: Int) -> ... }` said that `Int is no type for an error`, and nothing of what to write. Now there is a `fix`: without the parentheses for two parameters, and without the types for a tuple.
 - Several rare mistakes when a body is cut off and its cleanup takes time, which our [random programs](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#race-and-timeout) found:
   - A `timeout` gave `None` if its time was up only while a part further in cleaned up, and a `recover` in between had a result.
   - A `timeout` gave a result and not `None` if it had cut off a clause, and the cleanup of the body ended another handler.
