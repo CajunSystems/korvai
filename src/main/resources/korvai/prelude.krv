@@ -502,13 +502,13 @@ pub fun httpPost(url: String, body: Bytes, headers: List[(String, String)] = [],
 pub fun httpPut(url: String, body: Bytes, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
   httpRequest(HttpRequest("PUT", url, headers, body, timeLimit))
 
-// These take any `value` that has JSON: the compiler adds its `toJson` where they are called.
-pub fun httpPostJson(url: String, value: Json, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
-  httpPost(url, value.toText.toBytes, sayJson(headers), timeLimit)
-pub fun httpPutJson(url: String, value: Json, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
-  httpPut(url, value.toText.toBytes, sayJson(headers), timeLimit)
-pub fun jsonResponse(status: Int, value: Json, headers: List[(String, String)] = []): HttpResponse =
-  HttpResponse(status, sayJson(headers), value.toText.toBytes)
+// These take any `value` that has JSON.
+pub fun httpPostJson[A: Json](url: String, value: A, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpPost(url, value.toJson.toText.toBytes, sayJson(headers), timeLimit)
+pub fun httpPutJson[A: Json](url: String, value: A, headers: List[(String, String)] = [], timeLimit: Duration = 30.seconds): HttpResponse / {Http, Fail[HttpError]} =
+  httpPut(url, value.toJson.toText.toBytes, sayJson(headers), timeLimit)
+pub fun jsonResponse[A: Json](status: Int, value: A, headers: List[(String, String)] = []): HttpResponse =
+  HttpResponse(status, sayJson(headers), value.toJson.toText.toBytes)
 pub fun textResponse(status: Int, text: String, headers: List[(String, String)] = []): HttpResponse =
   HttpResponse(status, sayType(headers, "text/plain; charset=utf-8"), text.toBytes)
 

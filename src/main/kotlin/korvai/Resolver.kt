@@ -258,15 +258,6 @@ class Resolver(private val module: Module) {
     /** How many functions without a name this is in. */
     private var lambdas = 0
 
-    /** Only where a value's type is known can it become JSON, so for a function that takes [JSON_OF_ANY] that happens at its call. */
-    private fun json(e: Call) {
-        val fn = e.fn
-        val self = if (fn is Select && fn.target != null) 1 else 0
-        val f = ((((fn as? Name)?.target ?: (fn as? Select)?.resolved) as? DeclTarget)?.decl as? FunDecl)?.takeIf { it.name in JSON_OF_ANY && it === module.parent?.values?.get(it.name) } ?: return
-        val arg = e.args.firstOrNull { it.name == "value" } ?: e.args.getOrNull(f.params.indexOfFirst { it.name == "value" } - self)?.takeIf { it.name == null } ?: return
-        arg.value = Select(arg.value, "toJson", arg.value.pos)
-    }
-
     private fun ctor(name: String, pos: Pos): CtorDecl? {
         module.clash(name)?.let { (a, b) ->
             val types = listOf(a, b).map { c -> "${c.type.name} (${module.imports.first { c.type in it.second.decls }.first.path.joinToString(".")})" }
@@ -284,7 +275,6 @@ class Resolver(private val module: Module) {
                 val fn = e.fn
                 if (fn is Select) select(fn, s, isCall = true) else if (fn is Name) name(fn, s, isCall = true) else expr(fn, s)
                 e.args.forEach { expr(it.value, s) }
-                json(e)
             }
             is Select -> select(e, s, isCall = false)
             is Lambda -> {
@@ -480,8 +470,6 @@ class Resolver(private val module: Module) {
     private companion object {
         const val MAX_PARAMS = 100
 
-        /** These functions of the prelude have a parameter `value` for whatever has JSON. */
-        val JSON_OF_ANY = setOf("httpPostJson", "httpPutJson", "jsonResponse")
         const val RESUME_TAKEN = "'resume' is what a handler clause goes on with, so nothing else in it can have that name"
     }
 }

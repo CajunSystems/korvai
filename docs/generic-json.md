@@ -1,10 +1,10 @@
 # JSON in generic functions
 
-[Steps 1 and 2](#steps) are built: programs can use `[A: Json]`. [`json.md`](json.md) has how JSON works otherwise.
+Built, in the [steps](#steps) below. [The tour](https://cajunsystems.github.io/korvai/tour/#json-in-generic-functions) shows how to use it. [`json.md`](json.md) has how JSON works otherwise.
 
 ## The problem
 
-The type that JSON is for [has to be known at the call](json.md#how-it-works). So a generic function cannot store or read its own `A`:
+The type that JSON is for [has to be known at the call](json.md#how-it-works). So a generic function could not store or read its own `A`:
 
 ```korvai
 effect Journal {
@@ -19,15 +19,15 @@ fun step[A, e](key: String, body: () -> A / e): A / {Journal, Fail[Invalid[A]] |
 }
 ```
 
-The way around it is two more parameters, and two functions at every call:
+The way around it was two more parameters, and two functions at every call:
 
 ```korvai
 step("order", { x: Order -> x.toJson }, { j -> j.to[Order]() }) { buy() }
 ```
 
-- **It is the main gap that the first program of others found.** Whoever writes a library for storage, queues, caches or HTTP has it.
-- **Korvai has it too.** `httpPostJson`, `httpPutJson` and `jsonResponse` take any value, which no function of a program can. They only do as the compiler knows
-  their names (`JSON_OF_ANY`) and writes `.toJson` into each call.
+- **It was the main gap that the first program of others found.** Whoever writes a library for storage, queues, caches or HTTP had it.
+- **Korvai had it too.** `httpPostJson`, `httpPutJson` and `jsonResponse` take any value, which no function of a program could. They only did as the compiler knew
+  their names (`JSON_OF_ANY`) and wrote `.toJson` into each call.
 
 ## What it looks like
 
@@ -115,7 +115,7 @@ Each call of `toJson` and the like has a hidden argument: a text such as `lr0.;O
   the description that is for it, and with its checks. So a `List[A]` costs one small object, however large the `A`, and what is made of a text is kept for ever only for texts that are in the program.
 - **Both engines** add the hidden arguments (`Described`) after all others, give them to the defaults of parameters, and make a function that knows them where one is used as a value.
 
-The three special cases go: `httpPostJson[A: Json](url: String, value: A, ...)` is then an ordinary function of the prelude. A value of type `Json` still works, as `Json` has JSON.
+`httpPostJson[A: Json](url: String, value: A, ...)` and its like were special cases of the compiler before, and are ordinary functions of the prelude now. A value of type `Json` still works, as `Json` has JSON.
 
 ## What it does not solve
 
@@ -134,8 +134,8 @@ itself to read again needs no certain form, only some form. That is a question o
 | --- | --- | --- |
 | 1 | The checker: `[A: Json]`, the errors with their `fix`, gaps in `JsonShape`. All of the table above that is refused, as tests. Done, see `GenericJsonTest` | M |
 | 2 | Hidden parameters in both engines, and descriptions as values. The rest of the table as tests. Random types: what a generic function writes and reads is the same as without it. Done | L |
-| 3 | `httpPostJson`, `httpPutJson` and `jsonResponse` without `JSON_OF_ANY`. No program may notice | S |
-| 4 | The tour, the guide for agents and [`json.md`](json.md) | S |
+| 3 | `httpPostJson`, `httpPutJson` and `jsonResponse` without `JSON_OF_ANY`. No program may notice. Done | S |
+| 4 | The tour, the guide for agents and [`json.md`](json.md). Done | S |
 
 Nothing breaks, so it can come in any version.
 

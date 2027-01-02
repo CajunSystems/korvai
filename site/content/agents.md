@@ -74,6 +74,7 @@ ok    runs out of coffee
 | `(x) => x + 1`, `fn`, `lambda`, `{ (x) -> x + 1 }` | `{ x -> x + 1 }` | One syntax for function values |
 | `pairs.map { p -> p._1 }`, `p.0`, `pairs.map { a, b -> a }` | `pairs.map { (a, _) -> a }` | Tuples have no fields. A pattern takes them apart |
 | `val f: () -> Int = { 1 }`, or `{ 1 }` as a result | `({ 1 })` | After `=` or `->` and as a statement, braces are a block. Parentheses make them a function without arguments |
+| `fun f[A](x: A): String = x.toJson.toText` | `fun f[A: Json](x: A): String = x.toJson.toText` | A generic function has to say that its `A` has JSON |
 | `class`, `interface`, `object` | `record`, `value`, `type`, `effect` | There are no classes |
 | `/* ... */` | `// ...` | One kind of comment |
 | `1 + 2.0` | `1.toDouble + 2.0` | No conversion of numbers |
@@ -159,7 +160,8 @@ ok    every message counts
 - `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid[Order]]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
 - `names.zip(cells).fold(emptyMap(), { m, (k, v) -> m.put(k, v) }).toRecord[Order]()` does the same for texts, such as a line of CSV: `"3"` becomes an `Int`, `""` a `None`, and all that is wrong comes at once, with its field.
 - It works for `Int`, `Double`, `String`, `Boolean`, `Date`, `Time`, `Instant`, `List`, `Map[String, A]`, `Option`, records and values of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
-- The type has to be known at the call, so a function with a type parameter can't do it for its `A`. `type_` is the field `type` of the JSON.
+- The type has to be known at the call. A generic function says that it needs that: `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `text.parseJson[A]`, and is called as usual. One that calls it with its own `A` has to say `[A: Json]` too. Don't pass functions that read and write the JSON. `[A: Json]` is only for functions, and in them `Option[A]` has no JSON.
+- `type_` is the field `type` of the JSON.
 
 ## Rules
 

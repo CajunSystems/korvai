@@ -341,6 +341,29 @@ class GenericJsonTest : KorvaiTest() {
     )
 
     @Test
+    fun `the functions of HTTP are like any other`() {
+        assertEquals(
+            "[{\"id\":1}] application/json\n{\"id\":2}\nnull\n7",
+            does(
+                """
+                println(sent([Order(1)]))
+                println(answered(Order(2)))
+                val respond = jsonResponse
+                println(told({ respond(200, JsonNull, []).json[Json]() }))
+                println(told({ jsonResponse[Int](200, 7).json[Json]() }))
+                """,
+                """
+                fun told[E](f: () -> Json / {Fail[E]}): String = recover({ f().toText }) { _ -> "?" }
+                fun echo(r: HttpRequest): HttpResponse = textResponse(200, "${'$'}{told({ r.json[Json]() })} ${'$'}{r.header("Content-Type").orElse { "none" }}")
+                fun sent[A: Json](x: A): String = withHttpAnswers(echo) { recover({ httpPostJson("u", x).text }) { e -> e.message } }
+                fun answered[A: Json](x: A): String = told({ jsonResponse(200, value = x).json[Json]() })
+                """,
+            ),
+        )
+        assertEquals("jsonResponse needs JSON for its A, but B can be anything" to "write [B: Json] where the function declares B", wrong("fun f[B](x: B): HttpResponse = jsonResponse(200, x)"))
+    }
+
+    @Test
     fun `a type that gets larger and larger`() {
         // Each call has a description of its own. What is wrong in there can still be said, and the name can be as deep.
         val decls = """

@@ -581,6 +581,40 @@ ok    says where it is wrong
 - The type has to be known at the call: written there, or from where the value goes, as in `val order: Order = text.parseJson`.
 - For a name that is a keyword, write `_` after it: the field `type_` is `type` in JSON.
 
+### JSON in generic functions
+
+A function that stores or sends values of any type needs their JSON. `[A: Json]` says so:
+
+```korvai test
+record Order(id: Int, item: String)
+
+effect Store { find(key: String): Option[String]; keep(key: String, text: String): Unit }
+
+// Does `body` only if nothing is stored for `key` yet.
+fun once[A: Json, e](key: String, body: () -> A / e): A / {Store, Fail[Invalid[A]] | e} = match find(key) {
+  Some(text) -> text.parseJson[A]
+  None -> { val x = body(); keep(key, x.toJson.toText); x }
+}
+
+test "what is stored is not done again" {
+  val order = handle once("order-7") { Order(8, "milk") } with Store {
+    find(_) -> resume(Some("{\"id\": 7, \"item\": \"tea\"}"))
+    keep(_, _) -> resume(())
+  }
+  assert(order == Order(7, "tea"))
+}
+```
+
+```output
+ok    what is stored is not done again
+1 passed, 0 failed
+```
+
+- **Nobody passes anything for it.** The compiler knows at each call what `A` is. If that has no JSON, the call is an error: `once needs JSON for its A, but Duration has none`.
+- **A generic function that calls `once` with its own `A`** has to say `[A: Json]` too.
+- **It works for `A`, `List[A]` and records with an `A` in them,** but not for `Option[A]`: an `A` can be an `Option` itself, and JSON has only one `null`.
+- `Json` is the only thing that can be asked for in this way, and only functions can ask for it: no records, types or operations of an effect.
+
 ## Rules
 
 A record can say what makes it a good one. Whoever has one then has a good one, and no function has to check again:
