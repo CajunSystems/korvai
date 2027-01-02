@@ -44,6 +44,8 @@ public final class Sim extends Scheduler {
      */
     private final Ready ready = new Ready();
     private final LinkedHashSet<Fiber> woken = new LinkedHashSet<>();
+    /** The nodes that stand still, each with those of its fibers that were to go on. */
+    private final HashMap<ClusterNode, LinkedHashSet<Fiber>> frozen = new HashMap<>();
 
     private record Due(long at, long order) implements Comparable<Due> {
         @Override public int compareTo(Due o) { return at != o.at ? Long.compare(at, o.at) : Long.compare(order, o.order); }
@@ -208,7 +210,7 @@ public final class Sim extends Scheduler {
 
     /** Only for an assertion, as it asks everybody. */
     private boolean allWoken() {
-        for (Fiber f : fibers) assert f.isRunning() || outside.contains(f) || !f.canGoOn() : names.get(f) + " was not woken";
+        for (Fiber f : fibers) assert f.isRunning() || isFrozen(f) || outside.contains(f) || !f.canGoOn() : names.get(f) + " was not woken";
         return true;
     }
 
@@ -229,8 +231,27 @@ public final class Sim extends Scheduler {
 
     private static ClusterNode nodeOf(Fiber f) { return f instanceof Actor a ? a.node : f.cx.env.actor().node; }
 
+    /** Nothing on {@code n} runs until it is {@link #thaw thawed}. Its timers are due when they are, which it finds out then. */
+    void freeze(ClusterNode n) {
+        LinkedHashSet<Fiber> held = new LinkedHashSet<>();
+        for (Fiber f : fibers) {
+            if (nodeOf(f) != n || !woken.contains(f) && !ready.contains(f)) continue;
+            unschedule(f);
+            held.add(f);
+        }
+        frozen.put(n, held);
+    }
+
+    void thaw(ClusterNode n) {
+        LinkedHashSet<Fiber> held = frozen.remove(n);
+        if (held != null) woken.addAll(held);
+    }
+
+    private boolean isFrozen(Fiber f) { return !frozen.isEmpty() && frozen.containsKey(nodeOf(f)); }
+
     /** What runs on {@code n} stays where it is for good, without running its {@code finally} blocks. */
     void drop(ClusterNode n) {
+        frozen.remove(n);
         for (Fiber f : List.copyOf(fibers)) {
             if (nodeOf(f) != n) continue;
             f.dropped = true;
@@ -273,12 +294,17 @@ public final class Sim extends Scheduler {
     private final class SimWorker extends Worker {
         SimWorker() { super(Sim.this); }
 
-        @Override void schedule(Task t) { if (!((Fiber) t).dropped) woken.add((Fiber) t); }
+        @Override void schedule(Task t) {
+            Fiber f = (Fiber) t;
+            if (f.dropped) return;
+            LinkedHashSet<Fiber> held = frozen.isEmpty() ? null : frozen.get(nodeOf(f));
+            (held != null ? held : woken).add(f);
+        }
         @Override void yielded(Task t) { schedule(t); }
 
         /** Runs the others here, on top of the fiber that waits. */
         @Override void await(Fiber f, Wait w) {
-            while (!f.canStopWaiting(w)) {
+            while (isFrozen(f) || !f.canStopWaiting(w)) {
                 step();
                 // Then it only has to leave the stack.
                 if (over || f.dropped) throw new Killed();

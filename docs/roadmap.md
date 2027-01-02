@@ -40,7 +40,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | Done. [Storms](cluster.md#storms). They found no mistake in clusters, but a supervisor went by the clock: if that was set back an hour, a child with a `Backoff` stayed down for as long |
-| 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | As a virtual machine or a long garbage collection does. A classic cause of two leaders |
+| 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | Done. `freeze(node, time)`, and in [storms](cluster.md#storms) by itself. Compared with real processes that were stopped and went on |
 | 3 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
 | 4 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
 

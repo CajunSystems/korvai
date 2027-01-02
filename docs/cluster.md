@@ -237,7 +237,7 @@ property "one leader once the storm is over" {
 }
 ```
 
-For that long, links break and heal, nodes crash and start again, and the clocks of the nodes are up to a minute ahead or behind. Then every link is whole and every node runs.
+For that long, links break and heal, nodes crash and start again or stand still for a while, and the clocks of the nodes are up to a minute ahead or behind. Then every link is whole and every node runs.
 So such a test says what has to be true once things have settled, and gives them some time for it: the others take a new node only after up to 6 seconds.
 
 A failure is made as simple as it gets, so its report has only the faults that it takes. Here somebody looks up the leader once and keeps its address:
@@ -250,17 +250,20 @@ what went wrong in the cluster:
   54s  a starts again
 ```
 
-Two more operations of `Network` are for a case of your own: `restart(Node("a"))`, and `shiftClock(Node("b"), 2.minutes)`. The rules are the same in a storm:
+Three more operations of `Network` are for a case of your own: `restart(Node("a"))`, `freeze(Node("a"), 10.seconds)` and `shiftClock(Node("b"), 2.minutes)`. The rules are the same in a storm:
 
 - **A node that starts again is a new one with the old name.** Its body runs from the top, and nothing that it had in memory is left. Its clock stays as wrong as it was. What `cluster` gives for it is the result of its last run.
 - **An old `Ref` never reaches it.** Whoever watched the old one gets `NodeLost`.
 - **Its name is free once the others have given up the old one**, and a link that is cut stays so until it is healed.
+- **A node that freezes goes on as if nothing had been.** Real ones do that when their virtual machine is paused, or in a long garbage collection. Nothing on it runs meanwhile, and then all that was due is due at once.
+- **After 5 to 6 seconds the others give a frozen node up, and it does not know.** When it goes on it may still believe that it leads, next to the one that has taken over. First it gets what was sent before it was given up, then it learns that the connection is gone. What it sends until then is lost. Names settle as after a [partition](#rules-that-must-be-explicit): the older claim wins.
 - **A clock that is wrong changes what `now` gives and how old a claim to a name is.** `sleep`, time limits and supervisors do not go by it.
 - **No node is done before the storm is**, as it may have to start again.
 
 ## What the simulation leaves out
 
 - Nodes run the same code for names, watching and encoding as real ones, but not the connections and the handshake.
-- A link is there or not. It does not get slow, and no node stops for a while and then goes on without knowing it.
+- A link is there or not. It does not get slow.
+- A node stands still as a whole, or not at all.
 - After a crash the others need 5 to 6 seconds to notice, as if the whole machine had failed. In a [storm](#storms) some notice at once, as they do if only the program has ended.
 - Handlers installed outside the cluster, and the variables the body captures, are shared by all nodes.

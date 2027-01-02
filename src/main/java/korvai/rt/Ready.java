@@ -14,6 +14,8 @@ final class Ready {
     /** How many orders there can be. A power of two. */
     int room() { return all.length; }
 
+    boolean contains(Fiber f) { return all[f.order] == f; }
+
     void add(Fiber f) {
         if (all[f.order] == f) return;
         all[f.order] = f;
