@@ -76,7 +76,7 @@ Once all is well with the new one, write its number there.
 - **Other names in JSON and tables, with `as`:** `record User(id as "user-id": Int)` and `type Status = Open as "open" | Done(at: Int) as "done"`. So names of an API need no conversion by hand, and a field or constructor can be renamed without losing what is stored.
 - **For the events of an API:** `type Event by "kind" = ...` says which field tells constructors apart, and `Other(json: Json) as _` takes those that are not known yet.
 - **A function in braces in the head of `match` or `if`,** as in `match xs.find { x -> x > 1 } { ... }`, needs no parentheses around it. `korvai fmt` adds them.
-- **A wrong `import`** has a `fix` that says what to write.
+- **An `import` of a name that the module does not have** is an error with a `fix`: for a constructor or an operation that is the type or effect to import, and otherwise a name that looks like it.
 
 **What is fixed:**
 
