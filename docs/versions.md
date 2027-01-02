@@ -70,15 +70,15 @@ Once all is well with the new one, write its number there.
 
 - **`/ _` for the row of a private function:** it has effects, and the compiler finds out which. No row still means pure, and a `pub` function still writes its row.
 
-  ```korvai
-  fun draft(order: String): String / _ = {
-    println("a draft for ${order}")
-    if order == "" { fail("no order") } else { "Dear customer, your ${order} is ready." }
-  }
+```korvai
+fun draft(order: String): String / _ = {
+  println("a draft for ${order}")
+  if order == "" { fail("no order") } else { "Dear customer, your ${order} is ready." }
+}
 
-  // The same as draft(order: String): String / {Console, Fail[String]}
-  fun main() = println(recover({ draft("tea") }) { e -> e })
-  ```
+// The same as draft(order: String): String / {Console, Fail[String]}
+fun main() = println(recover({ draft("tea") }) { e -> e })
+```
 
 - **The `fix` for a missing effect** offers it in private functions, and a `pub` function with `/ _` gets its whole row, to paste.
 - **`korvai check --warn`** lists a function with `/ _` that is pure.

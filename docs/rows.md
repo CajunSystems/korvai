@@ -35,6 +35,7 @@ pub fun review(order: Order): Decision / {AgentWorkflow} = decide(draft(order))
 - **Only for functions with a body.** The type of a function, an operation of an effect and an `extern` function have nothing to infer it from.
 - **A generic function that calls itself with another type** can do so with `/ _` too, as its types are written. So can several that call each other, as the two loops of our supervisor do. If the row
   would have no end, as with `Fail[Invalid[A]]` of a call with a list of `A`, the error says to write it.
+- **The row of an actor also says what `receive()` gives,** in `Actor[Msg]`. With `/ _` that comes from a `match` on the message, or from `val m: Msg = receive()`.
 
 **Not chosen:** to infer the row of a private function whenever it is left out. Then the same line would mean something else with `pub` before it, and about 75 functions in our own `.krv` files would
 no longer promise to be pure.
