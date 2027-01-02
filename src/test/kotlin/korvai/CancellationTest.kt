@@ -209,7 +209,7 @@ class CancellationTest : KorvaiTest() {
         "only for searches, as `a search` is there" to "replay int bool string oneOf list",
         "waits for a person: `a cancelled readLine leaves the line to the next one`" to "readLine",
         "a cluster: `a cancelled cluster cleans up on every node that is there`, the same in a storm in StormTest, and LiveClusterTest" to
-            "DeterministicRuntime.cluster entry spawnOn partition heal crash restart shiftClock",
+            "DeterministicRuntime.cluster entry spawnOn partition heal crash restart freeze shiftClock",
         "calls that block: `a file that nobody writes to can be cancelled, and holds up nobody` and `files in a finally block`" to
             "fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove",
         "ends in one of the operations of Files" to "readBytes writeBytes appendText createFolder fileInfo deleteFile moveFile",

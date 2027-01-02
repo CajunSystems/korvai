@@ -11,10 +11,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 
-/** Nodes that start again, clocks that disagree, and storms, in which all of that happens by itself. */
+/** Nodes that start again or stand still, clocks that disagree, and storms, in which all of that happens by itself. */
 class StormTest : KorvaiTest() {
     private val lib = """
-        type P = Ping(n: Int, r: Ref[Int]) | Die | Lost | Ended(e: WatchEvent)
+        type P = Ping(n: Int, r: Ref[Int]) | Tick(n: Int) | Die | Lost | Ended(e: WatchEvent)
         val name: ActorName[P] = actorName("p")
         val all: ActorName[P] = actorName("all")
         val a = Node("a")
@@ -233,6 +233,219 @@ second a
         )
     }
 
+    // ---- Standing still ----
+
+    /** Node b sends 200 numbers to a, one every 100 ms, and `numbers` are those that a gets, at `times`. What else they do is [onA] and [onB]. */
+    private fun ticks(onA: String, onB: String = "()", seeds: Int, check: String) = main(
+        """
+        forAllSeeds($seeds) { seed -> {
+          var numbers = []
+          var times = []
+          var seen = []
+          Runtime.deterministic(seed).cluster(["a", "b"]) { me -> if me == a {
+            register(name, { _ -> Lost })
+            spawn("faults") { { $onA } }
+            sink { i -> { numbers = numbers.append(i); times = times.append(Clock.now().sinceEpoch) } }
+          } else {
+            Clock.sleep(1.second)
+            spawn("faults") { { $onB } }
+            match lookup(name) { Found(r) -> tick(r, 1, { n -> if seen.last != Some(n) { seen = seen.append(n) } }); _ -> fail("nobody") }
+          } }
+          $check
+        } }
+        """,
+        """
+        $lib
+        fun sink[e](f: (Int) -> Unit / e): Unit / {Actor[P], Clock | e} = match receiveWithin(15.seconds) { Some(Tick(i)) -> { f(i); sink(f) }; Some(_) -> sink(f); None -> () }
+        fun tick[e](r: Ref[P], i: Int, f: (Int) -> Unit / e): Unit / {Actors, Clock, Cluster | e} = if i <= 200 { f(nodes().size); send(r, Tick(i)); Clock.sleep(100.millis); tick(r, i + 1, f) }
+        fun upTo(n: Int): List[Int] = if n == 0 { [] } else { upTo(n - 1).append(n) }
+        """,
+    )
+
+    @Test
+    fun `a short freeze only makes everything late`() = assertEquals(
+        "",
+        ticks(
+            "Clock.sleep(5.seconds); freeze(a, 4.seconds); assert(Clock.now().sinceEpoch == 9.seconds, \"wrong time\")",
+            seeds = 40,
+            check = """
+            assert(seen == [2], "noticed: " + seen.toString)
+            assert(numbers == upTo(200), "lost or out of order: " + numbers.toString)
+            val late = times.filter { t -> t > 5.seconds && t < 9.seconds }
+            assert(late == [], "it was not frozen: " + late.toString)
+            """,
+        ),
+    )
+
+    @Test
+    fun `however often it freezes, nothing overtakes what came before`() = assertEquals(
+        "",
+        ticks(
+            // Also before it has read what came the last time, and for longer while it stands still.
+            "[1, 2, 3, 4, 5, 6, 7, 8].forEach { i -> { Clock.sleep((i * 7).millis); freeze(a, (i * 50).millis); Clock.sleep(1.millis); freeze(a, 50.millis) } }",
+            "[1, 2, 3, 4].forEach { _ -> { Clock.sleep(4.seconds); freeze(a, 2.seconds); freeze(a, 1.second) } }",
+            seeds = 60,
+            check = "assert(seen == [2], seen.toString); assert(numbers == upTo(200), numbers.toString)",
+        ),
+    )
+
+    @Test
+    fun `whoever is given up gets what was sent before that, and nothing after it`() = assertEquals(
+        "",
+        ticks(
+            "Clock.sleep(5.seconds); freeze(a, 9.seconds)",
+            seeds = 40,
+            check = """
+            assert(seen == [2, 1, 2], seen.toString)
+            val gap = upTo(200).filter { i -> !numbers.contains(i) }
+            assert(numbers == upTo(200).filter { i -> numbers.contains(i) }, "out of order: " + numbers.toString)
+            // It froze at 5 s, after 40 of them, and was given up 5 to 6 s later. At 14 s it is back.
+            val first = match gap.first() { Some(x) -> x; None -> 0 }
+            val last = match gap.last { Some(x) -> x; None -> 0 }
+            assert(gap.size == last - first + 1 && first > 88 && first < 102 && last > 126 && last < 134, gap.toString)
+            """,
+        ),
+    )
+
+    @Test
+    fun `it goes on with what it believed, and can lead together with another one`() {
+        val run = """
+            fun run(seed: Int) = Runtime.deterministic(seed).cluster(["a", "b"]) { me -> if me == a {
+              holds()
+              Clock.sleep(1.second)
+              val others = members(all)
+              Clock.sleep(2.seconds)
+              // It stood still from 2 s to 12 s, and holds the name for all it knows.
+              val at = Clock.now().sinceEpoch.toString
+              others.forEach { r -> send(r, Tick(1)) }
+              Clock.sleep(5.seconds)
+              (at, [], holds(), rest([]))
+            } else {
+              joinGroup(all)
+              Clock.sleep(2.seconds)
+              freeze(a, 10.seconds)
+              Clock.sleep(7.seconds)
+              val at = (nodes().size, holds()).toString
+              Clock.sleep(8.seconds)
+              (at, rest([]), holds(), rest([]))
+            } }
+            fun rest(l: List[P]): List[P] / {Actor[P], Clock} = match receiveWithin(0.seconds) { Some(p) -> rest(l.append(p)); None -> l }
+        """
+        val out = main("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].forEach { s -> println(run(s).toString) }", lib + run).trim().lines()
+        // The older claim wins in the end, and b is told so. What a says before it knows that b has given it up is lost.
+        fun line(got: String) = "[Some((\"12s\", [], true, [])), Some((\"(1, true)\", [$got], false, []))]"
+        val expected = setOf(line("Lost"), line("Lost, Tick(1)"), line("Tick(1), Lost"))
+        for (l in out) assertContains(expected, l)
+        assertContains(out, line("Lost"))
+        assertTrue(out.any { "Tick" in it }, out.joinToString("\n"))
+    }
+
+    @Test
+    fun `all that was due happens when it goes on`() = assertEquals(
+        "[Some(\"[\\\"4s\\\", \\\"4s\\\"] 4s 5s\"), Some(\"1s\")]",
+        cluster(
+            """["a", "b"]""",
+            """
+            if me == b { Clock.sleep(1.second); freeze(a, 3.seconds); t() } else {
+              val x = par([2000, 3500]) { ms -> { Clock.sleep(ms.millis); t() } }
+              val y = t()
+              Clock.sleep(1.second)
+              x.toString + " " + y + " " + t()
+            }
+            """,
+            "fun t(): String / {Clock} = Clock.now().sinceEpoch.toString",
+        ),
+    )
+
+    @Test
+    fun `a frozen node can crash, start again, and have its links cut and healed`() {
+        fun run(what: String) = cluster(
+            """["a", "b"]""",
+            """
+            val t = Clock.now().sinceEpoch
+            if me == b { Clock.sleep(1.second); freeze(a, 20.seconds); Clock.sleep(1.second); $what; Clock.sleep(40.seconds); nodes().size.toString } else {
+              try { Clock.sleep(3.seconds); Clock.now().sinceEpoch.toString + " " + nodes().size.toString } finally { if t == 0.seconds { println("cleanup") } }
+            }
+            """,
+        )
+        assertEquals("[None, Some(\"1\")]", run("crash(a)"))
+        // The new one is not frozen.
+        assertEquals("[Some(\"5s 1\"), Some(\"2\")]", run("restart(a)"))
+        assertEquals("cleanup\n[Some(\"21s 1\"), Some(\"1\")]", run("partition(a, b)").replace("21s 2", "21s 1"))
+        for (w in listOf("partition(a, b); Clock.sleep(1.second); heal(a, b)", "partition(a, b); Clock.sleep(9.seconds); heal(a, b)", "Clock.sleep(9.seconds); partition(a, b); heal(a, b)")) {
+            assertTrue(Regex("cleanup\n\\[Some\\(\"21s [12]\"\\), Some\\(\"2\"\\)]").matches(run(w)), w + ": " + run(w))
+        }
+        // Nobody notices that it stands still if it has crashed, or if that takes no time.
+        assertEquals("cleanup\n[Some(\"3s 2\"), Some(\"2\")]", run("()").let { cluster("""["a", "b"]""", """
+            if me == a { try { Clock.sleep(3.seconds); Clock.now().sinceEpoch.toString + " " + nodes().size.toString } finally { println("cleanup") } } else { freeze(a, 0.seconds); freeze(a, 0.seconds - 1.hour); nodes().size.toString }
+        """) })
+    }
+
+    @Test
+    fun `only standing still for long at a time is noticed`() = assertEquals(
+        "",
+        ticks(
+            "Clock.sleep(5.seconds); freeze(a, 3500.millis); Clock.sleep(5.millis); freeze(a, 3500.millis)",
+            seeds = 40,
+            check = "assert(seen == [2], seen.toString); assert(numbers == upTo(200), numbers.toString)",
+        ),
+    )
+
+    @Test
+    fun `frozen while it is frozen, it goes on when both are over`() {
+        for ((first, second) in listOf(1500 to 3000, 4000 to 1000)) assertEquals(
+            "[Some(\"5s\"), Some(\"2s\")]",
+            cluster(
+                """["a", "b"]""",
+                """
+                if me == b { Clock.sleep(1.second); freeze(a, $first.millis); Clock.sleep(1.second); freeze(a, $second.millis) } else { Clock.sleep(1500.millis) }
+                Clock.now().sinceEpoch.toString
+                """,
+            ),
+        )
+    }
+
+    @Test
+    fun `nobody connects to a frozen node`() = assertEquals(
+        "[Some(2), Some([1, 1, 2])]",
+        main(
+            """
+            println("[" + Runtime.deterministic(1).cluster(["a", "b"]) { me -> if me == a { Clock.sleep(50.seconds); nodes().size.toString } else {
+              partition(a, b)
+              Clock.sleep(10.seconds)
+              freeze(a, 10.seconds)
+              heal(a, b)
+              val x = nodes().size
+              Clock.sleep(9.seconds)
+              val y = nodes().size
+              Clock.sleep(2.seconds)
+              [x, y, nodes().size].toString
+            } }.map { r -> match r { Some(t) -> "Some(" + t + ")"; None -> "None" } }.join(", ") + "]")
+            """,
+            lib,
+        ),
+    )
+
+    @Test
+    fun `all can freeze at once`() = assertEquals(
+        "",
+        main(
+            """
+            forAllSeeds(60) { seed -> {
+              val v = Runtime.deterministic(seed).cluster(["a", "b", "c"]) { me -> {
+                spawn("m") { { joinGroup(all); recover({ serve(0) }) { _ -> () } } }
+                Clock.sleep(1.second)
+                if me == a { [a, b, c].forEach { n -> if n != a { freeze(n, 8.seconds) } }; freeze(a, 8.seconds) } else { Clock.sleep(1.millis) }
+                Clock.sleep(10.seconds)
+                (nodes().size, members(all).map { r -> asks(r) })
+              } }
+              assert(v == [Some((3, [1, 1, 1])), Some((3, [1, 1, 1])), Some((3, [1, 1, 1]))], v.toString)
+            } }
+            """,
+            lib,
+        ),
+    )
+
     // ---- Storms ----
 
     private val settles = """
@@ -274,22 +487,23 @@ second a
             """
             var crashes = 0
             var cuts = 0
+            var stood = []
             var clocks = []
             range(200).forEach { s -> Runtime.deterministic(s).cluster(["a", "b"], storm = 1.minute) { me -> {
               val t = Clock.now().sinceEpoch
               if t > 61.seconds || t < 0.seconds - 61.seconds || t > 3.seconds && t < 59.seconds { crashes = crashes + 1 }
               clocks = clocks.append(t)
-              while60(0) { if nodes().size == 1 { cuts = cuts + 1 } }
+              while60(0) { d -> if d > 1.second { stood = stood.append(d) }; if nodes().size == 1 { cuts = cuts + 1 } }
             } } }
-            println([crashes > 50, cuts > 500, clocks.contains(60.seconds), clocks.contains(0.seconds - 60.seconds), clocks.contains(2.seconds), clocks.contains(0.seconds)].toString)
+            println([stood.contains(2.seconds), stood.contains(8.seconds), stood.filter { d -> d > 14.seconds }.size > 5, crashes > 50, cuts > 500, clocks.contains(60.seconds), clocks.contains(0.seconds - 60.seconds), clocks.contains(2.seconds), clocks.contains(0.seconds)].toString)
             """,
             """
             $lib
             fun range(n: Int): List[Int] = if n == 0 { [] } else { range(n - 1).append(n) }
-            fun while60[e](i: Int, f: () -> Unit / e): Unit / {Clock | e} = if i < 60 { Clock.sleep(1.second); f(); while60(i + 1, f) }
+            fun while60[e](i: Int, f: (Duration) -> Unit / e): Unit / {Clock, Supervision | e} = if i < 60 { val t = Supervision.uptime(); Clock.sleep(1.second); f(Supervision.uptime() - t); while60(i + 1, f) }
             """,
         )
-        assertEquals("[true, true, true, true, true, true]", out)
+        assertEquals("[true, true, true, true, true, true, true, true, true]", out)
     }
 
     @Test
@@ -306,17 +520,25 @@ second a
             $lib
             val w: Entry[Int, P] = entry({ k -> { joinGroup(all); serve(k) } }, mailbox = Bounded(3))
             fun pick(ns: List[Node]): Node / {Random} = match ns.drop(nextInt(ns.size)).first() { Some(n) -> n; None -> a }
-            fun act(i: Int, ns: List[Node]): Unit / {Random, Cluster, Network, Actors, Clock, Actor[P], Fiber} = if i > 0 {
+            fun act(i: Int, ns: List[Node]): Unit / {Random, Cluster, Network, Actors, Clock, Actor[P], Fiber, Supervision} = if i > 0 {
               match nextInt(10) {
                 0 -> partition(pick(ns), pick(ns))
                 1 -> heal(pick(ns), pick(ns))
                 2 -> { recover({ val r = spawnOn(pick(ns), w, i); watch(r) { e -> Ended(e) }; () }) { _ -> () } }
                 3 -> { register(name, { _ -> Lost }); () }
-                4 -> match lookup(name) { Found(r) -> assert(timeout(5001.millis) { recover({ ask(r, { to -> Ping(1, to) }, 5.seconds) }) { _ -> 0 } } != None, "late"); _ -> () }
+                4 -> match lookup(name) {
+                  Found(r) -> {
+                    val t = Supervision.uptime()
+                    val got = timeout(5001.millis) { recover({ ask(r, { to -> Ping(1, to) }, 5.seconds) }) { _ -> 0 } }
+                    // Unless it froze: then both limits can be over when it goes on.
+                    assert(got != None || Supervision.uptime() - t > 5001.millis, "late")
+                  }
+                  _ -> ()
+                }
                 5 -> members(all).forEach { r -> send(r, if nextInt(4) == 0 { Die } else { Lost }) }
                 6 -> { timeout(300.millis, { members(all).forEach { r -> recover({ ask(r, { to -> Ping(1, to) }, 10.seconds) }) { _ -> 0 } } }); () }
                 7 -> if nextInt(3) == 0 { restart(pick(ns)) }
-                8 -> shiftClock(pick(ns), (nextInt(100) - 50).seconds)
+                8 -> if nextInt(2) == 0 { freeze(pick(ns), (nextInt(12000)).millis) } else { shiftClock(pick(ns), (nextInt(100) - 50).seconds) }
                 _ -> { receiveWithin(500.millis); () }
               }
               act(i - 1, ns)
@@ -338,7 +560,7 @@ second a
     @Test
     fun `what makes no sense is a panic`() {
         assertContains(panic("""Runtime.deterministic(1).cluster(["a"], storm = 0.seconds - 1.second) { _ -> 1 }"""), "a storm cannot last for less than no time")
-        for (op in listOf("restart(Node(\"x\"))", "shiftClock(Node(\"x\"), 1.second)")) {
+        for (op in listOf("restart(Node(\"x\"))", "freeze(Node(\"x\"), 1.second)", "shiftClock(Node(\"x\"), 1.second)")) {
             assertContains(panic("""Runtime.deterministic(1).cluster(["a"]) { _ -> $op }"""), "there is no node 'x'")
         }
         assertContains(panic("""Runtime.deterministic(1).cluster(["a"]) { me -> { shiftClock(me, 438000.hours); shiftClock(me, 1000000.hours) } }"""), "no clock is that far off")
@@ -398,9 +620,9 @@ second a
 
     @Test
     fun `a program can handle all of it`() = assertEquals(
-        "restart a\nclock a 1s\n",
+        "restart a\nfreeze a 2s\nclock a 1s\n",
         main(
-            """handle { restart(a); shiftClock(a, 1.second) } with Network { partition(_, _) -> (); heal(_, _) -> (); crash(_) -> (); restart(n) -> resume(println("restart " + n.name)); shiftClock(n, d) -> resume(println("clock " + n.name + " " + d.toString)) }""",
+            """handle { restart(a); freeze(a, 2.seconds); shiftClock(a, 1.second) } with Network { partition(_, _) -> (); heal(_, _) -> (); crash(_) -> (); restart(n) -> resume(println("restart " + n.name)); freeze(n, d) -> resume(println("freeze " + n.name + " " + d.toString)); shiftClock(n, d) -> resume(println("clock " + n.name + " " + d.toString)) }""",
             lib,
         ) + "\n",
     )
