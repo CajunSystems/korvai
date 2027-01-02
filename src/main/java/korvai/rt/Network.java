@@ -63,6 +63,14 @@ final class Network implements Transport {
         final ArrayList<Fiber> callers = new ArrayList<>();
     }
     private final HashMap<ClusterNode, Freeze> frozen = new HashMap<>();
+    /** A node is asked to end and has not done so yet. */
+    private static final class Stopping {
+        /** For when the time is up that it has for what it does now. */
+        Timer limit;
+        /** Another one of that name is to start after that. */
+        boolean again;
+    }
+    private final HashMap<ClusterNode, Stopping> stopping = new HashMap<>();
     private long starts;
     /** What runs on the nodes. */
     private final Nodes.Simulated cluster;
@@ -116,7 +124,7 @@ final class Network implements Transport {
         int connection = link.connection;
         sim.after(at - sim.now(), w -> {
             // What has come to the machine is there, even if the connection ends before anybody reads it.
-            if (link.connection == connection) reach(to, x -> to.receive(from.id, message, () -> true, x), w);
+            if (link.connection == connection && node(to.name()) == to && !crashed.contains(to)) reach(to, x -> to.receive(from.id, message, () -> true, x), w);
         });
     }
 
@@ -186,25 +194,94 @@ final class Network implements Transport {
     }
 
     /** Stops {@code n} without warning. What runs there never goes on, maybe the caller included. */
-    void crash(ClusterNode n) {
+    void crash(ClusterNode n, Worker by) {
         if (crashed.contains(n)) return;
         happened(n.name() + " crashes");
-        stop(n);
+        boolean again = startsAgain(n);
+        drop(n);
+        if (again) restart(n, by);
     }
 
-    private void stop(ClusterNode n) {
-        crashed.add(n);
-        frozen.remove(n);
+    private void drop(ClusterNode n) {
+        isOver(n);
         for (ClusterNode o : nodes) if (o != n) breaks(between(n, o), n, o);
         sim.drop(n);
     }
 
+    private void isOver(ClusterNode n) {
+        crashed.add(n);
+        frozen.remove(n);
+        Stopping s = stopping.remove(n);
+        if (s != null && s.limit != null) sim.forget(s.limit);
+    }
+
+    /** Asks {@code n} to end, as a process is that gets the signal SIGTERM. {@link Live#end} does the same with a real one. */
+    void stop(ClusterNode n, Worker by) {
+        if (crashed.contains(n) || stopping.containsKey(n)) return;
+        happened(n.name() + " is asked to end");
+        Stopping s = new Stopping();
+        stopping.put(n, s);
+        reach(n, w -> {
+            if (stopping.get(n) != s) return;
+            boolean isHeard = n.stop.ask(w);
+            if (isHeard && !cluster.hasReturned(n)) limit(n, s, StopSignal.LAST_WORK, v -> cancel(n, s, v)); else cancel(n, s, w);
+        }, by);
+    }
+
+    private void cancel(ClusterNode n, Stopping s, Worker by) {
+        cluster.cancel(n, by);
+        limit(n, s, StopSignal.CLEANUP, w -> leave(n, w));
+    }
+
+    private void limit(ClusterNode n, Stopping s, long nanos, Consumer<Worker> what) {
+        s.limit = sim.after(nanos, w -> reach(n, v -> { if (stopping.get(n) == s) what.accept(v); }, w));
+    }
+
+    /** All that ran on {@code n} has ended. That may not have been because of {@link #stop}. */
+    void ended(ClusterNode n) {
+        Stopping s = stopping.get(n);
+        if (s != null) sim.after(0, w -> { if (stopping.get(n) == s) leave(n, w); });
+    }
+
+    /** The process is gone, whatever it still did. The others are told, once they have all that it has sent. */
+    private void leave(ClusterNode n, Worker by) {
+        happened(n.name() + " has ended");
+        boolean again = startsAgain(n);
+        isOver(n);
+        for (ClusterNode o : nodes) if (o != n && between(n, o).up) {
+            Link link = between(n, o);
+            link.up = false;
+            int connection = link.connection;
+            long at = Math.max(link.busyUntil.getOrDefault(o.id, 0L), sim.now() + DELAYS[sim.choose(DELAYS.length)] * MILLI);
+            sim.after(at - sim.now(), w -> {
+                if (link.connection != connection) return;
+                link.connection++;
+                reach(o, v -> loses(o, n, v), w);
+            });
+        }
+        sim.drop(n);
+        if (again) restart(n, by);
+        cluster.changed(by);
+    }
+
+    boolean isStopping(ClusterNode n) { return stopping.containsKey(n); }
+
+    boolean startsAgain(ClusterNode n) {
+        Stopping s = stopping.get(n);
+        return s != null && s.again;
+    }
+
     boolean isCrashed(ClusterNode n) { return crashed.contains(n); }
 
-    /** Starts another node of that name and on the same machine. */
+    /** Starts another node of that name and on the same machine, once the old one is gone if that is about to end. */
     void restart(ClusterNode old, Worker by) {
+        Stopping s = stopping.get(old);
+        if (s != null) {
+            s.again = true;
+            return;
+        }
         happened(old.name() + " starts again");
-        if (!crashed.contains(old)) stop(old);
+        if (!crashed.contains(old)) drop(old);
         ClusterNode n = new ClusterNode(new NodeId(old.name(), ++starts), this, sim.host);
         n.ahead = old.ahead;
         nodes.set(nodes.indexOf(old), n);
@@ -255,7 +332,11 @@ final class Network implements Transport {
 
     private void read(ClusterNode n, Freeze f, Worker by) {
         frozen.remove(n);
-        for (Consumer<Worker> what : f.unread) what.accept(by);
+        for (Consumer<Worker> what : f.unread) {
+            what.accept(by);
+            // That its time was up may have been one of them.
+            if (crashed.contains(n) || node(n.name()) != n) return;
+        }
         for (ClusterNode o : nodes) if (o != n) connect(n, o, by);
     }
 
@@ -287,7 +368,7 @@ final class Network implements Transport {
         // Then the nodes that are left end, and whoever has crashed stays away.
         if (cluster.isCancelled()) isStormy = false;
         else if (sim.now() >= until) {
-            for (ClusterNode n : List.copyOf(nodes)) if (crashed.contains(n)) restart(n, w);
+            for (ClusterNode n : List.copyOf(nodes)) if (crashed.contains(n) || stopping.containsKey(n)) restart(n, w);
             for (ClusterNode a : nodes) for (ClusterNode b : nodes) heal(a, b, w);
             isStormy = false;
         } else {
@@ -302,7 +383,7 @@ final class Network implements Transport {
         int what = sim.choose(5);
         if (what == 3) {
             ClusterNode n = any();
-            if (crashed.contains(n)) restart(n, w); else crash(n);
+            if (crashed.contains(n)) restart(n, w); else crash(n, w);
         } else if (what == 4) {
             freeze(any(), Math.min(FREEZES[sim.choose(FREEZES.length)] * MILLI, until - sim.now()));
         } else if (what != 0) {

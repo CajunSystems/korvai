@@ -1,16 +1,17 @@
-// What `test.py` runs in three pods. They agree on a leader, and each says whom it can reach whenever that changes.
+// What `test.py` runs in three pods. They agree on a leader, and each says whom it can reach whenever that changes, and goodbye at the end.
 
-type Msg = Hello(from: Ref[Node]) | Lost
+type Msg = Hello(from: Ref[Node]) | Bye(name: String) | Lost
 
 val leader: ActorName[Msg] = actorName("leader")
 val room: ActorName[Msg] = actorName("room")
 
-fun candidate(): Unit / {Actor[Msg], Actors, Cluster, Clock} =
+fun candidate(): Unit / {Actor[Msg], Actors, Cluster, Clock, Console} =
   if register(leader, { _ -> Lost }) { answer(); candidate() } else { Clock.sleep(1.second); candidate() }
 
 // Until another claim to the name has won.
-fun answer(): Unit / {Actor[Msg], Actors, Cluster} = match receive() {
+fun answer(): Unit / {Actor[Msg], Actors, Cluster, Console} = match receive() {
   Hello(r) -> { send(r, node()); answer() }
+  Bye(name) -> { println("goodbye from ${name}"); answer() }
   Lost -> ()
 }
 
@@ -34,5 +35,5 @@ fun watch(before: String, known: List[Ref[Msg]], silent: Int): Unit / {Actors, C
 fun main() = {
   spawn("candidate") { candidate() }
   spawn("member") { { joinGroup(room); answer() } }
-  watch("", [], 0)
+  try { watch("", [], 0) } finally { members(room).forEach { m -> send(m, Bye(node().name)) } }
 }

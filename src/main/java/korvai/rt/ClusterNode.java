@@ -47,6 +47,8 @@ public final class ClusterNode implements Directory {
     final NodeId id;
     /** How much later the clock of its machine is than that of the run, in nanoseconds. Only in a simulation. */
     long ahead;
+    /** The same. */
+    final StopSignal stop = new StopSignal();
     private final Transport transport;
     private final Host host;
     private final TreeSet<NodeId> peers = new TreeSet<>();

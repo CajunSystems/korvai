@@ -124,7 +124,7 @@ An answer itself has no limit. `timeout(5.seconds) { ... }` in there sets one.
 ### How it ends
 
 With `SIGTERM` or Ctrl-C the server lets nobody in any more, closes idle connections, and answers what it was asked, with `Connection: close`. Then `serve` returns, and `main`
-goes on after it. However it ends, `serve` returns only when its last connection is closed and the port is free again. A node of a cluster leaves that only afterwards.
+goes on after it. What then still runs is [cancelled after a while](semantics.md#when-the-program-is-asked-to-end). However it ends, `serve` returns only when its last connection is closed and the port is free again. A node of a cluster leaves that only afterwards.
 
 ### How it works
 

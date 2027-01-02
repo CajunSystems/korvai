@@ -69,6 +69,7 @@ Once all is well with the new one, write its number there.
 
 - **[Storms](https://cajunsystems.github.io/korvai/cluster/#storms):** in a simulated cluster with `storm = 60.seconds`, links break, nodes crash, start again or freeze for a while, and clocks disagree, all by themselves. A failure says which of these it takes.
 - **`restart`, `freeze` and `shiftClock`** do that to one node.
+- **[A clean end](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#when-the-program-is-asked-to-end):** a program that is asked to end, by Kubernetes or with Ctrl-C, runs its `finally` blocks. `waitForStop()` lets it finish its work before that, and `stop(node)` tries it in a simulated cluster.
 - **[In Kubernetes](https://cajunsystems.github.io/korvai/cluster/#in-kubernetes):** the page has the whole description of the pods, and it is tested in a real cluster.
 - **[JSON in generic functions](https://cajunsystems.github.io/korvai/tour/#json-in-generic-functions):** `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `parseJson[A]`, so a library for storage or HTTP needs no functions passed in for that.
 - **A function in braces in the head of `match` or `if`,** as in `match xs.find { x -> x > 1 } { ... }`, needs no parentheses around it.
@@ -79,7 +80,8 @@ Once all is well with the new one, write its number there.
 
 **What breaks:**
 
-- `Network` has three more operations. A program with its own handler for it needs clauses for them, such as `restart(_) -> resume(())`, `freeze(_, _) -> resume(())` and `shiftClock(_, _) -> resume(())`. Simulated clusters need no change.
+- Ctrl-C and `SIGTERM` no longer end a program on the spot: it is cancelled, and has 10 seconds for its `finally` blocks. One that only computes, without `yield()`, takes that long. A second Ctrl-C ends it at once.
+- `Network` has four more operations. A program with its own handler for it needs clauses for them, such as `stop(_) -> resume(())`, `restart(_) -> resume(())`, `freeze(_, _) -> resume(())` and `shiftClock(_, _) -> resume(())`. Simulated clusters need no change.
 - `Supervision` has one more, `uptime`, for which the same holds.
 
 ### 0.5.0

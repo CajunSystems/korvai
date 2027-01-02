@@ -92,6 +92,14 @@ def silent():
     return len(knew) == 2 and all(x == "silent 1 of 1" for x in last)
 
 
+def goodbye(name, others):
+    """It was asked to end, and could still tell the others."""
+    def holds():
+        all = pods(whole=True)
+        return others <= all.keys() and sum(f"goodbye from {name}" in all[n]["lines"] for n in others) == len(others) > 0
+    return holds
+
+
 def on(machine, *command): return run("docker", "exec", machine, *command)
 
 
@@ -140,6 +148,7 @@ def main():
 
         step("the one that leads is deleted")
         kubectl("delete", "pod", leader, "--wait=false")
+        until("it could say goodbye to the others", goodbye(leader, all.keys() - {leader}), 5)
         until("the others have a new leader", without(leader), 5)
         all, leader = until("another one takes its place", together())
 
