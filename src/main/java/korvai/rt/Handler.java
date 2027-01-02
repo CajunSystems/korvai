@@ -432,6 +432,8 @@ public final class Handler extends Frame {
             if (resumes && x == null) return r.result(cx, v);
             if (r.close()) {
                 givenUp = true;
+                // The body still has to clean up, and that can end more of what is around here.
+                if (x instanceof Left l) l.settle();
                 // Before the fiber that has performed the operation ends, as others in the body may wait for that one.
                 region.why = x;
                 if (!region.isBeingCancelled()) region.isGivenUp = true;
@@ -492,7 +494,7 @@ public final class Handler extends Frame {
             if (x instanceof Aborted a) throw a.keep(cx, this);
             Host h = cx.fiber.rt.host;
             // Something that ends more than the body: it did so before the clause was called, or was further out than what that has come to.
-            if (x instanceof Left l ? l.ends(around.region()) : x instanceof Failure) {
+            if (x instanceof Left l ? l.ends(around.region()) || l.staysFor(cx, around.region(), exit) : x instanceof Failure) {
                 // Without a `finally` block, two fibers have failed at the same time, and then one of the errors is lost.
                 if (exit instanceof Panic || isCleanup && exit instanceof Failure) h.report("a 'finally' block crashed: " + h.describe(exit));
                 throw x;

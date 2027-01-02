@@ -430,11 +430,13 @@ class GenericJsonTest : KorvaiTest() {
             record Box[A](x: A, xs: List[A]) where xs.size < 2
             record Pair[A, B](a: A, b: B)
             fun told[e](f: () -> String / {Fail[Invalid[Any]] | e}): String / e = recover(f) { e -> e.toString + e.message }
+            // For any Invalid, as one Fail cannot have that of a Box[Int] and of a Box[Box[Int]].
+            fun valid[e](f: () -> Unit / {Fail[Invalid[Any]], Console | e}): Unit / {Console | e} = recover(f) { _ -> println("not valid") }
             fun generic[A: Json](x: A, text: String): String = ${body("A", "x")}
             ${cases.withIndex().joinToString("\n") { (i, c) -> "fun f$i(x: ${c.type}, text: String): String = ${body(c.type, "x")}" }}
             fun texts[A: Json](x: A): List[String] = [x.toJson.toText, [x].toJson.toText, "{\"x\":" + x.toJson.toText + ",\"xs\":[1,-1]}", "{\"x\":{},\"xs\":[]}", "{}", "[[], {\"id\":0}, 0, null]", "0"]
             fun main() = {
-              ${cases.withIndex().joinToString("\n") { (i, c) -> "recover({ val x: ${c.type} = ${c.value}; texts(x).forEach { t -> if generic(x, t) != f$i(x, t) { println(\"$i \" + generic(x, t) + \" / \" + f$i(x, t)) } } }) { _ -> println(\"not valid\") }" }}
+              ${cases.withIndex().joinToString("\n") { (i, c) -> "valid({ val x: ${c.type} = ${c.value}; texts(x).forEach { t -> if generic(x, t) != f$i(x, t) { println(\"$i \" + generic(x, t) + \" / \" + f$i(x, t)) } } })" }}
               println("done")
             }
         """.trimIndent()

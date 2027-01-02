@@ -396,11 +396,13 @@ public final class Regions {
                 try {
                     call(cx, cleanup);
                 } catch (Aborted a) {
+                    waits();
                     throw a.keep(cx, this);
                 } catch (Throwable t) {
                     x = Exits.of(t);
                 }
                 if (cx.unwinding) {
+                    waits();
                     cx.push(this);
                     return null;
                 }
@@ -418,6 +420,11 @@ public final class Regions {
                 h.report("a 'finally' block crashed: " + h.describe(x));
             }
             throw exit;
+        }
+
+        /** The block goes on later, or a clause for its error comes first. */
+        private void waits() {
+            if (exit instanceof Left l) l.settle();
         }
     }
 

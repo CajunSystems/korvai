@@ -89,7 +89,7 @@ fun text(p: Problem[Any]): String = match p.error { ... }    // has to cover all
 | --- | --- |
 | **`parseJson` whose `T` is only known later:** `val r: Rates = text.parseJson` | The set waits until `T` is known, as `fail` with a value of unknown type does. If it never is, that is an error |
 | **An `Email` and a `Stay` made by hand** | `Fail[Invalid[Email] \| Invalid[Stay]]`. `{ e -> e.message }` around both does not compile, and needs `x: Invalid[Any] -> x.message`. The error says so |
-| **A generic record with a rule:** `Page[Order]` and `Page[Item]` | `Page(x, n)` does not know what `x` is while the program runs. So type arguments of one's own records do not tell two apart, and both in one set are refused, as for `Bad[Int]`. For Korvai's `List`, `Map`, `Option` and tuples they do |
+| **A generic record with a rule:** `Page[Order]` and `Page[Item]` | `Page(x, n)` does not know what `x` is while the program runs. So type arguments of one's own records do not tell two apart, and both in one set are refused, as for `Bad[Int]`. The error says to write `Fail[Invalid[Any]]`, which allows both. For Korvai's `List`, `Map`, `Option` and tuples they do |
 | **A case for `Invalid[Page[Int]]`, where an `Invalid[Any]` can be too** | That could be the one of a `Page[String]`, whose errors the case knows nothing about. Refused, also if it comes from a callback |
 | **A case for `Invalid[T]` in a generic function** | No error says that it is for a `T`. Refused, and the message says to use `Invalid[Any]` |
 | **A generic function that makes a `Page[A]`** | `Fail[Invalid[Page[A]]]`. In it a `match` needs `_`, as nobody knows the rules of `A` |

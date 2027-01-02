@@ -164,6 +164,8 @@ None
 - **The first problem counts, unless the next one ends more.** An error that is on its way out stays the reason if a `finally` block fails
   as well, itself or in a clause that it calls. The second one is printed. But if only a part was cut off, as by a `timeout`, and an error
   that nothing in the fiber handles comes out of its `finally` block, then that error counts, as it ends the fiber.
+- **A limit that runs out during the cleanup is not the reason for it.** The reason is what was over when the block began. So if an error of the block
+  has a `recover` inside that limit, its case runs to the end and its result counts.
 - **The end of a `timeout` and a `join` are places to notice** that something further out is over, as an operation is.
 - **At the same moment** nothing says which of two limits is first.
 - **A `finally` block can `joinOption` a task that has failed**, which gives `None`. `join` is a panic there, as for one that was cancelled.
