@@ -1,18 +1,18 @@
 # JSON for types with several constructors
 
-A design, not built yet. What is open is [at the end](#to-decide). [`json.md`](json.md) has how JSON works otherwise.
+How it works, and why it is as it is. [The tour](https://cajunsystems.github.io/korvai/tour/#json-for-types-with-constructors) shows how to use it. [`json.md`](json.md) has how JSON works otherwise.
 
 ## The problem
 
 ```korvai
 type Status = Open | Done(at: Instant)
 
-val s = step("status") { check() }     // error: Status has no JSON
+val s = step("status") { check() }     // was an error: Status has no JSON
 ```
 
-Korvai has such types for everything that can be one of several things, and none of them can be stored. A record that has one in a field cannot be either. The way around it is a field of type `Json` and two functions by hand.
+Korvai has such types for everything that can be one of several things, and none of them could be stored. Nor could a record that has one in a field. The way around it was a field of type `Json` and two functions by hand.
 
-The reason was that [APIs differ](json.md#which-types-have-json) in how they say which one it is, so any choice would be wrong for most. That is true, but it only matters for the JSON of others. A
+The reason was that APIs differ in how they say which one it is, so any choice would be wrong for most. That is true, but it only matters for the JSON of others. A
 program that stores something for itself, or has both ends of a connection, needs some form and does not care which.
 
 ## What it looks like
@@ -33,7 +33,7 @@ Nothing to write, as with records:
 - **Fields are as in a record.** One that is `None` is not written, and others that are in there are left out. A constructor with fields is always written as an object, also if all of them are `None`.
 - **`type` comes first** when writing. When reading it can be anywhere.
 - **It depends on `type` or `record`, not on how many constructors there are.** `type Order = Order(item: String)` has a `type` in its JSON, so a second constructor changes nothing. A `record` has none, as now.
-- **A constructor whose field is called `type_` has no JSON,** as [that field is `type`](json.md#which-types-have-json) as well. It is an error when checking, with the `fix` to call it something else. No other field can
+- **A constructor whose field is called `type_` has no JSON,** as [that field is `type`](json.md#which-types-have-json) as well. It is an error when checking, with the `fix` to give it another name for JSON. No other field can
   be in the way, as `type` is a keyword, unless it gets that name [with `as`](#other-names-as).
 - **All else has to have JSON,** as in a record: `Msg has no JSON: it is or contains a Ref (in Total.replyTo)`.
 - **Types of the prelude are like others.** `Weekday` is `"Monday"`. `Option` and `Json` stay as they are.
@@ -48,11 +48,11 @@ For a `record Order(id: Int, status: Status)`:
 | --- | --- |
 | `"Opne"` | `status: expected Open or Done, found "Opne"` |
 | `{"type":"Opne"}` | `status.type: expected Open or Done, found "Opne"` |
-| `{"at":"2027-01-02T05:43:00Z"}` | `status.type: missing` |
-| `{"type":"Done"}` or `"Done"` | `status.at: missing` |
+| `{"at":"2027-01-02T05:43:00Z"}` | `status.type: this is missing` |
+| `{"type":"Done"}` or `"Done"` | `status.at: this is missing` |
 | `7` | `status: expected Open or Done, found 7` |
 
-These are `Expected` and `MissingField`, which are there already. With many constructors the text has the first ten and how many more there are.
+These are `Expected` and `MissingField`, which are there already. With more than ten constructors the text has the first nine and how many more there are.
 
 ## What can change later
 
@@ -63,12 +63,12 @@ This is what matters most for what is stored, as it may be read by the next vers
 | A new constructor | Yes. But an older program cannot read the new one, unless it has [`as _`](#what-is-not-known-yet-as-_) |
 | The order of constructors or fields | Yes |
 | A new field that is an `Option` | Yes, also if it is the first one |
-| Any other new field | No: `missing` |
+| Any other new field | No: `this is missing` |
 | A field or a constructor with another name | No, unless it keeps the old one with [`as`](#other-names-as) |
 | A constructor is taken away | Only what does not have it |
-| A `record` becomes a `type` | No: `type: missing` |
+| A `record` becomes a `type` | No: `type: this is missing` |
 
-The names of constructors become part of the data, as the names of fields are now. That belongs in the tour.
+The names of constructors become part of the data, as the names of fields are now. 
 
 ## For the JSON of others
 
@@ -116,14 +116,14 @@ A field with the same name in JSON as the one after `by` is an error when checki
 
 ### What is not known yet: `as _`
 
-Others add constructors without asking, such as a new kind of event. Then `parseJson` fails for it, and for a whole list with one in it. A last constructor can take these:
+Others add constructors without asking, such as a new kind of event. Then `parseJson` fails for it, and for a whole list with one in it. One constructor can take these:
 
 ```korvai
 type Event by "type" = Paid(id: String) as "invoice.paid" | Refunded(id: String) as "charge.refunded" | Other(json: Json) as _
 ```
 
 - **It gets all of the JSON,** if the name in there is none of the others: `{"type":"invoice.sent", ...}`, or a text such as `"paused"`. Writing it gives that JSON again.
-- **A known name with something wrong is still a problem.** `{"type":"invoice.paid"}` is `id: missing` and no `Other`, or mistakes would go unnoticed. So is JSON without any name.
+- **A known name with something wrong is still a problem.** `{"type":"invoice.paid"}` is `id: this is missing` and no `Other`, or mistakes would go unnoticed. So is JSON without any name.
 - **There is one at most,** and it has one field, of type `Json`.
 - One that a program makes by hand, `Other(JsonText("open"))`, may be read as another constructor. That is the same kind of exception as `Some(JsonNull)`.
 
@@ -146,7 +146,12 @@ what is written is read again as the same value, would then hold only where nobo
 ### Nothing warns
 
 Until now a program with `Status` in its JSON did not compile, and whoever wrote it had to think about the form. Now an API can get an `"Open"` that it does not know. The same is true for the names of fields today: whoever talks to an API has
-to look at its JSON. The guide for agents gets a line about it.
+to look at its JSON. The guide for agents has a line about it.
+
+### Other formats
+
+`as` and `by` do not say JSON, as the names are not only for that: `toRecord` has them for the columns of a table. A format that is made of the same parts, such as YAML or TOML, needs only what makes a `Json` of its text, and `json.to[Order]` does the rest. XML is
+not made of these, as it has attributes, and texts with elements in them. A type has one name for all formats. If two of them need different ones, that is [a second type](#any-other-form-a-type-for-it).
 
 ## Trying to break it
 
@@ -168,20 +173,14 @@ to look at its JSON. The guide for agents gets a line about it.
 
 ## How it works
 
-`JsonShape` describes a type by a text, in which each record has a number. A type with constructors becomes one more kind of these: its name, and for each constructor the same as for a record. Types that have themselves, gaps for `[A: Json]` and
+`JsonShape` describes a type by a text, in which each record has a number. A type with constructors is one more kind of these (`u`, or `U` with `by`): the name of the field that says which one it is, and for each constructor its name and a number, as each is like a record. Types that have themselves, gaps for `[A: Json]` and
 what checks rules work through the same numbers, so they need nothing of their own. `Jsons` reads and writes by it. Both engines and a native binary share all of that.
 
-## Steps
+Names can have any character, so those that mean something in that text are written in another way there (`SPECIAL`).
 
-| Step | | Size |
-| --- | --- | --- |
-| 1 | The checker and the runtime, with both tables above as tests. Random types with constructors: what is written is read again as the same value | M |
-| 2 | `toRecord` for types without fields | S |
-| 3 | `as`, for constructors and fields. Names can then have any character, which the text of a `JsonShape` has to allow | M |
-| 4 | `by`, and `as _` | M |
-| 5 | The tour, the guide for agents, [`json.md`](json.md), and `Status` in the example of [`generic-json.md`](generic-json.md) | S |
+The parser checks all that is wrong with the names themselves. Only what is no problem without JSON waits until some is made: a field `type_`, or one of a type that has none.
 
-No program breaks, as all of this is an error now.
+No program breaks, as all of this was an error before. `JsonConstructorsTest` has the tables above, each error, and random types with names that are hard to read: what is written is read again as the same value.
 
 ## Other ways
 
@@ -195,10 +194,3 @@ No program breaks, as all of this is an error now.
 - **`json Status { Open = "open", Done(at = "finished-at") = "done" }`,** in a place of its own. It could give a type several forms, and give one to types of others. But each name is there twice, and it has to be said which of them counts.
 - **Showing the JSON,** `Done(at) = {"type": "done", "finished-at": at}`. It can do the most and explains itself, but it is long, and a small language of its own.
 - **Annotations,** `@json("open") Open`. They say that it is for JSON, but they are a whole new thing in the language for this alone.
-
-## To decide
-
-**Decided:** a constructor without fields is its name, `"Open"`, and one with fields an object with `type`.
-
-1. **Without asking for it:** each type has JSON, as records do. The price is that [nothing warns](#nothing-warns) if an API has another form. Proposed: yes.
-2. **`as`, `by` and `as _`** right after the first two steps, or when a program needs them. Proposed: right away, as names in small letters are what most APIs have, and as most of them add constructors later.

@@ -28,6 +28,14 @@ class JsonProblems(val problems: List<Pair<String, Any?>>) : RuntimeException(nu
 /** In the text of a [JsonShape] for what can fail, the name of the type comes after this. The [JsonShape] itself is no part of a program. */
 const val OF = ";="
 
+/** In place of its name, for the constructor that takes what has none of the other names. */
+const val REST = "*"
+
+/** In names for JSON, which can have any character, those that mean something in the text of a [JsonShape]. There each is a `%` and its number in here. */
+const val SPECIAL = "%,:;*"
+
+internal fun decoded(name: String) = if ('%' !in name) name else Regex("%(.)").replace(name) { SPECIAL[it.groupValues[1].toInt()].toString() }
+
 /** Text, values of the prelude's type `Json`, and values of the types that a [JsonShape] describes. [constructor] finds one by its type and name. */
 class Jsons(private val library: Library, private val constructor: (String, String) -> Ctor?) {
     private val nothing = library.data("JsonNull")
@@ -213,6 +221,21 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
         lateinit var names: List<String>
         lateinit var fields: List<Shape>
     }
+    /** One of several constructors, which is in the field [tag]. If not [isObject], those without fields are only their names. */
+    private class OneOf(val tag: String, val isObject: Boolean) : Shape {
+        lateinit var ctors: Map<String, Record>
+        /** For JSON whose name is none of these. */
+        var rest: Ctor? = null
+        private val names by lazy { HashMap<Ctor, String>().also { for ((name, c) in ctors) it[c.ctor] = name } }
+
+        fun name(c: Ctor) = names.getValue(c)
+
+        val expected by lazy {
+            val shown = ctors.keys.take(if (ctors.size > MAX_NAMES) MAX_NAMES - 1 else MAX_NAMES)
+            val last = if (shown.size < ctors.size) "one of ${ctors.size - shown.size} more" else shown.lastOrNull() ?: "another name"
+            (if (shown.size < ctors.size) shown else shown.dropLast(1)).joinToString(", ").let { if (it == "") last else "$it or $last" }
+        }
+    }
 
     /**
      * How a type is in JSON: the [text] of its [JsonShape], the functions that check the types with rules in it, and if it is used in a
@@ -242,7 +265,10 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     /** Makes sense of what [JsonShape.of] gives. */
     private fun shape(text: String): Shape = shapes[text] ?: run {
         val parts = text.substringBefore(OF).split(';').map { it.split(',') }
-        val records = parts.drop(1).map { (type, name, kind) -> Record(constructor(type, name)!!, kind[0] == 'v', kind.drop(1).toIntOrNull()) }
+        val records = parts.drop(1).map { (type, name, kind) ->
+            if (kind == "u" || kind == "U") OneOf(decoded(name), kind == "U")
+            else Record(constructor(type, name)!!, kind[0] == 'v', kind.drop(1).toIntOrNull())
+        }
         fun shape(code: String): Shape = when (code[0]) {
             'i' -> Plain.INT
             'd' -> Plain.DOUBLE
@@ -260,8 +286,18 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
         }
         for ((r, p) in records.zip(parts.drop(1))) {
             val fields = p.drop(3).map { it.split(':') }
-            r.names = fields.map { it[0] }
-            r.fields = fields.map { shape(it[1]) }
+            when (r) {
+                is Record -> {
+                    r.names = fields.map { decoded(it[0]) }
+                    r.fields = fields.map { shape(it[1]) }
+                }
+                is OneOf -> {
+                    val (rest, known) = fields.partition { it[0] == REST }
+                    r.ctors = known.associate { decoded(it[0]) to shape(it[1]) as Record }
+                    r.rest = rest.firstOrNull()?.let { (shape(it[1]) as Record).ctor }
+                }
+                else -> error("unreachable")
+            }
         }
         shape(parts[0][0]).also { shapes[text] = it }
     }
@@ -392,6 +428,18 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
                 for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, of, Place(at, k as String), depth + 1, to)
                 all.build()
             }
+            is OneOf -> {
+                val isName = kind == "JsonText"
+                val tag = if (isName) json else if (kind == "JsonObject") map(json[0])[shape.tag] as DataV? else return wrong(shape.expected)
+                val place = if (isName) at else Place(at, shape.tag)
+                if (tag == null) return problem(library.data("MissingField"), place)
+                val name = if (tag.ctor.name == "JsonText") tag[0] as String else null
+                val c = shape.ctors[name]
+                val rest = shape.rest
+                if (c != null) read(if (isName) obj(emptyList()) else json, c, of, at, depth, to)
+                else if (name != null && rest != null) DataV(rest, arrayOf(json))
+                else problem(library.data("Expected", shape.expected, found(tag)), place)
+            }
             is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, of, at, depth, to))
             is Record -> if (shape.isValue) made(shape, to) { arrayOf(read(json, shape.fields[0], of, at, depth + 1, to)) }?.also { shape.check?.let { c -> to.ask(of.checks[c] as Fn, it, at, from) } }
             else if (kind != "JsonObject") wrong("an object for ${shape.ctor.name}") else {
@@ -444,12 +492,19 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             is ListOf -> library.data("JsonList", list(v).map { json(it, shape.item, of, depth + 1, pos) }.toPersistentList())
             is MapOf -> obj(map(v).entries.map { (k, x) -> k to json(x, shape.value, of, depth + 1, pos) })
             is OptionOf -> (v as DataV).let { if (it.size == 0) nothing else json(it[0], shape.value, of, depth, pos) }
-            is Record -> if (shape.isValue) json((v as DataV)[0], shape.fields[0], of, depth + 1, pos) else obj(shape.names.indices.mapNotNull { i ->
-                val x = (v as DataV)[i]
-                val s = shape.fields[i]
-                if (isOption(s, of) && (x as DataV).size == 0) null else shape.names[i] to json(x, s, of, depth + 1, pos)
-            })
+            is Record -> if (shape.isValue) json((v as DataV)[0], shape.fields[0], of, depth + 1, pos) else obj(fields(v as DataV, shape, of, depth, pos))
+            is OneOf -> {
+                val c = (v as DataV).ctor
+                if (c == shape.rest) return v[0] as DataV
+                val name = library.data("JsonText", shape.name(c))
+                if (v.size == 0 && !shape.isObject) name else obj(listOf(shape.tag to name) + fields(v, shape.ctors.getValue(shape.name(c)), of, depth, pos))
+            }
         }
+    }
+
+    private fun fields(v: DataV, shape: Record, of: Description, depth: Int, pos: Pos): List<Pair<String, DataV>> = shape.names.indices.mapNotNull { i ->
+        val s = shape.fields[i]
+        if (isOption(s, of) && (v[i] as DataV).size == 0) null else shape.names[i] to json(v[i], s, of, depth + 1, pos)
     }
 
     private fun obj(fields: List<Pair<Any?, DataV>>): DataV =
@@ -466,6 +521,9 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
         const val DEEP = "nested too deeply for JSON"
         const val MAX_SHOWN = 50
         const val MAX_PROBLEMS = 20
+
+        /** How many constructors a problem names. */
+        private const val MAX_NAMES = 10
         val NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
     }
 }

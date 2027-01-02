@@ -117,10 +117,9 @@ Each call of `toJson` and the like has a hidden argument: a text such as `lr0.;O
 
 `httpPostJson[A: Json](url: String, value: A, ...)` and its like were special cases of the compiler before, and are ordinary functions of the prelude now. A value of type `Json` still works, as `Json` has JSON.
 
-## What it does not solve
+## Types with several constructors
 
-**A type with several constructors still has no JSON,** so `step` cannot give a `Status = Open | Done(at: Int)`. The reason is that [APIs differ](json.md#which-types-have-json). But what a program writes for
-itself to read again needs no certain form, only some form. [`json-constructors.md`](json-constructors.md) is the design for that.
+They had no JSON at first, so `step` could not give a `Status = Open | Done(at: Int)`. Now [they have](json-constructors.md).
 
 ## Not in the first version
 

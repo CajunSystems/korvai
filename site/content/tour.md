@@ -575,11 +575,54 @@ ok    says where it is wrong
 ```
 
 - **All that is wrong is reported,** one line for each problem in `e.message`, and as a list in `e.problems`.
-- **What can be JSON:** numbers, strings, booleans, lists, maps with `String` keys and records of these. An `Option` is `None` if the JSON has `null` or nothing. Everything else is an error when checking.
+- **What can be JSON:** numbers, strings, booleans, lists, maps with `String` keys, records of these and [types with constructors](#json-for-types-with-constructors). An `Option` is `None` if the JSON has `null` or nothing. Everything else is an error when checking.
 - **For JSON without a fixed form** there is the type `Json`: `text.parseJson[Json]`, and then `match`. A field can have it too, and `json.to[Order]()` goes on from there.
 - **For texts,** such as the cells of a CSV file, there is `toRecord`: `texts.toRecord[Order]()` on a `Map[String, String]` makes numbers and dates of them, and reports all that is wrong. [`fulfil.krv`](examples.md#fulfilkrv) uses it.
 - The type has to be known at the call: written there, or from where the value goes, as in `val order: Order = text.parseJson`.
-- For a name that is a keyword, write `_` after it: the field `type_` is `type` in JSON.
+- **For a name that Korvai cannot have** there is `as`: `record User(id as "user-id": Int)`. For a keyword, `_` after it is enough: the field `type_` is `type` in JSON.
+
+### JSON for types with constructors
+
+A constructor without fields is its name. One with fields is an object that has its name as `type`:
+
+```korvai test
+type Status = Open | Done(at: Int)
+
+// For an API that has other names
+type Event by "kind" =
+  | Started as "started"
+  | Moved(x: Int, y: Int) as "moved"
+  | Other(json: Json) as _
+
+fun events(text: String): List[Event] / {Fail[Invalid[List[Event]]]} = text.parseJson
+
+test "a status in JSON" {
+  assert([Open, Done(3)].toJson.toText == "[\"Open\",{\"type\":\"Done\",\"at\":3}]")
+}
+
+test "events of an API" {
+  assert([Started, Moved(1, 2)].toJson.toText == "[{\"kind\":\"started\"},{\"kind\":\"moved\",\"x\":1,\"y\":2}]")
+  val problem = recover({ events("[{\"kind\":\"moved\",\"x\":1}]"); "" }) { e -> e.message }
+  assert(problem == "[0].y: this is missing")
+}
+
+test "an event that is new" {
+  val sizes = recover({ events("[{\"kind\":\"resized\"}]") }) { _ -> [] }.map { e -> match e { Other(json) -> json.toText; _ -> "known" } }
+  assert(sizes == ["{\"kind\":\"resized\"}"])
+}
+```
+
+```output
+ok    a status in JSON
+ok    events of an API
+ok    an event that is new
+3 passed, 0 failed
+```
+
+- **`as "moved"`** is the name in JSON, after the fields of a constructor or next to the name of a field. The program goes on using its own: `"${status}"` and `match` know nothing of it.
+- **`by "kind"`** is the field that says which constructor it is. With it, one without fields is an object too, so `by "type"` is not the same as no `by`.
+- **`as _`** takes what has none of the other names. Without it, one new kind of event makes `parseJson` fail for the whole list. A known one with a mistake is still a problem.
+- **Names of constructors are part of what you store,** as those of fields are. Add constructors as you like. If you rename one, keep the old name with `as`.
 
 ### JSON in generic functions
 
