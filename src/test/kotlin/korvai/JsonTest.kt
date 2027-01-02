@@ -216,7 +216,7 @@ class JsonTest : KorvaiTest() {
 
     @Test
     fun `types without JSON are errors`() {
-        fun error(type: String) = errors("$decls\ntype Shape = Circle(r: Double) | Dot\ntype Id = Id(n: Int)\nrecord Bad(id: Int, at: $type)\nfun f(x: Bad) = x.toJson").single().substringAfter(' ')
+        fun error(type: String) = errors("$decls\nrecord Bad(id: Int, at: $type)\nfun f(x: Bad) = x.toJson").single().substringAfter(' ')
         fun inBad(what: String) = "Bad has no JSON: it is or contains $what (in Bad.at)"
         assertEquals(inBad("a Duration"), error("Duration"))
         assertEquals(inBad("Bytes"), error("List[Bytes]"))
@@ -225,8 +225,6 @@ class JsonTest : KorvaiTest() {
         assertEquals(inBad("a Ref"), error("Ref[Int]"))
         assertEquals(inBad("a Map whose keys are not Strings"), error("Map[Int, Int]"))
         assertEquals(inBad("an Option in an Option, but JSON has only one null"), error("Option[Option[Int]]"))
-        assertEquals(inBad("Shape, which is not a record"), error("Shape"))
-        assertEquals(inBad("Id, which is not a record"), error("Id"))
         assertEquals("Bad has no JSON: it is or contains a Duration (in Page.items)", error("Page[Duration]"))
     }
 

@@ -117,10 +117,9 @@ Each call of `toJson` and the like has a hidden argument: a text such as `lr0.;O
 
 `httpPostJson[A: Json](url: String, value: A, ...)` and its like were special cases of the compiler before, and are ordinary functions of the prelude now. A value of type `Json` still works, as `Json` has JSON.
 
-## What it does not solve
+## Types with several constructors
 
-**A type with several constructors still has no JSON,** so `step` cannot give a `Status = Open | Done(at: Int)`. The reason is that [APIs differ](json.md#which-types-have-json). But what a program writes for
-itself to read again needs no certain form, only some form. That is a question of its own, and the one that comes next: it may have been part of why the first program wrote its conversions by hand.
+They had no JSON at first, so `step` could not give a `Status = Open | Done(at: Int)`. Now [they have](json-constructors.md), and `step("status") { check() }` gives one, before and after a restart.
 
 ## Not in the first version
 
@@ -148,7 +147,3 @@ Nothing breaks, so it can come in any version.
 - **Values that know their type at run time.** Every list and every record would carry it, for the few that become JSON. And reading needs the type before there is a value.
 - **Code for each type,** as in Rust. Larger programs, and the interpreter would need it too.
 - **Type classes.** They solve this and order, equality and more. They also bring instances, where these may be declared, and which one counts. Much to learn for one need.
-
-## To decide
-
-- **Types with several constructors:** whether they get a form of their own right after this, for what a program reads back itself.

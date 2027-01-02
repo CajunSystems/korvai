@@ -133,12 +133,17 @@ class Parser(private val toks: List<Token>) {
             accept("type") -> {
                 val name = upper("a type name")
                 val tps = typeParams()
+                val by = tok.pos
+                val tag = if (acceptWord("by")) jsonName("by", "kind") else null
                 expect("=")
                 accept("|")
                 val ctors = ArrayList<CtorDecl>()
-                do ctors += ctor(isRecord = false) while (accept("|"))
+                do ctors += ctor() while (accept("|"))
                 if (atWhere()) fail("only a record or a value can have rules")
-                TypeDecl(name, tps, ctors, pos, pub)
+                TypeDecl(name, tps, ctors, pos, pub).also {
+                    it.tag = tag
+                    jsonNames(it, by)
+                }
             }
             accept("record") -> record(pos, pub, isValue = false)
             tok.type == T.LOWER && tok.text == "value" && toks[p + 1].type == T.UPPER -> {
@@ -164,7 +169,47 @@ class Parser(private val toks: List<Token>) {
         }
     }
 
-    private fun atWhere() = tok.type == T.LOWER && tok.text == "where"
+    private fun atWhere() = atWord("where")
+
+    /** Words that only mean something in certain places, and are names everywhere else. */
+    private fun atWord(s: String) = tok.type == T.LOWER && tok.text == s
+    private fun acceptWord(s: String) = atWord(s).also { if (it) p++ }
+
+    // ---- Names for JSON ----
+
+    /** The text after [word]. */
+    private fun jsonName(word: String, example: String): String {
+        if (tok.type == T.TEMPLATE) noTemplate("a name for JSON")
+        if (tok.type == T.LOWER || tok.type == T.UPPER || tok.type == T.KEYWORD) throw KorvaiError(tok.pos, "a name for JSON is a text", "write $word ${json(tok.text)}")
+        if (tok.type != T.STRING) throw KorvaiError(tok.pos, "expected a name for JSON in quotes but found ${tok.describe()}", "write it, as in $word \"$example\"")
+        if (tok.value == "") fail("a name for JSON cannot be empty")
+        return next().value as String
+    }
+
+    /** For a name in the wrong place, [fix] gives what to write, from the `as` with its text. */
+    private fun noName(message: String, fix: ((String) -> String)?) {
+        if (!atWord("as")) return
+        val name = toks[p + 1].takeIf { it.type == T.STRING }?.let { "as ${it.text}" } ?: "as \"...\""
+        throw KorvaiError(tok.pos, message, fix?.invoke(name))
+    }
+
+    /** Checks that each name for JSON that [t] has means one thing. Where none is written, only a field can be in the way, and that matters once JSON is made. */
+    private fun jsonNames(t: TypeDecl, by: Pos) {
+        val names = HashSet<String>()
+        for (c in t.ctors) {
+            if (!c.isRest && !names.add(JsonShape.key(c))) throw KorvaiError(c.pos, "two constructors of ${t.name} are ${json(JsonShape.key(c))} in JSON")
+            fieldNames(c)
+            for (f in c.params) if (JsonShape.key(f) == JsonShape.tag(t) && (f.json != null || t.tag != null))
+                throw KorvaiError(if (f.json != null) f.pos else by, "${json(JsonShape.key(f))} is the field ${f.name} of ${c.name} in JSON, and also says which constructor it is", "give one of them another name")
+        }
+        t.ctors.filter { it.isRest }.drop(1).firstOrNull()?.let { throw KorvaiError(it.pos, "${t.name} has two constructors for what is not known", "keep one of them") }
+    }
+
+    private fun fieldNames(c: CtorDecl) {
+        val names = HashSet<String>()
+        // Two with one name in Korvai are an error of their own.
+        for (f in c.params) if (!names.add(JsonShape.key(f)) && c.params.count { it.name == f.name } == 1) throw KorvaiError(f.pos, "two fields of ${c.name} are ${json(JsonShape.key(f))} in JSON")
+    }
 
     private fun record(pos: Pos, pub: Boolean, isValue: Boolean): TypeDecl {
         val cpos = tok.pos
@@ -172,18 +217,21 @@ class Parser(private val toks: List<Token>) {
         val tps = typeParams()
         expect("(")
         val start = p
-        val params = commaList(")") { param() }
+        val params = commaList(")") { param(isField = true) }
         if (isValue && params.size != 1) fail("a value has exactly one field; with more it is a record", toks[start - 1])
         // An `Invalid` knows of what it is, for `recover` to find the case for it. Nobody can write the name of that.
         val all = if (name == "Invalid" && pos.file == Natives.PRELUDE) params + Param(HIDDEN, NamedType("String", emptyList()), Lit("", cpos), cpos) else params
         val c = CtorDecl(name, all, true, cpos, isValue)
+        if (isValue) params[0].json?.let { throw KorvaiError(params[0].pos, "a value is just its field in JSON, which has no name there", "leave out the as") }
+        noName("a record has no name in JSON, only its fields have", null)
+        fieldNames(c)
         if (atWhere()) {
             if (params.isEmpty()) fail("a rule needs a field to be about")
             rules(c)
             // Each function has defaults of its own, as they are checked and compiled along with it.
             val end = p
             p = start
-            make(c, commaList(")") { param() })
+            make(c, commaList(")") { param(isField = true) })
             p = end
         }
         return TypeDecl(name, tps, listOf(c), pos, pub)
@@ -296,14 +344,24 @@ class Parser(private val toks: List<Token>) {
         return out
     }
 
-    private fun ctor(isRecord: Boolean): CtorDecl {
+    private fun ctor(): CtorDecl {
         val pos = tok.pos
         val name = upper("a constructor name")
+        if (atWord("as") && toks[p + 1].type == T.STRING && toks[p + 2].isText("(")) noName("the name for JSON comes after the fields") { "write $name(...) $it" }
         val params = if (at("(") && !tok.newlineBefore) {
             next()
-            commaList(")") { param() }
+            commaList(")") { param(isField = true) }
         } else emptyList()
-        return CtorDecl(name, params, isRecord, pos)
+        val c = CtorDecl(name, params, false, pos)
+        if (acceptWord("as")) {
+            if (atWord("_")) {
+                next()
+                val t = params.singleOrNull()?.type as? NamedType
+                if (t?.name != "Json" || params[0].json != null) throw KorvaiError(pos, "a constructor for what is not known has one field, of type Json", "write $name(json: Json) as _")
+                c.isRest = true
+            } else c.json = jsonName("as", "open")
+        }
+        return c
     }
 
     private fun effect(pos: Pos, pub: Boolean): EffectDecl {
@@ -350,12 +408,17 @@ class Parser(private val toks: List<Token>) {
         return out
     }
 
-    private fun param(): Param {
+    private fun param(isField: Boolean = false): Param {
         val pos = tok.pos
         val name = lower("a parameter name")
+        if (!isField) noName("only a field or a constructor can have a name for JSON", null)
+        val json = if (acceptWord("as")) jsonName("as", "user-id") else null
+        fun late() = noName("the name for JSON comes right after that of the field") { "write $name $it: ..." }
         val t = if (accept(":")) type() else null
+        if (isField) late()
         val default = if (accept("=")) nested(true) { expr() } else null
-        return Param(name, t, default, pos)
+        if (isField) late()
+        return Param(name, t, default, pos, json)
     }
 
     // ---- Types ----
