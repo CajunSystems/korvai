@@ -435,6 +435,7 @@ public final class Regions {
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
                 root = new Root(cx.fiber.rt, outer.actor().node, outer.actor().meter);
+                root.turn = outer.turn();
                 root.start(cx.worker, outer.region(), outer.handlers(), body);
                 Wait w = root.until(Actor.Phase.CLOSED, cx.fiber);
                 if (w != null) {
@@ -475,7 +476,7 @@ public final class Regions {
                 cx.check();
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
-                sim.start(outer.handlers(), body);
+                sim.start(outer.handlers(), outer.turn(), body);
                 sim.root().region().around(outer.region());
                 // Its tasks need the whole stack.
                 cx.push(this);

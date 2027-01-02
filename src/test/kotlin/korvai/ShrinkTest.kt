@@ -89,7 +89,7 @@ class ShrinkTest {
         // `Option`, `exit` and `par` can do 7 kB, as each function that can pause has a class of its own for that. Since a recursion and all
         // that calls a function value can pause, 14 kB more. The HTTP server has added 50 kB,
         // storms in simulated clusters 6 kB, JSON in generic functions 5 kB, a clean end of programs about as much, and
-        // metrics with the events for Flight Recorder 15 kB.
-        assertTrue(jar.length() < 1_875_000, "${jar.length()} bytes")
+        // metrics with the events for Flight Recorder 15 kB. That handlers take turns with each other has added 4 kB.
+        assertTrue(jar.length() < 1_880_000, "${jar.length()} bytes")
     }
 }

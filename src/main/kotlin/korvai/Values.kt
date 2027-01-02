@@ -59,8 +59,15 @@ class HandlerDef(
     val clauses: Array<ClauseDef>,
     /** For a handler of `Fail` that only takes errors of some types: their ids, with `|` between them. All others pass it. */
     val only: String? = null,
+    /**
+     * The variables from outside that the clauses change, or functions that these call may, if a handler around this one could do that too.
+     * Then the clauses of both take turns.
+     */
+    val changes: Array<String> = emptyArray(),
 ) {
     private val types = only?.let { TheseErrors(it.split('|').toSet()) }
+
+    fun sharesWith(other: HandlerDef) = changes.any { it in other.changes }
 
     fun takes(error: Any?) = types == null || types.has(error)
 }

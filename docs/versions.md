@@ -63,6 +63,14 @@ Once all is well with the new one, write its number there.
 
 ## Changes
 
+### 0.6.1
+
+**What is fixed:**
+
+- Handlers around each other that change the same `var`, such as two parts of one `handle`, now take turns, as the clauses of one handler do. Before, a clause of the outer one could run in the middle of one of the inner one, and a change was lost.
+
+**What can stop working:** a program hangs now if a clause of the inner handler waits for a fiber of the body that needs the outer one. It always did with the two handlers the other way round. Wait for the fiber in the body, and not in the clause.
+
 ### 0.6.0
 
 For programs that run for long and on several machines: they end cleanly, say what they are doing, and a test can put a cluster through a storm. And JSON reaches types with constructors and generic functions.

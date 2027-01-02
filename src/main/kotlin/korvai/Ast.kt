@@ -297,6 +297,9 @@ class Handle(
     /** See [HandlerDef.serial]. */
     var serial = false
 
+    /** See [HandlerDef.changes]. */
+    var changes = emptyList<String>()
+
     /** `resume` is not only called by the clauses themselves, but also by functions or handled computations in them. */
     var resumeEscapes = false
 
@@ -313,7 +316,7 @@ class Handle(
         HandlerDef(decl.tag, serial, decl.ops.map { op ->
             val c = clauses.first { it.op == op.name }
             ClauseDef(op.tag, c.tailResumptive, c.tailResumptive && isSimple(c.body), c.pos)
-        }.toTypedArray(), only)
+        }.toTypedArray(), only, changes.toTypedArray())
     }
 }
 

@@ -147,6 +147,7 @@ public final class Nodes {
             };
             roots.put(n, r);
             n.meter.begins(r);
+            r.turn = outer.turn();
             r.start(by, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
         }
 

@@ -21,6 +21,7 @@ final class Request extends Wait {
     final Object[] args;
     /** Where the fiber is. */
     final Region region;
+    final Turn turn;
     /** For {@link Kind#RAISE}. */
     final Exit raised;
 
@@ -36,6 +37,7 @@ final class Request extends Wait {
         this.op = op;
         this.args = args;
         region = cx.env.region();
+        turn = cx.env.turn();
         this.raised = raised;
     }
 

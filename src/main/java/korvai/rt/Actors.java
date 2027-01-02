@@ -109,6 +109,7 @@ public final class Actors {
         Bounded b = onFull == null ? null : new Bounded((int) Math.min(capacity, Integer.MAX_VALUE), onFull);
         cx.fiber.hasOthers = true;
         Actor a = new Actor(cx.fiber.rt, name, cx.env.group(), supervisor, b, cx.env.actor().node, cx.env.actor().meter);
+        a.turn = cx.env.turn();
         a.launch(cx.worker, null, cx.env.handlers(), body);
         return a;
     }

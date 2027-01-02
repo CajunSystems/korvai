@@ -46,8 +46,16 @@ public final class Handler extends Frame {
     /** One of those from {@link #asking} up to this has been asked for something, and has to wait until this is not busy. */
     private boolean holdsUp;
 
+    /** The same as {@link #busy}, for the handlers around this that change a {@code var} which the clause does too. Or null. */
+    private Turn turn;
+    /** Clauses of handlers in the body that this has to wait for, the last one first. Some may be over. */
+    private Held held;
+    private record Held(Turn by, Held next) { }
+
     /** Created with the first request. */
     private volatile Mailbox<Request> requests;
+    /** Those that had to wait for a {@link Turn}. They came before the others. Only for the owner. */
+    private java.util.ArrayDeque<Request> waiting;
     /** Those that are answered when the body has ended. */
     private Request stop;
     /** Where the owners before this one send what wakes them, as something in the body may still have them for its fiber. */
@@ -124,7 +132,7 @@ public final class Handler extends Frame {
     private Object start(Ctx cx, Fn body) {
         Env o = outer;
         int depth = cx.depth;
-        cx.env = new Env(region, o.group(), o.actor(), o.ownsMailbox(), o.masked(), node, this);
+        cx.env = new Env(region, o.group(), o.actor(), o.ownsMailbox(), o.masked(), node, this, o.turn());
         Object v = null;
         Exit x = null;
         try {
@@ -181,6 +189,7 @@ public final class Handler extends Frame {
     private void over(Worker w) {
         finished = true;
         region.close();
+        if (waiting != null) for (Request r; (r = waiting.poll()) != null; ) refuse(r, w);
         Mailbox<Request> q = requests;
         if (q != null) for (Request r; (r = q.poll()) != null; ) refuse(r, w);
         if (stop != null) stop.answer(null, null, w);
@@ -271,6 +280,7 @@ public final class Handler extends Frame {
     private Object direct(Ctx cx, int op, Object[] args, boolean own) {
         Env saved = cx.env;
         boolean serial = def.getSerial();
+        Turn mine = own ? startTurn(saved.turn()) : null;
         Env inner = own && from == saved ? direct : directly(saved, serial);
         if (own) {
             from = saved;
@@ -278,8 +288,10 @@ public final class Handler extends Frame {
             if (serial) {
                 busy = true;
                 asking = saved.within();
+                turn = mine;
             }
         }
+        if (mine != null) inner = inner.in(mine);
         int depth = cx.depth;
         cx.env = inner;
         cx.depth = depth + 1;
@@ -317,7 +329,7 @@ public final class Handler extends Frame {
         boolean apart = serial && !e.masked();
         return new Env(
             apart ? o.region() : e.region(), o.group(), o.actor(), e.ownsMailbox() && o.ownsMailbox(), apart ? o.masked() : e.masked(),
-            node.next, e.within());
+            node.next, e.within(), e.turn());
     }
 
     /** What comes after such a clause. */
@@ -335,6 +347,8 @@ public final class Handler extends Frame {
             if (at == 0 && own && def.getSerial()) {
                 assert owner == cx.fiber : "a clause that takes turns has left the owner of its handler";
                 busy = false;
+                if (turn != null) turn.end(cx);
+                turn = null;
                 if (holdsUp || isAsked()) cx.fiber.wanted = true;
                 holdsUp = false;
             }
@@ -391,7 +405,10 @@ public final class Handler extends Frame {
             args = java.util.Arrays.copyOf(args, args.length + 1);
             args[args.length - 1] = r;
         }
-        r.clause = cx.env = isApart ? o.masked(cx.fiber) : o;
+        Turn by = Turn.live(r.request != null ? r.request.turn : r.env.turn());
+        r.turn = startTurn(by);
+        r.clause = isApart ? o.masked(cx.fiber) : o;
+        r.inTurn = cx.env = r.clause.in(r.turn != null ? r.turn : by);
         int depth = cx.depth;
         cx.depth = depth + 1;
         Object v = null;
@@ -428,6 +445,7 @@ public final class Handler extends Frame {
 
         @Override Object go(Ctx cx, Object v, Exit x) {
             cx.env = around;
+            r.endTurn(cx);
             if (x instanceof Aborted a) throw a.keep(cx, this);
             if (resumes && x == null) return r.result(cx, v);
             if (r.close()) {
@@ -507,7 +525,58 @@ public final class Handler extends Frame {
 
     boolean isAsked() {
         Mailbox<Request> q = requests;
-        return q != null && !q.isEmpty();
+        return q != null && !q.isEmpty() || waiting != null && !waiting.isEmpty();
+    }
+
+    /**
+     * For a clause of this that is performed in {@code by}. Null if no handler around this has to wait for it. If a clause of this has
+     * called {@code resume} in another fiber, those around it belong to a different one, and do not wait.
+     */
+    private Turn startTurn(Turn by) {
+        if (def.getChanges().length == 0) return null;
+        Handler last = null;
+        for (Handler h = enclosing(); h != null; h = h.enclosing()) if (def.sharesWith(h.def)) last = h;
+        return last == null ? null : new Turn(by, this, last);
+    }
+
+    void heldBy(Turn t) {
+        holder();
+        held = new Held(t, held);
+    }
+
+    /** The turn that this has to wait for, or null. */
+    private Turn holder() {
+        while (held != null && !held.by.isOpen()) held = held.next;
+        return held == null ? null : held.by;
+    }
+
+    /** One that this had to wait for is over. */
+    void goesOn(Ctx cx) {
+        Fiber o = owner;
+        if (o == cx.fiber) {
+            if (isAsked()) o.wanted = true;
+            return;
+        }
+        o.wanted = true;
+        o.wake(cx.worker);
+    }
+
+    /** The next request that can be dealt with now, or null. Those before it are kept. */
+    private Request next(boolean take) {
+        Turn t = holder();
+        Mailbox<Request> q = requests;
+        if (t != null && q != null) {
+            if (waiting == null) waiting = new java.util.ArrayDeque<>();
+            for (Request r; (r = q.poll()) != null; ) waiting.add(r);
+        }
+        if (waiting != null) for (var i = waiting.iterator(); i.hasNext(); ) {
+            Request r = i.next();
+            // The others end the whole `handle`, and run no clause.
+            if (t != null && r.kind == Request.Kind.PERFORM && !t.has(r.turn)) continue;
+            if (take) i.remove();
+            return r;
+        }
+        return t == null && take && q != null ? q.poll() : null;
     }
 
     /**
@@ -516,7 +585,7 @@ public final class Handler extends Frame {
      * could wait for its turn after it.
      */
     boolean isPending() {
-        if (busy || !isAsked()) return false;
+        if (busy || !isAsked() || holder() != null && next(false) == null) return false;
         for (Handler h = enclosing(); h != null; h = h.enclosing()) if (h.busy && h.isAskedThrough(this)) {
             h.holdsUp = true;
             return false;
@@ -548,7 +617,7 @@ public final class Handler extends Frame {
 
     /** Runs as a frame: does what the next request asks for, while the body, whose {@code frames} these are, waits for {@code w}. */
     Frame serving(Chain frames, Env e, Wait w) {
-        Request q = requests.poll();
+        Request q = next(true);
         Resumption r = new Resumption(this, frames, e, w, q);
         return new Frame() {
             @Override public Object resume(Ctx cx, Object none) {

@@ -43,7 +43,7 @@ private val NATIVE = listOf(
     CodecTest::class, NodeTest::class, ClusterTest::class, StormTest::class, ShutdownTest::class, MetricsTest::class, ModuleTest::class, ExamplesTest::class, MailboxTest::class, LiveClusterTest::class,
     ClusterProcessTest::class, FormatTest::class, ShrinkTest::class, DataTest::class, FilesTest::class, EnvTest::class, ExitTest::class, OptionTest::class, HabitsTest::class, AgentsTest::class, TomlTest::class, ProjectTest::class, GitTest::class, MavenTest::class, NewProjectTest::class, ParTest::class, TupleParamsTest::class, HttpTest::class, HttpServerTest::class, HttpTogetherTest::class, HttpResilienceTest::class, HttpReaderTest::class, JsonTest::class, GenericJsonTest::class, JsonConstructorsTest::class, ToRecordTest::class, RuleTest::class, FormTest::class, ErrorTest::class, InvalidTest::class, ErrorSetsTest::class, PassingErrorsTest::class, OwnHandlersTest::class, DateTest::class, PauseTest::class, EndingHandlersTest::class, CancellationTest::class, WithTest::class, ContinuationsTest::class,
     RuntimeFiberTest::class, RuntimeRaceTest::class, RuntimeActorTest::class, RuntimeSchedulerTest::class, RuntimeSimTest::class,
-    RuntimeStressTest::class, RandomHandlersTest::class, MutationTest::class, NativeBuild::class,
+    RuntimeStressTest::class, RandomHandlersTest::class, SharedTurnsTest::class, MutationTest::class, NativeBuild::class,
 )
 
 /** Test classes that no executable can run, each with the reason. For single tests there is [NEED_A_JVM]. */

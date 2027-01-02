@@ -59,6 +59,12 @@ Such a function cannot reach another fiber or actor: see [who can use a `var`](c
   also use the handlers around the place where they were started, except that a failure ends them and goes no further.
 - **At the same time:** clauses of one handler can run at once for different fibers, unless one of them changes a `var` or calls a
   function that may. Then all of them take turns, so handler state needs no lock.
+- **Several handlers that change the same `var`** take turns too, if they are around each other, such as the parts of one `handle`. Handlers
+  between them wait as well. What a clause starts is part of its turn, so it can use them in a fiber of its own.
+  The exception is a handler whose clause calls `resume` in another fiber: from then on it takes no turns with those around it. Keep what they
+  share in an actor.
+- **A turn ends** with `resume` or the end of the clause. A clause that waits for a fiber of the body, which needs a clause that has to wait for
+  this turn, never ends. In a deterministic run that is a `deadlock`. Let the body wait for the fiber, and not the clause.
 - **Blocking:** a clause that waits holds up the fiber that performed the operation. It also holds up others that use the
   handler if its clauses take turns.
 - **Cancelling:** a clause whose last step is `resume` is cancelled with the fiber that performed the operation. Where clauses take turns it
