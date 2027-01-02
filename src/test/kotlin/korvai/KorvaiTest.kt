@@ -168,31 +168,79 @@ class SyntaxTest : KorvaiTest() {
     )
 
     @Test
-    fun `a trailing lambda in the head of an if or a match is explained`() {
-        fun error(line: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "fun main() = {\n$line\n}") }.errors.single()
-        val ifs = "a function in braces cannot be passed here: '{' opens the body of the 'if'"
-        val matches = "a function in braces cannot be passed here: '{' opens the arms of the 'match'"
-        for ((line, col, msg) in listOf(
-            Triple("if xs.map { x -> x }.isEmpty { f() }", 11, ifs),
-            Triple("if xs.find { x: Int -> x > 1 } == None {\n f() } else { g() }", 12, ifs),
-            Triple("if a { f() } else if b && any(xs) { x, y -> x } { g() }", 35, ifs),
-            Triple("if retry { true } { f() }", 10, ifs),
-            Triple("match xs.find { x -> x > 1 } {\n Some(x) -> 1\n None -> 2 }", 15, matches),
-            Triple("match xs.map { x -> x }.size { 1 -> 1; _ -> 2 }", 14, matches),
-            Triple("match 1 { n if any(xs) { x -> x } -> 1 }", 24, "a function in braces cannot be passed here: '->' has to follow the condition"),
-        )) {
-            val e = error(line)
-            assertEquals(listOf(2, col, msg), listOf(e.pos.line, e.pos.col, e.msg), line)
-            assertContains(e.fix ?: "no fix", "in parentheses", message = line)
-        }
-        // Other mistakes keep their own errors.
-        for ((line, msg) in listOf(
-            "if a { f( }" to "expected an expression but found '}'",
-            "if a { 1 } else { f( }" to "expected an expression but found '}'",
-            "match a { 1 -> [1]; _ -> [2 3] }.map { x -> x }" to "expected ']' but found '3'",
-            "match a { x -> f(\n }" to "expected an expression but found '}'",
-        )) assertEquals(msg to null, error(line).let { it.msg to it.fix }, line)
+    fun `the head of an if or a match can have trailing lambdas`() {
+        val top = """
+            fun retry(f: () -> Boolean): Boolean = f()
+            fun any(xs: List[Int], f: (Int) -> Boolean): Boolean = (xs.find(f)) != None
+        """.trimIndent()
+        for ((line, out) in listOf(
+            "if [1].map { x -> x }.isEmpty { 1 } else { 2 }" to "2",
+            "if [1, 2].find { x: Int -> x > 1 } == None {\n 1 } else { 2 }" to "2",
+            "if false { 1 } else if true && any([3]) { x -> x > 2 } { 2 } else { 3 }" to "2",
+            "if retry { true } { 1 } else { 2 }" to "1",
+            "if any([1]) { x -> x > 0 } == true { 1 } else { 2 }" to "1",
+            "match [1, 2].find { x -> x > 1 } {\n Some(x) -> x\n None -> 0 }" to "2",
+            "match [1, 2].find { x ->\n x > 1\n } {\n Some(x) -> x\n None -> 0 }" to "2",
+            "match [1, 2].map { x -> x }.size { 1 -> 1; _ -> 5 }" to "5",
+            // Several in one head, and one in another.
+            "match [1, 2].map { x -> x + 1 }.find { x -> x > 2 } { Some(x) -> x; None -> 0 }" to "3",
+            "if any([1].map { x -> x + 1 }) { x -> x > 1 } && any([1]) { x -> x > 0 } { 1 } else { 2 }" to "1",
+            "match [1].find { x -> x > 0 } { Some(_) -> if any([1]) { x -> x > 1 } { 1 } else { 2 }; None -> match [7].find { y -> y > 1 } { Some(z) -> z; None -> 0 } }" to "2",
+            "match [1].find { x -> if any([x]) { y -> y > 0 } { true } else { false } } { Some(x) -> x; None -> 0 }" to "1",
+            "if (match [1].find { x -> x > 0 } { Some(_) -> true; None -> false }) { 1 } else { 2 }" to "1",
+            // A `->` follows a guard, so nothing else can begin with a brace there.
+            "match 1 { n if any([n]) { x -> x > 0 } -> 1; _ -> 2 }" to "1",
+            "match 1 { n if retry { n > 1 } -> 1; _ -> 2 }" to "2",
+        )) assertEquals(out, main("println((${line}).toString)", top), line)
+        assertEquals("yes", main("println(\"${'$'}{if any([1]) { x -> x > 0 } { \"yes\" } else { \"no\" }}\")", top))
+    }
+
+    @Test
+    fun `what was right without a lambda in the head means the same`() {
         assertEquals("1\n[2]", main("if ([1].map { x -> x }.isEmpty) { println(\"0\") }\nprintln(\"1\")\nprintln((match 1 { x -> [x] }.map { x -> x + 1 }).toString)"))
+        // The first brace opens the cases, although `f` could take a function.
+        assertEquals("true", main("val f = 1\nprintln((match f { x -> [x] }.any { x -> x == 1 }).toString)", "fun any(xs: List[Int], f: (Int) -> Boolean): Boolean = xs.find(f) != None"))
+    }
+
+    @Test
+    fun `mistakes around a lambda in a head are found where they are`() {
+        fun error(line: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "fun main() = {\n$line\n}") }.errors.single()
+        for ((line, at, msg) in listOf(
+            Triple("if a { f( }", 11, "expected an expression but found '}'"),
+            Triple("if a { 1 } else { f( }", 22, "expected an expression but found '}'"),
+            Triple("match a { 1 -> [1]; _ -> [2 3] }.map { x -> x }", 29, "expected ']' but found '3'"),
+            Triple("match a { x -> [2 3] }.map { x -> x }", 19, "expected ']' but found '3'"),
+            Triple("match a { x -> f(\n }", 2, "expected an expression but found '}'"),
+            Triple("match xs.find { x -> x > 1 } { Some(x) -> [2 3]; None -> 1 }", 46, "expected ']' but found '3'"),
+            Triple("if xs.any { x -> x } { f( }", 27, "expected an expression but found '}'"),
+            Triple("if xs.any { x -> [2 3] } { f() }", 21, "expected ']' but found '3'"),
+        )) error(line).let { assertEquals(listOf(at, msg, null), listOf(it.pos.col, it.msg, it.fix), line) }
+    }
+
+    @Test
+    fun `a function without parameters in front of an operator needs parentheses`() {
+        val top = "fun slow(): Boolean = true\nfun main() = "
+        fun error(line: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "$top$line") }.errors.single().let { listOf(it.pos.line, it.pos.col, it.msg, it.fix) }
+        for (line in listOf(
+            "if timeout(1.second) { slow() } == None { println(\"late\") }",
+            "if timeout(1.second) { slow() } != Some(true) { println(\"late\") }",
+            "if timeout(1.second) { slow() } != None && true { println(\"late\") }",
+            "if timeout(1.second) { slow() } == None { println(\"late\") } else { () }",
+        )) {
+            assertEquals(listOf<Any?>(2, 35, "a function in braces cannot be passed here: '{' opens the body of the 'if'", "put the call in parentheses, as in if (f { x }) == y { ... }"), error(line), line)
+            Korvai.load("test.krv", top + line.replace("timeout(1.second) { slow() }", "(timeout(1.second) { slow() })"))
+        }
+        // Odd, but right.
+        Korvai.load("test.krv", "fun f(g: () -> Unit): Unit = g()\nfun main() = println((if true { () } == f { () }).toString)")
+    }
+
+    @Test
+    fun `many heads with lambdas inside each other are read in no time`() {
+        fun nested(depth: Int, inner: String): String = if (depth == 0) inner else "match f { x -> x } { y -> { ${nested(depth - 1, inner)} }; _ -> 1 }"
+        assertTimeoutPreemptively(java.time.Duration.ofSeconds(20)) {
+            Parser(Lexer("test.krv", "fun f() = ${nested(40, "1")}").lex()).program()
+            assertFailsWith<KorvaiError> { Parser(Lexer("test.krv", "fun f() = ${nested(40, "[2 3]")}").lex()).program() }
+        }
     }
 
     /** In a program, as Kotlin would take it for its own. */
@@ -3893,6 +3941,32 @@ class ModuleTest : KorvaiTest() {
         rejects("there is no module nowhere", "import nowhere.{x}\nfun main() = ()")
         rejects("a imports itself", "import a.{x}\nfun main() = ()", "a" to "import b.{y}\npub val x: Int = y", "b" to "import a.{x}\npub val y: Int = x")
         rejects("imports go at the top", "fun main() = ()\nimport shapes.{area}", "shapes" to shapes)
+    }
+
+    @Test
+    fun `an import that does not exist says what to import instead`() {
+        val files = arrayOf(
+            "events" to """
+                pub effect Events { emit(s: String): Unit }
+                pub effect Other { emit(s: String): Unit; only(): Int }
+                pub type Shade = Dark | Light
+                type Hidden = Inside
+                pub fun hello(): Int = 1
+                fun helper(): Int = 1
+            """.trimIndent(),
+        )
+        fun fix(names: String) = assertFailsWith<CompileErrors> { load("import events.{$names}\nfun main() = ()", *files) }.errors.single().let { it.msg to it.fix }
+        assertEquals("events has no 'only'" to "import Other instead, which brings its operations along", fix("only"))
+        assertEquals("events has no 'emit'" to "import Events instead, which brings its operations along", fix("emit"))
+        assertEquals("events has no 'emit'" to "leave it out: Other is imported, which brings its operations along", fix("Other, emit"))
+        assertEquals("events has no 'Dark'" to "import Shade instead, which brings its constructors along", fix("Dark"))
+        assertEquals("events has no 'Dark'" to "leave it out: Shade is imported, which brings its constructors along", fix("Dark, Shade"))
+        for ((wrong, right) in listOf("helo" to "hello", "hlelo" to "hello", "Hello" to "hello", "shade" to "Shade", "Event" to "Events"))
+            assertEquals("events has no '$wrong'" to "did you mean '$right'?", fix(wrong))
+        // What is private is not offered.
+        for (other in listOf("Inside", "Hiden", "volume", "x")) assertEquals("events has no '$other'" to null, fix(other))
+        assertEquals("'helper' is private to events" to null, fix("helper"))
+        load("import events.{Events, Shade}\nfun f(): Shade / {Events} = { emit(\"x\"); Dark }\nfun main() = ()", *files)
     }
 
     @Test

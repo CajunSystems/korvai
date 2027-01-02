@@ -7,6 +7,15 @@ class Parser(private val toks: List<Token>) {
     /** False while parsing the head of `match` or `if`, where `{` opens the arms, not a trailing lambda. */
     private var trailingLambda = true
 
+    /** Where in [toks] a `{` in such a head opens a trailing lambda after all, see [headed]. */
+    private val lambdasInHeads = HashSet<Int>()
+
+    /** Whether the head that is being parsed has one of these, outside of any brackets. */
+    private var lambdaInHead = false
+
+    /** The heads with such a lambda: where in the tokens each begins, and where the `{` of its body is. `korvai fmt` puts them in parentheses. */
+    val openHeads = HashMap<Int, Int>()
+
     // ---- Token helpers ----
 
     private fun next() = toks[p].also { if (it.type != T.EOF) p++ }
@@ -405,7 +414,7 @@ class Parser(private val toks: List<Token>) {
      * An expression in body position (after `=` or `->`), where a plain `{ ... }` is a block. Everywhere
      * else a plain `{ ... }` is a function of no arguments.
      */
-    private fun bodyExpr(): Expr = nested(true) { if (at("{") && !atLambda()) block() else expr() }
+    private fun bodyExpr(): Expr = nested(true) { if (at("{") && !atLambda()) block() else expr().also { if (at("else") && !tok.newlineBefore) throw braceInHead(it) ?: return@also } }
 
     private fun block(): Block {
         val pos = expect("{").pos
@@ -463,7 +472,11 @@ class Parser(private val toks: List<Token>) {
             if (op == "-" && e is Lit && e.value is Double) return Lit(oneZero(-e.value), pos)
             return Unary(op, e, pos)
         }
-        return if (at("if") || at("match")) headed { postfix(primary()) } else postfix(primary())
+        if (!at("if") && !at("match")) return postfix(primary())
+        val start = p
+        val e = headed { postfix(primary()) }
+        if (e is If && e.otherwise == null && !tok.newlineBefore && levels.any { tok.type == T.SYMBOL && tok.text in it }) e.brace = trailingLambdaInHead(start)?.let { toks[it].pos }
+        return e
     }
 
     private fun postfix(start: Expr): Expr {
@@ -536,7 +549,11 @@ class Parser(private val toks: List<Token>) {
         return KorvaiError(tok.pos, "[ ] after a value is for types, and not for an item of a list or map", fix)
     }
 
-    private fun atTrailingLambda() = trailingLambda && at("{") && !tok.newlineBefore
+    private fun atTrailingLambda(): Boolean {
+        if (!at("{") || tok.newlineBefore) return false
+        if (trailingLambda) return true
+        return (p in lambdasInHeads).also { if (it) lambdaInHead = true }
+    }
 
     private fun arg(): Arg {
         if (tok.type == T.LOWER && toks[p + 1].isText("=")) {
@@ -632,7 +649,7 @@ class Parser(private val toks: List<Token>) {
             accept("[") -> nested(true) { ListExpr(commaList("]") { expr() }, t.pos) }
             at("{") -> lambda()
             accept("if") -> {
-                val cond = nested(false) { expr() }
+                val cond = head()
                 val then = block()
                 val otherwise = if (accept("else")) (if (at("if")) headed { primary() } else block()) else null
                 // Without an 'else' there is no value that could be called.
@@ -651,31 +668,50 @@ class Parser(private val toks: List<Token>) {
         }
     }
 
-    /** Parses the `if` or `match` that comes next. If that fails since its head has a trailing lambda, the error says so. */
+    /**
+     * Parses the `if` or `match` that comes next. The first `{` opens its body, and only if that cannot be parsed, it is tried as
+     * a trailing lambda in the head. So this never changes what a program means that can be parsed without it.
+     */
     private fun headed(parse: () -> Expr): Expr {
         val start = p
-        try {
+        var error = try {
             return parse()
         } catch (e: KorvaiError) {
-            val brace = if (e.fix == null) trailingLambdaInHead(start) else null
-            throw when {
-                brace == null -> e
-                toks[start].text == "if" -> lambdaInHead(brace, "'{' opens the body of the 'if'", "the condition")
-                else -> lambdaInHead(brace, "'{' opens the arms of the 'match'", "what is matched")
+            e
+        }
+        while (true) {
+            lambdasInHeads += trailingLambdaInHead(start) ?: throw error
+            p = start
+            try {
+                return parse()
+            } catch (e: KorvaiError) {
+                // The attempt that got further is more likely to be what was meant.
+                if (compareValuesBy(e.pos, error.pos, { it.line }, { it.col }) > 0) error = e
             }
         }
     }
 
-    private fun lambdaInHead(brace: Token, why: String, what: String) =
-        KorvaiError(brace.pos, "a function in braces cannot be passed here: $why", "put $what in parentheses, as in (f { x -> x })")
+    /** What an `if` or `match` decides on, up to the `{` of its body. */
+    private fun head(): Expr {
+        val start = p
+        val outer = lambdaInHead
+        lambdaInHead = false
+        try {
+            val e = nested(false) { expr() }
+            if (lambdaInHead) openHeads[start] = p else openHeads.remove(start)
+            return e
+        } finally {
+            lambdaInHead = outer
+        }
+    }
 
     /**
-     * The `{` that was taken for the body of the `if` or `match` at [start], but most likely opens a trailing lambda: it
-     * follows a name or arguments, looks like a lambda, and on the line where it ends another `{` follows.
+     * Where the `{` is that was taken for the body of the `if` or `match` at [start], but may open a trailing lambda: it
+     * follows a name or arguments, looks like a lambda, and on the line where it ends another `{` follows. Not one that is known to be a lambda.
      */
-    private fun trailingLambdaInHead(start: Int): Token? {
+    private fun trailingLambdaInHead(start: Int): Int? {
         var i = start + 1
-        while (!toks[i].isText("{")) {
+        while (!toks[i].isText("{") || i in lambdasInHeads) {
             if (toks[i].type == T.KEYWORD && toks[i].text !in setOf("true", "false") || toks[i].type == T.EOF) return null
             i = afterGroup(i)
         }
@@ -693,8 +729,8 @@ class Parser(private val toks: List<Token>) {
         if (arrows.size > 1 || arrows.size == 1 && !atLambda(brace)) return null // the arms of a match
 
         i = close + 1
-        while (toks[i].type != T.EOF && !toks[i].newlineBefore && toks[i].type != T.KEYWORD && toks[i].text !in setOf("}", ")", "]", ";", ",", "->")) {
-            if (toks[i].isText("{")) return toks[brace]
+        while (toks[i].type != T.EOF && !toks[i].newlineBefore && (toks[i].type != T.KEYWORD || toks[i].text in setOf("true", "false")) && toks[i].text !in setOf("}", ")", "]", ";", ",", "->")) {
+            if (toks[i].isText("{")) return brace
             i = afterGroup(i)
         }
         return null
@@ -736,13 +772,13 @@ class Parser(private val toks: List<Token>) {
     }
 
     private fun match(pos: Pos): Expr {
-        val subject = nested(false) { expr() }
+        val subject = head()
         expect("{")
         val arms = ArrayList<Arm>()
         while (!accept("}")) {
             val pat = pattern()
-            val guard = if (accept("if")) nested(false) { expr() } else null
-            if (guard != null && at("{") && !tok.newlineBefore) throw lambdaInHead(tok, "'->' has to follow the condition", "the condition")
+            // A '->' ends it, so a '{' can only be a lambda.
+            val guard = if (accept("if")) nested(true) { expr() } else null
             expect("->")
             arms += Arm(pat, guard, bodyExpr())
             endOfItem(allowComma = true)

@@ -36,7 +36,7 @@ document that an item links to: this page is not kept up to date with it.
 | --- | --- | --- | --- |
 | 1 | More `String` methods: `split`, `trim`, `contains`, `startsWith`, `endsWith`, `substring`, `replace`, `toInt`, `toDouble` | S | The last two give an `Option`. Positions outside a string mean its ends, as for `drop` |
 | 2 | Interpolation: `"n = ${n}"` | M | Calls `toString`; nothing else is converted. **Breaking**: `"${"` was plain text, which is `"\${"` now |
-| 3 | A `fix` for a trailing lambda in the head of `if` or `match` | S | It was "expected a line break or ';' before '->'", with no `fix`. Allowing it would make `{` ambiguous |
+| 3 | A `fix` for a trailing lambda in the head of `if` or `match` | S | It was "expected a line break or ';' before '->'", with no `fix`. Allowing it would make `{` ambiguous. Since then it is allowed where the program cannot be read in another way, and `korvai fmt` adds the parentheses |
 | 4 | `korvai check --deny <Effect>` | S | The rows hold the answer, but for entries, which run on other nodes. Allowed if the program handles the effect itself |
 | 5 | `korvai why` | M | Says where an effect comes from, call by call. Errors name only the nearest function. `korvai why <var>` shows how a `var` gets to another fiber |
 | 6 | `korvai fmt` | L | Works on tokens, so it keeps the line breaks of the author. Checks that the tokens stay the same before it writes a file |

@@ -333,6 +333,38 @@ class FormatTest {
     )
 
     @Test
+    fun `a head with a function in braces gets parentheses`() = assertLayout(
+        """
+        fun f(xs) = {
+          match (xs.find { x -> x > 1 }) {
+            Some(x) -> x   // found
+            None    -> 0
+          }
+          if (ok && any(xs) { x ->
+            x > 1   // large
+          }) { 1 } else if (a(xs) { x -> x }.b { y -> y }) { 2 } else { 3 }
+          match (xs.find { x -> if (any(x) { y -> y }) { true } else { false } }) { n if any(n) { x -> x } -> 1; _ -> 2 }
+          if (match (xs.find { x -> x }) { Some(_) -> true; None -> false }) { 1 }
+          match a { x -> [x] }.map { x -> x }
+        }
+        """,
+        """
+        fun f(xs) = {
+          match xs.find { x -> x > 1 } {
+            Some(x) -> x // found
+            None    -> 0
+          }
+          if ok && any(xs) { x ->
+          x > 1 // large
+          } { 1 } else if a(xs) { x -> x }.b { y -> y } { 2 } else { 3 }
+          match xs.find { x -> if any(x) { y -> y } { true } else { false } } { n if any(n) { x -> x } -> 1; _ -> 2 }
+          if (match xs.find { x -> x } { Some(_) -> true; None -> false }) { 1 }
+          match a { x -> [x] }.map { x -> x }
+        }
+        """,
+    )
+
+    @Test
     fun `what is not a program is not touched`() {
         assertEquals("expected a parameter name but found '='", assertFailsWith<KorvaiError> { format("fun f( = 1") }.msg)
         assertEquals("", format(""))

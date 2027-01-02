@@ -224,6 +224,31 @@ counted to 1000
 - `return a -> ...` transforms the result when the body finishes. It's optional.
 - A handler has to cover every operation of its effect.
 
+### Operations that fail
+
+A `fail` in a clause ends the whole `handle`, so a `recover` around the operation doesn't see it. For an error that the caller can handle, the operation gives back a function that fails, and a function of yours calls it:
+
+```korvai run
+type ModelError = Down | TooLong(limit: Int)
+
+effect Model { answer(prompt: String): (() -> String / {Fail[ModelError]}) }
+
+fun complete(prompt: String): String / {Model, Fail[ModelError]} = (answer(prompt))()
+
+fun greeting(): String / {Model} =
+  recover({ complete("Say hello") }) { e: ModelError -> "hello from us, as the model is not there" }
+
+fun main() = {
+  println(handle greeting() with Model { answer(_) -> resume({ "hello from the model" }) })
+  println(handle greeting() with Model { answer(_) -> resume({ fail(Down) }) })
+}
+```
+
+```output
+hello from the model
+hello from us, as the model is not there
+```
+
 ### Whose is it?
 
 A handler takes what its own code performs, and what the type of a callback names. All else that a callback does goes to its caller:
@@ -817,5 +842,7 @@ fun main() = println((origin() == Point(0, 0)).toString)
 ```
 
 In a [project](cli.md#projects), which is a folder with a `korvai.toml`, paths start in its folder `src`, and those of a library start with its name: `import csv.write.{row}`.
+
+A type brings its constructors along, and an effect its operations: `import orders.{Status, Stock}` is enough to use all that `Status` can be and to call what `Stock` has.
 
 Imports come first in a file. The [standard library](library.md) needs none.

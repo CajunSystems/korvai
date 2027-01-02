@@ -1624,6 +1624,17 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     }
 
     private fun binary(e: Binary, env: Env, at: Allowed): Ty {
+        val before = errors.size
+        val t = operation(e, env, at)
+        // Whatever is wrong then, this is why.
+        if (errors.size > before) braceInHead(e)?.let {
+            while (errors.size > before) errors.removeLast()
+            errors += it
+        }
+        return t
+    }
+
+    private fun operation(e: Binary, env: Env, at: Allowed): Ty {
         if (e.op == "&&" || e.op == "||") {
             check(e.left, bool, env, at)
             check(e.right, bool, env, at)

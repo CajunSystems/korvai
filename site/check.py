@@ -69,6 +69,8 @@ MISTAKES = {
     "Option": None,
     "Some(x)": "Some(n)",
     "fail(...)": "recover({ fail(Full) }) { err -> 1 }",
+    "if timeout(1.second) { f() } == None { }": "if timeout(1.second) { n } == None { }",
+    "if (timeout(1.second) { f() }) == None { }": "if (timeout(1.second) { n }) == None { }",
     "(x) => x + 1": "val f = (x) => x + 1",
     "fn": "val f = fn(a) a",
     "lambda": "val f = lambda a: a",

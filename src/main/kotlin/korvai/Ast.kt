@@ -212,7 +212,17 @@ class CopyMember(val ctor: CtorDecl, val fields: IntArray) : Member
 /** If it is written as [cases], such as `{ x: A -> 1 }` with `y: B -> 2` on the next line, its [body] is the [Match] of its parameter with them. */
 class Lambda(val params: List<Param>, val body: Expr, override val pos: Pos, val cases: Boolean = false) : Expr()
 class Block(val stmts: List<Stmt>, override val pos: Pos) : Expr()
-class If(val cond: Expr, val then: Expr, val otherwise: Expr?, override val pos: Pos) : Expr()
+class If(val cond: Expr, val then: Expr, val otherwise: Expr?, override val pos: Pos) : Expr() {
+    /** Where its `{` is, if that was most likely meant for a function in the condition, as in `if f { x } == y { z }`. */
+    var brace: Pos? = null
+}
+
+/** What is wrong if [e] begins with an `if` whose `{` was meant for a function, and there is a mistake in it. */
+fun braceInHead(e: Expr): KorvaiError? {
+    var first = e
+    while (first is Binary) first = first.left
+    return (first as? If)?.brace?.let { KorvaiError(it, "a function in braces cannot be passed here: '{' opens the body of the 'if'", "put the call in parentheses, as in if (f { x }) == y { ... }") }
+}
 class Match(val subject: Expr, val arms: List<Arm>, override val pos: Pos) : Expr()
 class Arm(val pattern: Pattern, val guard: Expr?, val body: Expr)
 class ListExpr(val items: List<Expr>, override val pos: Pos) : Expr()

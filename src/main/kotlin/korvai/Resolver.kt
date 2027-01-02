@@ -95,12 +95,12 @@ class Module(
     fun importedOps(name: String): List<OpDecl> = imported.effects.values.mapNotNull { it.op(name) }
 
     /** Fills in the imported names, reporting those that do not exist or are private. */
-    fun link(error: (Pos, String) -> Unit) {
+    fun link(error: (Pos, String, String?) -> Unit) {
         for ((i, m) in imports) for ((name, pos) in i.names) {
             val found = listOfNotNull(m.values[name], m.types[name], m.effects[name])
             val path = i.path.joinToString(".")
-            if (found.isEmpty()) error(pos, "$path has no '$name'")
-            else if (found.none { it.isPub }) error(pos, "'$name' is private to $path")
+            if (found.isEmpty()) error(pos, "$path has no '$name'", m.instead(name, i.names.map { it.first }))
+            else if (found.none { it.isPub }) error(pos, "'$name' is private to $path", null)
             for (d in found) if (d.isPub) {
                 val old = when (d) {
                     is TypeDecl -> imported.types.put(name, d).also { d.ctors.forEach { c ->
@@ -110,10 +110,36 @@ class Module(
                     is EffectDecl -> imported.effects.put(name, d)
                     else -> imported.values.put(name, d)
                 }
-                if (old != null && old !== d) error(pos, "'$name' is imported from two modules")
+                if (old != null && old !== d) error(pos, "'$name' is imported from two modules", null)
             }
         }
     }
+
+    /** What to import in place of [name], which this module does not have, next to the [others] that are imported from it. */
+    private fun instead(name: String, others: List<String>): String? {
+        val types = types.values.filter { d -> d.isPub && d.ctors.any { it.name == name } }.map { it.name to "constructors" }
+        val effects = effects.values.filter { it.isPub && it.op(name) != null }.map { it.name to "operations" }
+        val (owner, what) = (types + effects).let { all -> all.firstOrNull { it.first in others } ?: all.minByOrNull { it.first } } ?: return near(name)?.let { "did you mean '$it'?" }
+        return if (owner in others) "leave it out: $owner is imported, which brings its $what along" else "import $owner instead, which brings its $what along"
+    }
+
+    /** The public name that is most like [name], if one is so much like it that it was probably meant. */
+    private fun near(name: String): String? {
+        val all = values.filterValues { it.isPub }.keys + types.filterValues { it.isPub }.keys + effects.filterValues { it.isPub }.keys
+        return all.map { it to edits(name, it) }.filter { (n, d) -> d <= maxOf(name.length, n.length) / 3 }.minWithOrNull(compareBy({ it.second }, { it.first }))?.first
+    }
+
+    /** How many letters have to be changed, added, left out or swapped with the next to make [b] of [a]. Upper and lower case are the same. */
+    private fun edits(a: String, b: String): Int {
+        val d = Array(a.length + 1) { i -> IntArray(b.length + 1) { j -> if (i == 0) j else if (j == 0) i else 0 } }
+        fun same(i: Int, j: Int) = a[i - 1].equals(b[j - 1], ignoreCase = true)
+        for (i in 1..a.length) for (j in 1..b.length) {
+            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + if (same(i, j)) 0 else 1)
+            if (i > 1 && j > 1 && same(i, j - 1) && same(i - 1, j)) d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
+        }
+        return d[a.length][b.length]
+    }
+
     fun method(type: String, name: String): FunDecl? = (parent ?: this).methods["$type.$name"]
 }
 
