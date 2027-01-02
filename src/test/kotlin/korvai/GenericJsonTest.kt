@@ -57,7 +57,6 @@ class GenericJsonTest : KorvaiTest() {
         assertEquals("same needs JSON for its A, but Duration has none: it is or contains a Duration" to duration, wrong("fun f() = same(1.second)"))
         assertEquals("same needs JSON for its A, but Eta has none: it is or contains a Duration (in Eta.at)" to duration, wrong("record Eta(at: Duration)\nfun f() = same(Eta(1.second))"))
         assertEquals("same needs JSON for its A, but List[(Int, Int)] has none: it is or contains a tuple" to "use a record, whose fields have names", wrong("fun f() = same([(1, 2)])"))
-        assertEquals("step needs JSON for its A, but S has none: it is or contains S, which is not a record" to "use a field of type Json for it, and match on that", wrong("type S = Open | Done(at: Int)\nfun f() = step(\"a\") { Done(1) }"))
         assertEquals("same needs JSON for its A, but Option[Option[Int]] has none: it is or contains an Option in an Option, but JSON has only one null" to "use one Option", wrong("fun f() = same(Some(Some(1)))"))
         assertEquals("same needs JSON for its A, but Duration has none: it is or contains a Duration" to duration, wrong("fun f(xs: List[Duration]): List[Duration] = xs.map(same)"))
     }
@@ -124,7 +123,7 @@ class GenericJsonTest : KorvaiTest() {
         for (other in listOf("record R[A: Json](x: A)", "value R[A: Json](x: A)", "type R[A: Json] = R(x: A)", "effect E[A: Json] { op(x: A): A }", "effect E { op[A: Json](x: A): A }")) assertEquals(only, error(other), other)
         // It is no name of a type, so a type of the program with that name is another thing.
         Korvai.load("test.krv", "type Json = Mine\nfun f[A: Json](x: A): A = x\nfun g(): Int = f(1)")
-        assertContains(wrong("type Json = Mine | Yours\nfun f[A: Json](x: A): A = x\nfun g() = f(Mine)", "").first, "f needs JSON for its A, but Json has none")
+        assertContains(wrong("type Json = Mine(at: Duration)\nfun f[A: Json](x: A): A = x\nfun g() = f(Mine(1.second))", "").first, "f needs JSON for its A, but Json has none")
     }
 
     @Test

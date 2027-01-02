@@ -186,6 +186,24 @@ class FormatTest {
     )
 
     @Test
+    fun `names for JSON`() = assertLayout(
+        """
+        type Event by "kind" =
+          | Started as "started"
+          | Moved(x as "the x": Int, y: Int = 1) as "moved"
+          | Other(json: Json) as _
+        record User(id as "user-id": Int)
+        """,
+        """
+        type Event   by "kind"=
+        | Started   as "started"
+            | Moved( x  as "the x":Int,y:Int=1 )as "moved"
+          | Other(json:Json)   as _
+        record User(id as   "user-id" :Int)
+        """,
+    )
+
+    @Test
     fun `rules of records`() = assertLayout(
         """
         pub value Email(text: String) where text.contains("@") else No

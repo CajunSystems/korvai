@@ -72,8 +72,13 @@ Once all is well with the new one, write its number there.
 - **[A clean end](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#when-the-program-is-asked-to-end):** a program that is asked to end, by Kubernetes or with Ctrl-C, runs its `finally` blocks. `waitForStop()` lets it finish its work before that, and `stop(node)` tries it in a simulated cluster.
 - **[In Kubernetes](https://cajunsystems.github.io/korvai/cluster/#in-kubernetes):** the page has the whole description of the pods, and it is tested in a real cluster.
 - **[Metrics](https://cajunsystems.github.io/korvai/tour/#metrics):** `count("shop.orders", 1)` counts what matters to you, and `metrics()` has that and how many actors, fibers and waiting messages there are, also as text for Prometheus. `korvai cluster status` shows which mailbox is filling up, and JDK Flight Recorder which actor failed.
-- **[JSON in generic functions](https://cajunsystems.github.io/korvai/tour/#json-in-generic-functions):** `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `parseJson[A]`, so a library for storage or HTTP needs no functions passed in for that.
-- **A function in braces in the head of `match` or `if`,** as in `match xs.find { x -> x > 1 } { ... }`, needs no parentheses around it.
+- **[JSON in generic functions](https://cajunsystems.github.io/korvai/tour/#json-in-generic-functions):** `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `parseJson[A]`, so a library for storage or HTTP needs no functions passed in for that. `httpPostJson`,
+  `httpPutJson` and `jsonResponse` are such functions now, so a program can have its own like them.
+- **[JSON for types with constructors](https://cajunsystems.github.io/korvai/tour/#json-for-types-with-constructors):** `Open` is `"Open"` and `Done(1)` is `{"type":"Done","at":1}`. If all constructors of a type have no fields, `toRecord` takes it too, such as from a cell of a table.
+- **Other names in JSON and tables, with `as`:** `record User(id as "user-id": Int)` and `type Status = Open as "open" | Done(at: Int) as "done"`. So names of an API need no conversion by hand, and a field or constructor can be renamed without losing what is stored.
+- **For the events of an API:** `type Event by "kind" = ...` says which field tells constructors apart, and `Other(json: Json) as _` takes those that are not known yet.
+- **A function in braces in the head of `match` or `if`,** as in `match xs.find { x -> x > 1 } { ... }`, needs no parentheses around it. `korvai fmt` adds them.
+- **An `import` of a name that the module does not have** is an error with a `fix`: for a constructor or an operation that is the type or effect to import, and otherwise a name that looks like it.
 
 **What is fixed:**
 

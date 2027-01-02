@@ -61,13 +61,14 @@ The name does not say JSON, as [rules on records](rules.md) fail with the same t
 | `Int`, `Double`, `String`, `Boolean` | The same. A `Double` can be read from `2`, but an `Int` not from `2.0` |
 | `List[A]`, `Map[String, A]` | An array, an object |
 | A record | An object with the names of its fields. Others that are in there are left out |
+| A `type` with constructors | `"Open"` for one without fields, and `{"type":"Done","at":1}` for one with them. See [`json-constructors.md`](json-constructors.md) |
 | A `value` | Its one field: `value UserId(id: Int)` is `7`. See [rules](rules.md) |
 | `Option[A]` | `null` is `None`, and so is a field that is missing. A field that is `None` is not written |
 | `Json` | Whatever is there |
 
 Anything else is an error when checking, with the field that has it: `Order has no JSON: it is or contains a Duration (in Order.eta)`.
 
-- **A type with several constructors has none.** APIs differ in how they say which one it is, so any choice would be wrong for most. A field of type `Json` helps, as above.
+- **A name that Korvai cannot have,** such as `user-id`, comes after an `as`: `id as "user-id": Int`. See [`json-constructors.md`](json-constructors.md#other-names-as), also for APIs that say in another way which constructor it is.
 - **Durations** are numbers or strings in JSON, and only the program knows which. `Date`, `Time` and `Instant` are texts as in ISO 8601, see [`formats.md`](formats.md#dates).
 - **A field called `type`** cannot be written in Korvai, as that is a keyword. `type_` stands for it, and so for every keyword.
 
@@ -91,7 +92,7 @@ day: expected a date such as 2026-12-30, found "2026-13-01"
 - **A text is what the field needs:** `"3"` is an `Int`, a `Double` or a `String`. What counts as a number is as for `toInt` and `toDouble`, and a `Boolean` is `true` or `false`. JSON is as strict
   as before, since `"3"` for a number is a mistake there.
 - **An empty text is `None` for an `Option`,** as an empty cell is all that CSV has for "nothing". It stays `""` for a `String`.
-- **Each field has to be one text:** a number, a text, a date, a `value` of one of these, or an `Option`. A list or another record is an error when checking.
+- **Each field has to be one text:** a number, a text, a date, a type whose constructors have no fields, a `value` of one of these, or an `Option`. A list or another record is an error when checking.
 - Spaces are not removed. `trim` does that, where they mean nothing.
 
 **Why no `Order(Sku(a), Quantity(b))` that collects by itself?** An error ends what is going on everywhere else, and would not in this one place. `toRecord` also knows the name of the field.

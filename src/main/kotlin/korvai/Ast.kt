@@ -20,7 +20,8 @@ data class Row(val effects: List<NamedType>, val tail: String?)
 /** `import a.b.{X, y}` takes public names from `a/b.krv`. */
 class Import(val path: List<String>, val names: List<Pair<String, Pos>>, val pos: Pos)
 
-class Param(val name: String, val type: TypeExpr?, default: Expr?, val pos: Pos) {
+/** [json] is what JSON calls it, if that is written. Only a field can have it. */
+class Param(val name: String, val type: TypeExpr?, default: Expr?, val pos: Pos, val json: String? = null) {
     /** The [Checker] gives one to the parameter that stands for the varargs of a Java method. */
     var default = default
         internal set
@@ -66,6 +67,12 @@ class FunDecl(
 class CtorDecl(override val name: String, val params: List<Param>, val isRecord: Boolean, override val pos: Pos, val isValue: Boolean = false) : Decl {
     lateinit var type: TypeDecl
 
+    /** What JSON calls it, if that is written. */
+    var json: String? = null
+
+    /** Whether it takes the JSON whose name none of the others has, as `as _` says. */
+    var isRest = false
+
     /** Its rules as they are written, for nodes to compare. */
     var rules = emptyList<String>()
 
@@ -104,6 +111,9 @@ class TypeDecl(
     init {
         ctors.forEach { it.type = this }
     }
+
+    /** What comes after `by`: the field of the JSON that says which constructor it is. */
+    var tag: String? = null
 
     /** The name with its module. This and [shape] are filled in by the [Checker]. */
     lateinit var id: String
