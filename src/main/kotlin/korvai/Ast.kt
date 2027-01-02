@@ -378,6 +378,8 @@ class LitPat(val value: Any, override val pos: Pos) : Pattern {
 }
 /** Of a `RuleError` that is of the type [type], or of an error in a function for `recover`, where the type is [written] in full. [inner] is a [VarPat] for it, or a [WildPat]. */
 class TypePat(val inner: Pattern, val type: String, override val pos: Pos, val written: TypeExpr? = null) : Pattern {
+    /** Whether it is in the parentheses of `{ (a: A, b: B) -> ... }`, where most mean the types of two parameters. */
+    var inParams = false
     /** Filled in by the [Checker]. */
     lateinit var decl: TypeDecl
 

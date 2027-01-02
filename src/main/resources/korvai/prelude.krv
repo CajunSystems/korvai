@@ -658,8 +658,43 @@ pub fun deleteFile(path: String): Unit / {Files, Fail[FileError]} = orFail(fileD
 // Replaces a file at `to`, in one step: others see the old one or the new one. Both have to be on the same disk.
 pub fun moveFile(from: String, to: String): Unit / {Files, Fail[FileError]} = orFail(fileMove(from, to))
 
+// After a write the system may keep the data for some time before it is on the disk. A power cut loses what is not there yet.
+// An effect of its own, so that a handler of `Files` need not know it.
+pub effect Sync {
+  fileSync(path: String): FileResult[Unit]   // what is in a file, but not its name, or for a folder the names in it
+}
+
+// Waits until the file is on the disk, and its name in the folder that it is in. For a folder that is which names are in it, and its own.
+// If it fails, nobody knows what is there: write it again.
+pub fun syncFile(path: String): Unit / {Sync, Fail[FileError]} = {
+  orFail(fileSync(path))
+  match folderOf(path) { Some(folder) -> orFail(fileSync(folder)); None -> () }
+}
+
+// Gives the file another content in one step, and waits until that is on the disk. After a power cut the old text is there or the
+// new one, never a part. In between it is in a file next to it with `.new` after its name, so two fibers should not do this at once.
+pub fun replaceText(path: String, text: String): Unit / {Files, Sync, Fail[FileError]} = {
+  val new = path + ".new"
+  writeText(new, text)
+  orFail(fileSync(new))
+  moveFile(new, path)
+  orFail(fileSync(folderOf(path).orElse { "." }))
+}
+
+// The one with its name, or None if no name says that.
+fun folderOf(path: String): Option[String] = {
+  val names = path.split("/")
+  val end = names.size - 1
+  match names.get(end) {
+    Some("") if end > 0 && path != "/" -> folderOf(names.take(end).join("/"))
+    Some(name) if name == "" || name == "." || name == ".." -> None
+    _ if end == 0 -> Some(".")
+    _ -> Some(match names.take(end).join("/") { "" -> "/"; folder -> folder })
+  }
+}
+
 // Runs the body with the files of the computer. `main` has these anyway, but a test has to ask for them.
-pub fun withFilesOnDisk[A, e](body: () -> A / {Files | e}): A / {Blocking | e} = handle body() with Files {
+pub fun withFilesOnDisk[A, e](body: () -> A / {Files, Sync | e}): A / {Blocking | e} = handle body() with Files {
   fileRead(p) -> resume(diskFileRead(p))
   fileWrite(p, data, append) -> resume(diskFileWrite(p, data, append))
   fileList(p) -> resume(diskFileList(p))
@@ -667,7 +702,7 @@ pub fun withFilesOnDisk[A, e](body: () -> A / {Files | e}): A / {Blocking | e} =
   folderCreate(p) -> resume(diskFolderCreate(p))
   fileDelete(p) -> resume(diskFileDelete(p))
   fileMove(from, to) -> resume(diskFileMove(from, to))
-}
+} with Sync { fileSync(p) -> resume(diskFileSync(p)) }
 
 extern fun diskFileRead(path: String): FileResult[Bytes] / {Blocking}
 extern fun diskFileWrite(path: String, data: Bytes, append: Boolean): FileResult[Unit] / {Blocking}
@@ -676,18 +711,14 @@ extern fun diskFileStat(path: String): FileResult[Option[FileInfo]] / {Blocking}
 extern fun diskFolderCreate(path: String): FileResult[Unit] / {Blocking}
 extern fun diskFileDelete(path: String): FileResult[Unit] / {Blocking}
 extern fun diskFileMove(from: String, to: String): FileResult[Unit] / {Blocking}
+extern fun diskFileSync(path: String): FileResult[Unit] / {Blocking}
 
 // Runs the body with files of its own, which touch no disk and are gone at the end. `files` are there at the start, with
 // their folders. It fails where a disk does.
-pub fun withFilesInMemory[A, e](files: Map[String, Bytes], body: () -> A / {Files | e}): A / e = {
+pub fun withFilesInMemory[A, e](files: Map[String, Bytes], body: () -> A / {Files, Sync | e}): A / e = {
   var all = files.keys.fold(emptyMap(), { m, path -> addFile(m, path, files.get(path)) })
   handle body() with Files {
-    fileRead(path) -> resume(match find(all, path) {
-      FileOk((_, There(data))) -> FileOk(data)
-      FileOk((_, Folder)) -> failed(path, WrongKind)
-      FileOk((_, Nowhere)) -> failed(path, Missing)
-      FileFailed(e) -> FileFailed(e)
-    })
+    fileRead(path) -> resume(fileAt(all, path))
     fileWrite(path, data, append) -> resume(match find(all, path) {
       FileOk((_, Folder)) -> failed(path, WrongKind)
       FileOk((key, old)) -> {
@@ -696,12 +727,7 @@ pub fun withFilesInMemory[A, e](files: Map[String, Bytes], body: () -> A / {File
       }
       FileFailed(e) -> FileFailed(e)
     })
-    fileList(path) -> resume(match find(all, path) {
-      FileOk((key, Folder)) -> FileOk(all.keys.filter { k -> above(k) == key }.map { k -> k.substring(key.size + 1, k.size) }.sort)
-      FileOk((_, There(_))) -> failed(path, WrongKind)
-      FileOk((_, Nowhere)) -> failed(path, Missing)
-      FileFailed(e) -> FileFailed(e)
-    })
+    fileList(path) -> resume(namesIn(all, path))
     fileStat(path) -> resume(FileOk(match find(all, path) {
       FileOk((_, There(data))) -> Some(FileInfo(data.size, false))
       FileOk((_, Folder)) -> Some(FileInfo(0, true))
@@ -712,30 +738,22 @@ pub fun withFilesInMemory[A, e](files: Map[String, Bytes], body: () -> A / {File
       all = now
       resume(match result { FileOk(_) -> FileOk(()); FileFailed(e) -> FileFailed(e) })
     }
-    fileDelete(path) -> resume(match find(all, path) {
-      FileOk((_, Nowhere)) -> failed(path, Missing)
-      FileOk((key, _)) if key == "" || all.keys.any({ k -> above(k) == key }) -> failed(path, NotEmpty)
-      FileOk((key, _)) -> { all = all.remove(key); FileOk(()) }
-      FileFailed(e) -> FileFailed(e)
-    })
-    fileMove(from, to) -> resume(match (find(all, from), find(all, to)) {
-      (FileFailed(e), _) -> FileFailed(e)
-      (FileOk((_, Nowhere)), _) -> failed(from, Missing)
-      (_, FileFailed(e)) -> FileFailed(e)
-      (FileOk((a, _)), FileOk((b, _))) if a == b -> FileOk(())
-      (_, FileOk((_, Folder))) -> failed(to, WrongKind)
-      (FileOk((_, Folder)), FileOk((_, There(_)))) -> failed(to, WrongKind)
-      (FileOk((a, _)), FileOk((b, _))) if b.startsWith(a + "/") -> failed(to, OtherProblem("a folder cannot be moved into itself"))
-      (FileOk((a, _)), FileOk((b, _))) -> {
-        all = all.keys.fold(all, { m, k -> if k == a || k.startsWith(a + "/") { moveKey(m, k, b + k.substring(a.size, k.size)) } else { m } })
-        FileOk(())
-      }
-    })
-  }
+    fileDelete(path) -> {
+      val (now, result) = deleteAt(all, path)
+      all = now
+      resume(result)
+    }
+    fileMove(from, to) -> {
+      val (now, result) = moveAt(all, from, to)
+      all = now
+      resume(result)
+    }
+  } with Sync { fileSync(path) -> resume(syncable(all, path)) }
 }
 
 // The files in memory have keys such as "/a/b.txt", and folders have None. The program runs in the topmost folder, whose key is "".
-type AtPath = Nowhere | Folder | There(data: Bytes)
+// A file has what is in it, or for a simulated disk the number of that.
+type AtPath[F] = Nowhere | Folder | There(file: F)
 
 fun failed[A](path: String, problem: FileProblem): FileResult[A] = FileFailed(FileError(path, problem))
 
@@ -744,15 +762,15 @@ fun above(key: String): String = {
   names.take(names.size - 1).join("/")
 }
 
-fun atKey(all: Map[String, Option[Bytes]], key: String): AtPath = match all.get(key) {
+fun atKey[F](all: Map[String, Option[F]], key: String): AtPath[F] = match all.get(key) {
   _ if key == "" -> Folder
   None -> Nowhere
   Some(None) -> Folder
-  Some(Some(data)) -> There(data)
+  Some(Some(file)) -> There(file)
 }
 
 // The key of a path, and what is there. Everything before the last name has to be a folder, also before a `..`.
-fun find(all: Map[String, Option[Bytes]], path: String): FileResult[(String, AtPath)] =
+fun find[F](all: Map[String, Option[F]], path: String): FileResult[(String, AtPath[F])] =
   steps(path).fold(FileOk(("", Folder)), { r, name -> match r {
     FileOk((key, Folder)) -> { val next = step(key, name); FileOk((next, atKey(all, next))) }
     FileOk((_, Nowhere)) -> failed(path, Missing)
@@ -763,8 +781,28 @@ fun find(all: Map[String, Option[Bytes]], path: String): FileResult[(String, AtP
 fun steps(path: String): List[String] = path.split("/").filter { s -> s != "" }
 fun step(key: String, name: String): String = if name == "." { key } else { if name == ".." { above(key) } else { key + "/" + name } }
 
+fun fileAt[F](all: Map[String, Option[F]], path: String): FileResult[F] = match find(all, path) {
+  FileOk((_, There(file))) -> FileOk(file)
+  FileOk((_, Folder)) -> failed(path, WrongKind)
+  FileOk((_, Nowhere)) -> failed(path, Missing)
+  FileFailed(e) -> FileFailed(e)
+}
+
+fun namesIn[F](all: Map[String, Option[F]], path: String): FileResult[List[String]] = match find(all, path) {
+  FileOk((key, Folder)) -> FileOk(all.keys.filter { k -> above(k) == key }.map { k -> k.substring(key.size + 1, k.size) }.sort)
+  FileOk((_, There(_))) -> failed(path, WrongKind)
+  FileOk((_, Nowhere)) -> failed(path, Missing)
+  FileFailed(e) -> FileFailed(e)
+}
+
+fun syncable[F](all: Map[String, Option[F]], path: String): FileResult[Unit] = match find(all, path) {
+  FileOk((_, Nowhere)) -> failed(path, Missing)
+  FileOk(_) -> FileOk(())
+  FileFailed(e) -> FileFailed(e)
+}
+
 // Those before the one that goes wrong stay, as on a disk.
-fun makeFolder(all: Map[String, Option[Bytes]], path: String): (Map[String, Option[Bytes]], FileResult[String]) =
+fun makeFolder[F](all: Map[String, Option[F]], path: String): (Map[String, Option[F]], FileResult[String]) =
   steps(path).fold((all, FileOk("")), { made, name -> match made {
     (m, FileOk(key)) -> {
       val next = step(key, name)
@@ -777,17 +815,306 @@ fun makeFolder(all: Map[String, Option[Bytes]], path: String): (Map[String, Opti
     _ -> made
   } })
 
-fun addFile(all: Map[String, Option[Bytes]], path: String, data: Option[Bytes]): Map[String, Option[Bytes]] = {
+fun addFile[F](all: Map[String, Option[F]], path: String, file: Option[F]): Map[String, Option[F]] = {
   val key = steps(path).fold("", step)
   match (makeFolder(all, above(key)), atKey(all, key)) {
-    ((m, FileOk(_)), Nowhere) if key != "" -> m.put(key, data)
+    ((m, FileOk(_)), Nowhere) if key != "" -> m.put(key, file)
     _ -> { assert(false, "there cannot be a file '${path}' together with the others"); all }
   }
 }
 
-fun moveKey(all: Map[String, Option[Bytes]], from: String, to: String): Map[String, Option[Bytes]] = match all.get(from) {
+fun deleteAt[F](all: Map[String, Option[F]], path: String): (Map[String, Option[F]], FileResult[Unit]) = match find(all, path) {
+  FileOk((_, Nowhere)) -> (all, failed(path, Missing))
+  FileOk((key, _)) if key == "" || all.keys.any({ k -> above(k) == key }) -> (all, failed(path, NotEmpty))
+  FileOk((key, _)) -> (all.remove(key), FileOk(()))
+  FileFailed(e) -> (all, FileFailed(e))
+}
+
+fun moveAt[F](all: Map[String, Option[F]], from: String, to: String): (Map[String, Option[F]], FileResult[Unit]) = match (find(all, from), find(all, to)) {
+  (FileFailed(e), _) -> (all, FileFailed(e))
+  (FileOk((_, Nowhere)), _) -> (all, failed(from, Missing))
+  (_, FileFailed(e)) -> (all, FileFailed(e))
+  (FileOk((a, _)), FileOk((b, _))) if a == b -> (all, FileOk(()))
+  (_, FileOk((_, Folder))) -> (all, failed(to, WrongKind))
+  (FileOk((_, Folder)), FileOk((_, There(_)))) -> (all, failed(to, WrongKind))
+  (FileOk((a, _)), FileOk((b, _))) if b.startsWith(a + "/") -> (all, failed(to, OtherProblem("a folder cannot be moved into itself")))
+  (FileOk((a, _)), FileOk((b, _))) -> (all.keys.fold(all, { m, k -> if isIn(k, a) { moveKey(m, k, b + k.substring(a.size, k.size)) } else { m } }), FileOk(()))
+}
+
+fun isIn(key: String, folder: String): Boolean = key == folder || key.startsWith(folder + "/")
+
+fun moveKey[F](all: Map[String, Option[F]], from: String, to: String): Map[String, Option[F]] = match all.get(from) {
   Some(there) -> all.remove(from).put(to, there)
   None -> all
+}
+
+// ---- Power cuts ----
+
+// One of those that forAllPowerCuts tries: before or after change number `step` to the disk, and with which part of the rest.
+pub record PowerCut(step: Int, after: Boolean, way: Int)
+
+// The disk that the functions of a PowerCut share. Only forAllPowerCuts handles it.
+pub effect SimulatedDisk {
+  simulatedDisk(): DiskState
+  keepDisk(disk: DiskState): Unit
+}
+
+// Files and folders have numbers, as a name and what is in the file get to the disk one by one. The topmost folder is 0.
+record DiskState(
+  places: Map[Int, Place],      // where each is for the program
+  data: Map[Int, FileData],     // those of files only
+  safe: Map[Int, Place],        // where each is on the disk for certain
+  changes: List[PlaceChange],   // what makes `places` of `safe`, the oldest first
+  next: Int,
+  steps: Int,
+  power: Power,
+  cut: String,    // when the power went, for people
+  left: String,   // what was left then
+  ways: Int,      // how many there are in which the rest can survive
+)
+type Power = NotYetCut | PowerOff | PowerBack
+record Place(folder: Int, name: String)
+
+// What the program sees, and what is on the disk for certain. Of `now` the first `kept` bytes are there too, and may have more after them.
+record FileData(now: Bytes, safe: Bytes, kept: Int)
+
+// It is on the disk once `folder` is. The file or folder is nowhere if `to` is None.
+record PlaceChange(folder: Int, id: Int, to: Option[Place], what: String)
+
+// Runs the body for each moment at which the power can go: before and after each change that `untilCut` makes to the disk, and at the
+// end. And for each of these with what can be left of all that was not synced: nothing, everything, names without what is in the files
+// or the other way round, a part of that or one with a hole in it, and all but one name or one file. So the body has to do the same
+// each time. `files` are on the disk at the start.
+pub fun forAllPowerCuts[A, E, e](body: (PowerCut) -> A / {Fail[E], SimulatedDisk | e}, files: Map[String, Bytes] = emptyMap(), maxSteps: Int = 1000): Unit / e =
+  tryCuts(body, diskWith(files.keys.fold(emptyMap(), { m, path -> addFile(m, path, files.get(path)) })), PowerCut(1, false, 0), maxSteps)
+
+fun tryCuts[A, E, e](body: (PowerCut) -> A / {Fail[E], SimulatedDisk | e}, start: DiskState, cut: PowerCut, maxSteps: Int): Unit / e = {
+  if cut.step > maxSteps { stopCuts("forAllPowerCuts gives up, as the body still changes the disk after ${maxSteps} steps; if it ends at all, set maxSteps") }
+  var disk = start
+  val problem = handle attempt { body(cut) } with SimulatedDisk {
+    simulatedDisk() -> resume(disk)
+    keepDisk(now) -> { disk = now; resume(()) }
+  }
+  match problem {
+    Some(text) if disk.cut == "" && disk.left == "" -> stopCuts(text)
+    Some(text) -> stopCuts("${if disk.cut == "" { "the power went at the end" } else { disk.cut }}${disk.left}: ${text}")
+    None -> ()
+  }
+  if cut.way + 1 < disk.ways {
+    tryCuts(body, start, cut.copy(way = cut.way + 1), maxSteps)
+  } else {
+    if disk.cut != "" { tryCuts(body, start, if cut.after { PowerCut(cut.step + 1, false, 0) } else { PowerCut(cut.step, true, 0) }, maxSteps) }
+  }
+}
+
+// What went wrong in the body, if anything did.
+extern fun attempt[A, E, e](body: () -> A / {Fail[E] | e}): Option[String] / e
+extern fun stopCuts(message: String): Unit   // a panic, which says all by itself
+
+// Runs the body until the power goes, and gives None then. Its `finally` blocks still run, which a real power cut does not let them, but
+// each only until it uses the disk. If the power is off already, the body does not run at all.
+pub fun PowerCut.untilCut[A, e](cut: PowerCut, body: () -> A / {Files, Sync | e}): Option[A] / {SimulatedDisk | e} = {
+  val disk = simulatedDisk()
+  if disk.power == PowerOff { None } else { onSimulatedDisk(disk, cut, body) }
+}
+
+// Runs the body when the power is back, with what is left on the disk. If the power was not off yet, it goes now. It goes only once.
+pub fun PowerCut.afterCut[A, e](cut: PowerCut, body: () -> A / {Files, Sync | e}): A / {SimulatedDisk | e} = {
+  val before = simulatedDisk()
+  if before.power != PowerBack {
+    val all = survivors(before)
+    val (left, files) = all.get(cut.way).orElse { all.last.orElse { ("", emptyMap()) } }
+    keepDisk(diskWith(files).copy(power = PowerBack, cut = before.cut, left = if all.size > 1 { ", and ${left}" } else { "" }, ways = all.size))
+  }
+  match onSimulatedDisk(simulatedDisk(), cut, body) { Some(x) -> x; None -> panic("the power went twice") }
+}
+
+// A disk with all of these on it for certain.
+fun diskWith(files: Map[String, Option[Bytes]]): DiskState = {
+  val disk = files.keys.sort.fold(DiskState(emptyMap(), emptyMap(), emptyMap(), [], 1, 0, NotYetCut, "", "", 1), { d, key -> match files.get(key) {
+    Some(Some(bytes)) -> placed(d, key, "").copy(data = d.data.put(d.next, FileData(bytes, bytes, bytes.size)))
+    _ -> placed(d, key, "")
+  } })
+  disk.copy(safe = disk.places, changes = [])
+}
+
+// What the clauses for Files and for Sync share. One handler has the disk, so its clauses take turns.
+effect SimulatedStep {
+  diskNow(): Option[DiskState]   // None when the power is off
+  diskStep(what: String, change: (DiskState) -> (DiskState, FileResult[Unit])): Option[FileResult[Unit]]
+}
+
+fun onSimulatedDisk[A, e](start: DiskState, cut: PowerCut, body: () -> A / {Files, Sync | e}): Option[A] / {SimulatedDisk | e} = {
+  var disk = start
+  // A clause without `resume` ends the body, and also a `finally` block that comes here after that.
+  try {
+    handle Some(body()) with Files {
+      fileRead(path) -> match diskNow() {
+        Some(now) -> resume(match fileAt(tree(now), path) { FileOk(id) -> FileOk(content(now, id)); FileFailed(e) -> FileFailed(e) })
+        None -> None
+      }
+      fileList(path) -> match diskNow() { Some(now) -> resume(namesIn(tree(now), path)); None -> None }
+      fileStat(path) -> match diskNow() {
+        Some(now) -> resume(FileOk(match find(tree(now), path) {
+          FileOk((_, There(id))) -> Some(FileInfo(content(now, id).size, false))
+          FileOk((_, Folder)) -> Some(FileInfo(0, true))
+          _ -> None
+        }))
+        None -> None
+      }
+      fileWrite(path, data, append) ->
+        match diskStep("${if append { "appending to" } else { "writing" }} ${path}", { d -> written(d, path, data, append) }) { Some(r) -> resume(r); None -> None }
+      folderCreate(path) -> match diskStep("creating ${path}", { d -> created(d, path) }) { Some(r) -> resume(r); None -> None }
+      fileDelete(path) -> match diskStep("deleting ${path}", { d -> ifFine(d, deleteAt(tree(d), path), deleted(d, path)) }) { Some(r) -> resume(r); None -> None }
+      fileMove(from, to) ->
+        match diskStep("moving ${from} to ${to}", { d -> ifFine(d, moveAt(tree(d), from, to), moved(d, from, to)) }) { Some(r) -> resume(r); None -> None }
+    } with Sync {
+      fileSync(path) -> match diskStep("syncing ${path}", { d -> (synced(d, path), syncable(tree(d), path)) }) { Some(r) -> resume(r); None -> None }
+    } with SimulatedStep {
+      diskNow() -> resume(if disk.power == PowerOff { None } else { Some(disk) })
+      diskStep(what, change) -> {
+        val (now, result) = change(disk)
+        disk = changed(disk, cut, now, result, what)
+        resume(if disk.power == PowerOff { None } else { Some(result) })
+      }
+    }
+  } finally { keepDisk(disk) }
+}
+
+fun ifFine[F](disk: DiskState, done: (F, FileResult[Unit]), now: DiskState): (DiskState, FileResult[Unit]) = {
+  val (_, result) = done
+  (match result { FileOk(_) -> now; FileFailed(_) -> disk }, result)
+}
+
+fun created(disk: DiskState, path: String): (DiskState, FileResult[Unit]) = {
+  val before = tree(disk)
+  val (after, made) = makeFolder(before, path)
+  val now = after.keys.filter { k -> !before.contains(k) }.sort.fold(disk, { d, key -> placed(d, key, "the name ${shownKey(key)}") })
+  (now, match made { FileOk(_) -> FileOk(()); FileFailed(e) -> FileFailed(e) })
+}
+
+// What `disk` is after a change that makes `now` of it, unless the power goes first. What fails is no step.
+fun changed(disk: DiskState, cut: PowerCut, now: DiskState, result: FileResult[Unit], what: String): DiskState = {
+  val step = disk.steps + 1
+  match result {
+    _ if disk.power == PowerOff -> disk
+    FileFailed(_) -> now
+    FileOk(_) if disk.power == PowerBack || step != cut.step -> now.copy(steps = step)
+    FileOk(_) -> (if cut.after { now } else { disk }).copy(steps = step, power = PowerOff, cut = "the power went ${if cut.after { "after" } else { "before" }} ${what} (step ${step})")
+  }
+}
+
+// The number of each key. What is in a folder that is nowhere is nowhere too.
+fun ids(places: Map[Int, Place]): Map[String, Int] = idsIn(places, 0, "", emptyMap())
+
+fun idsIn(places: Map[Int, Place], folder: Int, key: String, found: Map[String, Int]): Map[String, Int] = places.keys.fold(found, { m, id -> match places.get(id) {
+  Some(Place(in, name)) if in == folder -> idsIn(places, id, key + "/" + name, m.put(key + "/" + name, id))
+  _ -> m
+} })
+
+fun tree(disk: DiskState): Map[String, Option[Int]] = {
+  val all = ids(disk.places)
+  all.keys.fold(emptyMap(), { m, key -> m.put(key, all.get(key).flatMap { id -> if disk.data.contains(id) { Some(id) } else { None } }) })
+}
+
+fun idAt(disk: DiskState, key: String): Int = ids(disk.places).get(key).orElse { 0 }
+
+fun content(disk: DiskState, id: Int): Bytes = match disk.data.get(id) { Some(file) -> file.now; None -> [].toBytes }
+
+// Where the last name of the key belongs.
+fun placeOf(disk: DiskState, key: String): Place = Place(idAt(disk, above(key)), key.split("/").last.orElse { "" })
+
+// With something new there, whose number is the `next` of before.
+fun placed(disk: DiskState, key: String, what: String): DiskState =
+  relocated(disk, PlaceChange(placeOf(disk, key).folder, disk.next, Some(placeOf(disk, key)), what)).copy(next = disk.next + 1)
+
+fun relocated(disk: DiskState, c: PlaceChange): DiskState = disk.copy(places = relocate(disk.places, c), changes = disk.changes.append(c))
+
+// What was at that place before is nowhere then.
+fun relocate(places: Map[Int, Place], c: PlaceChange): Map[Int, Place] = match c.to {
+  Some(place) -> places.keys.filter({ id -> places.get(id) == Some(place) }).fold(places, { m, id -> m.remove(id) }).put(c.id, place)
+  None -> places.remove(c.id)
+}
+
+fun written(disk: DiskState, path: String, data: Bytes, append: Boolean): (DiskState, FileResult[Unit]) = match find(tree(disk), path) {
+  FileOk((_, Folder)) -> (disk, failed(path, WrongKind))
+  FileOk((_, There(id))) -> {
+    val old = disk.data.get(id).orElse { FileData(data, data, 0) }
+    (disk.copy(data = disk.data.put(id, if append { old.copy(now = old.now.concat(data)) } else { old.copy(now = data, kept = 0) })), FileOk(()))
+  }
+  FileOk((key, Nowhere)) -> (placed(disk, key, "the name ${path}").copy(data = disk.data.put(disk.next, FileData(data, [].toBytes, 0))), FileOk(()))
+  FileFailed(e) -> (disk, FileFailed(e))
+}
+
+fun deleted(disk: DiskState, path: String): DiskState = match find(tree(disk), path) {
+  FileOk((key, _)) -> relocated(disk, PlaceChange(placeOf(disk, key).folder, idAt(disk, key), None, "that ${path} is deleted"))
+  _ -> disk
+}
+
+// One change, as file systems keep it together. It is on the disk once the folder is that it goes to.
+fun moved(disk: DiskState, from: String, to: String): DiskState = match (find(tree(disk), from), find(tree(disk), to)) {
+  (FileOk((a, _)), FileOk((b, _))) if a != b ->
+    relocated(disk, PlaceChange(placeOf(disk, b).folder, idAt(disk, a), Some(placeOf(disk, b)), "that ${from} is ${to} now"))
+  _ -> disk
+}
+
+fun synced(disk: DiskState, path: String): DiskState = match find(tree(disk), path) {
+  FileOk((_, There(id))) -> { val now = content(disk, id); disk.copy(data = disk.data.put(id, FileData(now, now, now.size))) }
+  FileOk((key, Folder)) -> {
+    val folder = idAt(disk, key)
+    val done = disk.changes.filter { c -> c.folder == folder }
+    // Where something was before that does not matter any more.
+    val (rest, _) = disk.changes.fold(([], done), { r, c -> match (r, c.folder == folder) {
+      ((kept, later), true) -> (kept, later.drop(1))
+      ((kept, later), false) -> (if (later.any { l -> l.id == c.id }) { kept } else { kept.append(c) }, later)
+    } })
+    disk.copy(safe = done.fold(disk.safe, relocate), changes = rest)
+  }
+  _ -> disk
+}
+
+// All that can be on the disk when the power is back, each once, and what to call it.
+fun survivors(disk: DiskState): List[(String, Map[String, Option[Bytes]])] = {
+  val open = disk.data.keys.filter { id -> isOpen(disk.data.get(id)) }
+  // Of each file that is not synced the first bytes that are there for certain, and some of the others.
+  val parts = [(0, "nothing"), (1, "a quarter"), (2, "half"), (3, "three quarters")].map { (quarters, much) ->
+    ("of what was written and not synced ${much} is left", left(disk, disk.places) { _, f -> f.now.take(f.kept + (f.now.size - f.kept) * quarters / 4) })
+  }
+  val names = disk.changes.map { lost ->
+    ("only ${lost.what} is lost", left(disk, disk.changes.filter { c -> c != lost }.fold(disk.safe, relocate)) { _, f -> f.now })
+  }
+  val files = if open.size < 2 { [] } else {
+    open.map { lost -> ("only what was written to ${nameOf(disk, lost)} is lost", left(disk, disk.places) { id, f -> if id == lost { f.safe } else { f.now } }) }
+  }
+  val all = [
+    ("what was not synced is lost", left(disk, disk.safe) { _, f -> f.safe }),
+    ("nothing is lost", left(disk, disk.places) { _, f -> f.now }),
+    ("names are left, but not what was written to the files and not synced", left(disk, disk.places) { _, f -> f.safe }),
+    ("what was written is left, but not the names that were not synced", left(disk, disk.safe) { _, f -> f.now }),
+  ].concat(parts).append(
+    ("of what was written and not synced there are zeros in the middle", left(disk, disk.places) { _, f -> f.now.take(f.kept).concat(withHole(f.now.drop(f.kept))) })
+  ).concat(names).concat(files)
+  all.groupBy({ (_, there) -> there }).values.flatMap { same -> same.take(1) }
+}
+
+fun isOpen(file: Option[FileData]): Boolean = match file { Some(f) -> f.now != f.safe || f.kept != f.now.size; None -> false }
+
+fun withHole(data: Bytes): Bytes = {
+  val end = data.size / 4
+  data.take(end).concat(data.drop(end).take(data.size - 2 * end).toList.map { _ -> 0 }.toBytes).concat(data.drop(data.size - end))
+}
+
+fun nameOf(disk: DiskState, id: Int): String = {
+  val all = ids(disk.places)
+  match (all.keys.find { key -> all.get(key) == Some(id) }) { Some(key) -> shownKey(key); None -> "a file that has no name any more" }
+}
+
+fun shownKey(key: String): String = key.substring(1, key.size)
+
+// The files and folders that have these places, with what `of` leaves in a file.
+fun left(disk: DiskState, places: Map[Int, Place], of: (Int, FileData) -> Bytes): Map[String, Option[Bytes]] = {
+  val all = ids(places)
+  all.keys.fold(emptyMap(), { m, key -> m.put(key, all.get(key).flatMap { id -> disk.data.get(id).map { f -> of(id, f) } }) })
 }
 
 // ---- Concurrency ----

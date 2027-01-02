@@ -660,7 +660,9 @@ class Parser(private val toks: List<Token>) {
                     if (at("(")) {
                         // No program can have a name with a space in it.
                         val name = "the parameter ${params.size}"
-                        parts += name to (pattern() as? TuplePat ?: throw KorvaiError(ppos, "expected a parameter or a tuple of them", "leave the parentheses out: { x -> ... }, or just { ... } without parameters"))
+                        val tuple = parameters() as? TuplePat ?: throw KorvaiError(ppos, "expected a parameter or a tuple of them", "leave the parentheses out: { x -> ... }, or just { ... } without parameters")
+                        for (i in tuple.items) if (i is TypePat) i.inParams = true
+                        parts += name to tuple
                         params += Param(name, null, null, ppos)
                         continue
                     }
@@ -691,6 +693,14 @@ class Parser(private val toks: List<Token>) {
             if (arms.size == 1) Lambda(params, arms[0].body, pos)
             else Lambda(listOf(Param("the error", null, null, pos)), Match(Name("the error", pos), arms, pos), pos, cases = true)
         }
+    }
+
+    /** What is in parentheses before an arrow. No pattern has types such as in `(xs: List[Int], f: (Int) -> Int)`, so whoever writes that means two parameters. */
+    private fun parameters(): Pattern = try {
+        pattern()
+    } catch (e: KorvaiError) {
+        val atType = at("[") && toks[p - 1].type == T.UPPER && toks[p - 2].isText(":") || at("(") && toks[p - 1].isText(":")
+        throw if (atType && e.fix == null) KorvaiError(e.pos, e.msg, Habits.PARAMS) else e
     }
 
     /** Whether the next case of a function begins here: `x: Type ->`, or `_ ->`. */

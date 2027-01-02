@@ -36,7 +36,7 @@ fun IrFun.pausesAt(e: Ir): Boolean = runsAt(e) || mayPause && when (e) {
 }
 
 /** What runs a runtime inside the function that calls it, or a body that may do so. That handles all that waits in there, so no row shows it. */
-val RUNS = setOf("RuntimeStack.run", "DeterministicRuntime.run", "DeterministicRuntime.cluster", "forAllSeeds", "replay")
+val RUNS = setOf("RuntimeStack.run", "DeterministicRuntime.run", "DeterministicRuntime.cluster", "forAllSeeds", "replay", "attempt")
 
 /**
  * Whether [e] comes to one of [RUNS]. Only a function value can still hide that, whose calls can all pause. But where the runtime itself

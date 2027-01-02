@@ -84,6 +84,9 @@ final class Node {
     /** What is around the body of {@code forAllSeeds}: the inputs come from {@code x}, and a failure in it goes no further. */
     static Node inputs(Node around, Exploration x) { return parts(new Node(around, false), x); }
 
+    /** A failure in what this is around goes no further. */
+    static Node keepingFailures(Node around) { return new Node(around, false); }
+
     /** The same for what is inside of an input. A failure there is not kept in. */
     static Node parts(Node around, Exploration x) { return new Node(around, x); }
 

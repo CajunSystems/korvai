@@ -105,6 +105,73 @@ Only waiting takes time there. However long a computation is, the clock of the r
 
 If every fiber waits and there is no timer, the run fails and names what each of them waits for. That is a deadlock.
 
+## Cut the power
+
+What a program writes to a file is not on the disk at once. If the power goes, the last seconds can be lost, or a part of them. `forAllPowerCuts` tries that: it runs its body again and again, and cuts the power before and after each change to the disk. `untilCut` is the program until then, and `afterCut` is the next start, with what is left of the files:
+
+```korvai test fails pay.krv
+effect Bank { pay(): Unit }
+
+fun order(): Unit / {Files, Bank, Fail[FileError]} =
+  if fileInfo("log") == None {
+    appendText("log", "paying\n")
+    pay()
+  }
+
+property "never pays twice" {
+  forAllPowerCuts { disk ->
+    var paid = 0
+    handle {
+      disk.untilCut { order() }
+      disk.afterCut { order() }
+    } with Bank { pay() -> { paid = paid + 1; resume(()) } }
+    assert(paid <= 1, "paid ${paid} times")
+  }
+}
+```
+
+```output
+FAIL  never pays twice
+      the power went at the end, and what was not synced is lost: paid 2 times (at pay.krv:16:5)
+0 passed, 1 failed
+```
+
+The program wrote down that it pays, and paid. But the log was not on the disk yet, so after the cut it did not know, and paid again. Waiting for the disk before it pays helps:
+
+```korvai test
+effect Bank { pay(): Unit }
+
+fun order(): Unit / {Files, Sync, Bank, Fail[FileError]} =
+  if fileInfo("log") == None {
+    appendText("log", "paying\n")
+    syncFile("log")
+    pay()
+  }
+
+property "never pays twice" {
+  forAllPowerCuts { disk ->
+    var paid = 0
+    handle {
+      disk.untilCut { order() }
+      disk.afterCut { order() }
+    } with Bank { pay() -> { paid = paid + 1; resume(()) } }
+    assert(paid <= 1, "paid ${paid} times")
+  }
+}
+```
+
+```output
+ok    never pays twice
+1 passed, 0 failed
+```
+
+- **Say what must never happen.** That it pays exactly once is more than a program can promise: if the power goes between the two lines, nobody knows whether it has paid.
+- **`replaceText(path, text)`** is for a file that is there already, as a write can be cut off half way.
+- **`files = emptyMap().put("config", "a".toBytes)`** are on the disk at the start.
+- **The body has to do the same each time.** Put what depends on time or several fibers into a deterministic run.
+
+[Power cuts](https://github.com/CajunSystems/korvai/blob/main/docs/files.md#power-cuts) has all that can be lost, and what this leaves out.
+
 ## Break a cluster
 
 `Runtime.deterministic(seed).cluster(names)` runs the body once for each node, connected by a network with random delays. A node is one running copy of the program, and here all of them are in one process. `partition` cuts the link between two nodes, `heal` joins it again, and `crash` ends a node:

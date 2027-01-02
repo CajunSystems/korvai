@@ -5,11 +5,12 @@ What follows ```korvai on the fence says what to do:
   (nothing)  has to pass `korvai check`
   same <file>  is in that file below examples/, part by part
   run, test  the same, and print what is in the ```output block that follows, if there is one
+  test fails  the same, where a test has to fail
   error      has to be rejected, with the message in the ```output block that follows
   part       not a whole program, so it is not checked
 ```output <example> <old> => <new> is what `korvai check` says about that example with <old> replaced by <new>.
 In README.md, what follows <!-- examples/<file> --> has to be in that file, declaration by declaration.
-In ```console blocks, `$ korvai check|run|test|why ...` runs in the repository; `...` stands for left out output.
+In ```console blocks, `$ korvai check|run|test|why|show ...` runs in the repository; `...` stands for left out output.
 Those marked ```console skip need a terminal, a network or GraalVM.
 In the table "Mistakes to avoid" for agents, each `code` under "Do not write" has to be rejected with a fix, and each under "Write" has
 to pass. See MISTAKES.
@@ -117,7 +118,7 @@ def check(job):
 
     if kind == "console":
         for cmd, out in re.findall(r"^\$ (.*)\n((?:(?!\$ ).*\n?)*)", code, flags=re.M):
-            if re.match(r"korvai (check|run|test) |korvai why \S+ examples/", cmd):
+            if re.match(r"korvai (check|run|test) |korvai why \S+ examples/|korvai show ", cmd):
                 _, stdout, stderr = korvai(shlex.split(cmd)[1:], ROOT)
                 compare(out, (stdout + "\n" + stderr).strip(), cmd)
         return problems
@@ -160,7 +161,10 @@ def check(job):
             problems.append(f"{where}: {err}")
         elif m := re.search(r"\b(run|test)\b", mode):
             status, out, err = korvai([m[1], file], d)
-            if status:
+            if "fails" in mode.split():
+                if not status:
+                    problems.append(f"{where}: a test should fail, but all pass")
+            elif status:
                 problems.append(f"{where}: {out}\n{err}")
             compare(expected, out, f"korvai {m[1]}")
     return problems
