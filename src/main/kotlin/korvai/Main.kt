@@ -207,9 +207,12 @@ private const val USAGE = """usage: korvai <command> <file>
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON
   check --deny <Effect> <file>  the same, but the program must not have that effect; can be given several times
+  check --warn <file>     the same, and list where the program drops any error unseen, which is no error itself
   why <Effect> <file>     show where the program performs an effect, call by call
   why --in <fun> <Effect> <file>  the same for one function of the file
   why <var> <file>        show how a var gets to another fiber, call by call
+  show <name>             show what the library and the project have with that name, such as appendText, List.map,
+                          an effect, a type, or a module of a library
   fmt <file>...           put the files in the standard layout
   fmt --check <file>...   only list the files that are not in it
 in a project, without a file:
@@ -246,7 +249,7 @@ for clusters, with run before the file, and with jars before the arguments, wher
   --cluster <name>        which cluster to be in, if not that of the file's name
 Nodes on several machines need the same KORVAI_SECRET in the environment, or the same ~/.korvai/secret."""
 
-private class Options(val command: String, val file: String?, val json: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val library: Boolean, val pack: String?, val cluster: ClusterOptions, val classPath: List<File>, val args: List<String>)
+private class Options(val command: String, val file: String?, val json: Boolean, val warn: Boolean, val deny: Set<String>, val why: String?, val from: String?, val seed: Long?, val interpret: Boolean, val out: String?, val native: Boolean, val library: Boolean, val pack: String?, val cluster: ClusterOptions, val classPath: List<File>, val args: List<String>)
 
 /** Does what `korvai check` does for all files of the project in the current folder. Throws [CompileErrors]. */
 internal fun checkProject() {
@@ -256,6 +259,7 @@ internal fun checkProject() {
 private fun options(args: Array<String>): Options? {
     val command = args.firstOrNull()?.takeIf { it in setOf("run", "test", "build", "check", "why") } ?: return null
     var json = false
+    var warn = false
     val deny = LinkedHashSet<String>()
     var from: String? = null
     var interpret = isNative
@@ -276,6 +280,7 @@ private fun options(args: Array<String>): Options? {
                 break
             }
             args[i] == "--json" && command == "check" -> json = true
+            args[i] == "--warn" && command == "check" -> warn = true
             args[i] == "--deny" && command == "check" -> deny += args.getOrNull(++i)?.takeIf { !it.startsWith("-") } ?: return null
             args[i] == "--in" && command == "why" -> from = args.getOrNull(++i) ?: return null
             args[i] == "--interpret" && command in setOf("run", "test") -> interpret = true
@@ -295,7 +300,7 @@ private fun options(args: Array<String>): Options? {
     // Without a name, the file would be taken for one.
     val why = if (command == "why") files.removeFirstOrNull()?.takeIf { w -> w.isNotEmpty() && w.all { it.isLetterOrDigit() || it == '_' } } ?: return null else null
     if (from != null && why?.first()?.isUpperCase() == false) return null
-    return if (files.size > 1) null else files.firstOrNull().let { Options(command, it, json, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath).jars, args.drop(i)) }
+    return if (files.size > 1) null else files.firstOrNull().let { Options(command, it, json, warn, deny, why, from, seed, interpret, out, native, library, pack, cluster, Libraries.of(classPath).jars, args.drop(i)) }
 }
 
 internal fun printErrors(errors: List<KorvaiError>) {
@@ -309,10 +314,11 @@ internal fun printErrors(errors: List<KorvaiError>) {
     }
 }
 
-private fun printJson(errors: List<KorvaiError>) = println(
+/** With [severity] each says whether it is an error, as others can be there too. */
+private fun printJson(errors: List<KorvaiError>, severity: Boolean) = println(
     errors.joinToString(",\n  ", "[", "]") { e ->
         "{\"file\": ${json(e.pos.file)}, \"line\": ${e.pos.line}, \"column\": ${e.pos.col}, " +
-            "\"message\": ${json(e.msg)}, \"fix\": ${e.fix?.let(::json)}}"
+            "\"message\": ${json(e.msg)}, \"fix\": ${e.fix?.let(::json)}" + (if (severity) ", \"severity\": \"${if (e.isWarning) "warning" else "error"}\"" else "") + "}"
     },
 )
 
@@ -438,6 +444,19 @@ private fun fmt(args: List<String>): Int {
     return if (ok) 0 else 1
 }
 
+/** Prints what the prelude, the project in the current folder and its libraries have with a name. Gives the exit code. */
+private fun show(args: List<String>): Int {
+    val name = args.singleOrNull()?.takeIf { !it.startsWith("-") && it.isNotEmpty() } ?: return 2.also { System.err.println(USAGE) }
+    return try {
+        val text = Show.show(name, File("")) { System.err.println("korvai: the library $it is not here yet, so nothing of it is shown; korvai check gets it") }
+        if (text != null) println(text) else System.err.println("korvai: nothing public is called $name, neither in Korvai's library nor in a project in this folder")
+        if (text != null) 0 else 2
+    } catch (e: CompileErrors) {
+        printErrors(e.errors)
+        1
+    }
+}
+
 /** Decodes [f] as UTF-8. Anything else in it is an error, where `readText` would put other characters in its place. */
 internal fun readStrictly(f: File): String = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(f.readBytes())).toString()
 
@@ -478,6 +497,7 @@ fun main(args: Array<String>) {
     }
     if (args.firstOrNull() == "new") end(NewProject.main(args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     if (args.firstOrNull() == "fmt") end(fmt(args.drop(1)))
+    if (args.firstOrNull() == "show") end(show(args.drop(1)))
     if (args.firstOrNull() in setOf("add", "update")) end(Dependencies.main(args[0], args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     if (args.firstOrNull() == "agents") end(Agents.main(args.drop(1)) ?: 2.also { System.err.println(USAGE) })
     val options = try {
@@ -494,7 +514,7 @@ fun main(args: Array<String>) {
         command = Command(options)
         command.run()
     } catch (e: CompileErrors) {
-        if (options.json) printJson(e.errors) else printErrors(e.errors)
+        if (options.json) printJson(e.errors, options.warn) else printErrors(e.errors)
         command?.older?.let { System.err.println("korvai: $it") }
         false
     }
@@ -635,7 +655,9 @@ private class Command(private val options: Options) {
         }
         // The same as for the manifest.
         options.deny.firstOrNull { name -> modules.none { name in it.effects } }?.let { wrong("cannot deny $it: neither the program nor the prelude has an effect of that name") }
-        if (options.json) printJson(emptyList())
+        // What is wrong in a library is not for those who use it to change.
+        val unseen = if (options.warn) modules.filter { !it.foreign && it !== Korvai.prelude }.flatMap(Unseen::find).distinctBy { it.pos }.sortedBy { it.pos.file } else emptyList()
+        if (options.json) printJson(unseen, options.warn) else printErrors(unseen)
         return true
     }
 

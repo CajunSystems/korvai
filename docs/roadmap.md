@@ -9,7 +9,6 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | --- | --- | --- |
 | Now | Release 0.6.0 | [What is in it](versions.md#060) can be installed |
 | **Next** | [Names for rows](#names-for-rows) | A program writes a long row once |
-| Beside them | 0.6.1, from building a workflow engine with Korvai: files that survive a power cut, `korvai show` to look up a name, and a warning for errors that are swallowed | That engine pays once, whenever the power goes |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -22,11 +21,11 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | **The language** | Effects in types, [`Mutation`](mutation.md) among them, [handlers](handlers.md) with several `with` parts, [several errors in one row](failures.md), patterns for lists, `copy`, and [rules on records](rules.md) with [errors of their own](invalid.md) |
 | **Concurrency** | Scopes, fibers, `race`, `timeout`, `par` with a limit, actors and supervision, on [a scheduler of our own](architecture.md). Long computations hold up nobody |
 | **Tests** | Deterministic runs by a seed, generated inputs, shrinking, `replay`, and simulated clusters with faults and [storms](cluster.md#storms) |
-| **The world around it** | [Files](files.md), [JSON](json.md), [an HTTP client and server](http.md), [dates](formats.md), arguments and environment variables. Each with a handler for tests |
+| **The world around it** | [Files](files.md), also [after a power cut](files.md#power-cuts), [JSON](json.md), [an HTTP client and server](http.md), [dates](formats.md), arguments and environment variables. Each with a handler for tests |
 | **The JVM** | [Java from Korvai, and Korvai from Java](java.md), small jars, [native executables](compiler.md#native-executables) |
 | **In production** | Clusters, also [in Kubernetes](cluster.md#in-kubernetes), [a clean end](semantics.md#when-the-program-is-asked-to-end), and [metrics](metrics.md) |
 | **Projects** | [`korvai.toml`](projects.md): libraries from git and jars from Maven, the same on every machine, and [what can break with a new version](versions.md) |
-| **Tools** | `check` with a `fix` for errors, `why`, `fmt`, `--deny`, and `agents`, which puts the guide for AI agents into a project |
+| **Tools** | `check` with a `fix` for errors, `why`, `show`, `fmt`, `--deny`, `--warn` for errors that are dropped, and `agents`, which puts the guide for AI agents into a project |
 
 ## Finding what nobody thought of
 

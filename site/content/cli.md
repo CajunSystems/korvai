@@ -10,7 +10,7 @@
 | --- | --- |
 | 0 | All is well |
 | 1 | The program was rejected, failed or panicked, or a test failed |
-| 2 | The command could not be understood, or there is no such file or project |
+| 2 | The command could not be understood, or there is no such file, project or name |
 
 A program that ends with [`exit(message, code)`](tour.md#arguments-and-environment-variables) has its own code.
 
@@ -42,6 +42,7 @@ deny = ["Java"]
 | `korvai check` | Checks all files in `src`, and lists the errors of all of them |
 | `korvai build` | Makes a jar in the folder of the project, with its name |
 | `korvai why Http` | Asks about `src/main.krv` |
+| `korvai show csv` | Shows what a module of a library has, or [whatever has that name](#looking-up-a-name) |
 | `korvai fmt` | Lays out all files in `src` |
 | `korvai new <folder>` | Makes a new one there, with a program and a test, or with `--library` for others to use. The folder has to be empty |
 | `korvai add` and `korvai update` | [Libraries from git](#libraries-from-git) and [jars from Maven](#jars-from-maven) |
@@ -149,7 +150,56 @@ $ korvai check --json load.krv
 | `message` | string | What is wrong |
 | `fix` | string or null | What to do about it, if that is known |
 
+With [`--warn`](#errors-that-nobody-sees) each also has a `severity`, which is `"error"` or `"warning"`.
+
 A syntax error is reported alone, because nothing after it can be trusted. Errors in names, and then in types and effects, are reported all at once.
+
+## Errors that nobody sees
+
+`korvai check --warn <file>` also lists where the program goes on after any error without a look at it:
+
+```console
+$ korvai check --warn examples/leader.krv
+examples/leader.krv:28:75: warning: this drops every error unseen
+ 28 |     Found(l) -> recover({ Some(ask(l, { r -> WhoLeads(r) }, 1.second)) }) { _ -> None }
+    |                                                                           ^
+```
+
+- This can be right, as it is here: whoever does not answer is not the leader. So it is no error, and the exit code stays 0. It is a list to go through in a review.
+- It finds `{ _ -> ... }` after `recover`, also as the last of several cases, and `with _ -> ...`. A case with a type, such as `_: FileError -> ...`, says what it drops and is not listed.
+- It looks at the file and what it imports, tests included, but not at libraries.
+- If the program has errors, it lists only these.
+
+## Looking up a name
+
+`korvai show <name>` prints what has that name, as it is declared and with its comment, in Korvai's library, in the project and in its libraries:
+
+```console
+$ korvai show createFolder
+fun createFolder(path: String): Unit / {Files, Fail[FileError]}   // also those above it
+$ korvai show map
+fun Option.map[A, B, e](o: Option[A], f: (A) -> B / e): Option[B] / e
+fun List.map[A, B, e](xs: List[A], f: (A) -> B / e): List[B] / e
+```
+
+For a module it prints all that is `pub`. In [`examples/teashop/shop`](https://github.com/CajunSystems/korvai/tree/main/examples/teashop/shop), which has a library `money`:
+
+```console skip
+$ korvai show money
+// Amounts of money. They are counted in cents, as a Double has no exact 0.1.
+value Money(cents: Int)
+fun plus(a: Money, b: Money): Money
+fun times(a: Money, count: Int): Money
+fun shown(a: Money): String
+$ korvai show plus
+import money.{plus}
+fun plus(a: Money, b: Money): Money
+```
+
+- **A name** can be a function, a type, an effect, or a part of one: `List.map` is one of several, `List` is the type with all its methods, `nextInt` shows its effect, and `money.plus` is the one of that module.
+- **What needs an import** comes with it.
+- **Nothing is downloaded,** and the project need not compile. A library that is not there yet is named on the error stream; `korvai check` gets it.
+- If nothing has the name, the exit code is 2.
 
 ## Formatting
 

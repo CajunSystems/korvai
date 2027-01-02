@@ -68,6 +68,10 @@ Once all is well with the new one, write its number there.
 **What is new:**
 
 - **[Jars from several repositories](https://cajunsystems.github.io/korvai/cli/#jars-from-maven):** `KORVAI_MAVEN` can have more than one address, such as those of Maven Central and JitPack.
+- **[Files that survive a power cut](https://cajunsystems.github.io/korvai/tour/#files):** `syncFile(path)` waits until a file is on the disk, and its name too. `replaceText(path, text)` gives a file another content so that the old or the new one is there, whenever the power goes. Both have an effect of their own, `Sync`, so a handler of `Files` needs no change.
+- **[Tests that cut the power](https://cajunsystems.github.io/korvai/testing/#cut-the-power):** `forAllPowerCuts { disk -> ... }` stops a program before and after each change that it makes to the disk, and starts it again with what can be left of the files.
+- **[`korvai show`](https://cajunsystems.github.io/korvai/cli/#looking-up-a-name)** prints what has a name, such as `korvai show appendText` or a module of a library: the signature and its comment.
+- **[`korvai check --warn`](https://cajunsystems.github.io/korvai/cli/#errors-that-nobody-sees)** lists where a program drops any error unseen, as `recover({ ... }) { _ -> None }` does. That is no error, and the exit code stays 0.
 
 **What is fixed:**
 

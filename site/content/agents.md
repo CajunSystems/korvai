@@ -8,9 +8,10 @@ Korvai is a new language, so it is probably not in your training data. It resemb
 2. Run `korvai check --json <file>`. In a project, which has a `korvai.toml`, leave out the file here and below: that checks all of `src`. It prints a JSON list of `{file, line, column, message, fix}`, and `[]` when the file is right.
 3. Apply each `fix`. It is written for the exact error. Repeat from 2 until the list is empty.
 4. If the program must not do something, such as reach other machines, run `korvai check --deny Cluster <file>` with the effect for it. `korvai why Cluster <file>` shows the calls that lead to an effect. If a `var` "cannot be shared", `korvai why <var> <file>` shows how it gets to the other fiber.
-5. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
-6. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
-7. Run `korvai fmt <file>` at the end. It does not change what the program does.
+5. To see how something in the library is called, run `korvai show <name>`, such as `korvai show appendText`, `List.map`, `Files` or a module of a library of the project. Don't guess a signature.
+6. Run `korvai test <file>`. For concurrent code, write a `property` with `forAllSeeds` first.
+7. If a seed fails, reproduce it with `korvai test --seed <n> <file>`, fix it, then run all seeds again.
+8. Run `korvai fmt <file>` at the end. It does not change what the program does.
 
 Exit code 0 means success, 1 a rejected program or failed test, 2 a wrong command. If there is no `korvai`, `curl -fsSL https://cajunsystems.github.io/korvai/install.sh | sh` puts it into `~/.korvai/bin`, which is not on the `PATH` by itself: use `~/.korvai/bin/korvai`.
 
@@ -181,7 +182,7 @@ ok    every message counts
 - `args(): List[String]` and `env(name): Option[String]` have the effect `Env`. Take arguments apart with `match args() { [path] -> ...; _ -> exit("usage: ...", 2) }`. `exit(message)` prints to the error stream and ends the program with code 1. It is `fail(Exit(message, code))`, so whoever calls it has `Fail[Exit]` in the row, and only `main` need not handle it. Don't declare `System.getenv`.
 - When Ctrl-C, Docker or Kubernetes ask the program to end, it is cancelled and its `finally` blocks run. To finish work first, `main` calls `waitForStop()` (effect `Shutdown`), which returns then, and not an endless loop with `Clock.sleep`. `serve` returns by itself.
 - `count("shop.orders", 1)` and `gauge("shop.open", n)` have `Metrics`, which `main` and tests handle. `metrics()` lists them all with those of the runtime, such as `korvai.mailbox.longest`; serve `textResponse(200, metrics().toPrometheus)` at `/metrics`. Never put an id or what a user sends into a name. Don't write an actor just to count.
-- `readText(path)`, `writeText`, `appendText` and `listFolder` have `Files` and `Fail[FileError]`. `e.message` is for people, `e.problem` for a `match`. They don't make the folder: `createFolder(path)` does, with those above it.
+- `readText(path)`, `writeText`, `appendText` and `listFolder` have `Files` and `Fail[FileError]`. `e.message` is for people, `e.problem` for a `match`. They don't make the folder: `createFolder(path)` does, with those above it. `replaceText(path, text)` replaces a file so that a power cut leaves the old text or the new one, and `syncFile(path)` waits until a file is on the disk: do that before an effect that must not happen twice. Both also have `Sync`, and a test with `forAllPowerCuts { disk -> ... disk.untilCut { ... } ... disk.afterCut { ... } }` tries all cuts.
 - In tests: `withEnv(emptyMap().put("PORT", "80"), args = ["a.csv"]) { ... }` and `withFilesInMemory(emptyMap().put("a.csv", "x".toBytes)) { ... }`.
 
 ## HTTP

@@ -14,6 +14,7 @@ document that an item links to: this page is not kept up to date with it.
 | Everyday data | What a first real program had to write itself | That program needs no helpers of its own for lists, durations, records and files, and its tests still touch no disk |
 | 0.5.0 | The first release | Korvai can be installed without building it |
 | 0.6.0 | Clusters in production | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
+| 0.6.1 | What a workflow engine needed | A test cuts the power at each step, and a program that waits for the disk never pays twice |
 
 ## v0.2: Trust the core
 
@@ -193,3 +194,14 @@ were as many computations as processors.
 | 3 | Test in a real Kubernetes cluster, in CI | M | Done. [`kubernetes/test.py`](../kubernetes/test.py) runs the pods that [the page describes](cluster.md#in-kubernetes), and deletes, kills, cuts off, stops and replaces them. It found no mistake |
 | 4 | `finally` blocks run when the program is asked to end, and `waitForStop()` to finish its work first | M | Done. [In four steps](semantics.md#when-the-program-is-asked-to-end), each with a limit. `stop(node)` does the same in a simulated cluster |
 | 5 | Metrics: mailbox depth, restarts, fibers, failures, and what the program counts itself | M | Done. [One list](metrics.md) with all of it, for Prometheus and in `cluster status`, and events for JDK Flight Recorder. Later: how long something takes, and labels |
+
+## What a workflow engine needed
+
+**Done,** for 0.6.1. Whoever built one with Korvai missed these.
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | Files that survive a power cut, and a test for that | M | Done. [`syncFile`, `replaceText` and `forAllPowerCuts`](files.md#power-cuts). `Sync` is an effect of its own, so that no handler of `Files` breaks |
+| 2 | `korvai show` to look up a name | S | Done. It reads only the source, so it works in a project that does not compile |
+| 3 | A warning for errors that are dropped unseen | S | Done. `korvai check --warn` lists them. Most are right, so it is not on by itself and never fails |
+| 4 | Jars from several repositories, and a `fix` for types in the parentheses of a function's parameters | S | Done |
