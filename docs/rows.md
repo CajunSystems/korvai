@@ -33,8 +33,8 @@ pub fun review(order: Order): Decision / {AgentWorkflow} = decide(draft(order))
 - **`/ _` for a function that is pure compiles,** and `korvai check --warn` lists it. As an error it would be in the way whenever somebody takes out a `println` for a moment. So no row is always
   pure, and `/ _` nearly always means effects.
 - **Only for functions with a body.** The type of a function, an operation of an effect and an `extern` function have nothing to infer it from.
-- **A generic function that calls itself with another type** can do so with `/ _` too, as its types are written. Not if the row depends on that type, as with `Fail[Box[A]]`, or on an effect variable that is
-  another one in that call: the row of the call would then be another one than that of the function. That is an error, which says to write the row.
+- **A generic function that calls itself with another type** can do so with `/ _` too, as its types are written. So can several that call each other, as the two loops of our supervisor do. If the row
+  would have no end, as with `Fail[Invalid[A]]` of a call with a list of `A`, the error says to write it.
 
 **Not chosen:** to infer the row of a private function whenever it is left out. Then the same line would mean something else with `pub` before it, and about 75 functions in our own `.krv` files would
 no longer promise to be pure.

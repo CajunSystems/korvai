@@ -294,7 +294,77 @@ class ErrorSetsTest {
         accepted("fun f(): Int / {Fail[A | B]} = b()\nfun g(): Int / {Fail[A | B]} = a() + b()")
     }
 
+    // ---- Generic functions that call each other ----
+
+    private sealed interface Piece
+    private class Failing(val error: Int) : Piece
+    /** Calls what the function gets, whose effects are [OWN] in its row. */
+    private object Given : Piece
+    private class Calling(val index: Int, val given: List<Piece>) : Piece
+    private class Taking(val pieces: List<Piece>, val taken: Int) : Piece
+
+    private fun pieces(r: Random, depth: Int, functions: Int): List<Piece> = List(r.nextInt(1, 4)) {
+        when (r.nextInt(if (depth == 0) 3 else 8)) {
+            0 -> Failing(r.nextInt(3))
+            1, 2 -> Given
+            3, 4, 5 -> Calling(r.nextInt(functions), pieces(r, depth - 1, functions))
+            else -> r.nextInt(-1, 3).let { t -> Taking(pieces(r, depth - 1, functions) + Failing(maxOf(t, 0)), t) }
+        }
+    }
+
+    private fun row(ps: List<Piece>, known: List<Set<Int>>): Set<Int> = ps.flatMapTo(HashSet()) { p ->
+        when (p) {
+            is Failing -> setOf(p.error)
+            Given -> setOf(OWN)
+            is Calling -> known[p.index].let { if (OWN in it) it - OWN + row(p.given, known) else it }
+            // What comes from outside goes past all cases.
+            is Taking -> row(p.pieces, known).let { if (p.taken < 0) it intersect setOf(OWN) else it - p.taken }
+        }
+    }
+
+    private fun code(ps: List<Piece>, r: Random): String = ps.shuffled(r).joinToString("; ") { p ->
+        when (p) {
+            is Failing -> "f${p.error}()"
+            Given -> "g()"
+            is Calling -> "p${p.index}(x, { ${code(p.given, r)} })"
+            is Taking -> "recover({ ${code(p.pieces, r)} }) { ${if (p.taken < 0) "_" else "x: ${name(p.taken)}"} -> 1 }"
+        }
+    }
+
+    @Test @Tag(RANDOM)
+    fun `generic functions that call each other have the right rows in any order`() {
+        val sizes = IntArray(5)
+        forSeeds(300) { seed ->
+            val r = Random(seed)
+            val n = r.nextInt(1, 5)
+            val functions = List(n) { pieces(r, 2, n) }
+            var known = List(n) { emptySet<Int>() }
+            repeat(n * 4 + 1) { known = functions.map { row(it, known) } }
+            known.forEach { sizes[it.size]++ }
+            fun text(e: Set<Int>) = (e - OWN).let { es ->
+                val fail = if (es.isEmpty()) "" else "Fail[${es.shuffled(r).joinToString(" | ") { name(it) }}]"
+                if (OWN in e) "{$fail | e}" else "{$fail}"
+            }
+            repeat(4) {
+                // The types of each call are others than those of the function.
+                val lines = functions.mapIndexed { i, f -> "fun p$i[A, e](x: A, g: () -> Int / e): Int / _ = { ${code(f, r).replace("(x, ", "(${if (r.nextBoolean()) "x" else "[x]"}, ")} }" }
+                fun written(i: Int, e: Set<Int>) = "fun q$i[e](g: () -> Int / e): Int / ${text(e)} = p$i(1, g)"
+                val all = known.mapIndexed(::written)
+                val source = prefix + (lines + all).shuffled(r).joinToString("\n") + "\nfun main() = ()\n"
+                mistakes(source).let { if (it.isNotEmpty()) fail("seed $seed: $it\n$source") }
+                // With any of it left out, it is too little.
+                val i = known.indices.filter { known[it].isNotEmpty() }.randomOrNull(r) ?: return@repeat
+                val less = source.replace(all[i], written(i, known[i] - known[i].random(r)))
+                if (mistakes(less).size != 1) fail("seed $seed: ${mistakes(less)}\n$less")
+            }
+        }
+        println("sizes of the rows: ${sizes.toList()}")
+    }
+
     private companion object {
+        /** In a row, the effects of the function that is passed in. */
+        const val OWN = 9
+
         /** The last three are each an `Invalid` of something else. */
         fun name(i: Int) = if (i < 3) "E$i" else "Invalid[${of(i)}]"
         fun of(i: Int) = if (i == 5) "List[R4]" else "R$i"

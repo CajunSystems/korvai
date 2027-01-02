@@ -15,7 +15,7 @@ class InferredRowTest : KorvaiTest() {
     private fun row(source: String, name: String = "f") = module(types + source).decls.single { it.name == name }.let { ordered(TypePrinter().row((it as FunDecl).signature.row)) }
 
     /** The order in a row means nothing. */
-    private fun ordered(row: String) = if (row[0] != '{') row else row.drop(1).dropLast(1).split(" | e").let { it[0].split(", ").sorted().joinToString(", ", "{") + (if (it.size > 1) " | e}" else "}") }
+    private fun ordered(row: String) = if (row[0] != '{') row else row.drop(1).dropLast(1).split(Regex(" \\| (?=[a-z])")).let { it[0].split(", ").sorted().joinToString(", ", "{") + (if (it.size > 1) " | ${it[1]}}" else "}") }
 
     /** What is wrong in [source] and what to do about it. */
     private fun wrong(source: String) = try {
@@ -78,18 +78,45 @@ class InferredRowTest : KorvaiTest() {
         val depth = "fun f[X](x: X, n: Int): Int / _ = { println(\"${'$'}{n}\"); if n == 0 { 0 } else { f([x], n - 1) + 1 } }\n"
         assertEquals("{Console}", row(depth))
         assertEquals("2\n1\n0\n2", run("${depth}fun main() = println(\"${'$'}{f(\"a\", 2)}\")"))
-        // Its errors would be of a type that the row does not have.
-        val depends = "the row of 'f' depends on its X, which is another one in this call, so it cannot be inferred => write the row of 'f' instead of / _"
+        // Its error is one of another type there, which is fine if it is handled.
         val handled = "fun f[X](x: X, n: Int): Int / _ = if n == 0 { fail(Box(x)) } else { recover({ f([x], n - 1) }) { _ -> 1 } }"
-        assertEquals(listOf(depends), wrong(handled))
+        assertEquals("{Fail[Box[X]]}", row(handled))
         assertEquals(emptyList(), wrong(handled.replace("/ _", "/ {Fail[Box[X]]}")))
-        // The same type is fine, and so is one that the row does not have.
+        // No row could have both. Or all of these, as there is no end to them.
+        assertContains(wrong("fun f[X](x: X, n: Int): Int / _ = if n == 0 { fail(Box(x)) } else { f([x], n - 1) }").single(), "f performs Fail[Box[List[X]]], but the Fail here is Fail[Box[X]]")
+        assertEquals(
+            listOf("the row of 'f' cannot be inferred, as it would be another one in this call => write the row of 'f' instead of / _"),
+            wrong("fun f[X: Json](t: String, x: Option[X]): Int / _ = f(t, Some([t.parseJson[X]]))"),
+        )
         assertEquals("{Fail[Box[X]]}", row("fun f[X](x: X, n: Int): Int / _ = if n == 0 { fail(Box(x)) } else { f(x, n - 1) }"))
         assertEquals("{Fail[Box[X]]}", row("fun f[X, Y](x: X, y: Y, n: Int): Int / _ = if n == 0 { fail(Box(x)) } else { f(x, [y], n - 1) }"))
-        // The effects of what it gets: none are fine, and others are not.
+        // What it gets can do more there.
         val each = "fun f[e](n: Int, g: () -> Unit / e): Unit / _ = { g(); if n > 0 { f(n - 1) { %s } } }"
         for (body in listOf("()", "g()")) assertEquals("e", row(each.format(body)))
-        assertEquals(listOf(depends.replace("X", "e")), wrong(each.format("println(\"a\")")))
+        assertEquals("{Console | e}", row(each.format("println(\"a\")")))
+        assertEquals("{Console, Fail[A] | e}", row(each.format("g(); println(\"a\"); fail(A1)")))
+        // Or what is handled, whichever comes first.
+        val parts = listOf("g()", "recover({ f(n - 1) { fail(A1) } }) { _ -> () }", "handle f(n - 1) { println(\"a\") } with Console { println(_) -> resume(()); readLine() -> resume(None) }")
+        for (order in listOf(parts, parts.reversed(), listOf(parts[1], parts[0], parts[2]))) assertEquals("e", row("fun f[e](n: Int, g: () -> Unit / e): Unit / _ = { ${order.joinToString("; ")} }"))
+    }
+
+    /** As the supervisor does, whose functions give the effects of its children to each other. */
+    @Test
+    fun `generic functions that call each other`() {
+        val walk = "fun f[X, e](xs: List[X], g: (X) -> Unit / e): Unit / _ = match xs { [] -> println(\"end\"); [x, ..rest] -> { g(x); all(rest, g) } }\n" +
+            "fun all[Y, d](xs: List[Y], g: (Y) -> Unit / d): Unit / _ = f(xs, g)\n"
+        assertEquals("{Console | e}", row(walk))
+        assertEquals("{Console | d}", row(walk, "all"))
+        assertEquals("1\n2\nend", run("${walk}fun main() = all([1, 2]) { n -> println(\"${'$'}{n}\") }"))
+        // Each has the errors of its own types.
+        val boxes = "fun f[X](x: X, n: Int): Int / _ = if n == 0 { fail(Box(x)) } else { g(x, n - 1) }\nfun g[Y](y: Y, n: Int): Int / _ = if n == 1 { fail(A1) } else { f(y, n) }"
+        assertEquals("{Fail[A | Box[X]]}", row(boxes))
+        assertEquals("{Fail[A | Box[Y]]}", row(boxes, "g"))
+        assertEquals(listOf("g performs Fail[A | Box[Int]], but 'h' must be pure => add Fail[A | Box[Int]] to the row of 'h', write / _, or handle it here"), wrong("$boxes\nfun h(): Int = g(1, 2)"))
+        // One has the types the other way around, and one is handled in between.
+        val swapped = "fun f[X, Y](x: X, y: Y, n: Int): Int / _ = if n == 0 { fail(Box(x)) } else { g(y, x, n) }\nfun g[X, Y](x: X, y: Y, n: Int): Int / _ = { println(\"a\"); recover({ f(x, y, n - 1) }) { _ -> 1 } }"
+        assertEquals("{Console, Fail[Box[X]]}", row(swapped))
+        assertEquals("{Console}", row(swapped, "g"))
     }
 
     @Test

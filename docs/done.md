@@ -219,4 +219,4 @@ The [design](rows.md) has all steps.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | `/ _` for the row of a private function | S | Done. The compiler did infer rows, but only together with the result type. All rows that the examples write in private functions can be `/ _`, and a test keeps it so |
+| 1 | `/ _` for the row of a private function | S | Done. The compiler did infer rows, but only together with the result type. All rows that the examples write in private functions can be `/ _`, and a test keeps it so. For a trial the compiler ignored every row that a private function writes, in our library and in all tests: that found functions which call each other with other types, and random programs of that kind are a test now |
