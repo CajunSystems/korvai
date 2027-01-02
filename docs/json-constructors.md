@@ -34,7 +34,7 @@ Nothing to write, as with records:
 - **`type` comes first** when writing. When reading it can be anywhere.
 - **It depends on `type` or `record`, not on how many constructors there are.** `type Order = Order(item: String)` has a `type` in its JSON, so a second constructor changes nothing. A `record` has none, as now.
 - **A constructor whose field is called `type_` has no JSON,** as [that field is `type`](json.md#which-types-have-json) as well. It is an error when checking, with the `fix` to call it something else. No other field can
-  be in the way, as `type` is a keyword.
+  be in the way, as `type` is a keyword, unless it gets that name [with `as`](#other-names-as).
 - **All else has to have JSON,** as in a record: `Msg has no JSON: it is or contains a Ref (in Total.replyTo)`.
 - **Types of the prelude are like others.** `Weekday` is `"Monday"`. `Option` and `Json` stay as they are.
 
@@ -64,7 +64,7 @@ This is what matters most for what is stored, as it may be read by the next vers
 | The order of constructors or fields | Yes |
 | A new field that is an `Option` | Yes, also if it is the first one |
 | Any other new field | No: `missing` |
-| A field or a constructor with another name | No |
+| A field or a constructor with another name | No, unless it keeps the old one with [`as`](#other-names-as) |
 | A constructor is taken away | Only what does not have it |
 | A `record` becomes a `type` | No: `type: missing` |
 
@@ -72,19 +72,65 @@ The names of constructors become part of the data, as the names of fields are no
 
 ## For the JSON of others
 
-The form above is right for an API that says `{"type":"Done", ...}`, which many do. It is wrong for one with `"open"` or `"in_progress"`, as names of constructors begin with a capital.
+The form above is right for what a program reads back itself. Others have their own, so what differs most can be written down where the type is.
 
-**Nothing warns about that.** Until now such a program did not compile, and whoever wrote it had to think about it. Now it gets an error when it reads, and the API gets an `"Open"` that it does not know. The same is true for
-the names of fields today: whoever talks to an API has to look at its JSON.
-
-What can follow is a name for JSON, and the syntax is free for it:
+### Other names: `as`
 
 ```korvai
-type Status = Open as "open" | InProgress as "in_progress" | Done as "done"(at: Instant)
+type Status = Open as "open" | InProgress as "in_progress" | Done(at: Instant as "finished-at") as "done"
+
+record User(id: Int as "user-id", name: String, tags: List[String] as "labels" = [])
 ```
 
-It would also allow to rename a constructor without breaking what is stored. It changes nothing for types without it, so it can wait for a program that needs it. Where the `as` goes if there are fields, whether fields can have one, and another
-name than `type`, are questions for then. Forms such as `{"Done":{...}}`, or to tell constructors apart by their fields, stay with `Json` and a `match`.
+| Korvai | JSON |
+| --- | --- |
+| `InProgress` | `"in_progress"` |
+| `Done(now)` | `{"type":"done","finished-at":"2027-01-02T05:43:00Z"}` |
+
+- **`as` comes after what it names:** the constructor with its fields, or the field with its type, and before a default.
+- **It is the only name then,** for reading and for writing. Problems have it too: `status: expected open, in_progress or done, found "Open"`.
+- **The program never sees it.** `user.id`, `copy(id = 2)`, `match` and `toString` use the name in Korvai.
+- **`toRecord` uses it as well,** so a column of a table can be called `"Order no."`.
+- **A constructor can be renamed without breaking what is stored:** `Cancelled as "Aborted"`. The same goes for a field.
+- **It is a text without `${}`.** Two fields or two constructors with the same name in JSON are an error when checking. So is an `as` for the field of a `value`, whose name is not in the JSON.
+- **`as` is no new keyword.** A field can still be called that.
+
+### Another name than `type`, or always an object: `by`
+
+```korvai
+type Event by "kind" = Started as "started" | Moved(x: Int, y: Int) as "moved"
+```
+
+| Korvai | JSON |
+| --- | --- |
+| `Started` | `{"kind":"started"}` |
+| `Moved(1, 2)` | `{"kind":"moved","x":1,"y":2}` |
+
+**With `by`, each constructor is an object, also one without fields.** Whoever names the field has an API where all have it. So `by "type"` is the way to get `{"type":"Open"}`. Reading still takes both forms, so `by "type"` can be added to
+a type later.
+
+A field with the same name in JSON as the one after `by` is an error when checking. With `by "kind"`, one called `type_` is fine.
+
+### Any other form: a type for it
+
+`{"Done":{...}}`, numbers for constructors, constructors without a name, or two APIs with a form each for the same thing: for these the program has a type that looks like the JSON, and a function each way.
+
+```korvai
+record ApiOrder(id: Int, state: Int)     // 0 is open, 1 is done
+
+fun order(o: ApiOrder): Order / {Fail[BadState]} = ...
+fun toApi(o: Order): ApiOrder = ...
+```
+
+The types of the program then stay free of what an API looks like, and the conversion is ordinary code that can fail with an error of its own. Where nothing is certain, a field of type `Json` and a `match` do it.
+
+**Why not two functions that belong to the type,** which `toJson` and `parseJson` then use? [They have to agree](formats.md#not-in-this-round), and nothing would notice if they do not. What is promised for all of JSON, that
+what is written is read again as the same value, would then hold only where nobody wrote any. With `as` and `by` it always holds, as both directions come from one word. It can still be added, if programs show that they need it.
+
+### Nothing warns
+
+Until now a program with `Status` in its JSON did not compile, and whoever wrote it had to think about the form. Now an API can get an `"Open"` that it does not know. The same is true for the names of fields today: whoever talks to an API has
+to look at its JSON. The guide for agents gets a line about it.
 
 ## Trying to break it
 
@@ -115,14 +161,16 @@ what checks rules work through the same numbers, so they need nothing of their o
 | --- | --- | --- |
 | 1 | The checker and the runtime, with both tables above as tests. Random types with constructors: what is written is read again as the same value | M |
 | 2 | `toRecord` for types without fields | S |
-| 3 | The tour, the guide for agents, [`json.md`](json.md), and `Status` in the example of [`generic-json.md`](generic-json.md) | S |
+| 3 | `as`, for constructors and fields. Names can then have any character, which the text of a `JsonShape` has to allow | M |
+| 4 | `by` | S |
+| 5 | The tour, the guide for agents, [`json.md`](json.md), and `Status` in the example of [`generic-json.md`](generic-json.md) | S |
 
 No program breaks, as all of this is an error now.
 
 ## Other ways
 
 - **`{"Done":{"at":...}}`,** as Rust does it if nothing else is said. It needs no name such as `type`, but few APIs have it, and it is harder to read for people and in other languages.
-- **Always an object,** so `{"type":"Open"}`. One rule in place of two, but a type with only names is the most common one in JSON, and is a text there.
+- **Always an object,** so `{"type":"Open"}`. One rule in place of two, but a type with only names is the most common one in JSON, and is a text there. Who wants it writes [`by "type"`](#another-name-than-type-or-always-an-object-by).
 - **Names only if the whole type has no fields,** and objects otherwise. Adding a constructor with fields would then change how all others are written.
 - **A tag nobody else has,** such as `"$type"`. It would never be in the way of a field. But `type` cannot be either, as it is a keyword, and it is what many APIs have.
 - **It has to be asked for,** as in `type Status json = ...`. Then nobody uses it for an API by mistake. But records need no such word, and for the same mistake in the name of a field there is none.
@@ -130,6 +178,7 @@ No program breaks, as all of this is an error now.
 
 ## To decide
 
-1. **The form:** a name, or an object with `type`. This is the one thing that cannot be changed once programs have stored something. Proposed as above.
-2. **Without asking for it:** each type has it, as records do. The price is that [nothing warns](#for-the-json-of-others) if an API has another form. Proposed: yes.
-3. **`as "open"`** now or later. Proposed: later, when a program needs it.
+**Decided:** a constructor without fields is its name, `"Open"`, and one with fields an object with `type`.
+
+1. **Without asking for it:** each type has JSON, as records do. The price is that [nothing warns](#nothing-warns) if an API has another form. Proposed: yes.
+2. **`as` and `by`** right after the first two steps, or when a program needs them. Proposed: `as` right away, as names in small letters are what most APIs have. `by` is small and can come with it.
