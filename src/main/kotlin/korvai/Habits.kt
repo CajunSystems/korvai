@@ -28,6 +28,9 @@ internal object Habits {
     const val CHANGE = "only a var can be changed; for a record with another value in a field, write p.copy(x = 1)"
     const val TUPLE = "take it apart with a pattern, as in val (a, b) = pair, or { (a, b) -> ... }"
 
+    const val PARAMS = "leave out the parentheses around the parameters, as in { a: Int, b: String -> ... }"
+    const val TUPLE_TYPES = "leave out the types, which are known here, as in { (a, b) -> ... }"
+
     /** What no token begins with. */
     fun symbol(c: Char): String? = when (c) {
         '?' -> "there is no null: write Option[Int] as the type, and x.orElse { 0 } for a value in place of None"

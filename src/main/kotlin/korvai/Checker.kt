@@ -1320,7 +1320,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             e is Lambda && w is TFun -> {
                 if (e.params.size != w.params.size) return error(
                     e.pos, "expected a function of ${w.params.size} parameter(s) but this one has ${e.params.size}",
-                    "take the tuple apart, as in { (a, b) -> ... }".takeIf { (w.params.singleOrNull()?.let(::prune) as? TTuple)?.items?.size == e.params.size },
+                    if ((w.params.singleOrNull()?.let(::prune) as? TTuple)?.items?.size == e.params.size) "take the tuple apart, as in { (a, b) -> ... }"
+                    else Habits.PARAMS.takeIf { tupleOf(e)?.items?.size == w.params.size },
                 )
                 val inner = Env(env)
                 // Each rule is a function too, though not one of the program.
@@ -1344,6 +1345,13 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 coerced(e, t, w, at)
             }
         }
+    }
+
+    /** What the only parameter of [e] is taken apart with, as in `{ (a, b) -> ... }`. */
+    private fun tupleOf(e: Lambda): TuplePat? {
+        // Only the parser gives a parameter a name with a space in it.
+        val name = e.params.singleOrNull()?.name?.takeIf { ' ' in it } ?: return null
+        return (e.body as? Match)?.takeIf { (it.subject as? Name)?.name == name }?.arms?.singleOrNull()?.pattern as? TuplePat
     }
 
     /** The type of the parameter [name], which is [t], or what is in it if that is a set of errors. That can only be one type. Null after an error. */
@@ -1521,12 +1529,16 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                     if (type is TCon) takes(type, t, p.pos)
                     return pattern(p.inner, type, env, mutable, value)
                 }
-                if (prune(t).let { it is TCon && !isCon(it, "RuleError") || it is TTuple || it is TFun }) error(p.pos, "a case with a type is for a RuleError, but this is a value of type ${TypePrinter().show(t)}")
+                val isOther = prune(t).let { it is TCon && !isCon(it, "RuleError") || it is TTuple || it is TFun }
+                if (isOther) error(p.pos, "a case with a type is for a RuleError, but this is a value of type ${TypePrinter().show(t)}", Habits.TUPLE_TYPES.takeIf { p.inParams })
                 else expect(con("RuleError", Var(false).also { p.of = it }), t, p.pos)
                 val d = module.type(p.type)
                 val type = if (d == null) Var(false) else TCon(d, d.typeParams.map { Var(isRowName(it)) })
                 val why = if (d == null) "unknown type '${p.type}'" else if (d.typeParams.isEmpty()) noError(type) else "${p.type} is no type for an error, as it has type parameters"
-                if (why != null) error(p.pos, why) else {
+                if (why != null) {
+                    // One error for a place is enough, and the first says more.
+                    if (!isOther || d == null) error(p.pos, why, Habits.PARAMS.takeIf { p.inParams && d != null })
+                } else {
                     p.decl = d!!
                     module.cases += p
                 }

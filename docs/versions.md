@@ -69,6 +69,10 @@ Once all is well with the new one, write its number there.
 
 - **[Jars from several repositories](https://cajunsystems.github.io/korvai/cli/#jars-from-maven):** `KORVAI_MAVEN` can have more than one address, such as those of Maven Central and JitPack.
 
+**What is fixed:**
+
+- `{ (a: Int, b: Int) -> ... }` said that `Int is no type for an error`, and nothing of what to write. Now there is a `fix`: without the parentheses for two parameters, and without the types for a tuple.
+
 ### 0.6.0
 
 For programs that run for long and on several machines: they end cleanly, say what they are doing, and a test can put a cluster through a storm. And JSON reaches types with constructors and generic functions.
