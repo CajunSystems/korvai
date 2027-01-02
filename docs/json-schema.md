@@ -124,7 +124,7 @@ type Tree = Leaf | Node(left: Tree, right: Tree)
 ```
 
 - **The outermost type always stands at the top,** and a `$ref` to it is `#`. So whoever needs an `object` there gets one for every record.
-- **The name in `$defs` is that of the type,** without its module. If two have the same one, such as `Page[Order]` and `Page[Item]`, the next ones are `Page2` and `Page3`, in the order in which they come.
+- **The name in `$defs` is that of the type,** without its module. If two have the same one, such as `Page[Order]` and `Page[Item]`, the next ones are `Page2` and `Page3`, in the order in which they come. A name that some type in there has itself is left out, so next to a `Page2` of the program they are `Page3` and `Page4`.
 - **The types of the prelude** are like others, so a `Weekday` that is there twice is in `$defs`. `Date`, `Time`, `Instant`, `Json`, `List`, `Map` and `Option` are not.
 
 ## What is promised
@@ -165,6 +165,7 @@ Fields that a record does not have are right by the schema, as reading [leaves t
 | **`val f = jsonSchema`** | Refused, as nothing says what `A` is |
 | **A field that is an `A`, and `A` is an `Option[Int]`** | The field is not `required`. What is in the gap says so, as it does for reading |
 | **`Pair[A, A]` in a generic function, for an `Order`** | One `Order` in `$defs`, as with `Pair[Order, Order]`. Each gap comes with a description of its own, so these have to be compared, see [below](#how-it-works) |
+| **`Option[Option[Int]]`, or a `value` that is an `Option`** | Errors when checking, as [they have no JSON](json.md#which-types-have-json). So there is never more than one `null` to describe |
 | **Two types `Order` of different modules** | `Order` and `Order2` |
 | **A type whose name in `$defs` is that of a field** | Nothing gets mixed up, as they are in different objects |
 | **A field called `$ref`,** with `as "$ref"` | It is a name in `properties`, where that means nothing |
