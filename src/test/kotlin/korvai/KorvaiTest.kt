@@ -218,6 +218,16 @@ class SyntaxTest : KorvaiTest() {
     }
 
     @Test
+    fun `a match with one case after a function needs parentheses`() {
+        fun error(line: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "fun main() = {\nval xs = [1, 2]\n$line\n}") }.errors.single().let { listOf<Any?>(it.pos.col, it.msg, it.fix) }
+        val fix = "put the call in parentheses, as in match (f { x -> y }) { ... }"
+        assertEquals(listOf<Any?>(24, "a function in braces cannot be passed here: the first '{' opens the body of the 'match'", fix), error("val d = match xs.map { x -> x + 1 } { l -> l.size }"))
+        assertEquals("2", main("val xs = [1, 2]\nval d = match (xs.map { x -> x + 1 }) { l -> l.size }\nprintln(d.toString)"))
+        // This is one that gives a function, and calls it.
+        assertEquals("3", main("println((match 1 { n -> { f: (Int) -> Int -> f(n) } } { x -> x + 2 }).toString)"))
+    }
+
+    @Test
     fun `a function without parameters in front of an operator needs parentheses`() {
         val top = "fun slow(): Boolean = true\nfun main() = "
         fun error(line: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "$top$line") }.errors.single().let { listOf(it.pos.line, it.pos.col, it.msg, it.fix) }

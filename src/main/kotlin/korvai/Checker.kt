@@ -1371,7 +1371,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             val self = receiver(e.target!!, env, at)
             field(e, self) ?: method(e, self, env, at, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start, e, e.target) } ?: Var(false)
         }
-        is Call -> call(e, env, at)
+        is Call -> blaming({ braceInHead(e) }) { call(e, env, at) }
         is Lambda -> {
             val inner = Env(env)
             val params = e.params.map { p -> (p.type?.let { convert(it, env.types, p.pos, true) } ?: Var(false)).also {
@@ -1634,11 +1634,13 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         else -> p.takeIf { ORDERED.none { isCon(p, it) } && !isCon(p, "Nothing") }
     }
 
-    private fun binary(e: Binary, env: Env, at: Allowed): Ty {
+    private fun binary(e: Binary, env: Env, at: Allowed): Ty = blaming({ braceInHead(e) }) { operation(e, env, at) }
+
+    /** If there are errors in what [check] looks at and [why] has one, that is the reason for all of them. */
+    private inline fun blaming(why: () -> KorvaiError?, check: () -> Ty): Ty {
         val before = errors.size
-        val t = operation(e, env, at)
-        // Whatever is wrong then, this is why.
-        if (errors.size > before) braceInHead(e)?.let {
+        val t = check()
+        if (errors.size > before) why()?.let {
             while (errors.size > before) errors.removeLast()
             errors += it
         }

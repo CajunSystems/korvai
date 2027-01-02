@@ -260,6 +260,12 @@ fun braceInHead(e: Expr): KorvaiError? {
     while (first is Binary) first = first.left
     return (first as? If)?.brace?.let { KorvaiError(it, "a function in braces cannot be passed here: '{' opens the body of the 'if'", "put the call in parentheses, as in if (f { x }) == y { ... }") }
 }
+
+/** The same for `match f { x -> y } { z -> w }`, which calls what the `match` with a single case gives with a function. */
+fun braceInHead(e: Call): KorvaiError? {
+    val first = (e.fn as? Match)?.takeIf { e.args.singleOrNull()?.value is Lambda }?.arms?.singleOrNull() ?: return null
+    return KorvaiError(first.pattern.pos, "a function in braces cannot be passed here: the first '{' opens the body of the 'match'", "put the call in parentheses, as in match (f { x -> y }) { ... }")
+}
 class Match(val subject: Expr, val arms: List<Arm>, override val pos: Pos) : Expr()
 class Arm(val pattern: Pattern, val guard: Expr?, val body: Expr)
 class ListExpr(val items: List<Expr>, override val pos: Pos) : Expr()
