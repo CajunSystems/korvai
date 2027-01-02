@@ -54,7 +54,7 @@ Leave that out and the program does not compile:
 
 ```
 error: Shelf.cups performs Shelf, but 'serve' must be pure
-  = fix: add Shelf to the row of 'serve', or handle it here
+  = fix: add Shelf to the row of 'serve', write / _, or handle it here
 ```
 
 **You choose what an effect means.** `effect Shelf` only names what can be asked. `main` answers from a variable, and `resume` goes on

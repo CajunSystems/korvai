@@ -65,7 +65,7 @@ class MutationTest : KorvaiTest() {
             wrong("record Box(run: () -> Int / {Mutation})\nfun f(): Int = { var n = 0; val b = Box({ n = n + 1; n }); (b.run)() }"),
             "performs Mutation, but 'f' must be pure",
         )
-        assertEquals("add Mutation to the row of 'f'", fix("fun f(g: () -> Int / {Mutation}): Int = g()"))
+        assertEquals("add Mutation to the row of 'f', or write / _", fix("fun f(g: () -> Int / {Mutation}): Int = g()"))
     }
 
     @Test

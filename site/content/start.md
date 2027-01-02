@@ -41,7 +41,7 @@ $ korvai run hello.krv
 hello, korvai
 ```
 
-`/ {Console}` is the function's row: the effects it may perform. A function that writes its result type but no row is pure. `main` writes neither, so both are inferred.
+`/ {Console}` is the function's row: the effects it may perform. A function that writes its result type but no row is pure. `main` writes neither, so both are inferred. With `/ _` for the row, only that is inferred.
 
 ## See an error
 
@@ -58,7 +58,7 @@ fun main() = greet("korvai")
 hello.krv:2:3: error: Console.println performs Console, but 'greet' must be pure
  2 |   println("hello, " + name)
    |   ^
-   = fix: add Console to the row of 'greet', or handle it here
+   = fix: add Console to the row of 'greet', write / _, or handle it here
 ```
 
 `korvai check hello.krv` checks without running, and `korvai check --json hello.krv` prints the same errors for tools.

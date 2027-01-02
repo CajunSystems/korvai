@@ -1,6 +1,6 @@
 # Shorter rows
 
-A design, not built. Two changes that belong together: a private function can write `/ _` for its row, and a long row gets a name. Private functions then mostly need no list
+**`/ _` is there. Names for rows are a design, not built.** Two changes that belong together: a private function can write `/ _` for its row, and a long row gets a name. Private functions then mostly need no list
 of effects, so the names are for public ones, where long rows are written again and again.
 
 ## Rows that are inferred
@@ -18,7 +18,7 @@ fun draft(order: Order): Text / _ = { note("draft"); ask(order.text) }
 pub fun review(order: Order): Decision / {AgentWorkflow} = decide(draft(order))
 ```
 
-| | Today | New |
+| | Before | Now |
 | --- | --- | --- |
 | `fun f(n: Int): Int = ...` | Has to be pure | The same |
 | `fun f(n: Int): Int / _ = ...` | An error | **The row is inferred** |
@@ -29,11 +29,12 @@ pub fun review(order: Order): Decision / {AgentWorkflow} = decide(draft(order))
 `_` already stands for what the compiler finds out in a type inside of a function, as in `val g: (Int) -> _`.
 
 - **`pub` with `/ _` is an error,** and its `fix` has the whole row, to paste.
-- **The `fix` for a missing effect offers it,** for private functions: `add Console to the row of 'f', or write / _`.
+- **The `fix` for a missing effect offers it,** for private functions: `add Console to the row of 'f', write / _, or handle it here`.
 - **`/ _` for a function that is pure compiles,** and `korvai check --warn` lists it. As an error it would be in the way whenever somebody takes out a `println` for a moment. So no row is always
   pure, and `/ _` nearly always means effects.
 - **Only for functions with a body.** The type of a function, an operation of an effect and an `extern` function have nothing to infer it from.
-- **A generic function that calls itself with another type** can do so with `/ _` too, as its types are written.
+- **A generic function that calls itself with another type** can do so with `/ _` too, as its types are written. Not if the row depends on that type, as with `Fail[Box[A]]`, or on an effect variable that is
+  another one in that call: the row of the call would then be another one than that of the function. That is an error, which says to write the row.
 
 **Not chosen:** to infer the row of a private function whenever it is left out. Then the same line would mean something else with `pub` before it, and about 75 functions in our own `.krv` files would
 no longer promise to be pure.
@@ -101,7 +102,7 @@ effect `pub`, or handle it in the module. This one can break a program.
 
 | | | Size |
 | --- | --- | --- |
-| 1 | `/ _` for private functions, with the fixes and `--warn`, and in the guides | S |
+| 1 | `/ _` for private functions, with the fixes and `--warn`, and in the guides. **Done** | S |
 | 2 | `row`: the declaration, `pub` and `import`, type parameters, `fmt` | M |
 | 3 | Messages that say what a name lacks, `show`, and the prelude's own row | S |
 | 4 | The error for a private effect in a public row | S |

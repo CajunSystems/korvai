@@ -207,7 +207,7 @@ private const val USAGE = """usage: korvai <command> <file>
   check <file>            check names, types and effects
   check --json <file>     the same, printing the errors as JSON
   check --deny <Effect> <file>  the same, but the program must not have that effect; can be given several times
-  check --warn <file>     the same, and list where the program drops any error unseen, which is no error itself
+  check --warn <file>     the same, and list where the program drops any error unseen, or says / _ for no effects. Neither is an error
   why <Effect> <file>     show where the program performs an effect, call by call
   why --in <fun> <Effect> <file>  the same for one function of the file
   why <var> <file>        show how a var gets to another fiber, call by call

@@ -212,3 +212,11 @@ What the [nightly run](#random-programs-every-night) and a closer look at handle
 | --- | --- | --- | --- |
 | 1 | What is cancelled during a cleanup is not why a body has ended | M | Done. Four mistakes in `timeout`, `finally` and handlers, and some in the model that the random programs are compared with |
 | 2 | Handlers around each other that change the same `var` [take turns](semantics.md) | M | Done. A change could be lost. A program that waits for itself by that can hang now, so the [version rules](versions.md#what-this-is-about) say when a fix may do so |
+
+## Shorter rows
+
+The [design](rows.md) has all steps.
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | `/ _` for the row of a private function | S | Done. The compiler did infer rows, but only together with the result type. All rows that the examples write in private functions can be `/ _`, and a test keeps it so |

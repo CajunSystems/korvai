@@ -64,6 +64,25 @@ Once all is well with the new one, write its number there.
 
 ## Changes
 
+### 0.6.2
+
+**What is new:**
+
+- **`/ _` for the row of a private function:** it has effects, and the compiler finds out which. No row still means pure, and a `pub` function still writes its row.
+
+  ```korvai
+  fun draft(order: String): String / _ = {
+    println("a draft for ${order}")
+    if order == "" { fail("no order") } else { "Dear customer, your ${order} is ready." }
+  }
+
+  // The same as draft(order: String): String / {Console, Fail[String]}
+  fun main() = println(recover({ draft("tea") }) { e -> e })
+  ```
+
+- **The `fix` for a missing effect** offers it in private functions, and a `pub` function with `/ _` gets its whole row, to paste.
+- **`korvai check --warn`** lists a function with `/ _` that is pure.
+
 ### 0.6.1
 
 For programs that must not lose what they have written: files survive a power cut, and a test can cut the power at each step. And rare mistakes in `timeout`, `finally` and handlers are gone.

@@ -239,7 +239,7 @@ class ErrorSetsTest {
             val right = functions.all { clear(it, known) }
             verdicts[if (right) 0 else 1]++
             repeat(4) {
-                val lines = functions.mapIndexed { i, f -> "fun p$i() = { ${text(f, r)} }" }
+                val lines = functions.mapIndexed { i, f -> "fun p$i()${if (r.nextBoolean()) ": Int / _" else ""} = { ${text(f, r)} }" }
                 val written = known.mapIndexed { i, e -> "fun q$i(): Int${row(e, r)} = p$i()" }
                 val source = prefix + (lines + written).shuffled(r).joinToString("\n") + "\nfun main() = ()\n"
                 System.getenv("KORVAI_TRACE")?.let { java.io.File(it).writeText("// $seed\n$source") }
@@ -283,7 +283,7 @@ class ErrorSetsTest {
             // These have no row.
             "val v = b()" to "b performs Fail[B], but top-level val 'v' must be pure => handle it here, as top-level val 'v' has no row",
             "fun f(n: Int = b()): Int = n" to "b performs Fail[B], but a default argument must be pure => handle it here, as a default argument has no row",
-            "fun f(): Int = b()" to "b performs Fail[B], but 'f' must be pure => add Fail[B] to the row of 'f', or handle it here",
+            "fun f(): Int = b()" to "b performs Fail[B], but 'f' must be pure => add Fail[B] to the row of 'f', write / _, or handle it here",
         )) assertEquals(listOf(expected), fixes(source), source)
         // What else is wrong with such a row is said once.
         assertEquals(

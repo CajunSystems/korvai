@@ -140,7 +140,7 @@ $ java -jar chat.jar --node ann -- --node "is for the program"
 
 ```console skip
 $ korvai check --json load.krv
-[{"file": "load.krv", "line": 3, "column": 36, "message": "query performs Fail[String], but 'load' allows only {Clock}", "fix": "add Fail[String] to the row of 'load', or handle it here"}]
+[{"file": "load.krv", "line": 3, "column": 36, "message": "query performs Fail[String], but 'load' allows only {Clock}", "fix": "add Fail[String] to the row of 'load', write / _, or handle it here"}]
 ```
 
 | Field | Type | Meaning |
@@ -166,6 +166,7 @@ examples/leader.krv:28:75: warning: this drops every error unseen
 ```
 
 - This can be right, as it is here: whoever does not answer is not the leader. So it is no error, and the exit code stays 0. It is a list to go through in a review.
+- It also lists a function with `/ _` for its row that is pure, where no row says more.
 - It finds `{ _ -> ... }` after `recover`, also as the last of several cases, and `with _ -> ...`. A case with a type, such as `_: FileError -> ...`, says what it drops and is not listed.
 - It looks at the file and what it imports, tests included, but not at libraries.
 - If the program has errors, it lists only these.

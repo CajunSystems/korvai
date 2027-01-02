@@ -1,6 +1,6 @@
 package korvai
 
-/** Where a program goes on after any error without a look at it, which `korvai check --warn` lists. That can be right, so it is no error. */
+/** Where a program goes on after any error without a look at it, and where it says `/ _` for no effects: `korvai check --warn` lists both. That can be right, so it is no error. */
 internal object Unseen {
     /** What to say about [module], in the order of its text. */
     fun find(module: Module): List<KorvaiError> {
@@ -11,6 +11,7 @@ internal object Unseen {
         }
         for (d in module.decls) when (d) {
             is FunDecl -> {
+                if (d.row?.isInferred == true && labels(d.signature.row).first.isEmpty()) found[d.pos] = KorvaiError(d.pos, "${d.shown} is pure", "leave out / _", isWarning = true)
                 d.params.forEach { p -> p.default?.let(::look) }
                 d.body?.let(::look)
             }
