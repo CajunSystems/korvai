@@ -145,7 +145,9 @@ fun shout(): Unit / {Ask, Console} =
   println(introduce() + "!")
 ```
 
-- No row means pure: no effects. Leave out both the result type and the row, and both are inferred. `pub` functions must write them.
+- No row means pure: no effects.
+- `/ _` means that there are effects, and the compiler finds out which. `shout(): Unit / _` above would be the same function. Leave out both the result type and the row, and both are inferred.
+- `pub` functions write their result type and their row, as others rely on them. Write `/ _` while you work on one, and the error has the whole row to paste.
 - An operation is called by its name, `question(...)`, or with its effect, `Ask.question(...)`. The second is needed when two effects share a name.
 - A row holds each effect once. A `Fail` can have several types of errors, as in `Fail[LoadError | FileError]`, see [Errors](#errors).
 

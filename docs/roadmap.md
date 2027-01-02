@@ -7,7 +7,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 | | Goal | Done when |
 | --- | --- | --- |
-| **Next** | [Shorter rows](#shorter-rows) | A private function need not list its effects, and a program writes a long row once |
+| **Next** | [Shorter rows](#shorter-rows) | A program writes a long row once |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -17,7 +17,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 | | |
 | --- | --- |
-| **The language** | Effects in types, [`Mutation`](mutation.md) among them, [handlers](handlers.md) with several `with` parts, [several errors in one row](failures.md), patterns for lists, `copy`, and [rules on records](rules.md) with [errors of their own](invalid.md) |
+| **The language** | Effects in types, [inferred](rows.md) in private functions, [`Mutation`](mutation.md) among them, [handlers](handlers.md) with several `with` parts, [several errors in one row](failures.md), patterns for lists, `copy`, and [rules on records](rules.md) with [errors of their own](invalid.md) |
 | **Concurrency** | Scopes, fibers, `race`, `timeout`, `par` with a limit, actors and supervision, on [a scheduler of our own](architecture.md). Long computations hold up nobody |
 | **Tests** | Deterministic runs by a seed, generated inputs, shrinking, `replay`, and simulated clusters with faults and [storms](cluster.md#storms) |
 | **The world around it** | [Files](files.md), also [after a power cut](files.md#power-cuts), [JSON](json.md), [an HTTP client and server](http.md), [dates](formats.md), arguments and environment variables. Each with a handler for tests |
@@ -40,13 +40,12 @@ A new rule goes into `semantics.md` first, then into the model, and then into th
 
 ## Shorter rows
 
-Designed in [`rows.md`](rows.md), not built.
+Designed in [`rows.md`](rows.md). The first step, `/ _` for a row that is inferred, is [done](done.md#shorter-rows).
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | **Inferred rows:** `fun draft(order: Order): Text / _` | S | It has effects, and the compiler knows which. No row still means pure, everywhere, and a `pub` function writes its row |
-| 2 | **Names for rows:** `pub row Workflow = {Journal, Events, Fail[JournalError]}` | M | Rows can be made of rows, and are only ever added. With messages that say what a name lacks |
-| 3 | A private effect in the row of something public is an error | S | Nobody outside can handle it. Can break a program, so not in a 0.6.x |
+| 1 | **Names for rows:** `pub row Workflow = {Journal, Events, Fail[JournalError]}` | M | Rows can be made of rows, and are only ever added. With messages that say what a name lacks |
+| 2 | A private effect in the row of something public is an error | S | Nobody outside can handle it. Can break a program, so not in a 0.6.x |
 
 ## Rules that the compiler proves
 

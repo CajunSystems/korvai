@@ -37,7 +37,7 @@ Leave the row out, and the program does not compile. The error comes with the fi
 shop.krv:9:6: error: Shelf.cups performs Shelf, but 'serve' must be pure
  9 |   if cups() == 0 {
    |      ^
-   = fix: add Shelf to the row of 'serve', or handle it here
+   = fix: add Shelf to the row of 'serve', write / _, or handle it here
 ...
 ```
 
@@ -188,7 +188,7 @@ fun reply(body: String, prices: String): String =
 demo.krv:9:3: error: this recover, which has no case for Invalid[Prices], performs Fail[Invalid[Prices]], but 'reply' must be pure
  9 |   recover({ "200 ${checkout(body, prices)}" }) {
    |   ^
-   = fix: add Fail[Invalid[Prices]] to the row of 'reply', or handle it here
+   = fix: add Fail[Invalid[Prices]] to the row of 'reply', write / _, or handle it here
 ```
 
 ## The same calls between machines

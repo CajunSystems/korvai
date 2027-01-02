@@ -166,6 +166,11 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 
     private fun row(r: Row?, vars: Map<String, Ty>, pos: Pos, holes: Boolean): Ty {
         if (r == null) return REmpty
+        if (r.tail == "_") {
+            if (r.isInferred) error(pos, "only a function with a body can have / _ for its row, as there is nothing else to infer it from", "write the effects, as in / {Console}, or an effect variable")
+            else error(pos, "'_' stands for a whole row", "write / _ without the braces, or all of the effects")
+            return Var(true)
+        }
         val fails = r.effects.filter { module.effect(it.name) === fail && it.args.size == 1 }
         if (fails.size > 1) {
             val before = errors.size
@@ -242,6 +247,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             if (d.isPub) error(d.pos, "pub fun '${d.name}' must write its parameter types, result type and effects")
             return false
         }
+        if (d.infersRow) return false
         val rs = rigids(d)
         val vars = scopeOf(rs)
         val before = errors.size
@@ -332,14 +338,16 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             own[d] = rigids(d)
             val rs = scopeOf(own.getValue(d))
             scopes[d] = rs
-            val row = if (d.result != null || d.row != null) row(d.row, rs, d.pos, false) else Var(true)
+            val row = if (d.infersRow) Var(true) else row(d.row, rs, d.pos, false)
             val type = TFun(d.params.map { p -> p.type?.let { convert(it, rs, p.pos, false) } ?: Var(false) }, d.result?.let { convert(it, rs, d.pos, false) } ?: Var(false), row)
-            funs[d] = Scheme(emptyList(), type, d.params)
+            // With its types written, it can call itself with others.
+            val isKnown = d.result != null && d.params.none { it.type == null }
+            funs[d] = Scheme(if (isKnown) own.getValue(d) else emptyList(), type, d.params)
         } else vals[d] = Var(false)
 
         written = own
         unsettled = group.flatMap { d -> funs[d]?.type?.let { it.params + it.result } ?: listOf(vals.getValue(d)) }
-        circle = group.filter { it is FunDecl && it.result == null && it.row == null }.associateWith { funs.getValue(it).type.row }
+        circle = group.filter { it is FunDecl && it.infersRow }.associateWith { funs.getValue(it).type.row }
         for (d in group) {
             current = d
             if (d is FunDecl) {
@@ -358,11 +366,53 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             any(vals.getValue(d)) { v -> if (v is Var && v.isRow && v.open) v.link = REmpty; false }
         }
         generalize(own)
+        // What is left of these stands for nothing, as for the functions themselves.
+        for (c in recursive) (labels(c.row).second as? Var)?.link = REmpty
+        recursive.clear()
+        for (d in group) if (d is FunDecl && d.isPub && d.row?.isInferred == true) error(d.pos, "pub fun '${d.name}' must write its row", writeRow(funs.getValue(d).type.row))
         written = emptyMap()
         lacking.clear()
         // What was not known of these rows is a type parameter now.
         settleShadowed()
         shadowed.clear()
+    }
+
+    /** How to write the inferred [row] instead of `/ _`. */
+    private fun writeRow(row: Ty): String {
+        val (ls, _) = labels(row)
+        return when {
+            ls.isEmpty() -> "leave out / _, as it is pure"
+            ls.filter { it.key is Rigid }.distinctBy { it.key }.size > 1 -> "give the functions that it takes the same effect variable, and write that in its row"
+            else -> "write / ${TypePrinter().row(row)} instead of / _"
+        }
+    }
+
+    /** A use at [pos] of [callee] while its row is being inferred. [vars] is what its type parameters are there, and [row] gets what its row is with these. */
+    private class Recursive(val callee: FunDecl, val vars: Map<Rigid, Ty>, val row: Ty, val pos: Pos) { val done = HashSet<Any>() }
+
+    private val recursive = ArrayList<Recursive>()
+
+    /** Adds to the [recursive] uses what the rows of their functions have got. Whether there was anything. */
+    private fun regrow(): Boolean {
+        var any = false
+        for (c in recursive) {
+            var failed = c.done.size > MAX_ROW
+            reporting = { failed = true }
+            fun add(l: RExt) {
+                any = true
+                include(subst(RExt(l.key, l.args, REmpty), c.vars), c.row)?.let(reporting)
+            }
+            for (l in labels(funs.getValue(c.callee).type.row).first) {
+                if (failed) break
+                // More errors can come later, and each of them once.
+                val errors = if (l.key === fail) errorsIn(l.args[0])?.first else null
+                if (errors == null) { if (c.done.add(if (l.key === fail) prune(l.args[0]) else l.key)) add(l) }
+                else for (e in errors) if (idOf(e)?.let(c.done::add) == true) add(RExt(l.key, listOf(e), REmpty))
+            }
+            // It calls itself with a `List[A]`, and that with a `List[List[A]]`.
+            if (failed && c.done.add(c)) error(c.pos, "the row of ${c.callee.shown} cannot be inferred, as it would be another one in this call", "write the row of ${c.callee.shown} instead of / _")
+        }
+        return any
     }
 
     /** Turns what is not known about these functions into type parameters. [own] has those that each of them writes. */
@@ -411,7 +461,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network" || l.name == "Gen" || l.name == "SimulatedDisk")
             error(d.pos, "'main' performs ${l.name}, which has no default handler", when (l.name) { "Gen" -> GEN_HELP; "SimulatedDisk" -> CUT_HELP; else -> "handle ${l.name} inside main" })
         // Whoever writes it wants the program to end with it.
-        if (d.row == null) ls.firstOrNull { it.key === fail }?.let { l ->
+        if (d.infersRow) ls.firstOrNull { it.key === fail }?.let { l ->
             val p = TypePrinter()
             val all = errorsIn(l.args[0])?.first
             val open = all?.filter { !isCon(it, "Exit") }
@@ -887,7 +937,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     /** The functions that are being inferred and have no row written. */
     private var circle = emptyMap<Decl, Ty>()
 
-    private fun isInCircle(tail: Var) = circle.values.any { labels(it).second === tail }
+    private fun isInCircle(tail: Var) = circle.values.any { labels(it).second === tail } || recursive.any { labels(it.row).second === tail }
 
     /** What stands for the errors that some function takes from another. */
     private val handled = ArrayList<Ty>()
@@ -916,7 +966,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 include(i.tail, i.into)?.let(i.report)
             }
             settleShadowed()
-        } while (flow() || now.isNotEmpty())
+        } while (flow() || now.isNotEmpty() || regrow())
     }
 
     /**
@@ -1091,6 +1141,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun perform(row: Ty, at: Allowed, pos: Pos, what: String) {
         val here = if (at.owner[0] == '\'' || "function" in at.owner) "or handle it here" else null
         // Its own `var`s are allowed too, but say nothing about its row.
+        // Only in the function itself, as what is passed to another has the row that this one says.
+        val infer = (current as? FunDecl)?.takeIf { !it.isPub && it.ruled == null && it.shown == at.owner }!= null
         val declared = labels(at.row).let { (ls, tail) -> TypePrinter().row(extend(ls.filter { it.key !is VarLabel }, tail)) }
         fun deny(effect: EffectDecl) {
             performed += at.owner to effect
@@ -1104,7 +1156,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 else -> error(
                     pos, "$what performs ${problem.effect}, but ${at.owner} ${if (declared == "{}") "must be pure" else "allows only $declared"}",
                     when {
-                        isMutation(problem.key) -> if (at.owner[0] == '\'') "add Mutation to the row of ${at.owner}" else SAY_SO.takeIf { "function" in at.owner }
+                        isMutation(problem.key) -> if (at.owner[0] == '\'') "add Mutation to the row of ${at.owner}${if (infer) ", or write / _" else ""}" else SAY_SO.takeIf { "function" in at.owner }
                         at.owner == "a test" && problem.key === prelude.effects["Gen"] -> GEN_HELP
                         at.owner == "a test" && problem.key === prelude.effects["SimulatedDisk"] -> CUT_HELP
                         at.owner == "a test" && problem.key === prelude.effects["Http"] -> "put it in withHttpAnswers({ request -> HttpResponse(200) }) { ... }, or in withHttpOnNetwork { ... } if it is about a real server"
@@ -1113,7 +1165,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                         at.owner == "a test" && problem.key === prelude.effects["Shutdown"] -> "say when it is asked to end, with handle { ... } with Shutdown { waitForStop() -> resume(()) }, or use a simulated cluster and stop(node)"
                         at.owner.startsWith("a rule of ") -> "a rule can only look at the fields; what needs more belongs in a function that makes the value"
                         here == null -> "handle it here, as ${at.owner} has no row"
-                        else -> "add ${problem.effect} to the row of ${at.owner}, $here"
+                        else -> "add ${problem.effect} to the row of ${at.owner}${if (infer) ", write / _," else ","} $here"
                     },
                     isMutation(problem.key),
                 )
@@ -1726,7 +1778,10 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 
     private fun callee(target: Target, name: String, typeArgs: List<TypeExpr>?, env: Env, at: Allowed, pos: Pos): Pair<Ty?, Callee?> {
         fun known(vars: List<Rigid>, type: TFun, params: List<Param>?, decl: Any): Callee {
-            val (t, map) = instantiate(vars, type)
+            // The row that is still being inferred stays out of it, as that would be tied to what is in this use.
+            val isInferred = vars.isNotEmpty() && decl in circle
+            val (t, map) = instantiate(vars, if (isInferred) TFun(type.params, type.result, Var(true)) else type)
+            if (isInferred) recursive += Recursive(decl as FunDecl, map, t.row, pos)
             if (vars.isNotEmpty()) uses += Use(name, map, pos)
             compares(decl, name, vars, map, pos)
             // As long as its type is being worked out, its type parameters stand for themselves.
@@ -2411,6 +2466,9 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         /** Types that grow with every call of a function would never come to an end. */
         const val MAX_LIMITS = 100
         const val MAX_SIZE = 1_000
+
+        /** How many effects and errors a row can have that is inferred from itself. */
+        const val MAX_ROW = 200
 
         const val SAY_SO = "write the type that it goes to with / {Mutation}"
         const val CUT_HELP = "cut the power in the body of forAllPowerCuts, as in property \"...\" { forAllPowerCuts { disk -> ... } }"

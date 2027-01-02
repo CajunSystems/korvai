@@ -13,7 +13,10 @@ data class FunType(val params: List<TypeExpr>, val result: TypeExpr, val row: Ro
 data class RowArg(val row: Row) : TypeExpr
 
 /** `{Console, Fail[E] | e}`. A bare `/ e` has no effects and only a tail. */
-data class Row(val effects: List<NamedType>, val tail: String?)
+data class Row(val effects: List<NamedType>, val tail: String?) {
+    /** Whether it is `_`, for which the compiler finds out what it is. */
+    val isInferred get() = tail == "_" && effects.isEmpty()
+}
 
 // ---- Declarations ----
 
@@ -49,6 +52,9 @@ class FunDecl(
     val constraints: Map<String, Set<Constraint>> = emptyMap(),
 ) : Decl {
     val fullName get() = if (receiver == null) name else "$receiver.$name"
+
+    /** Whether nobody has written its row. Without a result type it says nothing about either, and with one it is pure. */
+    val infersRow get() = body != null && (row?.isInferred ?: (result == null))
 
     /** Set for the [CtorDecl.check] and [CtorDecl.make] of a constructor with rules. */
     var ruled: CtorDecl? = null

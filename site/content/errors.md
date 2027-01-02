@@ -58,7 +58,7 @@ saved [7]
 ```
 
 - **The order in the row does not matter,** and each type is there once.
-- **A function that is not `pub` can leave out its row.** The compiler finds the errors by itself.
+- **A function that is not `pub` can write `/ _` for its row.** The compiler finds the errors by itself.
 - **With one type of error, a case needs no type:** `recover({ ... }) { e -> ... }`. With more there is a case for each, and `_ -> ...` as the last one takes all that are left.
 
 ## Handle one, let the others pass
@@ -144,7 +144,7 @@ fun reply(body: String, prices: String): String =
 demo.krv:8:3: error: this recover, which has no case for Invalid[Prices], performs Fail[Invalid[Prices]], but 'reply' must be pure
  8 |   recover({ "200 ${checkout(body, prices)}" }) {
    |   ^
-   = fix: add Fail[Invalid[Prices]] to the row of 'reply', or handle it here
+   = fix: add Fail[Invalid[Prices]] to the row of 'reply', write / _, or handle it here
 ```
 
 To handle only some errors of one type, look into it and `fail` again with the others:
