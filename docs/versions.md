@@ -69,6 +69,7 @@ Once all is well with the new one, write its number there.
 
 - **[Storms](https://cajunsystems.github.io/korvai/cluster/#storms):** in a simulated cluster with `storm = 60.seconds`, links break, nodes crash, start again or freeze for a while, and clocks disagree, all by themselves. A failure says which of these it takes.
 - **`restart`, `freeze` and `shiftClock`** do that to one node.
+- **[In Kubernetes](https://cajunsystems.github.io/korvai/cluster/#in-kubernetes):** the page has the whole description of the pods, and it is tested in a real cluster.
 
 **What is fixed:**
 

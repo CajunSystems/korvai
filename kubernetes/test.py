@@ -34,15 +34,15 @@ def block(language):
     return re.search(rf"```{language}\n(.*?)```", part, re.S)[1]
 
 
-def pods():
-    """Those that are not about to end, each with its address, its machine and the last that it said."""
+def pods(whole=False):
+    """Those that are not about to end, each with its address, its machine, the last that it said, and all lines if this is the `whole`."""
     all = {}
     for p in json.loads(kubectl("get", "pods", "-l", "app=app", "-o", "json"))["items"]:
         if "deletionTimestamp" in p["metadata"]: continue
         name = p["metadata"]["name"]
-        lines = kubectl("logs", name, "--tail", "5", check=False).splitlines()
+        lines = kubectl("logs", name, "--tail", "-1" if whole else "5", check=False).splitlines()
         said = [x for x in lines if x.startswith("reaches ")]
-        all[name] = dict(ip=p["status"].get("podIP"), machine=p["spec"].get("nodeName"), uid=p["metadata"]["uid"], said=said[-1] if said else "",
+        all[name] = dict(ip=p["status"].get("podIP"), machine=p["spec"].get("nodeName"), uid=p["metadata"]["uid"], said=said[-1] if said else "", lines=lines,
                          starts=sum(c["restartCount"] for c in p["status"].get("containerStatuses", [])))
     return all
 
@@ -85,6 +85,13 @@ def without(name):
     return holds
 
 
+def silent():
+    """Those that knew the old one have its address, and get no answer."""
+    knew = [p for p in pods(whole=True).values() if any(x.startswith("silent ") for x in p["lines"])]
+    last = [[x for x in p["lines"] if x.startswith("silent ")][-1] for p in knew]
+    return len(knew) == 2 and all(x == "silent 1 of 1" for x in last)
+
+
 def on(machine, *command): return run("docker", "exec", machine, *command)
 
 
@@ -93,13 +100,17 @@ def step(what): print(what, flush=True)
 
 @contextlib.contextmanager
 def cluster(args):
-    with tempfile.TemporaryDirectory() as d:
-        config = pathlib.Path(args.config) if args.config else pathlib.Path(d, "kind.yaml")
+    with tempfile.TemporaryDirectory() as t:
+        d = pathlib.Path(t)
+        run(ROOT / "build/install/korvai/bin/korvai", "build", HERE / "app.krv", "-o", d / "app.jar")
+        (d / "Dockerfile").write_text(block("dockerfile"))
+        run("docker", "build", "-t", "app:1", "-t", "app:2", d)
+        config = pathlib.Path(args.config) if args.config else d / "kind.yaml"
         if not args.config: config.write_text(CLUSTER)
         run("kind", "delete", "cluster", "--name", NAME)
         try:
             run("kind", "create", "cluster", "--name", NAME, "--config", config, "--wait", "120s", timeout=600)
-            yield pathlib.Path(d)
+            yield
         except BaseException:
             # What they have said before they started again is often what matters.
             for a in (["get", "pods", "-o", "wide"], ["get", "events"], ["logs", "-l", "app=app", "--prefix", "--timestamps", "--tail", "60"],
@@ -116,10 +127,7 @@ def main():
     args.add_argument("--config")
     args = args.parse_args()
     step("a cluster with the program in it")
-    with cluster(args) as d:
-        run(ROOT / "build/install/korvai/bin/korvai", "build", HERE / "app.krv", "-o", d / "app.jar")
-        (d / "Dockerfile").write_text(block("dockerfile"))
-        run("docker", "build", "-t", "app:1", "-t", "app:2", d)
+    with cluster(args):
         run("kind", "load", "docker-image", "app:1", "app:2", "--name", NAME)
         kubectl("create", "secret", "generic", "app-cluster", f"--from-literal=secret={secrets.token_hex(32)}")
 
@@ -156,19 +164,21 @@ def main():
 
         step("a rolling deploy")
         kubectl("set", "image", "deployment/app", "app=app:2")
-        everybody, least = set(all), 3
+        everybody = set(all)
         def rolled():
-            nonlocal least
-            now = pods()
-            everybody.update(now)
-            # Nobody is ever left alone.
-            for p in now.values():
-                if p["said"]: least = min(least, len(p["said"].split(" led by")[0].split()) - 1)
+            then = pods(whole=True)
+            # One that was not to end after this was read has said all of it while it was to go on.
+            for name in then.keys() & pods().keys():
+                everybody.add(name)
+                reached = [len(x.split(" led by")[0].split()) - 1 for x in then[name]["lines"] if x.startswith("reaches ")]
+                # A new one is alone until it has found the others. Then it never is again, unless it was cut off before this.
+                found = next((i for i, n in enumerate(reached) if n > 1), len(reached))
+                if name not in all: assert min(reached[found:], default=2) > 1, f"{name} was left alone: {then[name]['lines']}"
+                elif then[name]["said"]: assert reached[-1] > 1, f"{name} was left alone"
             return together(lambda a: not a.keys() & all.keys())()
         new, leader = until("all are new, and together", rolled, 120)
         healthy(new)
-        print(f"            {len(everybody)} pods in all, and each reached {least} or more")
-        assert least >= 2
+        print(f"            {len(everybody)} pods in all, and nobody was left alone")
 
         step("pods that keep their names")
         kubectl("delete", "deployment", "app", "--wait=true")
@@ -178,6 +188,7 @@ def main():
         kubectl("delete", "pod", leader, "--wait=false")
         old = all[leader]
         all, leader = until("another one of that name takes its place", together(lambda a: named(a) and a[leader]["uid"] != old["uid"]))
+        until("nobody reaches it with the address of the old one", silent)
         healthy(all)
     print("all is well")
 

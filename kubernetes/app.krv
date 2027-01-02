@@ -17,17 +17,22 @@ fun answer(): Unit / {Actor[Msg], Actors, Cluster} = match receive() {
 fun hello(to: Ref[Msg]): List[String] / {Actors} =
   recover({ [ask(to, { r -> Hello(r) }, 2.seconds).name] }) { _ -> [] }
 
-fun watch(before: String): Unit / {Actors, Cluster, Clock, Console} = {
-  val there = members(room).flatMap { m -> hello(m) }.sort()
+// `known` are all members that were ever there. One that has gone must not answer, also if another one has its name by now.
+fun watch(before: String, known: List[Ref[Msg]], silent: Int): Unit / {Actors, Cluster, Clock, Console} = {
+  val all = members(room)
+  val there = all.flatMap { m -> hello(m) }.sort()
   val first = match lookup(leader) { Found(l) -> hello(l); _ -> [] }
   val now = "reaches ${there.join(" ")} led by ${first.join(" ")}"
   if now != before { println(now) }
+  val old = known.filter { k -> !all.contains(k) }
+  val quiet = old.filter { k -> hello(k) == [] }.size
+  if quiet != silent { println("silent ${quiet} of ${old.size}") }
   Clock.sleep(200.millis)
-  watch(now)
+  watch(now, old.concat(all), quiet)
 }
 
 fun main() = {
   spawn("candidate") { candidate() }
   spawn("member") { { joinGroup(room); answer() } }
-  watch("")
+  watch("", [], 0)
 }
