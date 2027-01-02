@@ -11,13 +11,16 @@ import korvai.Unwind;
  * blocks, which no region tells of this. Those must not take it for an end of their own, such as the limit of a {@code timeout}.
  */
 final class Left extends Unwind {
-    /** Where it goes on. Null if that is outside of everything, or as long as there is a {@link #cancelled}. */
-    private Region to;
-    /** This is in what was cancelled, and nobody has asked yet how much that is. */
-    private Region cancelled;
+    /** Where it goes on. Null if that is outside of everything, or if there is a {@link #cancelled}. */
+    private final Region to;
+    /** This is in what was cancelled. How much that is can still grow, until this is {@link #settled}. */
+    private final Region cancelled;
 
     /** What the clause has failed with that has given this up, or null. It goes on with that, so nothing that comes later counts more. */
-    private Exit why;
+    private final Exit why;
+
+    /** What counts instead of this, if that is known already. Other threads can have this too, and see all of it or nothing. */
+    private volatile Left settled;
 
     private Left(Region to, Region cancelled, Exit why) {
         this.to = to;
@@ -36,17 +39,23 @@ final class Left extends Unwind {
      * who keeps this meanwhile.
      */
     void settle() {
-        if (cancelled == null) return;
+        if (cancelled == null || settled != null) return;
         Region r = cancelled.outermostCancelled();
-        to = r.outside();
-        why = r.why;
-        cancelled = null;
+        settled = new Left(r.outside(), null, r.why);
     }
 
     /** Null if that is outside of everything. Only few want to know, so it is not looked for before. */
-    private Region to() { return cancelled == null ? to : cancelled.outermostCancelled().outside(); }
+    private Region to() {
+        if (cancelled == null) return to;
+        Left s = settled;
+        return s != null ? s.to : cancelled.outermostCancelled().outside();
+    }
 
-    private Exit why() { return cancelled == null ? why : cancelled.outermostCancelled().why; }
+    private Exit why() {
+        if (cancelled == null) return why;
+        Left s = settled;
+        return s != null ? s.why : cancelled.outermostCancelled().why;
+    }
 
     /** Whether {@code r} ends too. */
     boolean ends(Region r) {

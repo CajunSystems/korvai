@@ -124,6 +124,11 @@ class InvalidTest : KorvaiTest() {
         assertEquals("write Fail[Invalid[Any]], $why", fix("fun f(n: Int): Int / {Fail[Invalid[Page[Int]]]} = { Page(1, n); Page(\"a\", n); 1 }"))
         assertEquals("put it in a function with Fail[Invalid[Any]] in its row, $why", fix("fun f(n: Int): Int = recover({ Page(1, n); Page(\"a\", n); 1 }) { _ -> 2 }"))
         assertEquals("put it in a function with Fail[Invalid[Any]] in its row, $why", fix("fun f(n: Int): Int = recover({ Page(Page(1, n), n); 1 }) { _ -> 2 }"))
+        // Another error beside them is in it too.
+        val both = "record Lost(n: Int)\nfun both(n: Int): Int / {Fail[Lost | Invalid[Page[Int]]]} = { Page(1, n); fail(Lost(n)); 1 }\n"
+        assertEquals("write Fail[Invalid[Any] | Lost], $why", fix(both + "fun f(n: Int): Int / {Fail[Invalid[Page[String]]]} = both(n)"))
+        // These are no two: only the other error is missing.
+        assertEquals("write Fail[Invalid[Page[Int]] | Lost], or handle it here", fix(both + "fun f(n: Int): Int / {Fail[Invalid[Page[Int]]]} = both(n)"))
         assertEquals("1 2", run(decls + """
             fun f(n: Int): Int / {Fail[Invalid[Any]]} = { Page(Page(1, n), n); Page("a", n); 1 }
             fun orTwo(n: Int): Int = recover({ f(n) }) { _ -> 2 }
