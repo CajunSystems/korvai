@@ -188,6 +188,7 @@ runs several nodes at once, and `partition`, `heal` and `crash` break them: see 
 | [`docs/compiler.md`](docs/compiler.md) | How programs become bytecode, how handlers suspend, and the limits |
 | [`docs/java.md`](docs/java.md) | Calling Java, and Korvai from Java: how it is declared, what is checked, and what is not built yet |
 | [`docs/semantics.md`](docs/semantics.md) | What is guaranteed when things fail, are cancelled or are restarted |
+| [`docs/metrics.md`](docs/metrics.md) | What a running program counts and how to see it |
 | [`docs/cluster.md`](docs/cluster.md) | Clustering as easy as on the BEAM: how to run nodes, how to look at them, and what is guaranteed |
 | [`docs/versions.md`](docs/versions.md) | What can break with a new Korvai or JDK, and what changed |
 | [`docs/projects.md`](docs/projects.md) | Projects with a `korvai.toml`: how libraries are found, and why there is no lock file |

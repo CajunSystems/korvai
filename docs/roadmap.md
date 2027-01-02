@@ -43,7 +43,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | Done. `freeze(node, time)`, and in [storms](cluster.md#storms) by itself. Compared with real processes that were stopped and went on |
 | 3 | Test in a real Kubernetes cluster, in CI | M | Done. [`kubernetes/test.py`](../kubernetes/test.py) runs the pods that [the page describes](cluster.md#in-kubernetes), and deletes, kills, cuts off, stops and replaces them. It found no mistake |
 | 4 | `finally` blocks run when the program is asked to end, and `waitForStop()` to finish its work first | M | Done. [In four steps](semantics.md#when-the-program-is-asked-to-end), each with a limit. `stop(node)` does the same in a simulated cluster |
-| 5 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
+| 5 | Metrics: mailbox depth, restarts, fibers, failures, and what the program counts itself | M | Done. [One list](metrics.md) with all of it, for Prometheus and in `cluster status`, and events for JDK Flight Recorder. Later: how long something takes, and labels |
 
 ## Finding what nobody thought of
 

@@ -58,7 +58,7 @@ class CodecTest {
     /** A node that runs the given program. */
     private fun node(source: String, name: String = "a"): ClusterNode {
         val ctors = listOf(Korvai.prelude, Korvai.load("test.krv", source)).map { m -> m.ctors.values.map { it.tag } }
-        return ClusterNode(NodeId(name, 1), Wire(), Natives(ctors[0], ctors.flatten(), korvai.Host()))
+        return ClusterNode(NodeId(name, 1), Wire(), Natives(ctors[0], ctors.flatten(), korvai.Host()), 0)
     }
 
     private fun encode(v: Any?, by: ClusterNode) = Encoder(by).also { it.value(v) }.toByteArray()
@@ -130,7 +130,7 @@ class CodecTest {
         val modules = inOrder(module, prelude).map { it.compiled }
         val loader = ProgramLoader(modules.flatMap { it.classes.entries }.associate { it.toPair() })
         val natives = nativesFor(modules.map { Class.forName(it.className, true, loader) }, korvai.Host())
-        val n = ClusterNode(NodeId("a", 1), Wire(), natives)
+        val n = ClusterNode(NodeId("a", 1), Wire(), natives, 0)
         val box = n.constructor("Shape", "Box")!!
         val dot = DataV(n.constructor("Shape", "Dot")!!, emptyArray())
         var v = DataV(box, arrayOf(Long.MIN_VALUE, dot))
@@ -270,7 +270,7 @@ class NodeTest {
         val a = ClusterNode(NodeId("a", 1), object : Wire() {
             override fun send(from: ClusterNode, to: NodeId, message: ByteArray, by: Worker?) { sent += message }
             override fun busy(to: NodeId) = room
-        }, prelude())
+        }, prelude(), 0)
         val b = NodeId("b", 1)
         a.peerUp(b, null)
         val answers = on(a) {
@@ -303,7 +303,7 @@ class NodeTest {
         val wire = object : Wire() {
             override fun send(from: ClusterNode, to: NodeId, message: ByteArray, by: Worker?) { sent += message }
         }
-        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, prelude()) }
+        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, prelude(), 0) }
         a.peerUp(b.id, null)
         b.peerUp(a.id, null)
         val name = ActorNameV("leader", "t")
@@ -331,7 +331,7 @@ class NodeTest {
         val wire = object : Wire() {
             override fun send(from: ClusterNode, to: NodeId, message: ByteArray, by: Worker?) = nodes.getValue(to).receive(from.id, message, { true }, by)
         }
-        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, prelude()).also { n -> nodes[n.id] = n } }
+        val (a, b) = listOf("a", "b").map { ClusterNode(NodeId(it, 1), wire, prelude(), 0).also { n -> nodes[n.id] = n } }
         a.peerUp(b.id, null)
         b.peerUp(a.id, null)
         fun left() = listOf(size(a, "watches"), size(b, "watchers"))

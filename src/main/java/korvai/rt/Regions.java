@@ -434,7 +434,7 @@ public final class Regions {
                 cx.check();
                 outer = cx.env;
                 cx.env = outer.masked(cx.fiber);
-                root = new Root(cx.fiber.rt, outer.actor().node);
+                root = new Root(cx.fiber.rt, outer.actor().node, outer.actor().meter);
                 root.start(cx.worker, outer.region(), outer.handlers(), body);
                 Wait w = root.until(Actor.Phase.CLOSED, cx.fiber);
                 if (w != null) {

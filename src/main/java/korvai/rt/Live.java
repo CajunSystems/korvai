@@ -32,6 +32,10 @@ public final class Live extends Scheduler {
     private final AtomicInteger searchers = new AtomicInteger();
     private final ArrayDeque<LiveWorker> idle = new ArrayDeque<>();
     private volatile int idleCount;
+    /** Of all that runs here and on no node. */
+    private final Meter meter;
+    /** Ends what {@link Flight} does. */
+    private volatile Runnable deaf;
     private final SecureRandom random = new SecureRandom();
     final Monitor monitor = new Monitor(this);
     volatile boolean shutdown;
@@ -49,6 +53,7 @@ public final class Live extends Scheduler {
     public Live(int threads, Host host) {
         super(host);
         this.threads = threads;
+        meter = new Meter(host, System.nanoTime());
         LiveWorker[] workers = new LiveWorker[threads];
         for (int i = 0; i < threads; i++) workers[i] = new LiveWorker(this, i);
         this.workers = workers;
@@ -91,7 +96,7 @@ public final class Live extends Scheduler {
 
     private CompletableFuture<Object> start(Body body, ClusterNode node, boolean isWaitedFor) {
         if (LiveWorker.isCurrent()) throw new IllegalStateException("this would block a worker of the runtime");
-        Started program = new Started(this, node, isWaitedFor);
+        Started program = new Started(this, node, node != null ? node.meter : meter, isWaitedFor);
         synchronized (programs) {
             if (shutdown) throw new IllegalStateException("the runtime has been shut down");
             programs.add(program);
@@ -119,6 +124,23 @@ public final class Live extends Scheduler {
         }
         for (Started p : rest) p.cancel(true);
         return hasEnded(StopSignal.CLEANUP);
+    }
+
+    /** From a thread that has time for that, and is not needed for the start of the program. */
+    void record() {
+        Runnable end = Flight.listen(this::tell);
+        deaf = end;
+        if (shutdown) end.run();
+    }
+
+    /** For {@link Flight}. */
+    private void tell() {
+        HashSet<Meter> all = new HashSet<>();
+        synchronized (programs) { for (Started p : programs) all.add(p.meter); }
+        for (Meter m : all) {
+            m.each(System.nanoTime(), (name, isGauge, value) -> Flight.metric(name, value));
+            for (Meter.Waiting w : m.look().fullest()) Flight.mailbox(w.actor(), w.messages());
+        }
     }
 
     /** Waits for that, but not for longer than {@code limit}. */
@@ -327,6 +349,8 @@ public final class Live extends Scheduler {
         for (Started p : left) p.completeExceptionally(new IllegalStateException("the runtime was shut down before the program had ended"));
         for (LiveWorker w : workers) LockSupport.unpark(w.thread);
         LockSupport.unpark(monitor.thread);
+        Runnable end = deaf;
+        if (end != null) end.run();
         Driver d = driver;
         if (d != null) d.close();
     }

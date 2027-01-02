@@ -37,6 +37,7 @@ final class Group {
         this.owner = owner;
         this.isScope = isScope;
         this.handlers = handlers;
+        region.group = this;
     }
 
     Object outcome() { return outcome; }

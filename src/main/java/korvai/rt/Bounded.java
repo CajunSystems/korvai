@@ -24,6 +24,8 @@ final class Bounded {
     /** In the order in which they get in. Empty unless the mailbox is full. */
     private final ArrayDeque<Sender> senders = new ArrayDeque<>();
     private boolean closed;
+    /** Whose it is. */
+    Actor owner;
 
     Bounded(int capacity, OnFull onFull) {
         this.capacity = capacity;
@@ -87,8 +89,12 @@ final class Bounded {
                 senders.add(s);
                 return s;
             }
-            case DROP_NEWEST -> { return null; }
+            case DROP_NEWEST -> {
+                owner.meter.dropped(owner);
+                return null;
+            }
             case DROP_OLDEST -> {
+                owner.meter.dropped(owner);
                 for (var i = queue.iterator(); i.hasNext(); ) if (!(i.next() instanceof Actor.Event)) {
                     i.remove();
                     held--;
@@ -105,6 +111,8 @@ final class Bounded {
     long window() { return onFull == OnFull.BLOCK ? Math.min(capacity, ClusterNode.WINDOW) : 0; }
 
     synchronized boolean isEmpty() { return queue.isEmpty(); }
+    /** Those who wait for room are not counted. */
+    synchronized long length() { return queue.size(); }
 
     /** The next message, or null. */
     Object poll(Worker w) {

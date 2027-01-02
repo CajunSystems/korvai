@@ -48,6 +48,15 @@ final class Mailbox<M> {
         return v;
     }
 
+    /** How many there are about now, for anybody. Takes as long as there are many. */
+    long length() {
+        Node<M> n = head, end = tail;   // in this order, so that the second one is not behind
+        long count = 0;
+        // Those that are taken out meanwhile still lead to the next one.
+        while (n != end && (n = n.next) != null) count++;
+        return count;
+    }
+
     /** Consumer only. */
     boolean isEmpty() { return head.next == null; }
 

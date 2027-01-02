@@ -10,11 +10,14 @@ import java.util.concurrent.CompletableFuture;
 final class Started extends CompletableFuture<Object> {
     private final Live rt;
     private final Root root;
+    final Meter meter;
 
-    Started(Live rt, ClusterNode node, boolean isWaitedFor) {
+    Started(Live rt, ClusterNode node, Meter meter, boolean isWaitedFor) {
         this.rt = rt;
-        this.root = new Root(rt, node) {
+        this.meter = meter;
+        this.root = new Root(rt, node, meter) {
             @Override void over(Worker w) {
+                meter.ended(this);
                 Started.this.rt.ended(Started.this);
                 if (isWaitedFor) complete(); else Thread.startVirtualThread(this::complete);
             }
@@ -25,7 +28,10 @@ final class Started extends CompletableFuture<Object> {
         };
     }
 
-    void start(Body body) { root.start(null, null, null, body); }
+    void start(Body body) {
+        meter.begins(root);
+        root.start(null, null, null, body);
+    }
 
     /** Tells the program to end. As for whoever cancels a fiber, it has to do that by itself, {@code finally} blocks included. */
     @Override public boolean cancel(boolean mayInterrupt) {

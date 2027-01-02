@@ -206,7 +206,7 @@ class CancellationTest : KorvaiTest() {
      * above. If it cannot be there, a test of its own has to show what happens if it is cancelled, and is named here.
      */
     private val elsewhere = mapOf(
-        "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation uptime",
+        "gives an answer at once" to "now nextInt println self node nodes members lookup register joinGroup incarnation uptime gauge metrics",
         "only for searches, as `a search` is there" to "replay int bool string oneOf list",
         "waits for a person: `a cancelled readLine leaves the line to the next one`" to "readLine",
         "a cluster: `a cancelled cluster cleans up on every node that is there`, the same in a storm in StormTest, and LiveClusterTest" to

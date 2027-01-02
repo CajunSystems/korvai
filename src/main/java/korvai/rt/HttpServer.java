@@ -29,6 +29,7 @@ public final class HttpServer extends Job implements Opaque {
 
     final Live live;
     final Limits limits;
+    final Meter meter;
     private final ServerSocketChannel channel;
     private final SelectionKey key;
     private final String address;
@@ -42,10 +43,11 @@ public final class HttpServer extends Job implements Opaque {
     private volatile boolean isFull;
     private SocketChannel waiting;
 
-    private HttpServer(Live live, Address at, long port, Limits limits) throws IOException {
+    private HttpServer(Live live, Address at, long port, Limits limits, Meter meter) throws IOException {
         super(live);
         this.live = live;
         this.limits = limits;
+        this.meter = meter;
         ServerSocketChannel c = null;
         try {
             if (port < 0 || port > 65535) throw new IOException("a port is from 0 to 65535");
@@ -102,7 +104,8 @@ public final class HttpServer extends Job implements Opaque {
             @Override public boolean blocks() { return false; }
 
             @Override public Object call() throws IOException {
-                HttpServer s = new HttpServer((Live) cx.fiber.rt, a, p, limits);
+                HttpServer s = new HttpServer((Live) cx.fiber.rt, a, p, limits, cx.env.actor().meter);
+                s.meter.serves = true;
                 s.wake(cx.worker);
                 s.rt.host.report("listening on http://" + s.address);
                 return s;

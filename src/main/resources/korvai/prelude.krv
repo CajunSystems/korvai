@@ -342,7 +342,7 @@ extern fun RuntimeStack.run[A, M, e](
 // a clock that jumps to the next timer once everything waits.
 extern fun DeterministicRuntime.run[A, M, e](
   r: DeterministicRuntime,
-  body: () -> A / {Fiber, Actor[M], Actors, Supervision, Clock, Random | e}
+  body: () -> A / {Fiber, Actor[M], Actors, Supervision, Clock, Random, Metrics | e}
 ): A / e
 
 // Runs the body for seeds 0, 1, 2 and so on, each with inputs and a schedule of its own. The first failure is reported
@@ -365,7 +365,7 @@ pub extern fun actorName[M](name: String): ActorName[M]
 // top-level val, so that every node with the same program has it too. Only the effects with default handlers are there.
 pub extern type Entry[A, M]
 pub extern fun entry[A, M, T, E](
-  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Files, Http, Java, Blocking, Mutation},
+  body: (A) -> T / {Actor[M], Actors, Fail[E], Cluster, Fiber, Supervision, Console, Clock, Random, Metrics, Files, Http, Java, Blocking, Mutation},
   mailbox: Mailbox = Unbounded
 ): Entry[A, M]
 
@@ -410,7 +410,7 @@ pub effect Network {
 extern fun DeterministicRuntime.cluster[A, M, e](
   r: DeterministicRuntime,
   nodes: List[String],
-  body: (Node) -> A / {Cluster, Network, Shutdown, Fiber, Actor[M], Actors, Supervision, Clock, Random | e},
+  body: (Node) -> A / {Cluster, Network, Shutdown, Fiber, Actor[M], Actors, Supervision, Clock, Random, Metrics | e},
   storm: Duration = 0.seconds
 ): List[Option[A]] / e
 
@@ -439,6 +439,28 @@ pub effect Shutdown {
   // cancelled, and a program in which nobody waits for this is cancelled at once. Its `finally` blocks have 10 seconds more.
   waitForStop(): Unit
 }
+
+// ---- Metrics ----
+
+pub type MetricKind =
+  | Counter   // only goes up, until the program starts again
+  | Gauge     // goes up and down
+
+pub record Metric(name: String, kind: MetricKind, value: Int)
+
+pub effect Metrics {
+  // A name has letters, digits, `.` and `_`, as in `shop.orders`. There can be up to 1000, so what users send does not belong in one.
+  count(name: String, by: Int): Unit      // adds to a counter, which begins at 0
+  gauge(name: String, value: Int): Unit   // sets what it is from now on
+  metrics(): List[Metric]                 // all of them by name, with those of the runtime, which begin with `korvai.`
+}
+
+// What Prometheus reads. It knows no dots, so `shop.orders` is `shop_orders` there.
+pub fun List.toPrometheus(all: List[Metric]): String =
+  all.map { m -> {
+    val name = m.name.replace(".", "_")
+    "# TYPE ${name} ${match m.kind { Counter -> "counter"; Gauge -> "gauge" }}\n${name} ${m.value}\n"
+  } }.join("")
 
 // ---- What the program was started with ----
 

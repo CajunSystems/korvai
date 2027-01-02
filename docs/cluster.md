@@ -131,10 +131,12 @@ korvai cluster status
 
 ```
 cluster cluster-chat: 3 nodes
-  NODE   ADDRESS        UP      ACTORS  CONNECTED TO
-  pod-1  10.9.0.1:7410  2m 5s   2       pod-2, pod-3
-  pod-2  10.9.0.2:7410  2m 2s   2       pod-1, pod-3
-  pod-3  10.9.0.3:7410  2m 2s   2       pod-1, pod-2
+  NODE   ADDRESS        UP      ACTORS  WAITING  FAILURES  RESTARTS  CONNECTED TO
+  pod-1  10.9.0.1:7410  2m 5s   2       0        0         0         pod-2, pod-3
+  pod-2  10.9.0.2:7410  2m 2s   2       14       0         0         pod-1, pod-3
+  pod-3  10.9.0.3:7410  2m 2s   2       0        1         1         pod-1, pod-2
+fullest mailboxes
+  pod-2: chat 14
 groups
   room: pod-1, pod-2, pod-3
 ```
@@ -142,6 +144,9 @@ groups
 It asks the nodes on this machine, then those they are connected to, and does not join. `--join` and `--discover` say where
 to ask instead, and `--cluster` picks one cluster. It needs the same secret as the nodes. Where there is only a jar, use
 `java -jar app.jar cluster status`, for example through `kubectl exec`.
+
+`WAITING` is how many messages are in the mailboxes of the node, and the next two count since its start: see [Metrics](https://github.com/CajunSystems/korvai/blob/main/docs/metrics.md). They are
+`?` for a node that runs Korvai 0.5. A `korvai` of 0.5 can also ask a newer node, and does not show them.
 
 The exit code is 0 if all is well, and 1 if no node was found, one does not answer, two are not connected, or a name is held
 twice. A node that the others have given up is not shown, since nobody remembers it: compare the number of nodes with what
@@ -155,7 +160,7 @@ you expect.
   "unreachable": [],
   "clusters": [{
     "name": "cluster-chat",
-    "nodes": [{"name": "pod-1", "address": "10.9.0.1:7410", "upMillis": 125310, "actors": 2, "connectedTo": ["pod-2"]}, ...],
+    "nodes": [{"name": "pod-1", "address": "10.9.0.1:7410", "upMillis": 125310, "actors": 2, "waiting": 0, "failures": 0, "restarts": 0, "fullest": [], "connectedTo": ["pod-2"]}, ...],
     "names": [],
     "groups": [{"name": "room", "node": "pod-1", "actors": 1}, ...],
     "problems": [],
@@ -167,7 +172,8 @@ you expect.
 - `ok` says the same as the exit code.
 - `unreachable` has the `address` of each node that was asked and did not answer, and the `problem`.
 - `names` has the `name`, `actor` and `node` of each name that is held.
-- `address`, `upMillis`, `actors` and `connectedTo` are `null` if they are not known, for a node that only others speak of.
+- `fullest` has the `actor` and how many messages are `waiting` for it, for up to ten.
+- `address`, `upMillis`, `actors`, the four after that and `connectedTo` are `null` if they are not known, for a node that only others speak of.
 
 ## The API is an effect
 

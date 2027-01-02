@@ -26,6 +26,7 @@ final class Monitor extends Worker implements Runnable {
     }
 
     @Override public void run() {
+        live.record();
         while (!live.shutdown) {
             // While all are idle there is nothing to do, and no reason to keep a processor from sleeping.
             for (LiveWorker w : live.workers) if (w.isBlocked && (w.polls() & 1) == 0) live.computesNoMore(w);

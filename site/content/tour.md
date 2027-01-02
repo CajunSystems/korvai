@@ -814,6 +814,35 @@ ok    an order needs a number
 
 [`orders-server.krv`](examples.md#orders-serverkrv) is a whole one.
 
+## Metrics
+
+`count` and `gauge` say what goes on in a program, for whoever runs it. `metrics()` has all of that, and what Korvai knows itself: how many actors and fibers there are, and how many messages wait for them.
+
+```korvai test
+fun sell(item: String): String / {Metrics} = {
+  count("shop.orders", 1)
+  "one ${item}"
+}
+
+fun answer(request: HttpRequest): HttpResponse / {Metrics} = match request.path {
+  ["buy", item] -> textResponse(200, sell(item))
+  ["metrics"] -> textResponse(200, metrics().toPrometheus)
+  _ -> textResponse(404, "there is nothing here")
+}
+
+test "counts what was sold" {
+  sell("tea")
+  sell("milk")
+  assert(metrics().find { m -> m.name == "shop.orders" } == Some(Metric("shop.orders", Counter, 2)))
+}
+```
+
+- **Prometheus reads `/metrics`**, and Korvai opens no port for that by itself. If `korvai.mailbox.longest` grows there, an actor does not keep up, and `korvai cluster status` says which one.
+- **It is an effect like any other.** `handle ... with Metrics { ... }` sends the numbers elsewhere, and nothing that counts has to change.
+- **JDK Flight Recorder** hears of each actor that fails or is restarted.
+
+[Metrics](https://github.com/CajunSystems/korvai/blob/main/docs/metrics.md) has all names, and what it costs.
+
 ## Java
 
 A program declares what it calls of the JDK, and `korvai check` compares that with the class. Every such function has the effect `Blocking` in its row, or `Java` if it never waits for anything, which only a [list of classes](java.md) can have:

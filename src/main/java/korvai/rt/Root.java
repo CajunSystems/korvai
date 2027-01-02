@@ -7,7 +7,7 @@ class Root extends Actor {
     private Object value;
     private Exit exit;
 
-    Root(Scheduler rt, ClusterNode node) { super(rt, "main", null, null, null, node); }
+    Root(Scheduler rt, ClusterNode node, Meter meter) { super(rt, "main", null, null, null, node, meter); }
 
     /** {@code parent} is what it is cancelled with, or null, and {@code handlers} are those around the runtime. */
     final void start(Worker from, Region parent, Node handlers, Body body) { launch(from, parent, handlers, body); }
@@ -27,4 +27,5 @@ class Root extends Actor {
     }
 
     @Override void unheard(Exit exit) { }
+    @Override void failed(Exit exit) { }
 }
