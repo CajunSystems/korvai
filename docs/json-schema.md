@@ -52,6 +52,9 @@ fun main() = println(jsonSchema[Order]().toText)
 It is on one line in truth. A generic function can use it as well, which is what libraries need:
 
 ```korvai
+record Negate(a: Int)
+record Sum(total: Int)
+
 record Tool(name: String, input: Json, call: (Json) -> Json / {Fail[String]})
 
 fun tool[A: Json, B: Json](name: String, run: (A) -> B): Tool =
@@ -167,6 +170,8 @@ Fields that a record does not have are right by the schema, as reading [leaves t
 | **A field called `$ref`,** with `as "$ref"` | It is a name in `properties`, where that means nothing |
 | **`value Forest(trees: List[Forest])`** | `{"type":"array","items":{"$ref":"#"}}` |
 | **`value Loop(next: Loop)`** | Compiles today, but there can be no value of it. `{"$ref":"#"}` would send whoever checks by it round in a circle, so it is `{"not":{}}`, by which nothing is right |
+| **The same through several,** `value Wrap(l: Back)` and `value Back(w: Wrap)`, also inside of a record | The same: a `value` whose field leads back to it through nothing but other `value`s is `{"not":{}}`, wherever it stands |
+| **`type Only = Only(next: Only)`** | There is no value of it either, but its schema is the usual one. Its `$ref` is inside of `properties`, so whoever checks goes one level deeper into the JSON each time, and comes to an end |
 | **The schema as a part of something larger,** such as OpenAPI | `#` and `#/$defs/...` then mean the larger one. An `"$id"` next to it puts that right where it is known. See [what is not there yet](#not-in-the-first-version) |
 | **A program with its own `jsonSchema`** | That one counts, as for all names of the prelude. So no program breaks |
 | **A program with its own `toJson` for a type** | The schema is that of the built-in form, which is also what a record with that type in it has |
