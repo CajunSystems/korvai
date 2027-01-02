@@ -119,7 +119,7 @@ Each call of `toJson` and the like has a hidden argument: a text such as `lr0.;O
 
 ## Types with several constructors
 
-They had no JSON at first, so `step` could not give a `Status = Open | Done(at: Int)`. Now [they have](json-constructors.md).
+They had no JSON at first, so `step` could not give a `Status = Open | Done(at: Int)`. Now [they have](json-constructors.md), and `step("status") { check() }` gives one, before and after a restart.
 
 ## Not in the first version
 

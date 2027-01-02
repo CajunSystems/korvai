@@ -622,7 +622,7 @@ ok    an event that is new
 - **`as "moved"`** is the name in JSON, after the fields of a constructor or next to the name of a field. The program goes on using its own: `"${status}"` and `match` know nothing of it.
 - **`by "kind"`** is the field that says which constructor it is. With it, one without fields is an object too, so `by "type"` is not the same as no `by`.
 - **`as _`** takes what has none of the other names. Without it, one new kind of event makes `parseJson` fail for the whole list. A known one with a mistake is still a problem.
-- **Names of constructors are part of what you store,** as those of fields are. Add constructors as you like. If you rename one, keep the old name with `as`.
+- **Names of constructors are part of what you store,** as those of fields are. Add constructors as you like. But if you rename one without an `as` that keeps the old name, what is stored can no longer be read, and nothing warns.
 
 ### JSON in generic functions
 

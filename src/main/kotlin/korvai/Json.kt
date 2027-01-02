@@ -495,11 +495,18 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             is Record -> if (shape.isValue) json((v as DataV)[0], shape.fields[0], of, depth + 1, pos) else obj(fields(v as DataV, shape, of, depth, pos))
             is OneOf -> {
                 val c = (v as DataV).ctor
-                if (c == shape.rest) return v[0] as DataV
+                if (c == shape.rest) return (v[0] as DataV).also { rest(it, c, shape, pos) }
                 val name = library.data("JsonText", shape.name(c))
                 if (v.size == 0 && !shape.isObject) name else obj(listOf(shape.tag to name) + fields(v, shape.ctors.getValue(shape.name(c)), of, depth, pos))
             }
         }
+    }
+
+    /** Panics if [json] would not be read as [c] again, which takes only names that are not known. */
+    private fun rest(json: DataV, c: Ctor, shape: OneOf, pos: Pos) {
+        val name = if (json.ctor.name == "JsonObject") map(json[0])[shape.tag] as DataV? else json
+        if (name?.ctor?.name != "JsonText") throw Panic("${c.name} can only be written with a name, as a text or in the field ${json(shape.tag)} of an object", pos)
+        shape.ctors[name[0]]?.let { throw Panic("${c.name} with the name ${json(name[0] as String)} would be read as ${it.ctor.name}", pos) }
     }
 
     private fun fields(v: DataV, shape: Record, of: Description, depth: Int, pos: Pos): List<Pair<String, DataV>> = shape.names.indices.mapNotNull { i ->

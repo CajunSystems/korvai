@@ -68,7 +68,8 @@ This is what matters most for what is stored, as it may be read by the next vers
 | A constructor is taken away | Only what does not have it |
 | A `record` becomes a `type` | No: `type: this is missing` |
 
-The names of constructors become part of the data, as the names of fields are now. 
+**So renaming a constructor without an `as` makes stored JSON unreadable,** and the compiler cannot know. The names of constructors are part of the data, as the names of fields are. For what is stored it can be good to write the `as` from the start, also where it looks
+as if it says nothing, `Open as "Open"`: whoever renames it later sees that the name is used elsewhere.
 
 ## For the JSON of others
 
@@ -125,7 +126,8 @@ type Event by "type" = Paid(id: String) as "invoice.paid" | Refunded(id: String)
 - **It gets all of the JSON,** if the name in there is none of the others: `{"type":"invoice.sent", ...}`, or a text such as `"paused"`. Writing it gives that JSON again.
 - **A known name with something wrong is still a problem.** `{"type":"invoice.paid"}` is `id: this is missing` and no `Other`, or mistakes would go unnoticed. So is JSON without any name.
 - **There is one at most,** and it has one field, of type `Json`.
-- One that a program makes by hand, `Other(JsonText("open"))`, may be read as another constructor. That is the same kind of exception as `Some(JsonNull)`.
+- **It is only written if it is read as the same again.** `Other(JsonText("invoice.paid"))` is a panic in `toJson`: `Other with the name "invoice.paid" would be read as Paid`. So is one without any name.
+- **It needs no `by`:** `type Status = Open as "open" | Unknown(json: Json) as _` takes a new status.
 
 ### Any other form: a type for it
 

@@ -138,6 +138,50 @@ class JsonConstructorsTest : KorvaiTest() {
     }
 
     @Test
+    fun `what takes the rest is not written if it would be something else`() {
+        fun panic(json: String) = panic("println([Other($json)].toJson.toText)", decls)
+        assertEquals("Other with the name \"started\" would be read as Started", panic("JsonText(\"started\")"))
+        assertEquals("Other with the name \"moved\" would be read as Moved", panic("JsonObject(emptyMap().put(\"kind\", JsonText(\"moved\")))"))
+        for (json in listOf("JsonNull", "JsonInt(1)", "JsonList([])", "JsonObject(emptyMap())", "JsonObject(emptyMap().put(\"kind\", JsonInt(1)))"))
+            assertEquals("Other can only be written with a name, as a text or in the field \"kind\" of an object", panic(json), json)
+    }
+
+    @Test
+    fun `a type without by can take the rest too`() = assertEquals(
+        "[Open, Unknown(JsonText(\"paused\")), Unknown(JsonObject(Map(\"type\" -> JsonText(\"x\"))))]",
+        main("println(told({ \"[\\\"open\\\",\\\"paused\\\",{\\\"type\\\":\\\"x\\\"}]\".parseJson[List[State]].toString }))", "type State = Open as \"open\" | Unknown(json: Json) as _\nfun told[e](f: () -> String / {Fail[Invalid[Any]] | e}): String / e = recover(f) { e -> e.message }"),
+    )
+
+    /** The `step` of `docs/generic-json.md`. */
+    @Test
+    fun `a generic function can store one and read it again`() = assertEquals(
+        "works\nDone(7, None)\nDone(7, None)\nOpen\nOpen\n{\"type\":\"Done\",\"at\":7} \"Open\"",
+        main(
+            """
+            var notes: Map[String, String] = emptyMap()
+            handle {
+              repeat(2) { _ -> println(told({ step("a", { println("works"); Done(7, None) }).toString })) }
+              repeat(2) { _ -> println(told({ step("b", { let_(Open) }).toString })) }
+            } with Journal {
+              look(key) -> resume(notes.get(key))
+              note(key, text) -> { notes = notes.put(key, text); resume(()) }
+            }
+            println(notes.get("a").orElse { "" } + " " + notes.get("b").orElse { "" })
+            """,
+            """
+            $decls
+            effect Journal { look(key: String): Option[String]; note(key: String, text: String): Unit }
+            fun step[A: Json, e](key: String, body: () -> A / e): A / {Journal, Fail[Invalid[A]] | e} = match look(key) {
+              Some(text) -> text.parseJson[A]
+              None -> { val x = body(); note(key, x.toJson.toText); x }
+            }
+            fun let_(s: Status): Status = s
+            fun repeat[e](n: Int, f: (Int) -> Unit / e): Unit / e = if n > 0 { f(n); repeat(n - 1, f) }
+            """,
+        ),
+    )
+
+    @Test
     fun `a record from texts can have a constructor without fields`() {
         assertEquals(
             "Row(1, InProgress, Some(Friday), Gone(JsonText(\"new\")))\nRow(1, Waits, None, Here)\n[\"Order no.\"]: expected Int, found \"x\"\nstate: expected waits or in_progress, found \"\"\nplace: this is missing",
