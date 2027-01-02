@@ -38,6 +38,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     private val natives = library.functions.mapValues { (_, f) -> Native { _, a, pos -> f(a, pos) } } + waiting + mapOf(
         "forAllSeeds" to Native { cx, a, pos -> Properties.explore(cx, forAllSeeds(host.seeds(int(a[0], pos))), a[1], pos) },
         "replay" to Native { cx, a, pos -> Properties.explore(cx, replay(string(a[0], pos), pos, ::report), a[1], pos) },
+        "attempt" to Native { cx, a, pos -> Properties.attempt(cx, a[0], pos) },
         *FILES.map { op -> "disk${op.replaceFirstChar(Char::uppercase)}" to Native { cx, a, pos -> Operations.disk(cx, op, pos, *a) } }.toTypedArray(),
         "httpListen" to Native { cx, a, pos -> HttpServer.listen(cx, a[0], a[1], limits(a[2] as DataV, pos), pos) },
         "httpAddress" to Native { cx, a, pos -> HttpServer.address(cx, a[0], pos) },
@@ -293,8 +294,8 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         /** A hundred years, so that no sum of two times is too large. */
         private const val MAX_TIME = 3_155_760_000_000_000_000L
 
-        /** The operations of the effect `Files`. */
-        private val FILES = listOf("fileRead", "fileWrite", "fileList", "fileStat", "folderCreate", "fileDelete", "fileMove")
+        /** The operations of the effects `Files` and `Sync`. */
+        private val FILES = listOf("fileRead", "fileWrite", "fileList", "fileStat", "folderCreate", "fileDelete", "fileMove", "fileSync")
 
         fun describe(exit: Exit) = when (exit) {
             is Failure -> "uncaught failure: ${brief(exit.error, true, 10_000)}"

@@ -8,7 +8,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
-/** The effect `Files`, on the disk and in memory. */
+/** The effects `Files` and `Sync`, on the disk, in memory and on the disk of `forAllPowerCuts`. */
 class FilesTest : KorvaiTest() {
     private val dir = Files.createTempDirectory("korvai-files")
 
@@ -20,16 +20,17 @@ class FilesTest : KorvaiTest() {
     private val base get() = dir.toFile().invariantSeparatorsPath
     private fun file(name: String) = File(dir.toFile(), name)
 
-    /** What [body] gives, a String, for the same files on the disk and in memory. `at("a")` is the path of one. */
+    /** What [body] gives, a String, for the same files on the disk, in memory and where the power can go. `at("a")` is the path of one. */
     private fun both(expected: String, body: String, decls: String = "") {
         val all = """
             $decls
             fun at(path: String): String = "$base/" + path
-            fun told[A](body: () -> A / {Files, Fail[FileError]}): String / {Files} =
+            fun told[A](body: () -> A / {Files, Sync, Fail[FileError]}): String / {Files, Sync} =
               recover({ body().toString }) { e -> e.path.replace("$base/", "") + ": " + (match e.problem { OtherProblem(_) -> "Other"; p -> p.toString }) }
-            fun work(): String / {Files, Fiber, Clock} = { $body }
+            fun work(): String / {Files, Sync, Fiber, Clock} = { $body }
         """
         assertEquals(expected, run("$all\nfun main() = println(withFilesInMemory(emptyMap()) { recover({ createFolder(at(\"\")); work() }) { e -> e.toString } })"), "in memory")
+        assertEquals(expected, run("$all\nfun main() = forAllPowerCuts { disk -> println(disk.afterCut { recover({ createFolder(at(\"\")); work() }) { e -> e.toString } }) }"), "where the power can go")
         assertEquals(expected, run("$all\nfun main() = println(work())"), "on the disk")
     }
 
@@ -78,6 +79,36 @@ class FilesTest : KorvaiTest() {
         ].join("\n")
         """,
     )
+
+    @Test
+    fun `files and folders are synced`() = both(
+        "() () () () () new () no: Missing d/no: Missing f/x: WrongKind [\"d\", \"f\"]",
+        """
+        [
+          told { writeText(at("f"), "x"); syncFile(at("f")) }, told { syncFile(at("")) }, told { createFolder(at("d/e")); syncFile(at("d/e")) }, told { syncFile(at("d/")) },
+          told { replaceText(at("f"), "old"); replaceText(at("f"), "new") }, told { readText(at("f")) }, told { replaceText(at("d/g"), "") },
+          told { syncFile(at("no")) }, told { syncFile(at("d/no")) }, told { syncFile(at("f/x")) }, told { listFolder(at("")) },
+        ].join(" ")
+        """,
+    )
+
+    @Test
+    fun `a name without a folder is in the one that the program runs in`() {
+        // The tests run in the folder of Korvai, where no file should be left.
+        val name = "korvai-sync-test"
+        try {
+            assertEquals("x", main("println(recover({ replaceText(\"$name\", \"x\"); syncFile(\"./$name\"); syncFile(\".\"); syncFile(\"..\"); syncFile(\"/\"); readText(\"$name\") }) { e -> e.toString })"))
+        } finally {
+            File(name).delete()
+        }
+    }
+
+    @Test
+    fun `a pipe cannot be synced, and holds up nobody`() {
+        if (File.separatorChar != '/') return
+        assertEquals(0, ProcessBuilder("mkfifo", file("pipe").path).start().waitFor())
+        assertEquals("it is no file on a disk", main("println(recover({ syncFile(\"$base/pipe\"); \"\" }) { e -> match e.problem { OtherProblem(m) -> m; p -> p.toString } })"))
+    }
 
     @Test
     fun `an error has a text for people`() {
@@ -181,13 +212,13 @@ class FilesTest : KorvaiTest() {
     fun `the files in memory do what those on a disk do`() {
         // Each run is a few random operations on a few paths, so that they meet all the time.
         val random = """
-            type Op = Write(p: String, s: String) | Append(p: String, s: String) | Read(p: String) | Names(p: String) | Info(p: String) | Make(p: String) | Delete(p: String) | Move(p: String, q: String)
+            type Op = Write(p: String, s: String) | Append(p: String, s: String) | Read(p: String) | Names(p: String) | Info(p: String) | Make(p: String) | Delete(p: String) | Move(p: String, q: String) | Sync(p: String)
             fun next(seed: Int): Int = (seed * 1103515245 + 12345) % 2147483648
             fun ops(seed: Int, n: Int): List[Op] = if n == 0 { [] } else {
               val a = next(seed)
               val b = next(a)
               val c = next(b)
-              ops(c, n - 1).prepend(op(a / 65536 % 11, path(b), path(c), n))
+              ops(c, n - 1).prepend(op(a / 65536 % 15, path(b), path(c), n))
             }
             val paths: List[String] = ["a", "b", "a/b", "a/a", "b/a", "a/b/c", "b/a/a", "a/../b", "a/./a", "b/../a/b", "a/b/../a", "a//b/", "/a/b/a"]
             fun path(n: Int): String = match paths.get(n / 65536 % paths.size) { Some(p) -> p; None -> "a" }
@@ -201,9 +232,12 @@ class FilesTest : KorvaiTest() {
               6 -> Delete(q)
               7 -> Make(p)
               8 -> Make(q)
+              9 -> Sync(p)
+              10 -> Write(q, n.toString)
+              11 -> Write(q, p)
               _ -> Move(p, q)
             }
-            fun perform(root: String, o: Op): String / {Files} = {
+            fun perform(root: String, o: Op): String / {Files, Sync} = {
               val result = match o {
                 Write(p, s) -> told { writeText(root + p, s) }
                 Append(p, s) -> told { appendText(root + p, s) }
@@ -213,27 +247,31 @@ class FilesTest : KorvaiTest() {
                 Make(p) -> told { createFolder(root + p) }
                 Delete(p) -> told { deleteFile(root + p) }
                 Move(p, q) -> told { moveFile(root + p, root + q) }
+                Sync(p) -> told { syncFile(root + p) }
               }
               "${'$'}{o} ${'$'}{result}"
             }
-            fun performAll(root: String, all: List[Op]): List[String] / {Files} = {
+            fun performAll(root: String, all: List[Op]): List[String] / {Files, Sync} = {
               told { createFolder(root) }
               all.map { o -> perform(root, o) }
             }
-            fun told[A](body: () -> A / {Files, Fail[FileError]}): String / {Files} =
+            fun told[A](body: () -> A / {Files, Sync, Fail[FileError]}): String / {Files, Sync} =
               recover({ body().toString }) { e -> e.path + ": " + (match e.problem { OtherProblem(_) -> "Other"; p -> p.toString }) }
-            fun both(seed: Int): Option[String] / {Files, Blocking} = {
+            fun both(seed: Int): Option[String] / {Files, Sync, Blocking} = {
               val root = "$base/${'$'}{seed}/"
               val all = ops(seed, 25)
               val disk = performAll(root, all)
               val memory = withFilesInMemory(emptyMap()) { performAll(root, all) }
+              var third = []
+              forAllPowerCuts { power -> { third = power.afterCut { performAll(root, all) }; () } }
+              assert(third == memory, "seed ${'$'}{seed}: where the power can go ${'$'}{third}, but in memory ${'$'}{memory}")
               val differ = disk.zip(memory).find { p -> match p { (d, m) -> d != m } }
               match differ {
                 Some((d, m)) -> Some("seed ${'$'}{seed}: on the disk ${'$'}{d}, but in memory ${'$'}{m}, after ${'$'}{disk.join("; ")}")
                 None -> None
               }
             }
-            fun search(seed: Int, end: Int): String / {Files, Blocking} = if seed == end { "the same" } else {
+            fun search(seed: Int, end: Int): String / {Files, Sync, Blocking} = if seed == end { "the same" } else {
               match both(seed) { Some(problem) -> problem; None -> search(seed + 1, end) }
             }
             fun main() = println(search(1, 1000))

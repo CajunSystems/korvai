@@ -408,8 +408,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         if (d.constraints.isNotEmpty()) error(d.pos, "'main' cannot say what its type parameters have, as nobody calls it with a type", "leave them out")
         val (type, _) = instantiate(s.vars, s.type)
         val (ls, _) = labels(type.row)
-        for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network" || l.name == "Gen")
-            error(d.pos, "'main' performs ${l.name}, which has no default handler", if (l.name == "Gen") GEN_HELP else "handle ${l.name} inside main")
+        for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network" || l.name == "Gen" || l.name == "SimulatedDisk")
+            error(d.pos, "'main' performs ${l.name}, which has no default handler", when (l.name) { "Gen" -> GEN_HELP; "SimulatedDisk" -> CUT_HELP; else -> "handle ${l.name} inside main" })
         // Whoever writes it wants the program to end with it.
         if (d.row == null) ls.firstOrNull { it.key === fail }?.let { l ->
             val p = TypePrinter()
@@ -1094,8 +1094,9 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                     when {
                         isMutation(problem.key) -> if (at.owner[0] == '\'') "add Mutation to the row of ${at.owner}" else SAY_SO.takeIf { "function" in at.owner }
                         at.owner == "a test" && problem.key === prelude.effects["Gen"] -> GEN_HELP
+                        at.owner == "a test" && problem.key === prelude.effects["SimulatedDisk"] -> CUT_HELP
                         at.owner == "a test" && problem.key === prelude.effects["Http"] -> "put it in withHttpAnswers({ request -> HttpResponse(200) }) { ... }, or in withHttpOnNetwork { ... } if it is about a real server"
-                        at.owner == "a test" && problem.key === prelude.effects["Files"] -> "put it in withFilesInMemory(emptyMap()) { ... }, or in withFilesOnDisk { ... } if it is about real files"
+                        at.owner == "a test" && (problem.key === prelude.effects["Files"] || problem.key === prelude.effects["Sync"]) -> "put it in withFilesInMemory(emptyMap()) { ... }, or in withFilesOnDisk { ... } if it is about real files"
                         at.owner == "a test" && problem.key === prelude.effects["Env"] -> "put it in withEnv(emptyMap(), args = []) { ... }, with what the program is started with"
                         at.owner == "a test" && problem.key === prelude.effects["Shutdown"] -> "say when it is asked to end, with handle { ... } with Shutdown { waitForStop() -> resume(()) }, or use a simulated cluster and stop(node)"
                         at.owner.startsWith("a rule of ") -> "a rule can only look at the fields; what needs more belongs in a function that makes the value"
@@ -2397,12 +2398,13 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         const val MAX_SIZE = 1_000
 
         const val SAY_SO = "write the type that it goes to with / {Mutation}"
+        const val CUT_HELP = "cut the power in the body of forAllPowerCuts, as in property \"...\" { forAllPowerCuts { disk -> ... } }"
         const val GEN_HELP = "generate inputs in the body of forAllSeeds, as in property \"...\" { forAllSeeds(100) { _ -> ... } }"
     }
 }
 
-/** Only a cluster has handlers for the first two, and only `forAllSeeds` for the last. */
-internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
+/** Only a cluster has handlers for the first two, only `forAllSeeds` for the next, and only `forAllPowerCuts` for the last. */
+internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen", "SimulatedDisk")
 
 /** The effects with a default handler that a test does not have, so that it cannot delete a file or call a server by accident, and passes on every computer. */
-private val HAS_TO_ASK = setOf("Files", "Http", "Env", "HttpServer", "Shutdown")
+private val HAS_TO_ASK = setOf("Files", "Sync", "Http", "Env", "HttpServer", "Shutdown")

@@ -161,6 +161,7 @@ class Library(prelude: List<Ctor>) {
             DeterministicV(int(a[1], pos), max)
         },
         "actorName" to Simple { _, pos -> throw Panic("actorName must be called directly", pos) },
+        "stopCuts" to Simple { a, pos -> throw Panic(string(a[0], pos), null, isReport = true) },
         "childKey" to Simple { a, pos -> ChildKeyV(string(a[0], pos)) },
         "ChildKey.name" to Simple { a, _ -> (a[0] as ChildKeyV).name },
         // These two only change the static type.

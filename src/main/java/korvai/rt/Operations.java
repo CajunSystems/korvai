@@ -229,6 +229,21 @@ public final class Operations {
     public static Object fileDelete(Ctx cx, Object path, Pos pos) { return file(cx, "fileDelete", pos, path); }
     public static Object fileMove(Ctx cx, Object from, Object to, Pos pos) { return file(cx, "fileMove", pos, from, to); }
 
+    public static Object fileSync(Ctx cx, Object path, Pos pos) {
+        Handler h = handler(cx, "Sync");
+        return h != null ? h.perform(cx, "fileSync", pos, path) : disk(cx, "fileSync", pos, path);
+    }
+
+    /** Nothing but {@code forAllPowerCuts} has such a disk, which the compiler says already. */
+    public static Object simulatedDisk(Ctx cx, Pos pos) { return simulated(cx, "simulatedDisk", pos); }
+    public static Object keepDisk(Ctx cx, Object disk, Pos pos) { return simulated(cx, "keepDisk", pos, disk); }
+
+    private static Object simulated(Ctx cx, String what, Pos pos, Object... args) {
+        Handler h = handler(cx, "SimulatedDisk");
+        if (h == null) throw new Panic("the power can only be cut inside forAllPowerCuts", pos, List.of());
+        return h.perform(cx, what, pos, args);
+    }
+
     // ---- HTTP ----
 
     public static Object httpSend(Ctx cx, Object request, Pos pos) {

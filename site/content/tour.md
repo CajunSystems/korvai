@@ -553,7 +553,8 @@ ok    says what is missing
 ```
 
 - **A test has to say which files it means.** `withFilesInMemory(files) { ... }` starts with those files and touches no disk, also in a deterministic run. `withFilesOnDisk { ... }` uses the real ones.
-- **A write can stop half way**, as when the disk is full. If others read the file, write a new one next to it and use `moveFile`, which replaces the old one in one step.
+- **A write can stop half way**, as when the disk is full. If others read the file, use `replaceText(path, text)`: they see the old text or the new one, and never a part.
+- **After a power cut,** what was written in the last seconds can be gone. `syncFile(path)` waits until a file is on the disk, and `replaceText` does that too. Both have the effect `Sync`. A test can [cut the power](testing.md#cut-the-power).
 - **`e.message` is for people,** as in `orders.csv: it is not there, or its folder is not`. `e.problem` is for a `match`.
 - `readBytes` and `writeBytes` are for data that is no text. A file is read as a whole, up to 2 GB.
 

@@ -1,7 +1,9 @@
 package korvai
 
+import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.nio.channels.FileChannel
 import java.nio.file.AccessDeniedException
 import java.nio.file.DirectoryIteratorException
 import java.nio.file.DirectoryNotEmptyException
@@ -19,7 +21,7 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import kotlinx.collections.immutable.toPersistentList
 
-/** What the operations of the prelude's effect `Files` do without a handler. `withFilesInMemory` there has to agree with this. */
+/** What the operations of the prelude's effects `Files` and `Sync` do without a handler. `withFilesInMemory` there has to agree with this. */
 class Disk(private val library: Library) {
     /** Gives a `FileResult`, whatever is wrong with a file. It may block, and stops if its thread is interrupted. */
     fun perform(op: String, args: Array<Any?>): Any {
@@ -41,6 +43,7 @@ class Disk(private val library: Library) {
                     at = args[1] as String
                     move(path, Path.of(at))
                 }
+                "fileSync" -> sync(path)
                 else -> error("no operation $op of files")
             }
             library.data("FileOk", value)
@@ -89,6 +92,24 @@ class Disk(private val library: Library) {
             val rest = bytes.buffer()
             while (rest.hasRemaining()) out.write(rest)
         }
+    }
+
+    /** Waits until what is in a file is on the disk, or which names are in a folder. */
+    private fun sync(path: Path) {
+        if (Files.isDirectory(path)) {
+            // Windows opens no folder for this.
+            if (File.separatorChar != '\\') FileChannel.open(path, StandardOpenOption.READ).use { it.force(true) }
+            return
+        }
+        // To open a pipe would wait for its other end, and nothing of it is on a disk.
+        if (Files.exists(path) && !Files.isRegularFile(path)) throw IOException("it is no file on a disk")
+        // Windows wants a file that can be written. Elsewhere it may be one that can only be read by now.
+        val file = try {
+            FileChannel.open(path, StandardOpenOption.WRITE)
+        } catch (_: AccessDeniedException) {
+            FileChannel.open(path, StandardOpenOption.READ)
+        }
+        file.use { it.force(true) }
     }
 
     /** Null if nothing is there. */
