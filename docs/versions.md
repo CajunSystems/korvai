@@ -76,6 +76,12 @@ Once all is well with the new one, write its number there.
 **What is fixed:**
 
 - `{ (a: Int, b: Int) -> ... }` said that `Int is no type for an error`, and nothing of what to write. Now there is a `fix`: without the parentheses for two parameters, and without the types for a tuple.
+- Several rare mistakes when a body is cut off and its cleanup takes time, which our [random programs](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#race-and-timeout) found:
+  - A `timeout` gave `None` if its time was up only while a part further in cleaned up, and a `recover` in between had a result.
+  - A `timeout` gave a result and not `None` if it had cut off a clause, and the cleanup of the body ended another handler.
+  - An error in a `finally` block counted instead of the first one, if the same handler had given up before and the block ran in another fiber.
+  - The code after a `timeout` went on, although its body had ended for a reason further out.
+- Two of one record with a rule and a type parameter, such as a `Page[Int]` and a `Page[String]`, cannot be in the same `Fail`. The error said to use `mapFail`, and now says what helps: a function with `Fail[Invalid[Any]]` in its row.
 - Handlers around each other that change the same `var`, such as two parts of one `handle`, now take turns, as the clauses of one handler do. Before, a clause of the outer one could run in the middle of one of the inner one, and a change was lost.
 
 **What can stop working:** a program hangs now if a clause of the inner handler waits for a fiber of the body that needs the outer one. It always did with the two handlers the other way round. Wait for the fiber in the body, and not in the clause.

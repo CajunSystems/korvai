@@ -70,6 +70,10 @@ tasks.withType<Test>().configureEach {
     val jar: FileCollection = h2
     inputs.files(jar).withPropertyName("h2")
     jvmArgumentProviders.add { listOf("-Dkorvai.h2=${jar.singleFile}") }
+    // A process without room for more files can still load classes from a jar, which is open already, but not from a directory.
+    val own: FileCollection = files(tasks.jar)
+    inputs.files(own).withPropertyName("own")
+    jvmArgumentProviders.add { listOf("-Dkorvai.jar=${own.singleFile}") }
 }
 
 fun testVariant(name: String, about: String, configure: Test.() -> Unit) = tasks.register<Test>(name) {

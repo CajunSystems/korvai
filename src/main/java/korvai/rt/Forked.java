@@ -64,7 +64,7 @@ public final class Forked extends Fiber implements Opaque {
             exit = new Panic("a forked fiber failed inside a handler for Fail that is inside its scope: " + rt.host.describe(f), at, List.of());
         if (exit instanceof Left l) {
             // It was in something that ends as a whole, with the scope in it, which may have no other way to know.
-            if (!group.region.isBeingCancelled() && l.ends(group.region)) group.fail(l, cx.worker);
+            if (l.endsMoreOf(group.region)) group.fail(l, cx.worker);
         } else if (exit != null && !(exit instanceof Unwind) && !group.fail(exit, cx.worker)) Group.unheard(rt.host, exit);
         this.value = value;
         this.exit = exit;
