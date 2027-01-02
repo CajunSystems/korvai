@@ -1,0 +1,33 @@
+// What `test.py` runs in three pods. They agree on a leader, and each says whom it can reach whenever that changes.
+
+type Msg = Hello(from: Ref[Node]) | Lost
+
+val leader: ActorName[Msg] = actorName("leader")
+val room: ActorName[Msg] = actorName("room")
+
+fun candidate(): Unit / {Actor[Msg], Actors, Cluster, Clock} =
+  if register(leader, { _ -> Lost }) { answer(); candidate() } else { Clock.sleep(1.second); candidate() }
+
+// Until another claim to the name has won.
+fun answer(): Unit / {Actor[Msg], Actors, Cluster} = match receive() {
+  Hello(r) -> { send(r, node()); answer() }
+  Lost -> ()
+}
+
+fun hello(to: Ref[Msg]): List[String] / {Actors} =
+  recover({ [ask(to, { r -> Hello(r) }, 2.seconds).name] }) { _ -> [] }
+
+fun watch(before: String): Unit / {Actors, Cluster, Clock, Console} = {
+  val there = members(room).flatMap { m -> hello(m) }.sort()
+  val first = match lookup(leader) { Found(l) -> hello(l); _ -> [] }
+  val now = "reaches ${there.join(" ")} led by ${first.join(" ")}"
+  if now != before { println(now) }
+  Clock.sleep(200.millis)
+  watch(now)
+}
+
+fun main() = {
+  spawn("candidate") { candidate() }
+  spawn("member") { { joinGroup(room); answer() } }
+  watch("")
+}
