@@ -48,8 +48,10 @@ class TupleParamsTest : KorvaiTest() {
         assertEquals("match does not cover (None, _): add a case for (None, _)", wrong("[(Some(1), 2)].map { (Some(a), b) -> a }"))
         assertEquals("the name 'a' is in this pattern twice; use two names, and compare them with ==: null", wrong("[(1, 2)].map { (a, a) -> a }"))
         for (p in listOf("()", "(a)")) assertEquals("expected a parameter or a tuple of them: leave the parentheses out: { x -> ... }, or just { ... } without parameters", wrong("[(1, 2)].map { $p -> 1 }"))
-        assertEquals("a function in braces cannot be passed here: '{' opens the arms of the 'match': put what is matched in parentheses, as in (f { x -> x })", wrong("match [(1, 2)].map { (a, b) -> a } { [] -> 0; _ -> 1 }"))
     }
+
+    @Test
+    fun `in the head of a match`() = assertEquals("1", main("println((match [(1, 2)].map { (a, b) -> a } { [] -> 0; [x, ..] -> x }).toString)"))
 
     @Test
     fun `the arms of a match are still arms`() = assertEquals(
