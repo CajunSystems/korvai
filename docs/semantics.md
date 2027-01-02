@@ -64,7 +64,61 @@ Such a function cannot reach another fiber or actor: see [who can use a `var`](c
   The exception is a handler whose clause calls `resume` in another fiber: from then on it takes no turns with those around it. Keep what they
   share in an actor.
 - **A turn ends** with `resume` or the end of the clause. A clause that waits for a fiber of the body, which needs a clause that has to wait for
-  this turn, never ends. In a deterministic run that is a `deadlock`. Let the body wait for the fiber, and not the clause.
+  this turn, never ends. In a deterministic run that is a `deadlock`. Both of these have to be there: a `var` that the handlers share, and a clause
+  that waits for the body. Here `finish` waits for the fiber, and the fiber waits in `take()` for the end of `finish`:
+
+```korvai
+effect Order { finish(t: Task[Unit]): Unit }
+effect Stock { take(): Unit }
+
+fun main() = Runtime.deterministic(1).run {
+  var changes = 0
+  handle { scope { val t = fork { Clock.sleep(5.millis); take() }; finish(t) } }
+  with Order { finish(t) -> { changes = changes + 1; join(t); resume(()) } }
+  with Stock { take() -> { changes = changes + 1; resume(()) } }
+  println(changes.toString)
+}
+```
+
+  So give each handler a `var` of its own, and put them together at the end. Then they share nothing, and neither waits for the other:
+
+```korvai run
+effect Order { finish(t: Task[Unit]): Unit }
+effect Stock { take(): Unit }
+
+fun main() = Runtime.deterministic(1).run {
+  var orders = 0
+  var taken = 0
+  handle { scope { val t = fork { Clock.sleep(5.millis); take() }; finish(t) } }
+  with Order { finish(t) -> { orders = orders + 1; join(t); resume(()) } }
+  with Stock { take() -> { taken = taken + 1; resume(()) } }
+  println((orders + taken).toString)
+}
+```
+
+```output
+2
+```
+
+  If they have to share it, let the body wait for the fiber, and not the clause:
+
+```korvai run
+effect Order { finish(): Unit }
+effect Stock { take(): Unit }
+
+fun main() = Runtime.deterministic(1).run {
+  var changes = 0
+  handle { scope { val t = fork { Clock.sleep(5.millis); take() }; join(t); finish() } }
+  with Order { finish() -> { changes = changes + 1; resume(()) } }
+  with Stock { take() -> { changes = changes + 1; resume(()) } }
+  println(changes.toString)
+}
+```
+
+```output
+2
+```
+
 - **Blocking:** a clause that waits holds up the fiber that performed the operation. It also holds up others that use the
   handler if its clauses take turns.
 - **Cancelling:** a clause whose last step is `resume` is cancelled with the fiber that performed the operation. Where clauses take turns it
