@@ -81,6 +81,7 @@ Each of these has a way around it, and the first real use will say what it shoul
 | [Java that calls a Korvai function](java.md#not-in-the-first-version), for servlets and the like | A small adapter in Java |
 | A program in Java that keeps actors of Korvai [alive between calls](java.md#korvai-from-java) | Each call is a run of its own |
 | [`read` and `write` for a type](formats.md#not-in-this-round) | `where` with a helper |
+| [A JSON Schema for a type](json-schema.md), for the description of an API or the tools of a language model | One that is written by hand, next to the type |
 
 ## Not planned
 

@@ -122,6 +122,7 @@ program come before built-in ones.
 
 ## Not in the first version
 
+- A JSON Schema for a type. [`json-schema.md`](json-schema.md) has a design
 - Text with line breaks, for people to read
 - The default of a record's field for one that is missing: use an `Option`
 - Reading a text piece by piece. All of it is in memory
