@@ -110,7 +110,14 @@ they say that they need more, which is not here; to add that:
 - **Without a version** you get the newest one, but none such as `2.0-beta`. For these, name it. This is also how to go back to an older one.
 - **`korvai update`** takes the newest versions of jars too, and says if the first number of one is another.
 - **They are downloaded once,** to `jars` in `~/.korvai`. `korvai build` puts copies next to the program.
-- **Another repository** than Maven Central is used if its address is in `KORVAI_MAVEN`, such as a mirror in a company.
+- **Another repository** than Maven Central is used if its address is in `KORVAI_MAVEN`, such as a mirror in a company. It can have several, with spaces between them. Maven Central is then only used if it is one of them:
+
+```bash
+export KORVAI_MAVEN="https://repo1.maven.org/maven2 https://jitpack.io"
+```
+
+- **Their order counts.** `korvai add` takes the newest version that the first one with such a jar has, even if a later one has a newer. So a later one cannot slip you a newer jar under a name that is in an earlier one. A version that you name comes from the first that has it. `korvai update` stays with a repository that has your version.
+- **A jar that is in the `korvai.toml`** can come from any of them, as its hash says which one it is.
 
 ## Arguments of a program
 
@@ -276,7 +283,7 @@ var 'n' at shared.krv:7:7 reaches another fiber or actor:
 | --- | --- |
 | `KORVAI_SECRET` | The secret that the nodes of a cluster share, at least 32 characters |
 | `KORVAI_HOME` | Used in place of `~/.korvai`, where libraries from git, jars from Maven and the secret of clusters are |
-| `KORVAI_MAVEN` | The address of a Maven repository, used in place of Maven Central |
+| `KORVAI_MAVEN` | The addresses of one or more Maven repositories, with spaces between them, used in place of Maven Central |
 | `JAVA_HOME` | Where JDK 25 or later is. A native `korvai` looks up classes in it, for [programs that call Java](java.md#running-and-building) |
 | `GRAALVM_HOME` | Where GraalVM for JDK 25.0.3 or later is, for `korvai build --native` |
 

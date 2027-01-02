@@ -51,7 +51,7 @@ internal class MavenSource(val coordinates: Coordinates, val sha256: String) {
     /** Gets it, unless it is there already, and still the same. Throws [MavenProblem]. */
     fun fetch() {
         if (file.isFile && hash(file) == sha256) return
-        val now = MavenRepository.DEFAULT.get(coordinates, sha256).sha256
+        val now = MavenRepositories.DEFAULT.get(coordinates, sha256).sha256
         if (now != sha256) throw MavenProblem("it is another jar there than the one that is written here: its sha256 is $now")
     }
 
@@ -71,56 +71,38 @@ internal class MavenSource(val coordinates: Coordinates, val sha256: String) {
     }
 }
 
-/** What is at [address], in the way that Maven Central has it. */
-internal class MavenRepository(address: String) {
-    private val address = address.trimEnd('/')
+/** Those at [addresses], with spaces between them. The newest version is the one that the first of them has, so nobody gets in by putting a newer one into another. */
+internal class MavenRepositories(addresses: String) {
+    private val all = addresses.split(Regex("\\s+")).filter { it.isNotEmpty() }.map(::MavenRepository)
 
-    /** Gets the jar of [c] as it is now, and keeps it, unless [wanted] says that it has to be another one. */
+    /** Gets the jar of [c] as it is now, and keeps it. If [wanted] says that it has to be another one, it keeps nothing. */
     fun get(c: Coordinates, wanted: String? = null): MavenSource {
-        System.err.println("korvai: getting ${c.name} ${c.version} from $address")
-        try {
-            val home = Home.folder("jars").also { it.mkdirs() }
-            val new = Files.createTempFile(home.toPath(), ".new-", ".jar")
-            try {
-                val hash = open("${c.folder}/${c.version}/${c.jar}") { from -> Files.newOutputStream(new).use { MavenSource.copy(from, it) } } ?: throw MavenProblem(missing(c))
-                val m = MavenSource(c, hash)
-                if (wanted == null || wanted == hash) {
-                    if (Libraries.wrong(new.toFile()) != null) throw MavenProblem("what is there is no jar")
-                    m.file.parentFile.mkdirs()
-                    Files.move(new, m.file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                }
-                return m
-            } finally {
-                Files.deleteIfExists(new)
-            }
-        } catch (e: IOException) {
-            throw MavenProblem("cannot write to ${Home.folder("jars")}: ${e.message}")
+        var other: MavenSource? = null
+        var problem: MavenProblem? = null
+        for (r in all) try {
+            val m = r.get(c, wanted) ?: continue
+            if (wanted == null || m.sha256 == wanted) return m
+            if (other == null) other = m
+        } catch (e: MavenProblem) {
+            // With a hash it does not matter which one has it. Without, a later one could have something else.
+            if (wanted == null) throw e
+            if (problem == null) problem = e
         }
+        return other ?: throw problem ?: MavenProblem(missing(c))
     }
 
     private fun missing(c: Coordinates): String {
-        val all = versions(c)
-        return if (all.isEmpty()) "there is no ${c.group}:${c.artifact}"
-        else if (c.version in all) "version ${c.version} has no ${if (c.classifier == null) "jar" else "jar ${c.classifier}"}"
+        val versions = all.flatMap { it.versions(c) }
+        return if (versions.isEmpty()) "there is no ${c.group}:${c.artifact}"
+        else if (c.version in versions) "version ${c.version} has no ${if (c.classifier == null) "jar" else "jar ${c.classifier}"}"
         else "it has no version ${c.version}; the newest is ${newest(c.copy(version = null))}"
     }
 
-    // ---- Versions ----
-
-    private fun versions(c: Coordinates): List<String> = document("${c.folder}/maven-metadata.xml")?.child("versioning")?.child("versions")?.children("version")?.map { it.textContent.trim() }.orEmpty()
-
-    /** The newest version of [c] for everybody. If it has one already, what is after the numbers stays, such as in `33.4.0-android`. */
+    /** The newest version of [c] for everybody. If it has one already, this is about the repository that has that one. */
     fun newest(c: Coordinates): String {
-        val all = versions(c).filter { Coordinates.read("a:a:$it") != null }
-        if (all.isEmpty()) throw MavenProblem("there is no ${c.group}:${c.artifact}")
-        val old = c.version?.let(::numbers)
-        if (c.version != null && old == null) return c.version
-        val ends = if (old == null || old.second in FINAL) FINAL else listOf(old.second)
-        val good = all.mapNotNull { v -> numbers(v)?.takeIf { it.second in ends }?.let { v to it } }
-        // Some began with dates, such as 20040616, which is not newer than 2.18.
-        val best = good.filter { it.second.first[0] < 1_000_000 }.ifEmpty { good }.maxWithOrNull(compareBy<Pair<String, Pair<List<Int>, String>>, List<Int>>(ORDER) { it.second.first }.thenBy { -ends.indexOf(it.second.second) })
-        if (old == null) return best?.first ?: all.last()
-        return if (best == null || ORDER.compare(best.second.first, old.first) <= 0) c.version!! else best.first
+        val there = all.asSequence().filter { it.versions(c).isNotEmpty() }
+        val one = there.firstOrNull { c.version == null || c.version in it.versions(c) } ?: there.firstOrNull()
+        return one?.newest(c) ?: throw MavenProblem("there is no ${c.group}:${c.artifact}")
     }
 
     // ---- What a jar needs ----
@@ -133,7 +115,7 @@ internal class MavenRepository(address: String) {
         val poms = ArrayList<Element>()
         var at: Coordinates? = c
         while (at != null && poms.size < 10) {
-            val pom = document("${at.folder}/${at.version}/${at.artifact}-${at.version}.pom") ?: break
+            val pom = all.firstNotNullOfOrNull { it.document("${at.folder}/${at.version}/${at.artifact}-${at.version}.pom") } ?: break
             poms += pom
             at = pom.child("parent")?.let { Coordinates.read("${it.text("groupId")}:${it.text("artifactId")}:${it.text("version")}") }?.takeIf { it.version != null }
         }
@@ -160,12 +142,69 @@ internal class MavenRepository(address: String) {
         }
     }
 
-    private fun Element.children(name: String? = null): List<Element> = (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }.filter { name == null || it.tagName == name }
-    private fun Element.child(name: String): Element? = children(name).firstOrNull()
-    private fun Element.text(name: String): String = child(name)?.textContent?.trim().orEmpty()
+    companion object {
+        /** A hash says which jar it is, so for a project it does not matter where that is from. It is for a machine to say. */
+        val DEFAULT by lazy { MavenRepositories(System.getenv("KORVAI_MAVEN")?.ifBlank { null } ?: "https://repo1.maven.org/maven2") }
+
+        private val VALUE = Regex("\\$\\{([^}]*)}")
+    }
+}
+
+private fun Element.children(name: String? = null): List<Element> = (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }.filter { name == null || it.tagName == name }
+private fun Element.child(name: String): Element? = children(name).firstOrNull()
+private fun Element.text(name: String): String = child(name)?.textContent?.trim().orEmpty()
+
+/** What is at [address], in the way that Maven Central has it. */
+internal class MavenRepository(address: String) {
+    private val address = address.trimEnd('/')
+
+    /** Gets the jar of [c] as it is now, and keeps it, unless [wanted] says that it has to be another one. Null if it is not there. */
+    fun get(c: Coordinates, wanted: String? = null): MavenSource? {
+        System.err.println("korvai: getting ${c.name} ${c.version} from $address")
+        try {
+            val home = Home.folder("jars").also { it.mkdirs() }
+            val new = Files.createTempFile(home.toPath(), ".new-", ".jar")
+            try {
+                val hash = open("${c.folder}/${c.version}/${c.jar}") { from -> Files.newOutputStream(new).use { MavenSource.copy(from, it) } } ?: return null
+                val m = MavenSource(c, hash)
+                if (wanted == null || wanted == hash) {
+                    if (Libraries.wrong(new.toFile()) != null) throw MavenProblem("what is there is no jar")
+                    m.file.parentFile.mkdirs()
+                    Files.move(new, m.file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                }
+                return m
+            } finally {
+                Files.deleteIfExists(new)
+            }
+        } catch (e: IOException) {
+            throw MavenProblem("cannot write to ${Home.folder("jars")}: ${e.message}")
+        }
+    }
+
+    // ---- Versions ----
+
+    private val versions = HashMap<String, List<String>>()
+
+    fun versions(c: Coordinates): List<String> = versions.getOrPut(c.folder) {
+        document("${c.folder}/maven-metadata.xml")?.child("versioning")?.child("versions")?.children("version")?.map { it.textContent.trim() }.orEmpty()
+    }
+
+    /** The newest version of [c] for everybody. If it has one already, what is after the numbers stays, such as in `33.4.0-android`. */
+    fun newest(c: Coordinates): String {
+        val all = versions(c).filter { Coordinates.read("a:a:$it") != null }
+        if (all.isEmpty()) throw MavenProblem("there is no ${c.group}:${c.artifact}")
+        val old = c.version?.let(::numbers)
+        if (c.version != null && old == null) return c.version
+        val ends = if (old == null || old.second in FINAL) FINAL else listOf(old.second)
+        val good = all.mapNotNull { v -> numbers(v)?.takeIf { it.second in ends }?.let { v to it } }
+        // Some began with dates, such as 20040616, which is not newer than 2.18.
+        val best = good.filter { it.second.first[0] < 1_000_000 }.ifEmpty { good }.maxWithOrNull(compareBy<Pair<String, Pair<List<Int>, String>>, List<Int>>(ORDER) { it.second.first }.thenBy { -ends.indexOf(it.second.second) })
+        if (old == null) return best?.first ?: all.last()
+        return if (best == null || ORDER.compare(best.second.first, old.first) <= 0) c.version!! else best.first
+    }
 
     /** The file at [path] as XML, or null if there is none. */
-    private fun document(path: String): Element? = open(path) { from ->
+    fun document(path: String): Element? = open(path) { from ->
         try {
             // It is from somebody else, and cannot say what other files to read.
             val factory = DocumentBuilderFactory.newInstance().apply { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
@@ -222,11 +261,7 @@ internal class MavenRepository(address: String) {
     }
 
     companion object {
-        /** A hash says which jar it is, so for a project it does not matter where that is from. It is for a machine to say. */
-        val DEFAULT by lazy { MavenRepository(System.getenv("KORVAI_MAVEN")?.ifEmpty { null } ?: "https://repo1.maven.org/maven2") }
-
         private val VERSION = Regex("(\\d{1,9}(?:\\.\\d{1,9})*)(.*)")
-        private val VALUE = Regex("\\$\\{([^}]*)}")
 
         /** Whether [host] is among those of `NO_PROXY`, where `x.org` also stands for all below it, and `*` for all that there are. */
         fun isDirect(host: String, direct: String) = direct.split(",").map { it.trim() }.any { it == "*" || it.removePrefix("*").removePrefix(".").let { d -> d.isNotEmpty() && (host == d || host.endsWith(".$d")) } }

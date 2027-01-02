@@ -63,7 +63,8 @@ it uses the network. `korvai add` shows it, and `korvai update` what changed.
 - **A jar has the name of its artifact,** and somebody can choose another. Two entries for the same one are an error. If libraries have different names for it, it is still one jar.
 - **Two versions of a jar are an error,** as with libraries, until the project itself says which one to use.
 - **The newest version** is the highest without letters such as `-beta` in it. Some projects have two kinds, such as `-jre` and `-android`, and an entry stays with its own.
-- **Another repository** is for a machine and not for a project, as the hash says what a jar is: `KORVAI_MAVEN` has its address.
+- **Another repository** is for a machine and not for a project, as the hash says what a jar is: `KORVAI_MAVEN` has its address, or several. The first that has a
+  jar says which version is the newest: with the newest of all, whoever can write to one of them could replace a jar of another.
 
 ## Steps
 

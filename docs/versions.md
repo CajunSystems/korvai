@@ -63,6 +63,12 @@ Once all is well with the new one, write its number there.
 
 ## Changes
 
+### 0.6.1
+
+**What is new:**
+
+- **[Jars from several repositories](https://cajunsystems.github.io/korvai/cli/#jars-from-maven):** `KORVAI_MAVEN` can have more than one address, such as those of Maven Central and JitPack.
+
 ### 0.6.0
 
 For programs that run for long and on several machines: they end cleanly, say what they are doing, and a test can put a cluster through a storm. And JSON reaches types with constructors and generic functions.
