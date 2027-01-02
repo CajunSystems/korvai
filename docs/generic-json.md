@@ -1,6 +1,6 @@
 # JSON in generic functions
 
-A design, and nothing of it is built. [`json.md`](json.md) has how JSON works now.
+A design. [Step 1](#steps) is built: `korvai check` knows `[A: Json]`, but a program with it does not run yet and says so. [`json.md`](json.md) has how JSON works now.
 
 ## The problem
 
@@ -51,15 +51,30 @@ There is one new thing to learn: **`A: Json` means that whoever calls this has t
 - **A generic function can pass it on,** if its own parameter has it too. If not, the error says to write `[A: Json]` there.
 - **It is written, and never worked out.** Otherwise a `toJson` in the body of a function would break those that call it, and nothing in its type would say why. The error for a missing one has the `fix`.
 - **Only functions have it.** A record does not need it, as `Box[A]` has JSON where `A` has. For operations of an effect see [below](#not-in-the-first-version).
-- **`Json` is the only word that can be there,** and no type is looked up for it. A program with a type `Json` of its own loses nothing.
+- **`Json` is the first of these constraints,** and so far the only one. Korvai has a list of them, and [more can follow](#more-constraints). One can have several: `[A: Json + Ordered]`.
+- **They are names of their own kind,** and no type is looked up for one. A program with a type `Json` of its own loses nothing.
 - **Adding it to a `pub` function breaks callers,** taking it away does not. So for a library it belongs in the list of what changed, as a new effect in a row does.
 
 ## Is this a type class?
 
-No, and it should not become one by accident. There are no instances, nobody can declare how a type looks in JSON, and there is no search for who did. The compiler knows which types have JSON, as today.
-This only lets a function say that it needs one of them.
+It looks like one where it is used. `fun step[A: Json, e](...)` is what Haskell writes as `step :: Json a => ...`, a qualified type, and it works in the same way: whoever calls passes something that nobody sees. What is not there is the rest:
 
-Order is the next one that could be like this, as `xs.sort` has the same limit in a generic function. That needs a program that asks for it.
+- **No instances.** The compiler knows which types have JSON by what they are made of, as today. Nobody declares it, so there is no question of where that may be, or which one counts.
+- **It is written, and never worked out,** see above. Haskell finds it in the body.
+- **Programs cannot add a constraint.** Then they would be type classes. The syntax leaves room for that, but it is a decision of its own, for when a program needs it.
+
+It is no upper bound, as in Kotlin: `A: Json` never says that an `A` is a `Json`.
+
+## More constraints
+
+Each waits for a program that needs it:
+
+| | What it would be for |
+| --- | --- |
+| `Ordered` | `xs.sort` in a generic function, which is an error now |
+| `Message` | To say that an `A` is sent to an actor. The checker works that out today, and no type shows it |
+
+Both only need the checker, as far as is known, and nothing at run time.
 
 ## Trying to break it
 
@@ -81,6 +96,8 @@ Order is the next one that could be like this, as `xs.sort` has the same limit i
 | **The default of a parameter,** `text: String = x.toJson.toText` | Worked out at the call, so the description has to be there before the defaults |
 | **A loop by a tail call** | Stays one, and the description is the same each time round |
 | **`[e: Json]` for a row** | An error |
+| **Two functions that call each other,** and only one says it | An error at the other one, if its types are worked out |
+| **A `step` for a `List[B]` with one for a `B` in it,** in a generic function | Refused, as `Fail[Invalid[B]]` inside `Fail[Invalid[List[B]]]` is in every generic function. With types that are known it works |
 | **Java** | No change, as [Java cannot call](java.md) a function with type parameters |
 
 ## How it works
@@ -111,7 +128,7 @@ itself to read again needs no certain form, only some form. That is a question o
 
 | Step | | Size |
 | --- | --- | --- |
-| 1 | The checker: `[A: Json]`, the errors with their `fix`, gaps in `JsonShape`. All of the table above that is refused, as tests | M |
+| 1 | The checker: `[A: Json]`, the errors with their `fix`, gaps in `JsonShape`. All of the table above that is refused, as tests. Done, see `GenericJsonTest` | M |
 | 2 | Hidden parameters in both engines, and descriptions as values. The rest of the table as tests. Random types: what a generic function writes and reads is the same as without it | L |
 | 3 | `httpPostJson`, `httpPutJson` and `jsonResponse` without `JSON_OF_ANY`. No program may notice | S |
 | 4 | The tour, the guide for agents and [`json.md`](json.md) | S |
@@ -130,5 +147,4 @@ Nothing breaks, so it can come in any version.
 
 ## To decide
 
-1. **The word.** `[A: Json]` is short, but in Kotlin it would mean "is a `Json`". `[A: HasJson]` cannot be misread. This text assumes `Json`, as the compiler can explain a mistake.
-2. **Types with several constructors:** whether they get a form of their own right after this, for what a program reads back itself.
+- **Types with several constructors:** whether they get a form of their own right after this, for what a program reads back itself.

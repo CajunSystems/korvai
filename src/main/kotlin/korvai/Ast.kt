@@ -35,13 +35,17 @@ sealed interface Decl {
     val isPub: Boolean
 }
 
+/** What a function can say that the types have which one of its type parameters stands for, as in `[A: Json]`. Programs cannot add any. */
+enum class Constraint(val word: String) { JSON("Json") }
+
 /**
- * [body] is null for an `extern` function, which Kotlin implements, or Java if [java] is set. [receiver] is set for
+ * [constraints] has the type parameters with one. [body] is null for an `extern` function, which Kotlin implements, or Java if [java] is set. [receiver] is set for
  * built-in methods.
  */
 class FunDecl(
     override val name: String, val receiver: String?, val typeParams: List<String>, val params: List<Param>,
     val result: TypeExpr?, val row: Row?, val body: Expr?, override val pos: Pos, override val isPub: Boolean, val java: JavaFun? = null,
+    val constraints: Map<String, Set<Constraint>> = emptyMap(),
 ) : Decl {
     val fullName get() = if (receiver == null) name else "$receiver.$name"
 

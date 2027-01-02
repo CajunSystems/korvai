@@ -365,6 +365,9 @@ class FormatTest {
     )
 
     @Test
+    fun `what a type parameter has`() = assertLayout("fun f[A: Json, B, e](x: A): B / e = g(x)", "fun f[ A :Json,B , e ](x: A): B/e = g(x)")
+
+    @Test
     fun `what is not a program is not touched`() {
         assertEquals("expected a parameter name but found '='", assertFailsWith<KorvaiError> { format("fun f( = 1") }.msg)
         assertEquals("", format(""))

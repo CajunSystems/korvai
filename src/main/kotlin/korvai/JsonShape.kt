@@ -15,6 +15,11 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
     /** What checks the types with rules in there. */
     val checks = ArrayList<FunDecl>()
 
+    /** The type parameters in there. What has one is a template: `?0.` stands for the description of the first of these, and so on. */
+    val gaps = ArrayList<Rigid>()
+
+    private fun hasJson(p: Rigid) = Constraint.JSON in p.has.orEmpty()
+
     /** With how many different arguments each type is used. */
     private val kinds = HashMap<TypeDecl, Int>()
 
@@ -23,11 +28,13 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
 
     /** The same for a record that is made from one text for each field. Throws a [Problem] if [t] is something else. */
     fun ofTexts(t: Ty): String {
+        (prune(t) as? Rigid)?.takeIf(::hasJson)?.let { throw Problem("${it.name}, which need not be a record", "call this where the type is known, and pass on the record") }
         val shape = of(t)
         if (shape[0] != 'r' || isValue(0)) throw Problem("no record with fields", "make a record that has a field for each text")
         for (f in fieldsOf(0)) {
             var code = f.substringAfter(':').removePrefix("o")
             while (code[0] == 'r' && isValue(number(code))) code = fieldsOf(number(code)).single().substringAfter(':')
+            if (code[0] == '?') throw Problem("a field that need not be one text (in ${(prune(t) as TCon).decl.name}.${f.substringBefore(':')})", "call this where the type is known")
             if (code[0] in "lmjr") throw Problem(
                 "a field that needs more than one text (in ${(prune(t) as TCon).decl.name}.${f.substringBefore(':')})",
                 "each field has to be an Int, a Double, a String, a Boolean, a Date, a Time, an Instant, a value of one of these, or an Option",
@@ -44,7 +51,10 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
         is TFun -> throw Problem("a function", null)
         is TTuple -> throw Problem("a tuple", "use a record, whose fields have names")
         is TCon -> if (prelude.types[p.decl.name] === p.decl) builtin(p) else record(p)
-        is Rigid -> throw Problem("${p.name}, which can be anything", "call this where the type is known, and pass on the Json")
+        // A gap, for what whoever calls the function knows about it.
+        is Rigid -> if (hasJson(p)) "?${gaps.indexOf(p).let { if (it >= 0) it else gaps.size.also { gaps += p } }}." else throw Problem(
+            "${p.name}, which can be anything", if (p.has == null) "call this where the type is known, and pass on the Json" else "write [${p.name}: Json] where the function declares ${p.name}",
+        )
         else -> throw Problem("something of unknown type", "write the type, as in parseJson[Order]")
     }
 
@@ -62,7 +72,7 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
             if ((prune(t.args[0]) as? TCon)?.decl !== prelude.types["String"]) throw Problem("a Map whose keys are not Strings", "use a Map with String keys, or a list of records")
             "m" + code(t.args[1])
         }
-        "Option" -> code(t.args[0]).let { if (it[0] == 'o') throw Problem("an Option in an Option, but JSON has only one null", "use one Option") else "o$it" }
+        "Option" -> code(t.args[0]).let { if (it[0] == '?') throw Problem("an Option of ${TypePrinter().show(t.args[0])}, which can be an Option itself, but JSON has only one null", "use a List, or call this where the type is known") else if (it[0] == 'o') throw Problem("an Option in an Option, but JSON has only one null", "use one Option") else "o$it" }
         "Duration" -> throw Problem("a Duration", "use an Int, such as the milliseconds that toMillis gives")
         "Bytes" -> throw Problem("Bytes", "use a String or a List[Int]")
         else -> if (t.decl.ctors.singleOrNull()?.isRecord == true) record(t) else throw Problem(article(t.decl.name), null)
@@ -86,6 +96,7 @@ class JsonShape(private val prelude: Module, private val fields: (CtorDecl) -> L
             } catch (e: Problem) {
                 throw if (" (in " in e.what) e else Problem("${e.what} (in ${c.name}.${p.name})", e.fix)
             }
+            if (c.isValue && inside[0] == '?') throw Problem("${c.name}, a value whose field can be an Option", "use a record, or call this where the type is known")
             if (c.isValue && inside[0] == 'o') throw Problem("${c.name}, a value that is an Option", "use a record, or an Option of a value")
             "${key(p.name)}:$inside"
         }).joinToString(",")

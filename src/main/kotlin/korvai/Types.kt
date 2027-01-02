@@ -8,9 +8,9 @@ class TFun(val params: List<Ty>, val result: Ty, val row: Ty) : Ty()
 
 /**
  * A type or row parameter, seen from inside the declaration that has it. A handler clause has its own for each parameter
- * of its operation, whose [declared] one is then set.
+ * of its operation, whose [declared] one is then set. [has] is what a function says about one that it writes, and null for all others, which cannot say anything.
  */
-class Rigid(val name: String, val isRow: Boolean, val declared: Rigid? = null) : Ty() {
+class Rigid(val name: String, val isRow: Boolean, val declared: Rigid? = null, val has: Set<Constraint>? = null) : Ty() {
     fun asType(): Ty = if (isRow) RExt(this, emptyList(), REmpty) else this
 }
 

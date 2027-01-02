@@ -120,14 +120,15 @@ class Parser(private val toks: List<Token>) {
             accept("fun") -> {
                 val receiver = receiver()
                 val name = lower("a function name")
-                val tps = typeParams()
+                val constraints = LinkedHashMap<String, Set<Constraint>>()
+                val tps = typeParams(constraints)
                 expect("(")
                 val params = commaList(")") { param() }
                 val result = if (accept(":")) type(allowRow = false) else null
                 val row = if (accept("/")) row() else null
                 if (at("{")) throw KorvaiError(tok.pos, "expected '=' but found '{'", "write = before the body")
                 expect("=")
-                FunDecl(name, receiver, tps, params, result, row, bodyExpr(), pos, pub)
+                FunDecl(name, receiver, tps, params, result, row, bodyExpr(), pos, pub, constraints = constraints)
             }
             accept("type") -> {
                 val name = upper("a type name")
@@ -325,9 +326,29 @@ class Parser(private val toks: List<Token>) {
         return EffectDecl(name, tps, ops, pos, pub)
     }
 
-    private fun typeParams(): List<String> =
-        if (accept("[")) commaList("]") { if (tok.type == T.UPPER || tok.type == T.LOWER) next().text else fail("expected a type parameter") }
+    /** What stands after the `:` of one goes into [constraints], which only functions have. */
+    private fun typeParams(constraints: MutableMap<String, Set<Constraint>>? = null): List<String> =
+        if (accept("[")) commaList("]") {
+            val name = if (tok.type == T.UPPER || tok.type == T.LOWER) next() else fail("expected a type parameter")
+            if (at(":")) constraints(name, constraints != null).let { constraints!![name.text] = it }
+            name.text
+        }
         else emptyList()
+
+    private fun constraints(of: Token, allowed: Boolean): Set<Constraint> {
+        val colon = next()
+        if (!allowed) throw KorvaiError(colon.pos, "only a function can say what its type parameters have", "leave this out, and write it at each function that needs it, as in fun f[${of.text}: Json](...)")
+        if (of.type == T.LOWER) throw KorvaiError(colon.pos, "'${of.text}' stands for effects, so there is nothing that it can have", "leave out what comes after '${of.text}'")
+        val out = LinkedHashSet<Constraint>()
+        do {
+            val word = tok
+            val name = upper("what '${of.text}' has")
+            val found = Constraint.entries.firstOrNull { it.word == name }
+                ?: throw KorvaiError(word.pos, "'$name' is nothing that a type parameter can have", "it can have ${Constraint.entries.joinToString { it.word }}")
+            if (!out.add(found)) throw KorvaiError(word.pos, "'$name' is there twice", "leave one out")
+        } while (accept("+"))
+        return out
+    }
 
     private fun param(): Param {
         val pos = tok.pos

@@ -186,9 +186,17 @@ object Korvai {
             if (broken) listOf("the program has errors, so this can be incomplete; korvai check shows them") else emptyList()
     }
 
+    /** Step 2 of `docs/generic-json.md` is not built: nothing passes on what a function with `[A: Json]` has to know. So that is an error, and no wrong result. */
+    fun needRunnable(module: Module) {
+        val found = inOrder(module, prelude).flatMap { it.decls }.filterIsInstance<FunDecl>().firstOrNull { it.constraints.isNotEmpty() } ?: return
+        throw CompileErrors(listOf(KorvaiError(found.pos, "${found.shown} has a type parameter with Json, which can be checked but not run yet", "pass functions that read and write the JSON, and leave out ': Json'")))
+    }
+
     /** Gets [module] ready to run, with its top-level `val`s evaluated. Only a JVM can run bytecode that is new. */
-    fun program(module: Module, host: Host = Host(), interpret: Boolean = isNative): Program =
-        if (interpret) Interpreter(module, prelude, host) else Compiled(module, prelude, host)
+    fun program(module: Module, host: Host = Host(), interpret: Boolean = isNative): Program {
+        needRunnable(module)
+        return if (interpret) Interpreter(module, prelude, host) else Compiled(module, prelude, host)
+    }
 }
 
 private const val USAGE = """usage: korvai <command> <file>
@@ -344,6 +352,7 @@ internal fun unwritable(sources: Collection<File>, out: File): String? = when {
 
 /** Compiles [module], which is called [name], in the [folder] if [options] do not say where. */
 private fun build(module: Module, options: Options, file: String, name: String, folder: File?, sources: Collection<File>): Boolean {
+    Korvai.needRunnable(module)
     if (!options.library && "main" !in module.values) {
         System.err.println("korvai: $file has no 'main' function to run")
         return false

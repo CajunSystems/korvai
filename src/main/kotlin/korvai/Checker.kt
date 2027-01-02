@@ -194,6 +194,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     }
 
     private fun rigids(names: List<String>) = names.map { Rigid(it, isRowName(it)) }
+    private fun rigids(d: FunDecl) = d.typeParams.map { Rigid(it, isRowName(it), has = d.constraints[it].orEmpty()) }
     private fun scopeOf(rs: List<Rigid>) = rs.associate { it.name to it.asType() }
 
     // ---- Declarations ----
@@ -241,7 +242,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             if (d.isPub) error(d.pos, "pub fun '${d.name}' must write its parameter types, result type and effects")
             return false
         }
-        val rs = rigids(d.typeParams)
+        val rs = rigids(d)
         val vars = scopeOf(rs)
         val before = errors.size
         val type = TFun(paramTypes(d.params, vars), convert(d.result, vars, d.pos, false), row(d.row, vars, d.pos, false))
@@ -328,7 +329,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val own = HashMap<Decl, List<Rigid>>()
         val scopes = HashMap<Decl, Map<String, Ty>>()
         for (d in group) if (d is FunDecl) {
-            own[d] = rigids(d.typeParams)
+            own[d] = rigids(d)
             val rs = scopeOf(own.getValue(d))
             scopes[d] = rs
             val row = if (d.result != null || d.row != null) row(d.row, rs, d.pos, false) else Var(true)
@@ -369,7 +370,13 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         // One can also have a parameter of another that it calls and that calls it.
         for ((d, s) in types) funs[d] = Scheme(
             own.getValue(d) + vars.filter { v -> v !in own.getValue(d) && any(s.type) { it === v || it is RExt && it.key === v } }, s.type, s.params,
-        )
+        ).also { all ->
+            // It is never worked out, so that no function needs it without saying so.
+            all.vars.firstOrNull { it !in own.getValue(d) && !it.has.isNullOrEmpty() }?.let { v ->
+                val word = v.has!!.joinToString(" + ") { it.word }
+                error(d.pos, "${(d as FunDecl).shown} needs $word for its ${v.name}, as it and another function call each other", "write its type parameters and types, as in fun ${d.name}[${v.name}: $word](...)")
+            }
+        }
     }
 
     private fun close(type: TFun, vars: MutableList<Rigid>) {
@@ -1687,6 +1694,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             val (t, map) = instantiate(vars, type)
             if (vars.isNotEmpty()) uses += Use(name, map, pos)
             compares(decl, name, vars, map, pos)
+            for (v in vars) if (Constraint.JSON in v.has.orEmpty()) current.let { by -> later += { needsJson(name, v, map.getValue(v), pos, by) } }
             if (typeArgs != null) {
                 val wanted = vars.filter { !it.isRow }
                 if (typeArgs.size != wanted.size && !(typeArgs.size == 1 && ERRORS.any { prelude.methods[it] === (target as? DeclTarget)?.decl })) error(pos, "$name takes ${wanted.size} type argument(s) but got ${typeArgs.size}")
@@ -1887,13 +1895,28 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         module.given.putIfAbsent(d, "which ${c.name} gives (${c.pos.file}:${c.pos.line})")
     }
 
+    /** For a use of the function [name] in [by], whose type parameter [v] says that it has JSON, and is a [t] here. */
+    private fun needsJson(name: String, v: Rigid, t: Ty, pos: Pos, by: Decl) {
+        val shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }
+        try {
+            shape.of(t)
+            module.uses.getValue(by) += shape.checks
+        } catch (p: JsonShape.Problem) {
+            val type = prune(t)
+            val example = "write it, as in $name[${if (v.name == "Order") "Item" else "Order"}](...)"
+            if (type is Var) error(pos, "$name needs a type that is known here for its ${v.name}", example)
+            else error(pos, "$name needs JSON for its ${v.name}, but ${if (type is Rigid) p.what.replaceFirst(", which", "") else "${TypePrinter().show(type)} has none: it is or contains ${p.what}"}", if (any(type) { it is Var }) example else p.fix)
+        }
+    }
+
     /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. */
     private fun shape(e: Select, t: Ty) {
         try {
             val shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }
             val text = if (e.name == "toRecord") shape.ofTexts(t) else shape.of(t)
             e.shape = text
-            if (e.name != "toJson") lastly += { e.shape = text + OF + (idOf(con("Invalid", t)) as InvalidId).name }
+            // With gaps, the name has some too.
+            if (e.name != "toJson" && shape.gaps.isEmpty()) lastly += { e.shape = text + OF + (idOf(con("Invalid", t)) as InvalidId).name }
             if (e.name != "toJson") e.checks = shape.checks
         } catch (p: JsonShape.Problem) {
             val type = prune(t)
@@ -1903,7 +1926,11 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 else -> if (e.name == "toRecord") "${TypePrinter().show(t)} cannot be made from texts: it is or contains ${p.what}"
                 else "${TypePrinter().show(t)} has no JSON: it is or contains ${p.what}"
             }
-            error(e.pos, message, if (type is Var && e.name == "toRecord") "write the type, as in toRecord[Order]()" else p.fix)
+            error(e.pos, message, when {
+                type is Var && e.name == "toRecord" -> "write the type, as in toRecord[Order]()"
+                type is Var && e.name == "toJson" -> "write the type of this value, or [A: Json] and x: A if it can be any that has JSON"
+                else -> p.fix
+            })
         }
     }
 
