@@ -73,13 +73,19 @@ To update, run the line that [installed it](https://cajunsystems.github.io/korva
 **What can stop working:** a program with two handlers around each other that change the same `var`, if a clause of the inner one waits for a fiber that needs the outer one. It hangs now. Before, it could lose changes to the `var`. It always hung with the two handlers the other way round. `Runtime.deterministic(1).run { ... }` around such a program says `deadlock`, and where. Wait for the fiber in the body, and not in the clause:
 
 ```korvai
-var steps = 0
-handle {
-  handle {
-    // Before: scope { note(fork { take() }) }, and the clause of note called join
-    scope { note(join(fork { take() })) }
-  } with Audit { note(paid) -> { steps = steps + 1; resume(paid) } }
-} with Bank { take() -> { steps = steps + 1; resume(7) } }
+effect Bank { take(): Int }
+effect Audit { note(paid: Int): Int }
+
+fun main() = {
+  var steps = 0
+  val paid = handle {
+    handle {
+      // Before: scope { note(fork { take() }) }, and the clause of note called join
+      scope { note(join(fork { take() })) }
+    } with Audit { note(paid) -> { steps = steps + 1; resume(paid) } }
+  } with Bank { take() -> { steps = steps + 1; resume(7) } }
+  println("${paid} ${steps}")
+}
 ```
 
 **What is new:**
