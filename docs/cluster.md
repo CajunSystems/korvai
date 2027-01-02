@@ -120,7 +120,7 @@ Each change to Korvai is tried with just this description in a real cluster, [`k
 | A rolling deploy replaces it | The cluster stays one, and what the old pod led moves to another one |
 | In a `StatefulSet`, a new one comes with its name | They take it as a new node: an old `Ref` does not reach it |
 
-A pod that is asked to end says goodbye to the others, but its `finally` blocks do not run, except in a program that [serves HTTP](http.md): there `serve` returns, and `main` goes on.
+A pod that is asked to end says goodbye to the others, but its `finally` blocks do not run, except in a program that [serves HTTP](https://github.com/CajunSystems/korvai/blob/main/docs/http.md#a-server): there `serve` returns, and `main` goes on.
 
 ### Looking at a cluster
 
