@@ -1,11 +1,15 @@
 package korvai
 
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import org.junit.jupiter.api.Tag
 
-/** `[A: Json]`, see `docs/generic-json.md`. So far only what the checker says about it. */
+/** `[A: Json]`, see `docs/generic-json.md`. */
 class GenericJsonTest : KorvaiTest() {
     private val step = """
         record Order(id: Int)
@@ -131,8 +135,287 @@ class GenericJsonTest : KorvaiTest() {
     }
 
     @Test
-    fun `a program with one does not run yet, and says so`() {
-        val module = right("fun main() = println(same(1).toString)")
-        for (interpret in listOf(true, false)) assertContains(assertFailsWith<CompileErrors> { Korvai.program(module, interpret = interpret) }.message!!, "'step' has a type parameter with Json, which can be checked but not run yet")
+    fun `main cannot have one`() = assertEquals(
+        "'main' cannot say what its type parameters have, as nobody calls it with a type" to "leave them out", wrong("fun main[A: Json]() = ()", ""),
+    )
+
+    @Test
+    fun `a function that calls another that calls it`() {
+        // It needs the JSON of an A, but nothing in its type says so.
+        assertEquals(
+            "'q' needs Json for its A, as it and another function call each other" to "write its type parameters and types, as in fun q[A: Json](...)",
+            wrong("fun p[A: Json](n: Int) = if n == 0 { 0 } else { q(n) }\nfun q(n) = p(n - 1)"),
+        )
+    }
+
+    // ---- What it does ----
+
+    private val shown = "fun shown[A: Json](x: A): String = x.toJson.toText\n"
+
+    private fun does(body: String, decls: String = "") = main(body, step + shown + decls.trimIndent())
+
+    @Test
+    fun `a step is done once`() = assertEquals(
+        "buying\nOrder(7)\nOrder(7)\n[Some(1), None]\n[Some(1), None]",
+        does(
+            """
+            journaled {
+              handle {
+                println(step("order") { println("buying"); Order(7) }.toString)
+                println(step("order") { println("buying again"); Order(8) }.toString)
+                println(step[List[Option[Int]]]("list") { [Some(1), None] }.toString)
+                println(step[List[Option[Int]]]("list") { [None] }.toString)
+              } with e: Invalid[Order] -> println("no order")
+                with e: Invalid[List[Option[Int]]] -> println("no list")
+            }
+            """,
+            """
+            fun journaled[e](body: () -> Unit / {Journal | e}): Unit / e = {
+              var kept: Map[String, String] = emptyMap()
+              handle body() with Journal {
+                look(key) -> resume(kept.get(key))
+                note(key, text) -> { kept = kept.put(key, text); resume(()) }
+              }
+            }
+            """,
+        ),
+    )
+
+    @Test
+    fun `it is passed on`() = assertEquals(
+        """[{"id":1}] {"items":[{"id":1}]} {"a":[{"items":[{"id":1}]}]}""",
+        does(
+            "println(three(Order(1)))",
+            """
+            record Page[A](items: List[A])
+            fun page[A: Json](x: A): String = shown(Page([x]))
+            fun deep[A: Json](x: A): String = shown(emptyMap().put("a", [x]))
+            fun three[B: Json](x: B): String = shown([x]) + " " + page(x) + " " + deep(Page([x]))
+            """,
+        ),
+    )
+
+    @Test
+    fun `each type parameter has its own`() = assertEquals(
+        """1 "a" | {"id":1} [2] | [2] {"id":1}""",
+        does(
+            """println(both(1, "a") + " | " + both(Order(1), [2]) + " | " + swapped(Order(1), [2]))""",
+            """
+            fun both[A: Json, x, B: Json](a: A, b: B): String = shown(a) + " " + shown(b)
+            fun swapped[A: Json, B: Json](a: A, b: B): String = both(b, a)
+            """,
+        ),
+    )
+
+    @Test
+    fun `a function as a value knows it`() = assertEquals(
+        "1 \"a\"\n{\"id\":1} {\"id\":2}\n[1] [2]\n{\"id\":3}",
+        does(
+            """
+            val f = shown
+            val g = shown
+            println(f(1) + " " + g("a"))
+            println([Order(1), Order(2)].map(shown).join(" "))
+            println(all([1, 2]).join(" "))
+            println(later(Order(3))())
+            """,
+            """
+            fun all[A: Json](xs: List[A]): List[String] = { val one = wrapped; xs.map { x -> one(x) } }
+            fun wrapped[A: Json](x: A): String = shown([x])
+            fun later[A: Json](x: A): () -> String = ({ [1].map { _ -> shown(x) }.join })
+            """,
+        ),
+    )
+
+    @Test
+    fun `defaults of parameters know it`() = assertEquals(
+        "{\"id\":1}!{\"id\":1}?\nb{\"id\":2}?\n1!c\n[2].",
+        does(
+            """
+            println(f(Order(1)))
+            println(f(Order(2), a = "b"))
+            println(f(1, b = "c"))
+            println([2].g())
+            """,
+            """
+            fun f[A: Json](x: A, a: String = shown(x) + "!", b: String = x.toJson.toText + "?"): String = a + b
+            fun g[A: Json](x: A, end: String = "."): String = shown(x) + end
+            """,
+        ),
+    )
+
+    @Test
+    fun `the error says of what`() = assertEquals(
+        "[1]: expected an object for Order, found 2\nid: this is missing\nexpected Int, found \"a\"",
+        does(
+            """
+            handle { many("[{\"id\":1},2]", Order(1)); () } with e: Invalid[List[Order]] -> println(e.message)
+              with e: Invalid[Order] -> println("the wrong one")
+            handle { one("{}", Order(1)); () } with e: Invalid[Order] -> println(e.message)
+            handle { one("\"a\"", 1); () } with e: Invalid[Any] -> println(e.message)
+            """,
+            """
+            fun many[A: Json](text: String, x: A): List[A] / {Fail[Invalid[List[A]] | Invalid[Order]]} = text.parseJson[List[A]]
+            fun one[A: Json](text: String, x: A): A / {Fail[Invalid[A]]} = text.parseJson[A]
+            """,
+        ),
+    )
+
+    @Test
+    fun `the rules of both are asked`() = assertEquals(
+        "1\nitems[1]: does not meet n > 0\ndoes not meet items.size < 3\nno: does not meet n < 9",
+        does(
+            """
+            println(size("{\"items\":[1],\"no\":1}", Positive(1)))
+            println(size("{\"items\":[1,-2],\"no\":1}", Positive(1)))
+            println(size("{\"items\":[1,2,3],\"no\":1}", Positive(1)))
+            println(size("{\"items\":[1],\"no\":10}", Positive(1)))
+            """,
+            """
+            value Positive(n: Int) where n > 0
+            value Small(n: Int) where n < 9
+            record Few[A](items: List[A], no: Small) where items.size < 3
+            fun size[A: Json](text: String, x: A): String = recover({ text.parseJson[Few[A]].items.size.toString }) { e -> e.message }
+            """,
+        ),
+    )
+
+    @Test
+    fun `an A that is an Option can be missing`() = assertEquals(
+        """{} {"x":1} None Some(1)""",
+        does(
+            """
+            val none: Option[Int] = None
+            println(shown(Box(none)) + " " + boxed(Some(1)) + " " + back("{}", none) + " " + back("{\"x\":1}", none))
+            """,
+            """
+            record Box[A](x: A)
+            fun boxed[A: Json](x: A): String = Box(x).toJson.toText
+            fun back[A: Json](text: String, or: A): String = recover({ "${'$'}{text.parseJson[Box[A]].x}" }) { e -> e.message }
+            """,
+        ),
+    )
+
+    @Test
+    fun `in lambdas, handlers, fibers and tail calls`() = assertEquals(
+        "[1]\n[\"{\\\"id\\\":1}\",\"{\\\"id\\\":2}\"]\n100000 {\"id\":5}\n[[[1]]]",
+        does(
+            """
+            println(handled([1]))
+            println(shown(scope { [Order(1), Order(2)].map { o -> fork { Clock.sleep(1.millis); shown(o) } }.map { t -> t.join() } }))
+            println(loop(Order(5), 100000))
+            println(nested(1, 3))
+            """,
+            """
+            effect Ask { ask(): Int }
+            fun handled[A: Json](x: A): String = handle { ask(); "no" } with Ask { ask() -> shown(x) }
+            fun loop[A: Json](x: A, n: Int, from: Int = n): String = if n == 0 { "${'$'}{from} ${'$'}{shown(x)}" } else { loop(x, n - 1, from) }
+            fun nested[A: Json](x: A, n: Int): String = if n == 0 { shown(x) } else { nested([x], n - 1) }
+            """,
+        ),
+    )
+
+    @Test
+    fun `errors of what is passed in go past its handlers`() = assertEquals(
+        "42\n43\nOrder(2)\npast\n{\"id\":3}[{\"id\":1},{\"id\":3}]",
+        does(
+            """
+            fresh {
+              val a = handle safe("a", 0, { fail(Oops("x")); 1 }) with e: Oops -> 42
+              println("${'$'}{a}")
+              val b = handle safe("b", 0, { "zz".parseJson[Int] }) with e: Invalid[Int] -> 43
+              println("${'$'}{b}")
+              println("${'$'}{safe("b", Order(1), { Order(2) })}")
+            }
+            println(handle quiet(Order(1), { if 1 == 1 { fail(Oops("y")) }; Order(3) }) with e: Oops -> "past")
+            println(quiet(Order(1)) { Order(3) })
+            """,
+            """
+            type Oops = Oops(s: String)
+            effect Ask { ask(): Int }
+            fun fresh[e](body: () -> Unit / {Journal | e}): Unit / e = handle body() with Journal { look(_) -> resume(None); note(_, _) -> resume(()) }
+            fun safe[A: Json, e](key: String, or: A, body: () -> A / e): A / {Journal | e} = recover({ step(key, body) }) { _: Invalid[Any] -> or }
+            fun quiet[A: Json, e](x: A, body: () -> A / e): String / e = handle { ask(); val y = body(); y.shown() + [x, y].toJson.toText } with Ask { ask() -> resume(1) }
+            """,
+        ),
+    )
+
+    @Test
+    fun `a type that gets larger and larger`() {
+        // Each call has a description of its own. What is wrong in there can still be said, and the name can be as deep.
+        val decls = """
+            fun down[A: Json](x: A, n: Int): String = if n == 0 { recover({ "1".parseJson[A]; "read" }) { e -> e.message } } else { down([x], n - 1) }
+        """
+        assertEquals("expected a list, found 1", does("println(down(1, 20000))", decls))
+    }
+
+    @Test
+    fun `functions whose types are worked out`() = assertEquals(
+        "1 1 1\n{\"id\":1}{\"id\":1}",
+        does(
+            """
+            println(f(1, 3).trim)
+            println(twice(Order(1)))
+            """,
+            """
+            fun f[A: Json](x: A, n: Int) = if n == 0 { "" } else { x.toJson.toText + " " + f(x, n - 1) }
+            fun twice[A: Json](x: A) = shown(x) + x.toJson.toText
+            """,
+        ),
+    )
+
+    @Test
+    fun `a function of another module`() {
+        val store = """
+            value Id(n: Int) where n > 0
+            pub fun same[A: Json](x: A, text: String = x.toJson.toText): String = recover({ text.parseJson[A]; text + Id(x.toJson.toText.size).n.toString }) { e: Invalid[Any] -> e.message }
+        """.trimIndent()
+        val module = Korvai.load("main.krv", "import store.{same}\nvalue Even(n: Int) where n % 2 == 0\nfun main() = { println(same([1])); println(same(Even(2), \"3\")); println([5].map { n -> same(n) }.join) }") { path -> if (path == listOf("store")) "store.krv" to store else null }
+        assertEquals("[1]3\ndoes not meet n % 2 == 0\n51", printed(module))
+    }
+
+    private fun printed(module: Module): String {
+        val out = ByteArrayOutputStream()
+        program(module, Host(PrintStream(out), PrintStream(out))).runMain()
+        return out.toString().trimEnd()
+    }
+
+    /** A random type with a value of it. */
+    private class Sample(val type: String, val value: String)
+
+    private fun any(random: Random, depth: Int): Sample = when (random.nextInt(if (depth == 0) 5 else 11)) {
+        0 -> Sample("Int", "${random.nextInt(100)}")
+        1 -> Sample("String", "\"${listOf("", "a", "\\\"", "é").random(random)}\"")
+        2 -> Sample("Boolean", "${random.nextBoolean()}")
+        3 -> Sample("Order", "Order(${random.nextInt(9)})")
+        4 -> Sample("Id", "Id(${1 + random.nextInt(9)})")
+        5, 6 -> any(random, depth - 1).let { Sample("List[${it.type}]", "[${List(1 + random.nextInt(2)) { _ -> it.value }.joinToString()}]") }
+        7 -> any(random, depth - 1).let { Sample("Map[String, ${it.type}]", "emptyMap().put(\"k\", ${it.value})") }
+        8 -> any(random, depth - 1).let { if (it.type.startsWith("Option")) it else Sample("Option[${it.type}]", "Some(${it.value})") }
+        9 -> any(random, depth - 1).let { Sample("Box[${it.type}]", "Box(${it.value}, [${it.value}])") }
+        else -> any(random, depth - 1).let { a -> any(random, depth - 1).let { b -> Sample("Pair[${a.type}, ${b.type}]", "Pair(${a.value}, ${b.value})") } }
+    }
+
+    @Test @Tag(RANDOM)
+    fun `it is the same as without a type parameter`() = forSeeds(20) { seed ->
+        val random = Random(seed)
+        val cases = List(8) { any(random, 3) }
+        // What a generic function does with a T is what one just for that does.
+        fun body(t: String, x: String) = "told({ $x.toJson.toText }) + told({ text.parseJson[$t].toString }) + told({ text.parseJson[List[$t]].toString }) + told({ text.parseJson[Box[$t]].toString }) + told({ Pair($x, [$x]).toJson.toText }) + told({ Box($x, []).toJson.to[Pair[$t, Json]]().toString })"
+        val source = """
+            value Id(n: Int) where n > 0
+            record Order(id: Int)
+            record Box[A](x: A, xs: List[A]) where xs.size < 2
+            record Pair[A, B](a: A, b: B)
+            fun told[e](f: () -> String / {Fail[Invalid[Any]] | e}): String / e = recover(f) { e -> e.toString + e.message }
+            fun generic[A: Json](x: A, text: String): String = ${body("A", "x")}
+            ${cases.withIndex().joinToString("\n") { (i, c) -> "fun f$i(x: ${c.type}, text: String): String = ${body(c.type, "x")}" }}
+            fun texts[A: Json](x: A): List[String] = [x.toJson.toText, [x].toJson.toText, "{\"x\":" + x.toJson.toText + ",\"xs\":[1,-1]}", "{\"x\":{},\"xs\":[]}", "{}", "[[], {\"id\":0}, 0, null]", "0"]
+            fun main() = {
+              ${cases.withIndex().joinToString("\n") { (i, c) -> "recover({ val x: ${c.type} = ${c.value}; texts(x).forEach { t -> if generic(x, t) != f$i(x, t) { println(\"$i \" + generic(x, t) + \" / \" + f$i(x, t)) } } }) { _ -> println(\"not valid\") }" }}
+              println("done")
+            }
+        """.trimIndent()
+        assertEquals("done", run(source), "seed $seed: $source")
     }
 }

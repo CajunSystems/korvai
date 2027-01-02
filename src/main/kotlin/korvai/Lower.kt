@@ -70,8 +70,8 @@ class Lower(private val module: Module) {
         val owner = module.name
         for (d in module.decls) when (d) {
             is FunDecl -> {
-                if (d.body != null) funs[d] = IrFun(owner, if (d.receiver == null) d.name else "${d.receiver}\$${d.name}", emptyList(), d.params.zip(d.signature.params) { p, t -> Local(p.name, kind(t)) }, kind(d.signature.result), d.pos).also { it.mayPause = pauses(d.signature.row) }
-                declareDefaults(d.name, d.params, d.signature.params)
+                if (d.body != null) funs[d] = IrFun(owner, if (d.receiver == null) d.name else "${d.receiver}\$${d.name}", emptyList(), d.params.zip(d.signature.params) { p, t -> Local(p.name, kind(t)) } + d.described.map { Local(it, Kind.REF) }, kind(d.signature.result), d.pos).also { it.mayPause = pauses(d.signature.row) }
+                declareDefaults(d.name, d.params, d.signature.params, d.described)
             }
             is TypeDecl -> d.ctors.forEach { declareDefaults(it.name, it.params, null) }
             is EffectDecl -> d.ops.forEach { declareDefaults("${d.name}\$${it.name}", it.params, null) }
@@ -104,10 +104,10 @@ class Lower(private val module: Module) {
         functions += f
     }
 
-    private fun declareDefaults(name: String, ps: List<Param>, types: List<Ty>?) = ps.forEachIndexed { i, p ->
+    private fun declareDefaults(name: String, ps: List<Param>, types: List<Ty>?, described: List<String> = emptyList()) = ps.forEachIndexed { i, p ->
         if (p.default != null) defaults[p] = IrFun(
             module.name, "$name\$default\$${p.name}", emptyList(),
-            ps.take(i).mapIndexed { j, q -> Local(q.name, kind(types?.get(j))) }, kind(p.default!!.ty), p.pos,
+            ps.take(i).mapIndexed { j, q -> Local(q.name, kind(types?.get(j))) } + described.map { Local(it, Kind.REF) }, kind(p.default!!.ty), p.pos,
         ).also { it.mayPause = true }
     }
 
@@ -182,6 +182,30 @@ class Lower(private val module: Module) {
 
     fun value(d: FunDecl) = value(irFun(d))
 
+    /** The function [d] as a value that knows what is [passed] on. */
+    private fun value(d: FunDecl, passed: List<Described>, pos: Pos): Ir {
+        if (passed.isEmpty()) return value(irFun(d))
+        val known = d.described.map { Local(it, Kind.REF) }
+        val captures = d.described.map { Local(it, Kind.REF) }
+        val ps = List(d.params.size) { Local("p$it", Kind.REF) }
+        val f = IrFun(module.name, "${d.name}\$fn${lambdas++}", captures, ps, Kind.REF, pos).also {
+            it.isLambda = true
+            it.bounces = true
+            it.mayPause = true
+            it.body = ICall(irFun(d), (ps + captures).map(::IGet), pos)
+            it.pausable = it.pausesAt(it.body)
+            functions += it
+        }
+        return IBlock(known.zip(passed) { l, p -> ILet(l, described(p, pos)) }, ILambda(f, known))
+    }
+
+    private fun described(d: Described, pos: Pos): Ir {
+        val gaps = d.gaps.map { IGet(fn.find(it)!!) }
+        if (d.isPassedOn) return gaps[0]
+        if (gaps.isEmpty() && d.checks.isEmpty()) return IConst(d.text)
+        return ICallNative("describe", listOf(IConst(d.text), IListOf(d.checks.map { value(irFun(it)) }), IListOf(d.name.map(::IConst))) + gaps, pos, false)
+    }
+
     private fun extern(d: FunDecl, args: List<Ir>, pos: Pos): Ir {
         return if (d.java == null) ICallNative(d.fullName, args, pos, pauses(d.signature.row) || d.fullName in RUNS) else ICallJava(d.java.call, args, pos)
     }
@@ -198,10 +222,10 @@ class Lower(private val module: Module) {
     private fun itself(e: Expr): Ir = when (e) {
         is Itself -> itself(e.of)
         is Lit -> IConst(e.value)
-        is Name -> value(e.target!!, e.name, e.pos)
+        is Name -> value(e.target!!, e.name, e.pos, e.passed)
         is Call -> call(e)
         is Select -> when (val m = e.member) {
-            null -> value(e.resolved!!, e.name, e.pos)
+            null -> value(e.resolved!!, e.name, e.pos, e.passed)
             is FieldMember -> IField(expr(e.target!!), m.ctor, home(m.ctor).name, m.index)
             is FunMember -> callKnown(m.target, listOf(expr(e.target!!)), null, true, e.name, e.pos, shapeOf(e))
             is CopyMember -> error("unreachable")
@@ -218,7 +242,7 @@ class Lower(private val module: Module) {
         is Handle -> handle(e)
     }
 
-    private fun shapeOf(e: Select) = listOfNotNull(e.shape?.let(::IConst), e.checks.takeIf { it.isNotEmpty() }?.let { fs -> IListOf(fs.map { value(irFun(it)) }) })
+    private fun shapeOf(e: Select) = listOfNotNull(e.shape?.let(::IConst), e.checks.takeIf { it.isNotEmpty() }?.let { fs -> IListOf(fs.map { value(irFun(it)) }) }) + e.passed.map { described(it, e.pos) }
 
     private fun list(e: ListExpr): Ir {
         // Each call that pauses has code that saves all items before it. Whether this is part of a recursion is not known yet.
@@ -239,11 +263,11 @@ class Lower(private val module: Module) {
         else -> false
     }
 
-    private fun value(t: Target, name: String, pos: Pos): Ir = when (t) {
+    private fun value(t: Target, name: String, pos: Pos, passed: List<Described> = emptyList()): Ir = when (t) {
         LocalTarget -> IGet(fn.find(name)!!)
         is OpTarget -> bridge(t.op, t.op.name, t.op.params.size, pos) { perform(t.op, it, pos) }
         is DeclTarget -> when (val d = t.decl) {
-            is FunDecl -> if (d.body == null) bridge(d, d.name, d.params.size, pos) { extern(d, it, pos) } else value(irFun(d))
+            is FunDecl -> if (d.body == null) bridge(d, d.name, d.params.size, pos) { extern(d, it, pos) } else value(d, passed, pos)
             is CtorDecl -> if (d.params.isEmpty()) INew(d, home(d).name, emptyList())
             else bridge(d, d.name, d.params.size, pos) { INew(d, home(d).name, it) }
             else -> IGlobal(d as ValDecl, home(d).name)
@@ -258,7 +282,7 @@ class Lower(private val module: Module) {
             f.typeTag?.takeIf { f.entryName == null }?.let { return IActorName(args[0], it) }
         }
         val target = if (f is Name) f.target else if (f is Select && f.target == null) f.resolved else null
-        if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos, (f as? Name)?.entryName?.let { listOf(IConst(it), IConst(f.typeTag!!)) }.orEmpty())
+        if (target != null) return callKnown(target, args, e.slots, false, (f as? Name)?.name ?: (f as Select).name, e.pos, (f as? Name)?.entryName?.let { listOf(IConst(it), IConst(f.typeTag!!)) } ?: ((f as? Name)?.passed ?: (f as Select).passed).map { described(it, e.pos) })
         if (f is Select) (f.member as? CopyMember)?.let { return copy(it, expr(f.target!!), args, e.pos) }
         if (f is Select) (f.member as? FunMember)?.let { return callKnown(it.target, listOf(expr(f.target!!)) + args, e.slots, true, f.name, e.pos, shapeOf(f)) }
         return ICallValue(expr(f), args, e.pos)
@@ -281,16 +305,16 @@ class Lower(private val module: Module) {
             is OpTarget -> t.op.params
             is DeclTarget -> (t.decl as? FunDecl)?.params ?: (t.decl as? CtorDecl)?.params
         }
-        fun make(args: List<Ir>): Ir = when (t) {
+        fun make(args: List<Ir>, extra: List<Ir>): Ir = when (t) {
             LocalTarget -> error("unreachable")
             is OpTarget -> perform(t.op, args, pos)
             is DeclTarget -> when (val d = t.decl) {
-                is FunDecl -> if (d.body == null) extern(d, args + extra, pos) else ICall(irFun(d), args, pos)
+                is FunDecl -> if (d.body == null) extern(d, args + extra, pos) else ICall(irFun(d), args + extra, pos)
                 else -> INew(d as CtorDecl, home(d).name, args)
             }
         }
         if (params == null) return ICallValue(value(t, name, pos), args, pos)
-        if (slots == null && args.size == params.size) return make(args)
+        if (slots == null && args.size == params.size) return make(args, extra)
 
         // Arguments are evaluated as written, then the defaults, which may use the parameters before them.
         val home = home(if (t is OpTarget) t.op.effect else (t as DeclTarget).decl)
@@ -301,13 +325,15 @@ class Lower(private val module: Module) {
             val at = if (i < offset || slots == null) i else slots[i - offset] + offset
             given[at] = Local(params[at].name, kindOf(a)).also { stmts += ILet(it, a) }
         }
+        // They know about JSON what the function does.
+        val described = ((t as? DeclTarget)?.decl as? FunDecl)?.described.orEmpty().zip(extra) { name, x -> Local(name, Kind.REF).also { stmts += ILet(it, x) } }.map(::IGet)
         params.forEachIndexed { i, p ->
             if (given[i] == null) {
                 val f = default(p, home)
-                given[i] = Local(p.name, f.result).also { l -> stmts += ILet(l, ICall(f, given.take(i).map { IGet(it!!) }, pos)) }
+                given[i] = Local(p.name, f.result).also { l -> stmts += ILet(l, ICall(f, given.take(i).map { IGet(it!!) } + described, pos)) }
             }
         }
-        return IBlock(stmts, make(given.map { IGet(it!!) }))
+        return IBlock(stmts, make(given.map { IGet(it!!) }, described.ifEmpty { extra }))
     }
 
     private fun kindOf(e: Ir): Kind = when (e) {

@@ -52,6 +52,9 @@ class FunDecl(
     /** Set for the [CtorDecl.check] and [CtorDecl.make] of a constructor with rules. */
     var ruled: CtorDecl? = null
 
+    /** The variables with what it gets about its type parameters with `Json`. They come after its parameters. */
+    val described = typeParams.filter { Constraint.JSON in constraints[it].orEmpty() }.map(Described::variable)
+
     /** What errors call it. */
     val shown get() = ruled?.let { if (it.check === this) "a rule of ${it.name}" else "'${it.name}'" } ?: "'$name'"
 
@@ -162,12 +165,39 @@ data object LocalTarget : Target
 class DeclTarget(val decl: Decl) : Target
 class OpTarget(val op: OpDecl) : Target
 
+/**
+ * What is known at some place about the JSON of a type. A function gets one for each of its type parameters with `Json`, after all other
+ * arguments. The [Checker] fills it in once it knows the type.
+ */
+class Described {
+    /** That of the [JsonShape], and if there are no [gaps], after [OF] the name that the type has in an `Invalid`. */
+    lateinit var text: String
+    var checks = emptyList<FunDecl>()
+
+    /** The variables with what the function around this place got. The [text] has a number for each. */
+    var gaps = emptyList<String>()
+
+    /** If there are [gaps], the name in pieces, where a number stands for that of what is in the gap. */
+    var name = emptyList<Any>()
+
+    /** Whether it is nothing but what the function around this place got. */
+    val isPassedOn get() = text == "?0."
+
+    companion object {
+        /** The variable with what a function got for its type parameter [p]. No program can write it. */
+        fun variable(p: String) = "the JSON of $p"
+    }
+}
+
 class Name(val name: String, override val pos: Pos) : Expr() {
     var typeArgs: List<TypeExpr>? = null
     var target: Target? = null
 
     /** What the type and row parameters of [target] stand for here; filled in by the [Checker]. */
     var vars: Map<Rigid, Ty>? = null
+
+    /** What [target] needs to know about JSON, as arguments after all others. */
+    var passed = emptyList<Described>()
 
     /** For a call of `actorName[M]`, identifies the structure of `M`, and for `entry`, of its argument and messages. */
     var typeTag: String? = null
@@ -198,6 +228,9 @@ class Select(var target: Expr?, val name: String, override val pos: Pos) : Expr(
     /** The same as for a [Name]. */
     var vars: Map<Rigid, Ty>? = null
     var member: Member? = null
+
+    /** The same as for a [Name], and for a method that reads or makes JSON, what [shape] and [checks] are if the type has type parameters in it. */
+    var passed = emptyList<Described>()
 
     /** For a method that reads or makes JSON, the [JsonShape] of the type that it does this for. It is one more argument. */
     var shape: String? = null

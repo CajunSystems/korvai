@@ -87,6 +87,29 @@ class InvalidId(val of: Any, val text: String) {
         else -> error("$text depends on a type parameter")
     }
 
+    /** The [name] in pieces, where a number stands for that of one of the [gaps]. */
+    fun pieces(gaps: List<Rigid>): List<Any> {
+        val out = ArrayList<Any>()
+        val text = StringBuilder()
+        fun visit(x: Any?) {
+            when (x) {
+                is Rigid -> {
+                    out += text.toString()
+                    text.clear()
+                    out += gaps.indexOf(x).toLong()
+                }
+                is List<*> -> {
+                    text.append((x[0] as? TypeDecl)?.id.orEmpty()).append('(')
+                    x.drop(1).forEachIndexed { i, a -> if (i > 0) text.append(','); visit(a) }
+                    text.append(')')
+                }
+                else -> text.append(name(x))
+            }
+        }
+        visit(of)
+        return out + text.toString()
+    }
+
     /** What [typeId] gives for it. */
     val id get() = "$INVALID[$name]"
 

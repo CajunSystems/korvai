@@ -1,6 +1,6 @@
 # JSON in generic functions
 
-A design. [Step 1](#steps) is built: `korvai check` knows `[A: Json]`, but a program with it does not run yet and says so. [`json.md`](json.md) has how JSON works now.
+[Steps 1 and 2](#steps) are built: programs can use `[A: Json]`. [`json.md`](json.md) has how JSON works otherwise.
 
 ## The problem
 
@@ -52,7 +52,11 @@ There is one new thing to learn: **`A: Json` means that whoever calls this has t
 - **It is written, and never worked out.** Otherwise a `toJson` in the body of a function would break those that call it, and nothing in its type would say why. The error for a missing one has the `fix`.
 - **Only functions have it.** A record does not need it, as `Box[A]` has JSON where `A` has. For operations of an effect see [below](#not-in-the-first-version).
 - **`Json` is the first of these constraints,** and so far the only one. Korvai has a list of them, and [more can follow](#more-constraints). One can have several: `[A: Json + Ordered]`.
-- **They are names of their own kind,** and no type is looked up for one. A program with a type `Json` of its own loses nothing.
+- **They are names of their own kind,** and no type is looked up for one. They are no keywords either: they only mean something after the `:`, so a program with a type `Json` of its own loses nothing.
+- **`Json` means both, reading and writing.** One check answers both, so each type that can be written can be read back, and there is no need for two names. Only some values cannot be written: a `NaN` or `Infinity` in a
+  `Double` is a panic, as always.
+- **It belongs to the type of the function,** as its effects do. Whoever reads `fun step[A: Json, e](...)` sees what it needs.
+- **Only types have constraints,** and effects such as `e` have none. So `[e: ...]` stays free.
 - **Adding it to a `pub` function breaks callers,** taking it away does not. So for a library it belongs in the list of what changed, as a new effect in a row does.
 
 ## Is this a type class?
@@ -61,7 +65,7 @@ It looks like one where it is used. `fun step[A: Json, e](...)` is what Haskell 
 
 - **No instances.** The compiler knows which types have JSON by what they are made of, as today. Nobody declares it, so there is no question of where that may be, or which one counts.
 - **It is written, and never worked out,** see above. Haskell finds it in the body.
-- **Programs cannot add a constraint.** Then they would be type classes. The syntax leaves room for that, but it is a decision of its own, for when a program needs it.
+- **Programs cannot add a constraint,** the compiler knows all that there are. With their own these would be interfaces, a much larger step that needs a design of its own. The syntax leaves room for it.
 
 It is no upper bound, as in Kotlin: `A: Json` never says that an `A` is a `Json`.
 
@@ -92,7 +96,7 @@ Both only need the checker, as far as is known, and nothing at run time.
 | **The caller's `x: Invalid[Order] -> ...`** | Has to get what `parseJson[A]` failed with inside `step`. So the name of `A` goes along with the description. For `List[A]` it is made of that of `A` |
 | **Rules on `Order`** | Checked when `step` reads one. What checks them goes along too |
 | **Two records, each with rules, in one `Pair[A, B]`** | Each comes with its own checks. Now they are counted through for each call, so this is the easiest thing to get wrong |
-| **A function that calls itself with a `List[A]`** | Each call makes a larger description. That is right, and must not stay in memory for ever: `Jsons.shapes` keeps all that it has seen |
+| **A function that calls itself with a `List[A]`** | Each call makes a larger description. That is right, and it must not stay in memory for ever. Only the texts in the program do, see below |
 | **The default of a parameter,** `text: String = x.toJson.toText` | Worked out at the call, so the description has to be there before the defaults |
 | **A loop by a tail call** | Stays one, and the description is the same each time round |
 | **`[e: Json]` for a row** | An error |
@@ -102,14 +106,14 @@ Both only need the checker, as far as is known, and nothing at run time.
 
 ## How it works
 
-Now each call of `toJson` and the like has a hidden argument: a text such as `lr0.;Order,Order,id:i`, and a list of what checks the rules.
+Each call of `toJson` and the like has a hidden argument: a text such as `lr0.;Order,Order,id:i`, and a list of what checks the rules.
 **The same goes to every function with an `[A: Json]`, as a hidden parameter after all others.** There is still no code for each type and no reflection.
 
 - **The checker** knows at each call what `A` stands for (`Callee.vars`), and when that is settled. It has to ask `JsonShape` for these as well, and to remember which hidden arguments a call has.
 - **`JsonShape`** gives a text with a gap where there is a type parameter that has `Json`. Without gaps it is a constant, as now, so what works today costs what it costs today.
-- **At run time** the gaps are filled with the descriptions that the function got. The text numbers its records and checks, so two texts cannot just be put together. The description becomes a value: the shape,
-  its checks and the name for `Invalid`. Only those without gaps are kept for ever.
-- **Both engines** pass arguments for functions of the program. Now only built-in ones can have hidden ones: `callKnown` in `Lower` ignores them for all others, and the interpreter adds them only for methods.
+- **At run time** a description is a value, `Jsons.Description`: the text, its checks, the name for `Invalid`, and what the function got for the gaps. Nothing is put together: who reads or writes and comes to a gap goes on with
+  the description that is for it, and with its checks. So a `List[A]` costs one small object, however large the `A`, and what is made of a text is kept for ever only for texts that are in the program.
+- **Both engines** add the hidden arguments (`Described`) after all others, give them to the defaults of parameters, and make a function that knows them where one is used as a value.
 
 The three special cases go: `httpPostJson[A: Json](url: String, value: A, ...)` is then an ordinary function of the prelude. A value of type `Json` still works, as `Json` has JSON.
 
@@ -129,7 +133,7 @@ itself to read again needs no certain form, only some form. That is a question o
 | Step | | Size |
 | --- | --- | --- |
 | 1 | The checker: `[A: Json]`, the errors with their `fix`, gaps in `JsonShape`. All of the table above that is refused, as tests. Done, see `GenericJsonTest` | M |
-| 2 | Hidden parameters in both engines, and descriptions as values. The rest of the table as tests. Random types: what a generic function writes and reads is the same as without it | L |
+| 2 | Hidden parameters in both engines, and descriptions as values. The rest of the table as tests. Random types: what a generic function writes and reads is the same as without it. Done | L |
 | 3 | `httpPostJson`, `httpPutJson` and `jsonResponse` without `JSON_OF_ANY`. No program may notice | S |
 | 4 | The tour, the guide for agents and [`json.md`](json.md) | S |
 
