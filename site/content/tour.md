@@ -125,7 +125,7 @@ fun main() = {
 700
 ```
 
-A function value is written in braces with an arrow, like `{ n -> n * 10 }`. One that takes no arguments is written `({ ... })`, like `seven` above, since after `=` or `->` and as a statement, braces alone are a block. As an argument, `{ ... }` is enough. A function value that comes last can follow the parentheses. That is not possible in the head of an `if` or `match`; put parentheses around the call there: `match (xs.find { x -> x > 1 }) { ... }`.
+A function value is written in braces with an arrow, like `{ n -> n * 10 }`. One that takes no arguments is written `({ ... })`, like `seven` above, since after `=` or `->` and as a statement, braces alone are a block. As an argument, `{ ... }` is enough. A function value that comes last can follow the parentheses. That also works in the head of a `match` or `if`, as in `match xs.find { x -> x > 1 } { ... }`, and `korvai fmt` puts parentheses around the call to make it easier to read. Without an arrow they are needed: `if (timeout(1.second) { f() }) == None { ... }`.
 
 There are no loops in the syntax. Use `map`, `fold` and `forEach`, or recursion: tail calls take no stack, and others can be about a million deep.
 
