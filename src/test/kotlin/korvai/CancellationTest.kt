@@ -271,7 +271,7 @@ class CancellationTest : KorvaiTest() {
 
     private fun table(cases: Map<String, String>, param: String) = "[\n" + cases.entries.joinToString(",\n") { (name, code) -> "(\"$name\", { $param$code })" } + ",\n]"
 
-    private fun source(live: Boolean, main: String): String {
+    private fun source(live: Boolean, main: String, waits: Map<String, String> = this.waits): String {
         val row = "{Fiber, Actors, Supervision, Clock, Metrics, Log, Quit, Fail[String]${if (live) ", Blocking, HttpServer, Shutdown" else ""}}"
         return """
             effect Log { note(s: String): Unit; drop(s: String): Unit; seen(s: String): Boolean }
@@ -376,7 +376,7 @@ class CancellationTest : KorvaiTest() {
     }
 
     /**
-     * How many seconds all the cases together can take. The interpreter needs 80 for them, in an executable more, and some machines of GitHub
+     * How many seconds the cases of one test can take. The interpreter needs 40 for them, in an executable more, and some machines of GitHub
      * take 1.7 times as long as others. It is less than a test can take there, so that a hang is seen here, where all threads are known.
      */
     private val LONGEST = 250L
@@ -385,8 +385,8 @@ class CancellationTest : KorvaiTest() {
     private fun threads() = Thread.getAllStackTraces().entries.groupBy({ (t, at) -> "${t.state}\n" + at.take(25).joinToString("\n") { "    $it" } }, { it.key.name })
         .entries.joinToString("\n") { (at, names) -> "${names.size} threads, ${names.take(8).joinToString()}: $at" }
 
-    @Test
-    fun `every end of every wait runs every finally block`() = run(
+    /** With every second wait from [first] on. In two tests, as each has [LONGEST], and there are more cases with each version. */
+    private fun everySecond(first: Int) = run(
         source(
             false,
             """
@@ -399,9 +399,16 @@ class CancellationTest : KorvaiTest() {
               println("done")
             }
             """,
+            waits.entries.filterIndexed { i, _ -> i % 2 == first }.associate { it.toPair() },
         ),
         LONGEST,
     )
+
+    @Test
+    fun `every end of every wait runs every finally block`() = everySecond(0)
+
+    @Test
+    fun `every end of every other wait runs every finally block`() = everySecond(1)
 
     /** Many at once, so that threads get into each other's way. A body whose time was up before it began does not count. */
     @Test

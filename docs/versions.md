@@ -66,6 +66,28 @@ Once all is well with the new one, write its number there.
 
 ### 0.6.1
 
+For programs that must not lose what they have written: files survive a power cut, and a test can cut the power at each step. And rare mistakes in `timeout`, `finally` and handlers are gone.
+
+To update, run the line that [installed it](https://cajunsystems.github.io/korvai/start/) again. `korvai = "0.6"` in `korvai.toml` stays as it is. All nodes of a cluster need the same version, so stop them all to change it.
+
+**What can stop working:** a program with two handlers around each other that change the same `var`, if a clause of the inner one waits for a fiber that needs the outer one. It hangs now. Before, it could lose changes to the `var`. It always hung with the two handlers the other way round. `Runtime.deterministic(1).run { ... }` around such a program says `deadlock`, and where. Wait for the fiber in the body, and not in the clause:
+
+```korvai
+effect Bank { take(): Int }
+effect Audit { note(paid: Int): Int }
+
+fun main() = {
+  var steps = 0
+  val paid = handle {
+    handle {
+      // Before: scope { note(fork { take() }) }, and the clause of note called join
+      scope { note(join(fork { take() })) }
+    } with Audit { note(paid) -> { steps = steps + 1; resume(paid) } }
+  } with Bank { take() -> { steps = steps + 1; resume(7) } }
+  println("${paid} ${steps}")
+}
+```
+
 **What is new:**
 
 - **[Jars from several repositories](https://cajunsystems.github.io/korvai/cli/#jars-from-maven):** `KORVAI_MAVEN` can have more than one address, such as those of Maven Central and JitPack.
@@ -84,8 +106,6 @@ Once all is well with the new one, write its number there.
   - The code after a `timeout` went on, although its body had ended for a reason further out.
 - Two of one record with a rule and a type parameter, such as a `Page[Int]` and a `Page[String]`, cannot be in the same `Fail`. The error said to use `mapFail`, and now says what helps: a function with `Fail[Invalid[Any]]` in its row.
 - Handlers around each other that change the same `var`, such as two parts of one `handle`, now take turns, as the clauses of one handler do. Before, a clause of the outer one could run in the middle of one of the inner one, and a change was lost.
-
-**What can stop working:** a program hangs now if a clause of the inner handler waits for a fiber of the body that needs the outer one. It always did with the two handlers the other way round. Wait for the fiber in the body, and not in the clause.
 
 ### 0.6.0
 

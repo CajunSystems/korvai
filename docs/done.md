@@ -205,3 +205,10 @@ were as many computations as processors.
 | 2 | `korvai show` to look up a name | S | Done. It reads only the source, so it works in a project that does not compile |
 | 3 | A warning for errors that are dropped unseen | S | Done. `korvai check --warn` lists them. Most are right, so it is not on by itself and never fails |
 | 4 | Jars from several repositories, and a `fix` for types in the parentheses of a function's parameters | S | Done |
+
+What the [nightly run](#random-programs-every-night) and a closer look at handlers found is in this release too:
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | What is cancelled during a cleanup is not why a body has ended | M | Done. Four mistakes in `timeout`, `finally` and handlers, and some in the model that the random programs are compared with |
+| 2 | Handlers around each other that change the same `var` [take turns](semantics.md) | M | Done. A change could be lost. A program that waits for itself by that can hang now, so the [version rules](versions.md#what-this-is-about) say when a fix may do so |
