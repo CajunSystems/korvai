@@ -21,6 +21,7 @@ A program that compiles and works still does so, with the same result. That goes
 It does not go for:
 
 - **Programs that were wrong.** If Korvai took one that breaks a rule of the language, a fix may reject it, also in 0.5.1. So may one for a security problem. Both are listed below.
+- **Programs that only worked by a mistake that loses data.** If Korvai lost changes to a `var` without a word, a fix may make a program wait where it did not before, also in 0.5.1, and one that waits for itself then hangs. Such a fix is listed below, with what to write instead.
 - **The texts of errors,** which are for people. A program should match an error by its type.
 - **What a seed does.** The same seed may take another path in another version. Keep the case that failed as a test, and not only its seed.
 - **The classes inside a jar** that is not for Java, the package `korvai.rt`, and how fast something is.
