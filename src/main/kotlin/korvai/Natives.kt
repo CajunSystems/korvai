@@ -53,7 +53,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
         "networkHttpSend" to Native { cx, a, pos -> Operations.network(cx, pos, a[0]) },
         "String.parseJson" to json(::invalid) { a, pos -> jsons.parse(string(a[0], pos)) },
         "Json.to" to json(::invalid) { a, _ -> a[0] as DataV },
-        "Map.toRecord" to reading(::invalid) { a, _ -> jsons.readTexts(map(a[0]), a[1] as String) },
+        "Map.toRecord" to reading(::invalid) { a, _ -> jsons.readTexts(map(a[0]), described(a)) },
         "HttpResponse.json" to json(::badBody) { a, _ -> jsons.parse(text(a[0] as DataV)) },
         "HttpResponse.text" to Native { cx, a, pos ->
             try {
@@ -68,11 +68,12 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             if (int(r[0], pos) in 200..299) r else Operations.fail(cx, library.data("HttpError", r[3], library.data("BadStatus", r)), pos)
         },
         "HttpError.message" to Native { _, a, _ -> (a[0] as DataV).let { "${it[0]}: ${httpProblem(it[1] as DataV)}" } },
-        "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], a[1] as String, pos) },
+        "Any.toJson" to Native { _, a, pos -> jsons.json(a[0], described(a), pos) },
         "Invalid.message" to Native { _, a, _ -> lines(a[0] as DataV).joinToString("\n") },
         "Problem.message" to Native { _, a, _ -> errorText((a[0] as DataV)[1]) },
         "broken" to Native { cx, a, pos -> Rules.broken(cx, a[0] as String, a[1] as List<*>, { library.data("Broken", it) }, pos) },
         "panic" to Native { _, a, _ -> throw Panic(a[0] as String, null) },
+        "describe" to Native { _, a, _ -> Jsons.Description(a[0] as String, a[1] as List<*>, a[2] as List<*>, a.drop(3)) },
         "Json.toText" to Native { _, a, pos -> jsons.text(a[0] as DataV, pos) },
         "entry" to Native { _, a, pos ->
             if (a.size == 2) throw Panic("entry must be called directly", pos)
@@ -85,20 +86,23 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
      * something is wrong, it fails with what [error] makes of that and of the arguments.
      */
     private fun json(error: (Array<Any?>, JsonProblems) -> DataV, of: (Array<Any?>, Pos) -> DataV) =
-        reading(error) { a, pos -> jsons.read(of(a, pos), a[1] as String) }
+        reading(error) { a, pos -> jsons.read(of(a, pos), described(a)) }
 
     private fun reading(error: (Array<Any?>, JsonProblems) -> DataV, of: (Array<Any?>, Pos) -> Jsons.Reading) = Native { cx, a, pos ->
         try {
             val reading = of(a, pos)
-            if (reading.isDone) reading.value() else Rules.ask(cx, questions(reading, a[2] as List<*>, pos) { error(a, it) }, pos)
+            if (reading.isDone) reading.value() else Rules.ask(cx, questions(reading, pos) { error(a, it) }, pos)
         } catch (e: JsonProblems) {
             Operations.fail(cx, error(a, e), pos)
         }
     }
 
-    private fun questions(reading: Jsons.Reading, checks: List<*>, pos: Pos, error: (JsonProblems) -> DataV) = object : Rules.Questions {
+    /** The second of [args] is a [Jsons.Description], or a text with what checks the types with rules in it as the third. */
+    private fun described(args: Array<Any?>) = args[1].let { if (it is String && args.size > 2) Jsons.Description(it, args[2] as List<*>) else Jsons.description(it) }
+
+    private fun questions(reading: Jsons.Reading, pos: Pos, error: (JsonProblems) -> DataV) = object : Rules.Questions {
         override fun next() = reading.next()
-        override fun check() = checks[reading.check] as Fn
+        override fun check() = reading.check
         override fun fields() = reading.record.fields
         override fun answer(broken: List<*>) = broken.forEach { reading.problem(it) }
         override fun end(cx: Ctx) = try {
@@ -110,7 +114,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
 
     /** The second of [args] says of what, if it is there. */
     private fun invalid(args: Array<Any?>, e: JsonProblems) =
-        library.data("Invalid", e.problems.map { (at, error) -> library.data("Problem", at, error) }.toPersistentList(), (args.getOrNull(1) as? String)?.substringAfter(OF) ?: "prelude.String")
+        library.data("Invalid", e.problems.map { (at, error) -> library.data("Problem", at, error) }.toPersistentList(), args.getOrNull(1)?.let { Jsons.description(it).name } ?: "prelude.String")
 
     private fun lines(invalid: DataV) = list(invalid[0]).map { p -> (p as DataV).let { if (it[0] == "") errorText(it[1]) else "${it[0]}: ${errorText(it[1])}" } }
 

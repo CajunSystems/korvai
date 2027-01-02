@@ -194,6 +194,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     }
 
     private fun rigids(names: List<String>) = names.map { Rigid(it, isRowName(it)) }
+    private fun rigids(d: FunDecl) = d.typeParams.map { Rigid(it, isRowName(it), has = d.constraints[it].orEmpty()) }
     private fun scopeOf(rs: List<Rigid>) = rs.associate { it.name to it.asType() }
 
     // ---- Declarations ----
@@ -241,7 +242,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             if (d.isPub) error(d.pos, "pub fun '${d.name}' must write its parameter types, result type and effects")
             return false
         }
-        val rs = rigids(d.typeParams)
+        val rs = rigids(d)
         val vars = scopeOf(rs)
         val before = errors.size
         val type = TFun(paramTypes(d.params, vars), convert(d.result, vars, d.pos, false), row(d.row, vars, d.pos, false))
@@ -328,7 +329,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         val own = HashMap<Decl, List<Rigid>>()
         val scopes = HashMap<Decl, Map<String, Ty>>()
         for (d in group) if (d is FunDecl) {
-            own[d] = rigids(d.typeParams)
+            own[d] = rigids(d)
             val rs = scopeOf(own.getValue(d))
             scopes[d] = rs
             val row = if (d.result != null || d.row != null) row(d.row, rs, d.pos, false) else Var(true)
@@ -336,6 +337,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             funs[d] = Scheme(emptyList(), type, d.params)
         } else vals[d] = Var(false)
 
+        written = own
         unsettled = group.flatMap { d -> funs[d]?.type?.let { it.params + it.result } ?: listOf(vals.getValue(d)) }
         circle = group.filter { it is FunDecl && it.result == null && it.row == null }.associateWith { funs.getValue(it).type.row }
         for (d in group) {
@@ -356,6 +358,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             any(vals.getValue(d)) { v -> if (v is Var && v.isRow && v.open) v.link = REmpty; false }
         }
         generalize(own)
+        written = emptyMap()
+        lacking.clear()
         // What was not known of these rows is a type parameter now.
         settleShadowed()
         shadowed.clear()
@@ -369,7 +373,13 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         // One can also have a parameter of another that it calls and that calls it.
         for ((d, s) in types) funs[d] = Scheme(
             own.getValue(d) + vars.filter { v -> v !in own.getValue(d) && any(s.type) { it === v || it is RExt && it.key === v } }, s.type, s.params,
-        )
+        ).also { all ->
+            // It is never worked out, so that no function needs it without saying so.
+            (lacking[d] ?: all.vars.firstOrNull { it !in own.getValue(d) && !it.has.isNullOrEmpty() })?.let { v ->
+                val word = v.has!!.joinToString(" + ") { it.word }
+                error(d.pos, "${(d as FunDecl).shown} needs $word for its ${v.name}, as it and another function call each other", "write its type parameters and types, as in fun ${d.name}[${v.name}: $word](...)")
+            }
+        }
     }
 
     private fun close(type: TFun, vars: MutableList<Rigid>) {
@@ -395,6 +405,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     private fun checkMain(d: Decl) {
         val s = funs[d]
         if (d !is FunDecl || s == null || d.params.isNotEmpty()) return error(d.pos, "'main' must be a function with no parameters")
+        if (d.constraints.isNotEmpty()) error(d.pos, "'main' cannot say what its type parameters have, as nobody calls it with a type", "leave them out")
         val (type, _) = instantiate(s.vars, s.type)
         val (ls, _) = labels(type.row)
         for (l in ls) if (prelude.effects[l.name] !== l.key || l.name == "Network" || l.name == "Gen")
@@ -1222,7 +1233,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     /** The same expression, which has nothing to run [Expr.instead] yet. */
     private fun again(e: Expr): Expr = when (e) {
         is Lambda -> Lambda(e.params, e.body, e.pos, e.cases)
-        is Name -> Name(e.name, e.pos).also { it.typeArgs = e.typeArgs; it.target = e.target; it.vars = e.vars; it.typeTag = e.typeTag; it.entryName = e.entryName }
+        is Name -> Name(e.name, e.pos).also { it.typeArgs = e.typeArgs; it.target = e.target; it.vars = e.vars; it.passed = e.passed; it.typeTag = e.typeTag; it.entryName = e.entryName }
         is Lit -> e
         else -> Itself(e)
     }.also { it.ty = e.ty }
@@ -1260,7 +1271,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             val fn = when {
                 f is Name -> if (f.target == LocalTarget) kept(f, -1) else f
                 f is Select && f.target == null -> f
-                f is Select && f.member !is FieldMember -> Select(kept(f.target!!, -1), f.name, f.pos).also { it.typeArgs = f.typeArgs; it.resolved = f.resolved; it.vars = f.vars; it.member = f.member; it.shape = f.shape; it.checks = f.checks; it.ty = f.ty }
+                f is Select && f.member !is FieldMember -> Select(kept(f.target!!, -1), f.name, f.pos).also { it.typeArgs = f.typeArgs; it.resolved = f.resolved; it.vars = f.vars; it.passed = f.passed; it.member = f.member; it.shape = f.shape; it.checks = f.checks; it.ty = f.ty }
                 else -> kept(f, -1)
             }
             val call = e.instead ?: if (e is Call) Call(fn, e.args.mapIndexed { i, a -> Arg(a.name, kept(a.value, i)) }, e.pos).also { it.slots = e.slots; it.ty = e.ty } else fn
@@ -1360,7 +1371,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
             val self = receiver(e.target!!, env, at)
             field(e, self) ?: method(e, self, env, at, isCall = false)?.let { finishCall(it, emptyList(), env, at, e.pos, start, e, e.target) } ?: Var(false)
         }
-        is Call -> call(e, env, at)
+        is Call -> blaming({ braceInHead(e) }) { call(e, env, at) }
         is Lambda -> {
             val inner = Env(env)
             val params = e.params.map { p -> (p.type?.let { convert(it, env.types, p.pos, true) } ?: Var(false)).also {
@@ -1623,7 +1634,20 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         else -> p.takeIf { ORDERED.none { isCon(p, it) } && !isCon(p, "Nothing") }
     }
 
-    private fun binary(e: Binary, env: Env, at: Allowed): Ty {
+    private fun binary(e: Binary, env: Env, at: Allowed): Ty = blaming({ braceInHead(e) }) { operation(e, env, at) }
+
+    /** If there are errors in what [check] looks at and [why] has one, that is the reason for all of them. */
+    private inline fun blaming(why: () -> KorvaiError?, check: () -> Ty): Ty {
+        val before = errors.size
+        val t = check()
+        if (errors.size > before) why()?.let {
+            while (errors.size > before) errors.removeLast()
+            errors += it
+        }
+        return t
+    }
+
+    private fun operation(e: Binary, env: Env, at: Allowed): Ty {
         if (e.op == "&&" || e.op == "||") {
             check(e.left, bool, env, at)
             check(e.right, bool, env, at)
@@ -1669,19 +1693,23 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
     // ---- Calls ----
 
     /** Something callable. [params] is null when only its type is known, so names and defaults do not apply. */
-    private class Callee(val name: String, val type: TFun, val params: List<Param>?, val decl: Any?, val selfType: Ty? = null, val vars: Map<Rigid, Ty>? = null)
+    private class Callee(val name: String, val type: TFun, val params: List<Param>?, val decl: Any?, val selfType: Ty? = null, val vars: Map<Rigid, Ty>? = null, val passed: List<Described> = emptyList())
 
     private fun callee(target: Target, name: String, typeArgs: List<TypeExpr>?, env: Env, at: Allowed, pos: Pos): Pair<Ty?, Callee?> {
         fun known(vars: List<Rigid>, type: TFun, params: List<Param>?, decl: Any): Callee {
             val (t, map) = instantiate(vars, type)
             if (vars.isNotEmpty()) uses += Use(name, map, pos)
             compares(decl, name, vars, map, pos)
+            // As long as its type is being worked out, its type parameters stand for themselves.
+            val passed = (written[decl] ?: vars).filter { Constraint.JSON in it.has.orEmpty() }.map { v ->
+                Described().also { d -> current.let { by -> later += { needsJson(d, name, v, map[v] ?: v, pos, by) } } }
+            }
             if (typeArgs != null) {
                 val wanted = vars.filter { !it.isRow }
                 if (typeArgs.size != wanted.size && !(typeArgs.size == 1 && ERRORS.any { prelude.methods[it] === (target as? DeclTarget)?.decl })) error(pos, "$name takes ${wanted.size} type argument(s) but got ${typeArgs.size}")
                 else wanted.zip(typeArgs) { v, a -> unify(map.getValue(v), convert(a, env.types, pos, true)) }
             }
-            return Callee(name, t, params, decl, vars = map)
+            return Callee(name, t, params, decl, vars = map, passed = passed)
         }
         if (typeArgs != null && (target is LocalTarget || (target as? DeclTarget)?.decl is ValDecl)) error(pos, "'$name' is a value, so it takes no types", item(name, typeArgs))
         return when (target) {
@@ -1722,8 +1750,8 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         if (e.name[0] != '$') ctorOf(e)?.make?.let { e.target = DeclTarget(it) }
     }
 
-    private fun callee(e: Name, env: Env, at: Allowed) = callee(e.target!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
-    private fun callee(e: Select, env: Env, at: Allowed) = callee(e.resolved!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars }
+    private fun callee(e: Name, env: Env, at: Allowed) = callee(e.target!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars; e.passed = it.second?.passed.orEmpty() }
+    private fun callee(e: Select, env: Env, at: Allowed) = callee(e.resolved!!, e.name, e.typeArgs, env, at, e.pos).also { e.vars = it.second?.vars; e.passed = it.second?.passed.orEmpty() }
 
     /** What to write for `m[Key]`, where a constructor looks like a type. */
     private fun item(name: String, of: List<TypeExpr>) =
@@ -1796,11 +1824,11 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         e.member = FunMember(target)
         val (type, c) = callee(target, e.name, e.typeArgs, env, at, e.pos)
         e.vars = c?.vars
+        e.passed = c?.passed.orEmpty()
         if (c != null && JSON.any { prelude.methods[it] === c.decl }) {
             val by = current
             later += {
-                shape(e, c.vars!!.values.first())
-                module.uses.getValue(by) += e.checks
+                module.uses.getValue(by) += shape(e, c.vars!!.values.first(), by)
             }
         }
         if (c != null && ERRORS.any { prelude.methods[it] === c.decl }) later += { errorType(e, c.vars!!.values.first(), c.vars.values.last()) }
@@ -1876,11 +1904,45 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         module.given.putIfAbsent(d, "which ${c.name} gives (${c.pos.file}:${c.pos.line})")
     }
 
-    /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. */
-    private fun shape(e: Select, t: Ty) {
+    /** Fills in [to] for a [t], of which [text] is the [shape]. */
+    private fun describe(to: Described, t: Ty, shape: JsonShape, text: String, by: Decl) {
+        to.checks = shape.checks
+        to.gaps = shape.gaps.map { Described.variable(it.name) }
+        val own = written[by] ?: funs[by]?.vars.orEmpty()
+        shape.gaps.firstOrNull { it !in own }?.let { lacking.putIfAbsent(by, it) }
+        to.text = text
+        if (!to.isPassedOn) lastly += { (idOf(con("Invalid", t)) as InvalidId).let { if (to.gaps.isEmpty()) to.text = text + OF + it.name else to.name = it.pieces(shape.gaps) } }
+    }
+
+    /** The type parameters that the functions in [inferGroup] write. */
+    private var written = emptyMap<Decl, List<Rigid>>()
+
+    /** The functions that use JSON of a type parameter which is not theirs, but that of another one that they call and that calls them. */
+    private val lacking = HashMap<Decl, Rigid>()
+
+    /** For a use of the function [name] in [by], whose type parameter [v] says that it has JSON, and is a [t] here. Fills in [to]. */
+    private fun needsJson(to: Described, name: String, v: Rigid, t: Ty, pos: Pos, by: Decl) {
+        val shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }
+        try {
+            describe(to, t, shape, shape.of(t), by)
+            module.uses.getValue(by) += shape.checks
+        } catch (p: JsonShape.Problem) {
+            val type = prune(t)
+            val example = "write it, as in $name[${if (v.name == "Order") "Item" else "Order"}](...)"
+            if (type is Var) error(pos, "$name needs a type that is known here for its ${v.name}", example)
+            else error(pos, "$name needs JSON for its ${v.name}, but ${if (type is Rigid) p.what.replaceFirst(", which", "") else "${TypePrinter().show(type)} has none: it is or contains ${p.what}"}", if (any(type) { it is Var }) example else p.fix)
+        }
+    }
+
+    /** Says which JSON the method [e] is for, which it reads as a [t], or makes of one. Gives the checks that [by] uses for that. */
+    private fun shape(e: Select, t: Ty, by: Decl): List<FunDecl> {
         try {
             val shape = JsonShape(prelude, ::fields) { ctors.getValue(it).vars }
             val text = if (e.name == "toRecord") shape.ofTexts(t) else shape.of(t)
+            if (shape.gaps.isNotEmpty()) {
+                e.passed = listOf(Described().also { describe(it, t, shape, text, by) })
+                return shape.checks
+            }
             e.shape = text
             if (e.name != "toJson") lastly += { e.shape = text + OF + (idOf(con("Invalid", t)) as InvalidId).name }
             if (e.name != "toJson") e.checks = shape.checks
@@ -1892,8 +1954,13 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 else -> if (e.name == "toRecord") "${TypePrinter().show(t)} cannot be made from texts: it is or contains ${p.what}"
                 else "${TypePrinter().show(t)} has no JSON: it is or contains ${p.what}"
             }
-            error(e.pos, message, if (type is Var && e.name == "toRecord") "write the type, as in toRecord[Order]()" else p.fix)
+            error(e.pos, message, when {
+                type is Var && e.name == "toRecord" -> "write the type, as in toRecord[Order]()"
+                type is Var && e.name == "toJson" -> "write the type of this value, or [A: Json] and x: A if it can be any that has JSON"
+                else -> p.fix
+            })
         }
+        return e.checks
     }
 
     /** The value of [e] if it is a number or text that is known here, maybe under a name. */

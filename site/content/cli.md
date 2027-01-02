@@ -149,6 +149,7 @@ A syntax error is reported alone, because nothing after it can be trusted. Error
 `korvai fmt <file>...` puts files in the standard layout and prints the names of those that it changed. With `--check` it changes nothing, prints the names of those that it would change, and exits with code 1 if there are any, which is meant for CI.
 
 - Where lines break is up to you: it never joins or splits them. It sets the indentation, the spaces in a line, blank lines, and the column of comments at the end of lines.
+- The only things that it adds are parentheses around what an `if` or `match` decides on, if that has a function in braces: `match (xs.find { x -> x > 1 }) {`.
 - The arrows of cases on lines that follow each other are put in one column if you have moved one of them with more than one space.
 - It changes nothing in strings, `${ }` included, and nothing in a file with a syntax error.
 - A file that is not in UTF-8 or cannot be written stays as it was. The others are still formatted, and the exit code is 1.

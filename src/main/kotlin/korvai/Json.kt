@@ -1,6 +1,7 @@
 package korvai
 
 import java.util.concurrent.ConcurrentHashMap
+import korvai.rt.Fn
 import kotlinx.collections.immutable.PersistentMap
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toPersistentList
@@ -206,12 +207,37 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     private class ListOf(val item: Shape) : Shape
     private class MapOf(val value: Shape) : Shape
     private class OptionOf(val value: Shape) : Shape
+    /** What the [Description.gaps] have under this number. */
+    private class Gap(val number: Int) : Shape
     private class Record(val ctor: Ctor, val isValue: Boolean, val check: Int?) : Shape {
         lateinit var names: List<String>
         lateinit var fields: List<Shape>
     }
 
+    /**
+     * How a type is in JSON: the [text] of its [JsonShape], the functions that check the types with rules in it, and if it is used in a
+     * function with `[A: Json]`, what that got for the type parameters in there. Then [pieces] are those of its name, as [Described] has
+     * them. The text is the same in each call and only the [gaps] differ, so few shapes are kept, however large such types get.
+     */
+    class Description(internal val text: String, internal val checks: List<*>, pieces: List<*> = emptyList<Any>(), gaps: List<*> = emptyList<Any>()) : Opaque {
+        internal val gaps = gaps.map(::description)
+        private val pieces = pieces.ifEmpty { listOf(text.substringAfter(OF)) }
+
+        /** What the type is called in an `Invalid`. This can be deep, as a function can call itself with a `List[A]` many times. */
+        val name get() = buildString {
+            val todo = ArrayList<Pair<Any?, Description>>()
+            fun add(d: Description) = d.pieces.asReversed().forEach { todo += it to d }
+            add(this@Description)
+            while (todo.isNotEmpty()) todo.removeLast().let { (piece, d) -> if (piece is Long) add(d.gaps[piece.toInt()]) else append(piece) }
+        }
+        override val shown get() = "<JSON>"
+        override val typeName get() = "a description of JSON"
+    }
+
+    /** By their texts, which are all constants of the program. */
     private val shapes = ConcurrentHashMap<String, Shape>()
+
+    private fun shape(d: Description) = shape(d.text)
 
     /** Makes sense of what [JsonShape.of] gives. */
     private fun shape(text: String): Shape = shapes[text] ?: run {
@@ -229,6 +255,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             'l' -> ListOf(shape(code.drop(1)))
             'm' -> MapOf(shape(code.drop(1)))
             'o' -> OptionOf(shape(code.drop(1)))
+            '?' -> Gap(code.substring(1, code.length - 1).toInt())
             else -> records[code.substring(1, code.length - 1).toInt()]
         }
         for ((r, p) in records.zip(parts.drop(1))) {
@@ -240,14 +267,14 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     }
 
     /** Makes the value that [json] stands for, but does not know yet whether that is good if there are types with rules in it. */
-    fun read(json: DataV, shape: String): Reading = read(json, shape, Reading(false))
+    fun read(json: DataV, shape: Description): Reading = read(json, shape, Reading(false))
 
     /** The same for a record that is made from texts, whose [JsonShape.ofTexts] is [shape]. */
-    fun readTexts(texts: Map<*, *>, shape: String): Reading = read(obj(texts.map { (k, v) -> k to library.data("JsonText", v) }), shape, Reading(true))
+    fun readTexts(texts: Map<*, *>, shape: Description): Reading = read(obj(texts.map { (k, v) -> k to library.data("JsonText", v) }), shape, Reading(true))
 
-    private fun read(json: DataV, shape: String, to: Reading): Reading = to.also {
+    private fun read(json: DataV, shape: Description, to: Reading): Reading = to.also {
         try {
-            it.start(read(json, shape(shape), null, 0, it))
+            it.start(read(json, shape(shape), shape, null, 0, it))
         } catch (e: Enough) {
             // What comes after this many problems does not matter, but the rules before them do.
         }
@@ -261,7 +288,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     /** Finds out what is wrong with a value. Problems are in the order of the JSON, so they wait until the rules before them have been asked. */
     class Reading(internal val fromTexts: Boolean) {
         /** A record whose rules are still to be asked. [from] is the first of the [steps] that are about something in it. */
-        private class Ask(val check: Int, val record: DataV, val at: Place?, val from: Int)
+        private class Ask(val check: Fn, val record: DataV, val at: Place?, val from: Int)
 
         /** Of type [Ask], or a problem. */
         private val steps = ArrayList<Any>()
@@ -288,7 +315,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             if (++found == MAX_PROBLEMS) throw Enough
         }
 
-        internal fun ask(check: Int, record: DataV, at: Place?, from: Int) {
+        internal fun ask(check: Fn, record: DataV, at: Place?, from: Int) {
             steps += Ask(check, record, at, from)
         }
 
@@ -329,7 +356,8 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     }
 
     /** Goes on after a problem, to find the others too. What it gives then is of no use. */
-    private fun read(json: DataV, shape: Shape, at: Place?, depth: Int, to: Reading): Any? {
+    private fun read(json: DataV, shape: Shape, of: Description, at: Place?, depth: Int, to: Reading): Any? {
+        if (shape is Gap) return of.gaps[shape.number].let { read(json, shape(it), it, at, depth, to) }
         val kind = json.ctor.name
         val from = to.step
         fun problem(error: DataV, where: Place? = at): Any? {
@@ -350,6 +378,7 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             }
         }
         return when (shape) {
+            is Gap -> error("unreachable")
             Plain.JSON -> json
             Plain.INT -> if (kind == "JsonInt") json[0] else wrong("Int")
             Plain.DOUBLE -> if (kind == "JsonInt") (json[0] as Long).toDouble() else if (kind == "JsonDouble") json[0] else wrong("Double")
@@ -357,27 +386,31 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
             Plain.BOOLEAN -> if (kind == "JsonBool") json[0] else wrong("Boolean")
             is Dated -> (if (kind == "JsonText") library.dates.read(shape.type, json[0] as String) else null) ?: wrong(shape.shown)
             is ListOf -> if (kind != "JsonList") wrong("a list")
-            else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, Place(at, i), depth + 1, to) }.toPersistentList()
+            else list(json[0]).mapIndexed { i, x -> read(x as DataV, shape.item, of, Place(at, i), depth + 1, to) }.toPersistentList()
             is MapOf -> if (kind != "JsonObject") wrong("an object") else {
                 val all = persistentMapOf<Any?, Any?>().builder()
-                for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, Place(at, k as String), depth + 1, to)
+                for ((k, x) in map(json[0])) all[k] = read(x as DataV, shape.value, of, Place(at, k as String), depth + 1, to)
                 all.build()
             }
-            is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, at, depth, to))
-            is Record -> if (shape.isValue) made(shape, to) { arrayOf(read(json, shape.fields[0], at, depth + 1, to)) }?.also { shape.check?.let { c -> to.ask(c, it, at, from) } }
+            is OptionOf -> if (kind == "JsonNull") library.none else library.some(read(json, shape.value, of, at, depth, to))
+            is Record -> if (shape.isValue) made(shape, to) { arrayOf(read(json, shape.fields[0], of, at, depth + 1, to)) }?.also { shape.check?.let { c -> to.ask(of.checks[c] as Fn, it, at, from) } }
             else if (kind != "JsonObject") wrong("an object for ${shape.ctor.name}") else {
                 val fields: PersistentMap<Any?, Any?> = map(json[0])
                 made(shape, to) { Array(shape.names.size) { i ->
                     val name = shape.names[i]
                     val s = shape.fields[i]
                     val x = fields[name] as DataV?
-                    if (x != null) read(x, s, Place(at, name), depth + 1, to)
-                    else if (s is OptionOf) library.none
+                    if (x != null) read(x, s, of, Place(at, name), depth + 1, to)
+                    else if (isOption(s, of)) library.none
                     else problem(library.data("MissingField"), Place(at, name))
-                } }?.also { shape.check?.let { c -> to.ask(c, it, at, from) } }
+                } }?.also { shape.check?.let { c -> to.ask(of.checks[c] as Fn, it, at, from) } }
             }
         }
     }
+
+    /** Whether a field of this can be missing. */
+    private fun isOption(shape: Shape, of: Description): Boolean =
+        if (shape is Gap) of.gaps[shape.number].let { isOption(shape(it), it) } else shape is OptionOf
 
     /** Null if there is a problem in its [fields], as one that has an `Int` cannot be made without it. */
     private inline fun made(shape: Record, to: Reading, fields: () -> Array<Any?>): DataV? {
@@ -395,24 +428,26 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
     }
 
     /** The JSON for [v]. */
-    fun json(v: Any?, shape: String, pos: Pos): DataV = json(v, shape(shape), 0, pos)
+    fun json(v: Any?, shape: Description, pos: Pos): DataV = json(v, shape(shape), shape, 0, pos)
 
-    private fun json(v: Any?, shape: Shape, depth: Int, pos: Pos): DataV {
+    private fun json(v: Any?, shape: Shape, of: Description, depth: Int, pos: Pos): DataV {
+        if (shape is Gap) return of.gaps[shape.number].let { json(v, shape(it), it, depth, pos) }
         if (depth > MAX_DEPTH) throw tooDeep(pos)
         return when (shape) {
+            is Gap -> error("unreachable")
             Plain.JSON -> v as DataV
             Plain.INT -> library.data("JsonInt", v)
             Plain.DOUBLE -> library.data("JsonDouble", v)
             Plain.STRING -> library.data("JsonText", v)
             Plain.BOOLEAN -> library.data("JsonBool", v)
             is Dated -> library.data("JsonText", Dates.text(v as DataV))
-            is ListOf -> library.data("JsonList", list(v).map { json(it, shape.item, depth + 1, pos) }.toPersistentList())
-            is MapOf -> obj(map(v).entries.map { (k, x) -> k to json(x, shape.value, depth + 1, pos) })
-            is OptionOf -> (v as DataV).let { if (it.size == 0) nothing else json(it[0], shape.value, depth, pos) }
-            is Record -> if (shape.isValue) json((v as DataV)[0], shape.fields[0], depth + 1, pos) else obj(shape.names.indices.mapNotNull { i ->
+            is ListOf -> library.data("JsonList", list(v).map { json(it, shape.item, of, depth + 1, pos) }.toPersistentList())
+            is MapOf -> obj(map(v).entries.map { (k, x) -> k to json(x, shape.value, of, depth + 1, pos) })
+            is OptionOf -> (v as DataV).let { if (it.size == 0) nothing else json(it[0], shape.value, of, depth, pos) }
+            is Record -> if (shape.isValue) json((v as DataV)[0], shape.fields[0], of, depth + 1, pos) else obj(shape.names.indices.mapNotNull { i ->
                 val x = (v as DataV)[i]
                 val s = shape.fields[i]
-                if (s is OptionOf && (x as DataV).size == 0) null else shape.names[i] to json(x, s, depth + 1, pos)
+                if (isOption(s, of) && (x as DataV).size == 0) null else shape.names[i] to json(x, s, of, depth + 1, pos)
             })
         }
     }
@@ -422,7 +457,10 @@ class Jsons(private val library: Library, private val constructor: (String, Stri
 
     private fun tooDeep(pos: Pos) = Panic("this is $DEEP", pos)
 
-    private companion object {
+    companion object {
+        /** What one of the arguments with a [Description] is. If it is only a text, nothing in it has checks. */
+        fun description(x: Any?): Description = x as? Description ?: Description(x as String, emptyList<Fn>())
+
         /** So that nobody can send a text that uses up the stack. */
         const val MAX_DEPTH = 1_000
         const val DEEP = "nested too deeply for JSON"
