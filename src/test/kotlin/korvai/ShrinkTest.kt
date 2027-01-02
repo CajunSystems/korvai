@@ -90,6 +90,7 @@ class ShrinkTest {
         // that calls a function value can pause, 14 kB more. The HTTP server has added 50 kB,
         // storms in simulated clusters 6 kB, JSON in generic functions 5 kB, a clean end of programs about as much, and
         // metrics with the events for Flight Recorder 15 kB. Syncing files and the disk whose power can go have added 66 kB.
-        assertTrue(jar.length() < 1_945_000, "${jar.length()} bytes")
+        // That handlers take turns with each other has added 4 kB.
+        assertTrue(jar.length() < 1_950_000, "${jar.length()} bytes")
     }
 }

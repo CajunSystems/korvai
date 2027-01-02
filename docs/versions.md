@@ -21,6 +21,7 @@ A program that compiles and works still does so, with the same result. That goes
 It does not go for:
 
 - **Programs that were wrong.** If Korvai took one that breaks a rule of the language, a fix may reject it, also in 0.5.1. So may one for a security problem. Both are listed below.
+- **Programs that only worked by a mistake that loses data.** If Korvai lost changes to a `var` without a word, a fix may make a program wait where it did not before, also in 0.5.1, and one that waits for itself then hangs. Such a fix is listed below, with what to write instead.
 - **The texts of errors,** which are for people. A program should match an error by its type.
 - **What a seed does.** The same seed may take another path in another version. Keep the case that failed as a test, and not only its seed.
 - **The classes inside a jar** that is not for Java, the package `korvai.rt`, and how fast something is.
@@ -82,6 +83,9 @@ Once all is well with the new one, write its number there.
   - An error in a `finally` block counted instead of the first one, if the same handler had given up before and the block ran in another fiber.
   - The code after a `timeout` went on, although its body had ended for a reason further out.
 - Two of one record with a rule and a type parameter, such as a `Page[Int]` and a `Page[String]`, cannot be in the same `Fail`. The error said to use `mapFail`, and now says what helps: a function with `Fail[Invalid[Any]]` in its row.
+- Handlers around each other that change the same `var`, such as two parts of one `handle`, now take turns, as the clauses of one handler do. Before, a clause of the outer one could run in the middle of one of the inner one, and a change was lost.
+
+**What can stop working:** a program hangs now if a clause of the inner handler waits for a fiber of the body that needs the outer one. It always did with the two handlers the other way round. Wait for the fiber in the body, and not in the clause.
 
 ### 0.6.0
 

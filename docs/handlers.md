@@ -130,6 +130,25 @@ fun reply(body: String): Answer / {Console} =
 
 - **`with x: A -> ...`** takes the errors of type `A`. It is short for `with Fail[A] { fail(x) -> ... }`, and looks like a case of `recover`. Both let all other errors pass.
 - **Each `with` is around all that is above it.** So it is short for one `handle` inside of another. `log` in the first case above goes to the `Log` below it.
+- **Parts that change the same `var` take turns,** as the operations of one part do. So they can share their state, whichever order they are in:
+
+```korvai run
+effect Deposit { deposit(n: Int): Unit }
+effect Withdraw { withdraw(n: Int): Boolean }
+
+fun main() = {
+  var balance = 0
+  handle { par([1, 2, 3, 4, 5]) { _ -> { deposit(10); withdraw(4) } }; () }
+  with Deposit { deposit(n) -> { balance = balance + n; resume(()) } }
+  with Withdraw { withdraw(n) -> if n > balance { resume(false) } else { balance = balance - n; resume(true) } }
+  println(balance.toString)
+}
+```
+
+```output
+30
+```
+
 - **All parts give the same type,** here `Answer`. Only an effect's `return` clause can change it for the parts below.
 - **What no part takes stays in the row,** up to `main`.
 - **A part for an error that nothing above it fails with** does not compile, such as one after `with _ -> ...`.

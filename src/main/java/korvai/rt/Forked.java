@@ -32,7 +32,7 @@ public final class Forked extends Fiber implements Opaque {
         group = e.group();
         group.enter();
         region = new Region(group.region, this);
-        cx.env = new Env(region, group, e.actor(), false, Node.edge(e.handlers(), false));
+        cx.env = new Env(region, group, e.actor(), false, Node.edge(e.handlers(), false), e.turn());
         around = Node.failsBetween(e.handlers(), group.handlers);
         at = by.at;
         region.link();

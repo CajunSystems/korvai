@@ -39,7 +39,8 @@ No thread belongs to a fiber, an actor or a handler, and nothing of this is inte
 Fibers and actors never share a `var`, so using one needs no lock. The checker follows functions through the whole
 program, as only they can carry a `var` elsewhere (`Sharing.kt`): through parameters, results, data, `val`s and handlers.
 One that uses a `var` cannot reach the body of `fork` or `spawn`, by whatever way. The same knowledge decides which
-clauses take turns, in the table above.
+clauses take turns, in the table above, and which handlers take turns with each other: those that change the same `var`.
+This is not seen where a function reaches a clause through the parameter of a lambda.
 
 What a call gives is told by its types. In `map(f: (A) -> B): List[B]` a `B` can only come from what `f` returns, so a
 lambda that counts in a `var` does no harm if the functions that it returns don't. Where the result is a function by its

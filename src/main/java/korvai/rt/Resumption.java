@@ -22,8 +22,12 @@ final class Resumption implements Fn {
     final Wait wait;
     /** Of the fiber that did, or null. */
     final Request request;
-    /** Where the clause runs. */
+    /** Where the clause runs, or would without a turn. */
     Env clause;
+    /** The same with the turn that it is in. */
+    Env inTurn;
+    /** What others wait for until this is called or the clause ends, or null. */
+    Turn turn;
 
     private volatile int state;
     /** The fiber that has called this. */
@@ -77,11 +81,14 @@ final class Resumption implements Fn {
 
     private Object resume(Ctx cx, Object v) {
         Handler h = handler;
+        endTurn(cx);
         if (h.owner != cx.fiber) h.moveTo(cx.fiber, frames);
         by = cx.fiber;
         cx.chain.append(frames);
         cx.push(h);
-        Env here = cx.env, o = h.outer();
+        Env o = h.outer();
+        // The body is not in the turn of the clause, and neither is what comes after it.
+        Env here = cx.env == inTurn ? clause : cx.env.in(o.turn());
         if (here != o) {
             if (clause == o) h.outer(here);
             else {
@@ -93,7 +100,7 @@ final class Resumption implements Fn {
                     joint.resumedIn(here.region(), cx.fiber, cx.worker);
                 }
                 cx.push(new Restore(here, joint));
-                if (here != clause) h.outer(new Env(joint == null ? o.region() : joint, here.group(), here.actor(), here.ownsMailbox(), o.masked(), here.handlers(), here.within()));
+                if (here != clause) h.outer(new Env(joint == null ? o.region() : joint, here.group(), here.actor(), here.ownsMailbox(), o.masked(), here.handlers(), here.within(), here.turn()));
             }
         }
         h.resumedIn(h.outer().region(), cx);
@@ -103,6 +110,8 @@ final class Resumption implements Fn {
         request.answer(v, null, cx.worker);
         return wait == null ? cx.goOn(null, null) : cx.waitAgain(wait);
     }
+
+    void endTurn(Ctx cx) { if (turn != null) turn.end(cx); }
 
     /** The body is there again. Others may have asked for something that could not be done meanwhile. */
     void servesAgain(Fiber f) {

@@ -41,9 +41,11 @@ public final class Nodes {
                 Scheduler rt = cx.fiber.rt;
                 Group group = cx.env.group();
                 Node handlers = cx.env.handlers();
+                Turn turn = cx.env.turn();
                 node.starter = (e, arg, by) -> {
                     String name = e.getName();
                     Actor a = new Actor(rt, name.substring(name.lastIndexOf('.') + 1), group, null, Operations.mailbox(e.getMailbox()), node, node.meter);
+                    a.turn = turn;
                     return ClusterNode.launch(a, by, handlers, c -> Code.force(((Fn) e.getBody()).enter1(c, arg, e.getPos()), c));
                 };
                 if (start != null) Blocking.callNow(cx, start);
@@ -147,6 +149,7 @@ public final class Nodes {
             };
             roots.put(n, r);
             n.meter.begins(r);
+            r.turn = outer.turn();
             r.start(by, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
         }
 

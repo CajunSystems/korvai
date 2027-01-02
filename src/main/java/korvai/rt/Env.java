@@ -13,17 +13,21 @@ record Env(
     /** The handlers that operations go to, innermost first, or null. */
     Node handlers,
     /** The innermost handler whose body the fiber is in, and that it has to serve. */
-    Handler within
+    Handler within,
+    /** The innermost clause that this is a part of and that others wait for, or null. It may be over. See {@link Turn#live}. */
+    Turn turn
 ) {
     /** For the start of a fiber. */
-    Env(Region region, Group group, Actor actor, boolean ownsMailbox, Node handlers) {
-        this(region, group, actor, ownsMailbox, false, handlers, null);
+    Env(Region region, Group group, Actor actor, boolean ownsMailbox, Node handlers, Turn turn) {
+        this(region, group, actor, ownsMailbox, false, handlers, null, turn);
     }
 
     /** A new region each time, as a scope or a time limit inside it can be cancelled. */
-    Env masked(Fiber f) { return new Env(Region.apart(region, f), group, actor, ownsMailbox, true, handlers, within); }
+    Env masked(Fiber f) { return new Env(Region.apart(region, f), group, actor, ownsMailbox, true, handlers, within, turn); }
 
-    Env with(Node h) { return new Env(region, group, actor, ownsMailbox, masked, h, within); }
+    Env with(Node h) { return new Env(region, group, actor, ownsMailbox, masked, h, within, turn); }
 
-    Env in(Region r, Group g) { return new Env(r, g, actor, ownsMailbox, masked, handlers, within); }
+    Env in(Region r, Group g) { return new Env(r, g, actor, ownsMailbox, masked, handlers, within, turn); }
+
+    Env in(Turn t) { return t == turn ? this : new Env(region, group, actor, ownsMailbox, masked, handlers, within, t); }
 }

@@ -52,6 +52,8 @@ public class Actor extends Fiber implements Ref {
     private volatile Body next;
     /** Around it. Written before {@link #next}. */
     private Node handlers;
+    /** That of the clause that has started it, or null. Set before {@link #launch}. */
+    Turn turn;
     /** Whoever cancels the body does not need to be told that it ended. */
     private volatile boolean halting;
     /** It is to close once the body has ended, for this reason. */
@@ -175,7 +177,7 @@ public class Actor extends Fiber implements Ref {
             Member first = listeners.first();
             if (first != null) for (Member m : Members.oldestFirst(first)) m.hear(this, Sign.RESTARTED, cx.worker);
         }
-        cx.env = new Env(region, new Group(region, this, false, handlers), this, true, handlers);
+        cx.env = new Env(region, new Group(region, this, false, handlers), this, true, handlers, turn);
         return Regions.Scope.ofActor(b)::start;
     }
 

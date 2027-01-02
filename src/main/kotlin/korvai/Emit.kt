@@ -354,7 +354,8 @@ private class Emit(private val module: Module, private val lower: Lower) {
                 b.invokespecial(CLAUSE, "<init>", method(VOID, OP, BOOLEAN, BOOLEAN, POS))
             }
             if (h.def.only == null) b.aconst_null() else b.string(h.def.only)
-            b.invokespecial(HANDLER, "<init>", method(VOID, EFFECT, BOOLEAN, CLAUSE.arrayType(), STRING)).putstatic(self, handlerField(h), HANDLER)
+            body.array(STRING, def.changes.size) { b.string(def.changes[it]) }
+            b.invokespecial(HANDLER, "<init>", method(VOID, EFFECT, BOOLEAN, CLAUSE.arrayType(), STRING, STRING.arrayType())).putstatic(self, handlerField(h), HANDLER)
         }
         b.return_()
     }

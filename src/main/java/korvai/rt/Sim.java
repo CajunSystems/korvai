@@ -88,7 +88,7 @@ public final class Sim extends Scheduler {
         Throwable[] failed = new Throwable[1];
         Thread t = new Thread(null, () -> {
             try {
-                start(null, body);
+                start(null, null, body);
                 while (!drive(Integer.MAX_VALUE, null)) { }
             } catch (Throwable e) {
                 failed[0] = e;
@@ -118,12 +118,13 @@ public final class Sim extends Scheduler {
     List<Exploration.Event> events() { return events; }
 
     /** {@code handlers} are those around the run. */
-    void start(Node handlers, Body body) {
+    void start(Node handlers, Turn turn, Body body) {
         Meter meter = new Meter(host, now);
         root = new Root(this, null, meter) {
             @Override void over(Worker w) { over = true; }
         };
         meter.begins(root);
+        root.turn = turn;
         root.start(worker, null, handlers, body);
     }
 

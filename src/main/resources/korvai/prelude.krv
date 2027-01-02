@@ -938,7 +938,7 @@ fun diskWith(files: Map[String, Option[Bytes]]): DiskState = {
   disk.copy(safe = disk.places, changes = [])
 }
 
-// What the clauses for Files and for Sync share. Only those of one handler take turns, so one handler has to have the disk.
+// What the clauses for Files and for Sync share. One handler has the disk, so its clauses take turns.
 effect SimulatedStep {
   diskNow(): Option[DiskState]   // None when the power is off
   diskStep(what: String, change: (DiskState) -> (DiskState, FileResult[Unit])): Option[FileResult[Unit]]

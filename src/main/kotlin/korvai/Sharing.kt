@@ -10,6 +10,8 @@ package korvai
  * value, so it can reject a program that is fine, but not the other way round.
  *
  * All that it learns only ever grows, so it goes over the program until there is nothing new.
+ *
+ * For handlers that change the same `var`, it is not exact where a function reaches a clause by way of a lambda's parameter.
  */
 internal class Sharing(private val modules: List<Module>, private val fields: (CtorDecl) -> List<Ty>) {
     private sealed interface Atom
@@ -30,7 +32,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private data class Gives(val v: Local, val s: Source) : Atom
 
     /** A variable. [level] is how many functions it is in. */
-    private class Local(val name: String, val pos: Pos?, val level: Int, val mutable: Boolean, val resumes: OpDecl? = null) {
+    private class Local(val name: String, val pos: Pos?, val level: Int, val mutable: Boolean, val resumes: OpDecl? = null, val id: String = "") {
         val holds = HashSet<Atom>()
 
         /** Where each function first uses it that is further in than it is. */
@@ -56,6 +58,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
         /** Something that uses this `var` is passed here. */
         var touches: Local? = null
+
+        /** All of those. */
+        val allTouched = HashSet<Local>()
 
         /** If it is a function, it is called with one that uses this `var`. */
         var given: Local? = null
@@ -96,6 +101,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private val fail = modules.first().effects.getValue("Fail")
     private var changed = false
 
+    /** What the clauses of each handler change, and whether the same `handle` could be around itself with the same `var`. */
+    private val changes = LinkedHashMap<Handle, HashMap<Local, Boolean>>()
+
     /** What is passed to parameter number [index] at [pos], and the lambda that it is, if that is known. */
     private class Arg(val holds: Set<Atom>, val index: Int, val pos: Pos, val lambda: Lambda?)
 
@@ -103,6 +111,8 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
 
     /** The declaration that is being looked at. */
     private var owner = ""
+    private var current: Decl? = null
+    private var module = ""
 
     /** The ways to other fibers that were found, of each `var`. */
     private val ways = LinkedHashMap<Local, LinkedHashMap<Pos, List<String>>>()
@@ -115,9 +125,11 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         for (f in listOf("entry", "boot", "race", "timeLimit")) source(prelude.values.getValue(f), 0).shared = true
         do {
             changed = false
-            modules.forEach { m -> m.decls.forEach(::decl) }
+            modules.forEach { m -> module = m.name; m.decls.forEach(::decl) }
             crossHandlers()
         } while (changed)
+        val handlers = changes.values.flatMap { it.keys }.groupingBy { it }.eachCount()
+        for ((h, vars) in changes) h.changes = vars.filter { (v, again) -> again || handlers.getValue(v) > 1 }.map { it.key.id }.sorted()
         return errors.values.sortedWith(compareBy({ it.pos.file }, { it.pos.line }, { it.pos.col }))
     }
 
@@ -177,6 +189,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     private fun top(d: Decl, body: () -> Set<Atom>) {
         val f = Frame()
         frames += f
+        current = d
         owner = when (d) {
             is TestDecl -> "test \"${d.name}\""
             is FunDecl -> "'${d.fullName}'"
@@ -202,7 +215,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
     }
 
     private fun bind(key: Any, name: String, s: Scope, holds: Set<Atom>, mutable: Boolean = false, resumes: OpDecl? = null, pos: Pos? = null) {
-        val l = locals.getOrPut(key) { Local(name, pos, frames.size, mutable, resumes) }
+        val l = locals.getOrPut(key) { Local(name, pos, frames.size, mutable, resumes, if (pos == null) "" else "$module:${pos.line}:${pos.col}") }
         l.holds.grow(holds)
         s.names[name] = l
     }
@@ -289,8 +302,24 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         if (s.shared) cross(atoms, pos, s)
         if (s.stored) store(atoms)
         s.given?.let { give(it, atoms, pos, s) }
+        touchedBy(atoms, s)
         if (s.touches == null) touched(atoms)?.let {
             s.touches = it
+            changed = true
+        }
+    }
+
+    private fun touchedBy(atoms: Set<Atom>, s: Source) {
+        for (a in atoms) if (a is Touches) s.allTouched.grow(setOf(a.v)) else if (a is From && a.s !== s) s.allTouched.grow(a.s.allTouched)
+    }
+
+    /** A clause of [h], the function at [level], may change [v]. */
+    private fun changes(h: Handle, v: Local, level: Int, again: Boolean) {
+        // The body of one for `Fail` is over when its clause runs.
+        if (h.decl === fail) return
+        val known = changes.getOrPut(h) { HashMap() }
+        if (known[v] == null || again && known[v] == false) {
+            known[v] = again || level > v.level
             changed = true
         }
     }
@@ -314,6 +343,12 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
             if (f.clauseOf != null && f.clauseOf.decl !== fail && !f.clauseOf.serial && parts.any { (a, _) -> a.any { isFromOutside(it, level) } }) {
                 f.clauseOf.serial = true
                 changed = true
+            }
+            if (f.clauseOf != null) for ((atoms, _) in parts) for (a in atoms) when (a) {
+                is Touches -> if (a.v.level <= level) changes(f.clauseOf, a.v, level, again = false)
+                // What a function does with its own parameters says nothing about this call of it: that has what it is given here.
+                is From -> if (a.s.of === current || isGlobal(a) || a.s.ofLambda) a.s.allTouched.toList().forEach { changes(f.clauseOf, it, level, again = true) }
+                else -> Unit
             }
         }
     }
@@ -546,7 +581,9 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
         (f as? Name)?.takeIf { it.target == LocalTarget }?.let { s.find(it.name).resumes }?.let { op -> args.forEach { pass(it.holds, source(op, RESULT), it.pos) } }
         val parts = listOf(fn to f.pos) + (if (member != null) listOf(expr(self!!, s) to self.pos) else emptyList()) + args.map { it.holds to it.pos }
         meet(parts)
-        val gives = (if (member == null) lambda(f, s) else null)?.let { results[it] }
+        val called = if (member == null) lambda(f, s) else null
+        called?.let { l -> args.forEach { touchedBy(it.holds, source(l, it.index, ofLambda = true)) } }
+        val gives = called?.let { results[it] }
         if (gives != null && gives.none(::isInner)) return result(listOf(gives to e.pos), e)
         return result(parts, e)
     }
@@ -600,6 +637,7 @@ internal class Sharing(private val modules: List<Module>, private val fields: (C
                     val v = expr(st.value, s)
                     l.holds.grow(v)
                     if (frames.withIndex().any { (i, f) -> f.clauseOf != null && l.level <= i }) store(v)
+                    frames.forEachIndexed { i, f -> if (f.clauseOf != null && l.level <= i) changes(f.clauseOf, l, i, again = false) }
                     use(l, st.pos)
                 }
             }

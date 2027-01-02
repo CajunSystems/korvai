@@ -56,6 +56,7 @@ class CancellationTest : KorvaiTest() {
         "a clause" to "handle op() with Op { op() -> resume(long()) }",
         "a clause that takes turns" to "{ var n = 0; handle { op(); long() } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
         "a clause for another fiber" to "{ var n = 0; handle { par([1, 2, 3]) { _ -> op() }; long() } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
+        "a clause that takes turns with one further out" to "{ var n = 0; handle { par([1, 2, 3]) { _ -> { count(\"n\", 1); op() } }; long() } with Op { op() -> { n = n + 1; turn(); resume(n) } } with Metrics { count(_, _) -> { n = n + 1; turn(); resume(()) }; gauge(_, _) -> resume(()); metrics() -> resume([]) } }",
         "a turn in a clause" to "{ var n = 0; handle scope { fork { op() }; fork { op() }; long() } with Op { op() -> { n = n + 1; turn(); resume(n) } } }",
         "a resumed body" to "handle { op(); long() } with Op { op() -> { val r = resume(1); r + 1 } }",
         "a body in another fiber" to "handle { op(); long() } with Op { op() -> scope { val t = fork { resume(1) }; join(t) } }",
