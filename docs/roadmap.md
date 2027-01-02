@@ -65,6 +65,9 @@ time, as rules are now. No solver, and no dependent types in general.
 ## Small, at any time
 
 - **Numbers in a row:** there is no `range`, so a program that wants the numbers from 1 to 10 has to write a function for it.
+- **HTTP only in programs that use it.** [`korvai build`](compiler.md#what-is-in-a-jar) leaves out classes that nothing refers to, but `Natives` refers to every built-in function, and the prelude is compiled whole. So a program that
+  prints one line has the client and the server in its jar: 53 KB of 1.8 MB in 0.6.0, and the module `java.net.http` of the JDK. The compiler knows what a program uses, so nobody has to write anything for it. First measure what it saves in a
+  native executable, as that decides if it is worth it. JSON stays, as `[A: Json]` is part of the language. Clusters are 102 KB and could follow, but any program can be started as a node.
 - **New JDKs.** Try each early build.
 
 ## When a program needs it
@@ -80,6 +83,7 @@ Each of these has a way around it, and the first real use will say what it shoul
 | [Java that calls a Korvai function](java.md#not-in-the-first-version), for servlets and the like | A small adapter in Java |
 | A program in Java that keeps actors of Korvai [alive between calls](java.md#korvai-from-java) | Each call is a run of its own |
 | [`read` and `write` for a type](formats.md#not-in-this-round) | `where` with a helper |
+| [A JSON Schema for a type](json-schema.md), for the description of an API or the tools of a language model | One that is written by hand, next to the type |
 
 ## Not planned
 
