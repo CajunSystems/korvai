@@ -7,8 +7,9 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 | | Goal | Done when |
 | --- | --- | --- |
-| Done | [The first release](#done-the-first-release) | Korvai can be installed without building it |
-| **Next** | [Clusters in production](#next-clusters-in-production) | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
+| Now | Release 0.6.0 | [What is in it](versions.md#060) can be installed |
+| **Next** | [Names for rows](#names-for-rows) | A program writes a long row once |
+| Beside them | 0.6.1, from building a workflow engine with Korvai: files that survive a power cut, `korvai show` to look up a name, and a warning for errors that are swallowed | That engine pays once, whenever the power goes |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -20,30 +21,12 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | --- | --- |
 | **The language** | Effects in types, [`Mutation`](mutation.md) among them, [handlers](handlers.md) with several `with` parts, [several errors in one row](failures.md), patterns for lists, `copy`, and [rules on records](rules.md) with [errors of their own](invalid.md) |
 | **Concurrency** | Scopes, fibers, `race`, `timeout`, `par` with a limit, actors and supervision, on [a scheduler of our own](architecture.md). Long computations hold up nobody |
-| **Tests** | Deterministic runs by a seed, generated inputs, shrinking, `replay`, and simulated clusters with faults |
+| **Tests** | Deterministic runs by a seed, generated inputs, shrinking, `replay`, and simulated clusters with faults and [storms](cluster.md#storms) |
 | **The world around it** | [Files](files.md), [JSON](json.md), [an HTTP client and server](http.md), [dates](formats.md), arguments and environment variables. Each with a handler for tests |
 | **The JVM** | [Java from Korvai, and Korvai from Java](java.md), small jars, [native executables](compiler.md#native-executables) |
+| **In production** | Clusters, also [in Kubernetes](cluster.md#in-kubernetes), [a clean end](semantics.md#when-the-program-is-asked-to-end), and [metrics](metrics.md) |
 | **Projects** | [`korvai.toml`](projects.md): libraries from git and jars from Maven, the same on every machine, and [what can break with a new version](versions.md) |
 | **Tools** | `check` with a `fix` for errors, `why`, `fmt`, `--deny`, and `agents`, which puts the guide for AI agents into a project |
-
-## Done: the first release
-
-| | Item | Size | Notes |
-| --- | --- | --- | --- |
-| 1 | What the [nightly run](done.md#random-programs-every-night) has found | S | Done. A `timeout` forgot one further out if a `finally` block failed |
-| 2 | A release on GitHub for each tag such as `v0.5.0` | M | Done. A workflow runs all tests, builds an archive for every system with a JDK and native executables for Linux and macOS, and tries each on a fresh machine. The notes are from [`versions.md`](versions.md#changes). See [how to make one](releasing.md) |
-| 3 | An easy way to install it | S | Done. One command, which gets the right file. "Get started" begins with it |
-| 4 | [Release 0.5.0](https://github.com/CajunSystems/korvai/releases/tag/v0.5.0) | S | Done |
-
-## Next: clusters in production
-
-| | Item | Size | Notes |
-| --- | --- | --- | --- |
-| 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | Done. [Storms](cluster.md#storms). They found no mistake in clusters, but a supervisor went by the clock: if that was set back an hour, a child with a `Backoff` stayed down for as long |
-| 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | Done. `freeze(node, time)`, and in [storms](cluster.md#storms) by itself. Compared with real processes that were stopped and went on |
-| 3 | Test in a real Kubernetes cluster, in CI | M | Done. [`kubernetes/test.py`](../kubernetes/test.py) runs the pods that [the page describes](cluster.md#in-kubernetes), and deletes, kills, cuts off, stops and replaces them. It found no mistake |
-| 4 | `finally` blocks run when the program is asked to end, and `waitForStop()` to finish its work first | M | Done. [In four steps](semantics.md#when-the-program-is-asked-to-end), each with a limit. `stop(node)` does the same in a simulated cluster |
-| 5 | Metrics: mailbox depth, restarts, fibers, failures, and what the program counts itself | M | Done. [One list](metrics.md) with all of it, for Prometheus and in `cluster status`, and events for JDK Flight Recorder. Later: how long something takes, and labels |
 
 ## Finding what nobody thought of
 
@@ -55,7 +38,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 1 | A wider model: `race`, fibers that run at once, actors and supervision | L | It has handlers, `resume`, errors, `timeout`, `finally` and one fiber at a time. With several at once there is more than one right result, so it has to say which ones are |
 | 2 | Real threads: a tool such as OpenJDK's `jcstress`, and long runs under load | M | A deterministic run does one thing at a time, so it cannot see a race inside the scheduler. For mailboxes, waking, and a body that moves to another fiber |
 
-More faults in clusters are the first item above. A new rule goes into `semantics.md` first, then into the model, and then into the runtime.
+A new rule goes into `semantics.md` first, then into the model, and then into the runtime.
 
 ## Names for rows
 

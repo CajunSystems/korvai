@@ -65,6 +65,10 @@ Once all is well with the new one, write its number there.
 
 ### 0.6.0
 
+For programs that run for long and on several machines: they end cleanly, say what they are doing, and a test can put a cluster through a storm. And JSON reaches types with constructors and generic functions.
+
+To update, run the line that [installed it](https://cajunsystems.github.io/korvai/start/) again, and write `korvai = "0.6"` in `korvai.toml`. All nodes of a cluster need the same version, so stop them all to change it.
+
 **What is new:**
 
 - **[Storms](https://cajunsystems.github.io/korvai/cluster/#storms):** in a simulated cluster with `storm = 60.seconds`, links break, nodes crash, start again or freeze for a while, and clocks disagree, all by themselves. A failure says which of these it takes.
@@ -72,8 +76,7 @@ Once all is well with the new one, write its number there.
 - **[A clean end](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#when-the-program-is-asked-to-end):** a program that is asked to end, by Kubernetes or with Ctrl-C, runs its `finally` blocks. `waitForStop()` lets it finish its work before that, and `stop(node)` tries it in a simulated cluster.
 - **[In Kubernetes](https://cajunsystems.github.io/korvai/cluster/#in-kubernetes):** the page has the whole description of the pods, and it is tested in a real cluster.
 - **[Metrics](https://cajunsystems.github.io/korvai/tour/#metrics):** `count("shop.orders", 1)` counts what matters to you, and `metrics()` has that and how many actors, fibers and waiting messages there are, also as text for Prometheus. `korvai cluster status` shows which mailbox is filling up, and JDK Flight Recorder which actor failed.
-- **[JSON in generic functions](https://cajunsystems.github.io/korvai/tour/#json-in-generic-functions):** `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `parseJson[A]`, so a library for storage or HTTP needs no functions passed in for that. `httpPostJson`,
-  `httpPutJson` and `jsonResponse` are such functions now, so a program can have its own like them.
+- **[JSON in generic functions](https://cajunsystems.github.io/korvai/tour/#json-in-generic-functions):** `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `parseJson[A]`, so a library for storage or HTTP needs no functions passed in for that. `httpPostJson`, `httpPutJson` and `jsonResponse` are such functions now, so a program can have its own like them.
 - **[JSON for types with constructors](https://cajunsystems.github.io/korvai/tour/#json-for-types-with-constructors):** `Open` is `"Open"` and `Done(1)` is `{"type":"Done","at":1}`. If all constructors of a type have no fields, `toRecord` takes it too, such as from a cell of a table.
 - **Other names in JSON and tables, with `as`:** `record User(id as "user-id": Int)` and `type Status = Open as "open" | Done(at: Int) as "done"`. So names of an API need no conversion by hand, and a field or constructor can be renamed without losing what is stored.
 - **For the events of an API:** `type Event by "kind" = ...` says which field tells constructors apart, and `Other(json: Json) as _` takes those that are not known yet.
@@ -88,7 +91,7 @@ Once all is well with the new one, write its number there.
 
 - Ctrl-C and `SIGTERM` no longer end a program on the spot: it is cancelled, and has 10 seconds for its `finally` blocks. One that only computes, without `yield()`, takes that long. A second Ctrl-C ends it at once.
 - `Network` has four more operations. A program with its own handler for it needs clauses for them, such as `stop(_) -> resume(())`, `restart(_) -> resume(())`, `freeze(_, _) -> resume(())` and `shiftClock(_, _) -> resume(())`. Simulated clusters need no change.
-- `Supervision` has one more, `uptime`, for which the same holds.
+- `Supervision` has one more, `uptime`, for which the same holds: `uptime() -> resume(0.seconds)`.
 
 ### 0.5.0
 

@@ -34,7 +34,8 @@ def version(tag: str | None) -> str:
 def notes(v: str) -> str:
     text = sections()[v]
     # They are read on GitHub, where a link to another page of docs/ or a heading leads nowhere.
-    if bad := re.findall(r"\]\((?!https?://)[^)]*\)", text):
+    # Code can look like one: `save[A: Json](key: String)`.
+    if bad := re.findall(r"\]\((?!https?://)[^)]*\)", re.sub(r"```.*?```|`[^`\n]*`", "", text, flags=re.S)):
         sys.exit(f"the notes for {v} need whole addresses in place of {', '.join(bad)}")
     return text
 

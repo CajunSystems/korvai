@@ -1,6 +1,6 @@
 [project]
 name = "shop"
-korvai = "0.5"
+korvai = "0.6"
 
 [libraries]
 money = { folder = "../money" }

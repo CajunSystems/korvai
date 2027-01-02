@@ -21,7 +21,7 @@ A folder with a `korvai.toml` is a project. `korvai new orders` makes one, and [
 ```toml
 [project]
 name = "orders"
-korvai = "0.5"                       # the version that it is written for
+korvai = "0.6"                       # the version that it is written for
 
 [libraries]
 csv = { folder = "../csv" }          # another project, by its name
