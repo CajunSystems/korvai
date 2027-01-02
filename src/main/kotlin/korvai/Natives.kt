@@ -313,7 +313,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             "DeterministicRuntime.run" to Native { cx, a, pos -> (a[0] as DeterministicV).let { Regions.deterministic(cx, it.seed, it.maxSteps, Code.body(a[1], pos), pos) } },
             "DeterministicRuntime.cluster" to Native { cx, a, pos ->
                 val names = (a[1] as List<*>).map { string(it, pos) }
-                (a[0] as DeterministicV).let { Regions.cluster(cx, it.seed, it.maxSteps, names, a[2], pos) }
+                (a[0] as DeterministicV).let { Regions.cluster(cx, it.seed, it.maxSteps, names, duration(a[3], pos).nanos, a[2], pos) }
             },
             "ask" to Native(Operations::ask),
             "boot" to Native(Operations::boot),

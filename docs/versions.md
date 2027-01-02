@@ -63,6 +63,22 @@ Once all is well with the new one, write its number there.
 
 ## Changes
 
+### 0.6.0
+
+**What is new:**
+
+- **[Storms](https://cajunsystems.github.io/korvai/cluster/#storms):** in a simulated cluster with `storm = 60.seconds`, links break, nodes crash and start again, and clocks disagree, all by themselves. A failure says which of these it takes.
+- **`restart` and `shiftClock`** do that to one node.
+
+**What is fixed:**
+
+- A supervisor went by the clock. When that was set back, a child with a `Backoff` stayed down for as much longer, and failures of long ago still counted.
+
+**What breaks:**
+
+- `Network` has two more operations. A program with its own handler for it needs clauses for them, such as `restart(_) -> resume(())` and `shiftClock(_, _) -> resume(())`. Simulated clusters need no change.
+- `Supervision` has one more, `uptime`, for which the same holds.
+
 ### 0.5.0
 
 The first release. Korvai is a language for concurrent and fault-tolerant programs on the JVM. What a function can do besides giving a result is in its type, and the caller decides what that means:

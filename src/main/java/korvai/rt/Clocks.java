@@ -6,8 +6,11 @@ import kotlin.Unit;
 public final class Clocks {
     private Clocks() { }
 
-    /** Nanoseconds since 1970, or since the start of a deterministic run. */
-    public static long now(Ctx cx) { return cx.worker.date(); }
+    /** Nanoseconds since 1970, or since the start of a deterministic run, as the clock of the node shows it. */
+    public static long now(Ctx cx) {
+        ClusterNode n = cx.env.actor().node;
+        return cx.worker.date() + (n == null ? 0 : n.ahead);
+    }
 
     public static Object sleep(Ctx cx, long nanos) { return cx.point() ? cx.defer(c -> sleepNow(c, nanos)) : sleepNow(cx, nanos); }
 

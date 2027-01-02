@@ -223,7 +223,7 @@ Call `yield()` now and then in a long computation that should be possible to can
 - `decide` chooses for failures. A crash always restarts, and an actor that returns is not restarted.
 - After more than `maxRestarts` within the given time the supervisor stops its children and fails with `SupervisorGaveUp`.
 - `supervise(..., backoff = Backoff(first, max))` waits before a restart, twice as long each time. The supervisor goes on
-  looking after the others.
+  looking after the others. It measures this, and the time for `maxRestarts`, without the clock that `now` shows, which somebody can set.
 - Mailboxes have no limit unless they get one, so a child that keeps failing can fall behind. Use `Bounded`.
 
 ### What `ask` can say
