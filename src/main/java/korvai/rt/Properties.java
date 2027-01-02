@@ -73,6 +73,58 @@ public final class Properties {
         @Override public Pos pos() { return pos; }
     }
 
+    /** Runs {@code body}, and gives what went wrong as a text, or {@code None}. A failure in there goes no further. */
+    public static Object attempt(Ctx cx, Object body, Pos pos) { return new Attempted((Fn) body, pos).start(cx); }
+
+    private static final class Attempted extends Machine {
+        private final Fn body;
+        private final Pos pos;
+        private Env outer;
+        private int depth;
+
+        Attempted(Fn body, Pos pos) {
+            this.body = body;
+            this.pos = pos;
+        }
+
+        @Override Object go(Ctx cx, Object v, Exit x) {
+            if (at == 0) {
+                cx.check();
+                at = 1;
+                // Somebody may try one after the other, and a body that only computes would keep the others waiting.
+                if (!(cx.fiber.rt instanceof Sim) && cx.point()) {
+                    cx.defer(c -> null);
+                    cx.push(this);
+                    return null;
+                }
+            }
+            if (at == 1) {
+                at = 2;
+                outer = cx.env;
+                depth = cx.depth;
+                cx.env = outer.with(Node.keepingFailures(outer.handlers()));
+                try {
+                    Code.call(cx, body, pos);
+                } catch (Throwable t) {
+                    x = (Exit) Code.at(Exits.of(t), pos);
+                }
+                if (cx.unwinding) {
+                    cx.push(this);
+                    return null;
+                }
+            }
+            cx.env = outer;
+            cx.depth = depth;
+            if (x instanceof Unwind || x instanceof Killed) throw x;
+            // What a `finally` block fails with after that is of no interest.
+            cx.check();
+            Host host = cx.fiber.rt.host;
+            return x == null ? host.none() : host.some(host.describe(x));
+        }
+
+        @Override public Pos pos() { return pos; }
+    }
+
     private static Exploration inputs(Ctx cx, Pos pos) {
         cx.check();
         Exploration x = Node.inputs(cx.env.handlers());

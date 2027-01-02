@@ -24,7 +24,7 @@ No Java is declared, and the test touches no disk.
 
 ## Functions
 
-All have `{Files, Fail[FileError]}` in their row.
+All have `{Files, Fail[FileError]}` in their row, but for `syncFile`, which has `Sync` instead of `Files`.
 
 | | |
 | --- | --- |
@@ -36,6 +36,8 @@ All have `{Files, Fail[FileError]}` in their row.
 | `createFolder(path)` | Also those above it, which stay if a later one fails. Fine if it is there already |
 | `deleteFile(path)` | A file or an empty folder. A failure if nothing is there |
 | `moveFile(from, to)` | Replaces a file at `to`, but not a folder. The folder of `to` has to be there |
+| `syncFile(path)` | Waits until a file is on the disk, and its name in its folder. For a folder, that is the names in it, and its own. Has `Sync` in its row, and not `Files` |
+| `replaceText(path, text)` | Replaces what is in a file in one step that a [power cut](#power-cuts) cannot break. Also has `Sync` |
 
 ```korvai
 record FileError(path: String, problem: FileProblem)
@@ -69,7 +71,7 @@ see the results.
 
 The handler in memory must not promise more than a disk does, or tests pass and programs fail.
 
-- **What was written is there for the next read** of the same program. After a power cut it may not be.
+- **What was written is there for the next read** of the same program. After a power cut it may not be, unless it was [synced](#power-cuts).
 - **A write can stop half way,** when the disk is full or the fiber is cancelled. To replace a file so that others see the old or the new one,
   write another file next to it and use `moveFile`. It does this in one step, and fails if the two are on different disks.
 - **Two fibers that write to one file at once** leave one of the two texts, or a mixture. An actor for the file avoids that.
@@ -83,6 +85,38 @@ The handler in memory must not promise more than a disk does, or tests pass and 
 as a disk does: a folder that is missing, one that is not empty, a file that is not there. A test makes thousands of random operations on the disk and
 in memory and compares all that they give. What only a real disk has is not there: links, permissions, names that differ only in case, and an end of the
 space. To test a full disk, handle `Files` yourself.
+
+## Power cuts
+
+After a write, a system keeps the data in memory for some seconds before it is on the disk. If a program ends or crashes, that loses nothing. If the power goes, it does:
+what was written, a part of it, or the name of the file. These do not get to the disk in the order in which the program made them.
+
+- **`syncFile(path)`** waits for the disk. A file without its name is lost as well, so it syncs the folder that the file is in too. Not those above it: after `createFolder("a/b")`, sync `a/b` and then `a`.
+- **`replaceText(path, text)`** writes `path.new`, syncs it, moves it to `path` and syncs the folder. Without the first sync, the move can be on the disk before the text is, and then the file is empty.
+  Two fibers that do this at once for one file share `path.new`, so use an actor for it. The file is a new one then: what a link leads to stays as it is, and so do permissions of the old one.
+- **If a sync fails,** nobody knows what is on the disk, and the next one may not say that again. So write the file again.
+- **On Windows** a folder cannot be synced, and `syncFile` leaves that out.
+- **What a disk says** is all that a program can know. Some say that data is safe while they still have it in a memory of their own.
+
+`Sync` is an effect of its own, with the one operation `fileSync(path)`. As one more operation of `Files` it would have broken every program that handles `Files` itself. `withFilesInMemory` and
+`withFilesOnDisk` handle both. In memory a sync only looks whether the file is there.
+
+### Testing that
+
+`forAllPowerCuts { disk -> ... }` runs its body again and again. `disk.untilCut { ... }` runs a program until the power goes, and `disk.afterCut { ... }` runs one with what is left. The disk is simulated, in Korvai and in memory.
+
+- **When it goes:** before and after each write, move, delete, new folder and sync, and at the end. After a change, the program has not heard yet that it was made. What fails is no step.
+- **What is left:** all that was synced. Of the rest, one after the other: nothing, everything, the names of files without what is in them, the other way round, the first quarters, zeros in the middle, and all but one
+  name or one file. That is not each combination, as there would be too many: with three files, the loss of two of them alone is not tried.
+- **A move is one change.** The file is at its old place or at the new one, and never at both or none. It is on the disk once the folder is that it goes to. Some file systems promise less if the two folders are not the same.
+- **`finally` blocks** run after the cut, as after all that ends a body, but each ends where it uses the disk. A real power cut runs none of them. So if one does something else first, such as sending a message, the test sees that, and a real cut would not do it.
+- **The power goes once** for each run of the body. What `afterCut` does is not cut again.
+- **The body has to do the same each time,** as its steps are counted. What depends on time or on the order of fibers belongs into a [deterministic run](semantics.md), inside or around `untilCut`.
+- **After 1000 steps** it gives up, as a program that writes for ever has no last one. `maxSteps` changes that. The time grows with the square of the steps, so a test should make few of them.
+
+A test should say what must never happen, such as paying twice. That something has happened exactly once is more than a program can promise: if the power goes after it wrote that it will pay, and before it does, nobody knows whether it did.
+
+`FilesTest` compares this disk with a real one and with the one in memory, with the same random operations. `PowerCutTest` has what can be lost.
 
 ## What breaks
 

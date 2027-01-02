@@ -51,6 +51,28 @@ class TupleParamsTest : KorvaiTest() {
     }
 
     @Test
+    fun `types in the parentheses`() {
+        fun all(body: String) = assertFailsWith<CompileErrors> { Korvai.load("test.krv", "type E = E1\nfun two(f: (E, Int) -> Int): Int = f(E1, 2)\nfun main() = { $body; () }") }.errors.map { "${it.msg}: ${it.fix}" }
+        val leaveOut = "leave out the parentheses around the parameters, as in { a: Int, b: String -> ... }"
+        val known = "leave out the types, which are known here, as in { (a, b) -> ... }"
+        // Two parameters are wanted, whatever their types are.
+        for (p in listOf("(a: E, b: Int)", "(a: E, b)", "(a, b)", "(a: Nope, b: Int)")) assertEquals(listOf("expected a function of 2 parameter(s) but this one has 1: $leaveOut"), all("two { $p -> 1 }"), p)
+        assertEquals(listOf("expected a function of 2 parameter(s) but this one has 1: null"), all("two { (a, b, c) -> 1 }"))
+        assertEquals(listOf("expected a function of 2 parameter(s) but this one has 1: null"), all("two { p -> match p { (a, b) -> 1 } }"))
+        // Nothing says what is wanted.
+        assertEquals(listOf("Int is no type for an error: $leaveOut"), all("val f = { (a: E, b: Int) -> 1 }"))
+        assertEquals(listOf("expected ')' but found '[': $leaveOut"), all("two { (a: List[Int], b: Int) -> 1 }"))
+        assertEquals(listOf("expected a type but found '(': $leaveOut"), all("two { (a: E, b: (Int) -> Int) -> 1 }"))
+        // A tuple is, and its types are known.
+        assertEquals(List(2) { "a case with a type is for a RuleError, but this is a value of type Int: $known" }, all("[(1, 2)].map { (a: Int, b: Int) -> a }"))
+        assertEquals(listOf("a case with a type is for a RuleError, but this is a value of type Int: $known"), all("[(1, 2)].map { (a, b: Int) -> a }"))
+        // Elsewhere there are no parameters.
+        assertEquals(listOf("Int is no type for an error: null"), all("val f = { p -> match p { (a: E, b: Int) -> 1 } }"))
+        // Without the parentheses it is right.
+        assertEquals("3", main("val f = { a: Int, b: Int -> a + b }\nprintln(f(1, 2).toString)"))
+    }
+
+    @Test
     fun `in the head of a match`() = assertEquals("1", main("println((match [(1, 2)].map { (a, b) -> a } { [] -> 0; [x, ..] -> x }).toString)"))
 
     @Test

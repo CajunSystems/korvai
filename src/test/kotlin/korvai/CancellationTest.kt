@@ -40,6 +40,8 @@ class CancellationTest : KorvaiTest() {
         "a call" to "{ val n = long(); n + 1 }",
         "a deep call" to "deep(3000)",
         "recover" to "recover({ long(); fail(1) }) { n: Int -> n }",
+        "a body whose power can go" to "{ forAllPowerCuts { disk -> { disk.untilCut { try { writeText(\"a\", \"x\"); long() } finally { deleteFile(\"a\") } } } }; 1 }",
+        "a body when the power is back" to "{ forAllPowerCuts { disk -> { disk.untilCut { writeText(\"a\", \"x\") }; disk.afterCut { long() } } }; 1 }",
         "recover that is for another error" to "recover({ recover({ other(); long(); fail(1) }) { _: OtherError -> 0 } }) { n: Int -> n }",
         "a case, with a finally block of its body to come" to "recover({ recover({ try { fail(1) } finally { Clock.sleep(1.millis) }; other(); 0 }) { _: OtherError -> 0 } }) { _: Int -> long() }",
         "try" to "try { long() } finally { Clock.sleep(1.millis) }",
@@ -168,6 +170,8 @@ class CancellationTest : KorvaiTest() {
             "scope { val a = echo(); recover({ ask(a, { r -> { hide({ Runtime.live.run { Clock.sleep(1.millis); 1 } }); r } }, 1.minute); () }) { _ -> note(\"wrong\") } }",
         "a deep recursion without effects" to "{ steps(2500); () }",
         "files in memory" to "withFilesInMemory(emptyMap()) { recover({ writeText(\"a\", \"x\"); readText(\"a\"); () }) { _: FileError -> note(\"wrong\") } }",
+        "a disk whose power goes" to
+            "forAllPowerCuts { disk -> { disk.untilCut { Clock.sleep(1.millis); replaceText(\"a\", \"x\") }; val t = disk.afterCut { Clock.sleep(1.millis); recover({ readText(\"a\") }) { _ -> \"x\" } }; if t != \"x\" { note(\"wrong\") } } }",
         "what it was started with" to "withEnv(emptyMap().put(\"A\", \"1\")) { Clock.sleep(1.millis); if env(\"A\") != Some(\"1\") { note(\"wrong\") } }",
         "a request" to "withHttpAnswers({ r -> { Clock.sleep(1.millis); jsonResponse(200, r.url) } }) { recover({ val r = httpGet(\"a\").orBadStatus; if r.json[String]() != \"a\" || r.text == \"a\" { note(\"wrong\") } }) { _: HttpError -> note(\"wrong\") } }",
         "metrics" to "{ count(\"n\", 1); gauge(\"g\", 2); metrics(); () }",
@@ -219,9 +223,10 @@ class CancellationTest : KorvaiTest() {
         "a cluster: `a cancelled cluster cleans up on every node that is there`, the same in a storm in StormTest, and LiveClusterTest" to
             "DeterministicRuntime.cluster entry spawnOn partition heal crash restart freeze shiftClock",
         "calls that block: `a file that nobody writes to can be cancelled, and holds up nobody` and `files in a finally block`" to
-            "fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove",
-        "ends in one of the operations of Files" to "readBytes writeBytes appendText createFolder fileInfo deleteFile moveFile",
+            "fileRead fileWrite fileList fileStat folderCreate fileDelete fileMove fileSync",
+        "ends in one of the operations of Files and Sync" to "syncFile readBytes writeBytes appendText createFolder fileInfo moveFile",
         "ends in the operation of Http, as `httpGet` does" to "httpSend httpRequest httpDelete httpPost httpPut httpPostJson httpPutJson",
+        "what `untilCut` and `afterCut` perform, and only `forAllPowerCuts` handles" to "simulatedDisk keepDisk",
         "what `supervise` performs" to "startChild restartChild haltChild releaseChild",
         "only asks: `ask` is there" to "findChild",
         "is a `fail`" to "exit",
