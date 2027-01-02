@@ -111,7 +111,7 @@ At run time a value does not know its type, and an empty list does not say what 
 along, such as `lr0.;Order,Order,id:i,item:s,note:os`, and the runtime follows that. It makes no code for each type, needs no reflection, and is the same in the interpreter, the compiler and
 a native binary.
 
-**So the type has to be known at the call.** `fun show[A](x: A) = x.toJson` is an error, as nobody has said what `A` is there. Pass the `Json` instead.
+**So the type has to be known at the call.** `fun show[A](x: A) = x.toJson` is an error, as nobody has said what `A` is there. Pass the `Json` instead. [`generic-json.md`](generic-json.md) is a design that would change this.
 
 ## What breaks
 
