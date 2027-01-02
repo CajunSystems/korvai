@@ -60,7 +60,7 @@ This is what matters most for what is stored, as it may be read by the next vers
 
 | Change | Is old JSON still read? |
 | --- | --- |
-| A new constructor | Yes. But an older program cannot read the new one, and says which it knows |
+| A new constructor | Yes. But an older program cannot read the new one, unless it has [`as _`](#what-is-not-known-yet-as-_) |
 | The order of constructors or fields | Yes |
 | A new field that is an `Option` | Yes, also if it is the first one |
 | Any other new field | No: `missing` |
@@ -77,9 +77,9 @@ The form above is right for what a program reads back itself. Others have their 
 ### Other names: `as`
 
 ```korvai
-type Status = Open as "open" | InProgress as "in_progress" | Done(at: Instant as "finished-at") as "done"
+type Status = Open as "open" | InProgress as "in_progress" | Done(at as "finished-at": Instant) as "done"
 
-record User(id: Int as "user-id", name: String, tags: List[String] as "labels" = [])
+record User(id as "user-id": Int, name: String, tags as "labels": List[String] = [])
 ```
 
 | Korvai | JSON |
@@ -87,12 +87,14 @@ record User(id: Int as "user-id", name: String, tags: List[String] as "labels" =
 | `InProgress` | `"in_progress"` |
 | `Done(now)` | `{"type":"done","finished-at":"2027-01-02T05:43:00Z"}` |
 
-- **`as` comes after what it names:** the constructor with its fields, or the field with its type, and before a default.
+- **For a field it stands next to the name,** as `id: Int as "user-id"` would look like another type, or a conversion. For a constructor it comes after the fields, as `Done as "done"(at: Instant)` would look like a call.
+  In any other place the error has the right one as its `fix`.
 - **It is the only name then,** for reading and for writing. Problems have it too: `status: expected open, in_progress or done, found "Open"`.
-- **The program never sees it.** `user.id`, `copy(id = 2)`, `match` and `toString` use the name in Korvai.
+- **The program never sees it.** `user.id`, `copy(id = 2)`, `match` and `"${status}"` use the name in Korvai. So a text in a URL needs a `match`.
+- **Names such as `plus_one` need no `as`,** as a field can be called that.
 - **`toRecord` uses it as well,** so a column of a table can be called `"Order no."`.
 - **A constructor can be renamed without breaking what is stored:** `Cancelled as "Aborted"`. The same goes for a field.
-- **It is a text without `${}`.** Two fields or two constructors with the same name in JSON are an error when checking. So is an `as` for the field of a `value`, whose name is not in the JSON.
+- **It is a text without `${}`,** and not empty. Only fields and constructors have one, and no parameters of functions. Two fields or two constructors with the same name in JSON are an error when checking. So is an `as` for the field of a `value`, whose name is not in the JSON.
 - **`as` is no new keyword.** A field can still be called that.
 
 ### Another name than `type`, or always an object: `by`
@@ -106,10 +108,24 @@ type Event by "kind" = Started as "started" | Moved(x: Int, y: Int) as "moved"
 | `Started` | `{"kind":"started"}` |
 | `Moved(1, 2)` | `{"kind":"moved","x":1,"y":2}` |
 
-**With `by`, each constructor is an object, also one without fields.** Whoever names the field has an API where all have it. So `by "type"` is the way to get `{"type":"Open"}`. Reading still takes both forms, so `by "type"` can be added to
+**With `by`, each constructor is an object, also one without fields.** Whoever names the field has an API where all have it. So `by "type"` is the way to get `{"type":"Open"}`, and **it is not the same as no `by`**: without it `Open` is a text again. For the JSON of others it is
+the usual one to write. Reading still takes both forms, so `by "type"` can be added to
 a type later.
 
 A field with the same name in JSON as the one after `by` is an error when checking. With `by "kind"`, one called `type_` is fine.
+
+### What is not known yet: `as _`
+
+Others add constructors without asking, such as a new kind of event. Then `parseJson` fails for it, and for a whole list with one in it. A last constructor can take these:
+
+```korvai
+type Event by "type" = Paid(id: String) as "invoice.paid" | Refunded(id: String) as "charge.refunded" | Other(json: Json) as _
+```
+
+- **It gets all of the JSON,** if the name in there is none of the others: `{"type":"invoice.sent", ...}`, or a text such as `"paused"`. Writing it gives that JSON again.
+- **A known name with something wrong is still a problem.** `{"type":"invoice.paid"}` is `id: missing` and no `Other`, or mistakes would go unnoticed. So is JSON without any name.
+- **There is one at most,** and it has one field, of type `Json`.
+- One that a program makes by hand, `Other(JsonText("open"))`, may be read as another constructor. That is the same kind of exception as `Some(JsonNull)`.
 
 ### Any other form: a type for it
 
@@ -162,7 +178,7 @@ what checks rules work through the same numbers, so they need nothing of their o
 | 1 | The checker and the runtime, with both tables above as tests. Random types with constructors: what is written is read again as the same value | M |
 | 2 | `toRecord` for types without fields | S |
 | 3 | `as`, for constructors and fields. Names can then have any character, which the text of a `JsonShape` has to allow | M |
-| 4 | `by` | S |
+| 4 | `by`, and `as _` | M |
 | 5 | The tour, the guide for agents, [`json.md`](json.md), and `Status` in the example of [`generic-json.md`](generic-json.md) | S |
 
 No program breaks, as all of this is an error now.
@@ -176,9 +192,13 @@ No program breaks, as all of this is an error now.
 - **It has to be asked for,** as in `type Status json = ...`. Then nobody uses it for an API by mistake. But records need no such word, and for the same mistake in the name of a field there is none.
 - **Names in small letters,** `"in_progress"` for `InProgress`. Right for more APIs, but still a guess: others have `inProgress` or `IN_PROGRESS`. And a name in the JSON could no longer be found in the program.
 
+- **`json Status { Open = "open", Done(at = "finished-at") = "done" }`,** in a place of its own. It could give a type several forms, and give one to types of others. But each name is there twice, and it has to be said which of them counts.
+- **Showing the JSON,** `Done(at) = {"type": "done", "finished-at": at}`. It can do the most and explains itself, but it is long, and a small language of its own.
+- **Annotations,** `@json("open") Open`. They say that it is for JSON, but they are a whole new thing in the language for this alone.
+
 ## To decide
 
 **Decided:** a constructor without fields is its name, `"Open"`, and one with fields an object with `type`.
 
 1. **Without asking for it:** each type has JSON, as records do. The price is that [nothing warns](#nothing-warns) if an API has another form. Proposed: yes.
-2. **`as` and `by`** right after the first two steps, or when a program needs them. Proposed: `as` right away, as names in small letters are what most APIs have. `by` is small and can come with it.
+2. **`as`, `by` and `as _`** right after the first two steps, or when a program needs them. Proposed: right away, as names in small letters are what most APIs have, and as most of them add constructors later.
