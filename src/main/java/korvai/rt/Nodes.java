@@ -76,6 +76,7 @@ public final class Nodes {
         private Network network;
         private final HashMap<ClusterNode, Object> results = new HashMap<>();
         private final HashSet<ClusterNode> closed = new HashSet<>();
+        private final HashMap<ClusterNode, Root> roots = new HashMap<>();
         private final ArrayList<Fiber> done = new ArrayList<>();
         private Exit failure;
 
@@ -95,7 +96,7 @@ public final class Nodes {
 
         /** Whether nobody is left, if {@code isOver} says who has gone. */
         private boolean isLast(Predicate<ClusterNode> isOver) {
-            return failure != null || !network.isStormy() && network.nodes().stream().allMatch(n -> isOver.test(n) || network.isCrashed(n));
+            return failure != null || !network.isStormy() && network.nodes().stream().allMatch(n -> !network.startsAgain(n) && (isOver.test(n) || network.isCrashed(n)));
         }
 
         /** What is to be in the report of a failure. */
@@ -128,6 +129,7 @@ public final class Nodes {
         /** Another one has taken its place. */
         void forget(ClusterNode n) {
             results.remove(n);
+            roots.remove(n);
             done.removeIf(f -> f.dropped);
         }
 
@@ -135,14 +137,22 @@ public final class Nodes {
 
         /** Runs the body on {@code n}. */
         void launch(ClusterNode n, Worker by) {
-            new Root(sim, n) {
+            Root r = new Root(sim, n) {
                 @Override void over(Worker w) {
                     fail(exit());
                     closed.add(n);
                     changed(w);
+                    network.ended(n);
                 }
-            }.start(by, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
+            };
+            roots.put(n, r);
+            r.start(by, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
         }
+
+        /** Whether its body has returned, and it only waits for the others. */
+        boolean hasReturned(ClusterNode n) { return results.containsKey(n); }
+
+        void cancel(ClusterNode n, Worker by) { roots.get(n).region().cancel(by); }
 
         private void fail(Exit x) { if (failure == null && x != null && !(x instanceof Unwind)) failure = x; }
 
@@ -182,7 +192,8 @@ public final class Nodes {
                     results.put(node, v);
                     done.add(cx.fiber);
                     changed(cx.worker);
-                    return pause(cx, all);
+                    // A process ends then.
+                    return network.isStopping(node) ? null : pause(cx, all);
                 }
                 return null;
             }
@@ -224,12 +235,18 @@ public final class Nodes {
     static Object crash(Ctx cx, String name, Object v) {
         Simulated c = cluster(cx);
         ClusterNode n = node(c, name);
-        c.network.crash(n);
+        c.network.crash(n, cx.worker);
         c.changed(cx.worker);
         return cx.fiber.dropped ? cx.pause(NEVER) : v;
     }
 
-    /** The same: a caller on that node is part of the one that is gone. */
+    /** A caller on that node goes on until it is cancelled. */
+    static void stop(Ctx cx, String name) {
+        Simulated c = cluster(cx);
+        c.network.stop(node(c, name), cx.worker);
+    }
+
+    /** The same as {@link #crash}: a caller on that node is part of the one that is gone. */
     static Object restart(Ctx cx, String name, Object v) {
         Simulated c = cluster(cx);
         c.network.restart(node(c, name), cx.worker);

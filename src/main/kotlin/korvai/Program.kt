@@ -10,8 +10,10 @@ import java.lang.invoke.MethodHandles
 import java.lang.reflect.InvocationTargetException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import korvai.rt.Native
 import kotlin.system.exitProcess
+import sun.misc.Signal
 
 /** Holds the classes of one program, so that every run has its own `val`s and natives. */
 internal class ProgramLoader(private val classes: Map<String, ByteArray>) : ClassLoader(Standalone::class.java.classLoader) {
@@ -114,6 +116,9 @@ fun exitCode(program: () -> Unit): Int {
     val code = try {
         program()
         0
+    } catch (_: Unwind) {
+        // The process is asked to end, and gets the code of that.
+        1
     } catch (e: Exit) {
         // What it has printed comes before why it ends.
         System.out.flush()
@@ -127,9 +132,51 @@ fun exitCode(program: () -> Unit): Int {
     return code
 }
 
+/** Whether why the program has ended is printed, if there is anything to say. */
+internal val lastWords = CountDownLatch(1)
+
+/**
+ * Notices when somebody asks the process to end, until this is closed. The program can also end it by itself, such as when nobody reads
+ * its output, and then has nothing to wait for. Whoever asks twice does not want to wait either.
+ */
+internal class EndSignals : AutoCloseable {
+    private var at = 0L
+
+    /** Set before the process begins to end. */
+    @Volatile var isAsked = false
+        private set
+
+    private val before = listOf("HUP", "INT", "TERM").mapNotNull { name ->
+        try {
+            Signal(name).let { it to Signal.handle(it, ::come) }
+        } catch (_: IllegalArgumentException) {
+            null   // this system does not have it, or the JVM was told to leave it alone
+        }
+    }
+
+    /** On a thread of its own. */
+    private fun come(s: Signal) {
+        val isFirst = synchronized(this) { !isAsked.also { if (!it) { at = System.nanoTime(); isAsked = true } } }
+        if (isFirst) exitProcess(128 + s.number)
+        // Some programs that start others pass on a Ctrl-C that the terminal has sent to all of them.
+        if (System.nanoTime() - at > 500_000_000) Runtime.getRuntime().halt(128 + s.number)
+    }
+
+    override fun close() { if (!isAsked) before.forEach { (s, b) -> Signal.handle(s, b) } }
+}
+
+/** A program that only computes does not see that it is cancelled, and somebody at a terminal would think that it hangs. */
+internal fun sayIfItTakesLong() {
+    if (System.console()?.isTerminal == true) Thread.ofVirtual().start {
+        Thread.sleep(1_000)
+        System.err.println("korvai: waiting for the program to end; Ctrl-C ends it at once")
+    }
+}
+
 /** Ends the process with [code], but not as if all went well if some of the output is lost. */
 internal fun end(code: Int): Nothing {
     System.out.flush()
+    lastWords.countDown()
     exitProcess(if (code == 0 && StandardOutput.failed) 1 else code)
 }
 

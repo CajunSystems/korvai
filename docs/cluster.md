@@ -115,12 +115,13 @@ Each change to Korvai is tried with just this description in a real cluster, [`k
 
 | What happens to a pod | What the others do |
 | --- | --- |
-| It is deleted, or its process is killed | They notice at once, as its connections end |
+| It is deleted | It can tell them what it has to, and they notice at once |
+| Its process is killed | They notice at once, as its connections end |
 | It is cut off from the network, or its machine stands still | They give it up after 5 to 6 seconds, and it is back soon after that ends |
 | A rolling deploy replaces it | The cluster stays one, and what the old pod led moves to another one |
 | In a `StatefulSet`, a new one comes with its name | They take it as a new node: an old `Ref` does not reach it |
 
-A pod that is asked to end says goodbye to the others, but its `finally` blocks do not run, except in a program that [serves HTTP](https://github.com/CajunSystems/korvai/blob/main/docs/http.md#a-server): there `serve` returns, and `main` goes on.
+A pod that is asked to end runs its `finally` blocks, which can still send messages to the others, and then says goodbye. [`waitForStop()`](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#when-the-program-is-asked-to-end) lets it finish its work before that. All of it takes less than the 30 seconds after which Kubernetes kills a pod.
 
 ### Looking at a cluster
 
@@ -294,11 +295,12 @@ what went wrong in the cluster:
   54s  a starts again
 ```
 
-Three more operations of `Network` are for a case of your own: `restart(Node("a"))`, `freeze(Node("a"), 10.seconds)` and `shiftClock(Node("b"), 2.minutes)`. The rules are the same in a storm:
+Three more operations of `Network` are for a case of your own: `restart(Node("a"))`, `freeze(Node("a"), 10.seconds)` and `shiftClock(Node("b"), 2.minutes)`. So is `stop(Node("a"))`, which no storm does by itself: it asks the node to end, as Kubernetes does with a pod that it replaces. The rules are the same in a storm:
 
 - **A node that starts again is a new one with the old name.** Its body runs from the top, and nothing that it had in memory is left. Its clock stays as wrong as it was. What `cluster` gives for it is the result of its last run.
 - **An old `Ref` never reaches it.** Whoever watched the old one gets `NodeLost`.
 - **Its name is free once the others have given up the old one**, and a link that is cut stays so until it is healed.
+- **A node that is stopped ends in [the same steps](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#when-the-program-is-asked-to-end) as a real one,** and `stop` does not wait for that. The others hear of it at once, and after all that it has sent. If it did not return in time, `cluster` gives `None` for it. A `restart` after `stop` waits until the old node is gone, so the two of them play through a rolling deploy.
 - **A node that freezes goes on as if nothing had been.** Real ones do that when their virtual machine is paused, or in a long garbage collection. Nothing on it runs meanwhile, and then all that was due is due at once.
 - **After 5 to 6 seconds the others give a frozen node up, and it does not know.** When it goes on it may still believe that it leads, next to the one that has taken over. First it gets what was sent before it was given up, then it learns that the connection is gone. What it sends until then is lost. Names settle as after a [partition](#rules-that-must-be-explicit): the older claim wins.
 - **A clock that is wrong changes what `now` gives and how old a claim to a name is.** `sleep`, time limits and supervisors do not go by it.

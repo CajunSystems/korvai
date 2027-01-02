@@ -4,6 +4,7 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import korvai.rt.Actor
 import korvai.rt.Code
 import korvai.rt.Ctx
@@ -187,10 +188,14 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
     /** Runs the program's main function. */
     fun main(body: Fn, pos: Pos) {
         val cluster = host.cluster?.let { korvai.rt.LiveCluster(it, live!!) }
-        // When the process is asked to end. Without it a node would leave its file behind too. What is asked last may still need the cluster.
+        val running = live!!
+        val signals = EndSignals()
+        // For every end of the process, or a node would leave its file behind. What the program does last may still need the cluster.
         val hook = Thread {
-            live!!.stopServers()
+            if (signals.isAsked) sayIfItTakesLong()
+            val hasEnded = signals.isAsked && running.end()
             cluster?.stop()
+            if (hasEnded) lastWords.await(1, TimeUnit.SECONDS)
         }
         Runtime.getRuntime().addShutdownHook(hook)
         try {
@@ -205,6 +210,7 @@ class Natives(prelude: List<Ctor>, all: List<Ctor>, private val host: Host, priv
             live!!.run(Nodes.program(cluster.node(), join, Code.body(body, pos)), cluster.node())
         } finally {
             cluster?.stop()
+            signals.close()
             try {
                 Runtime.getRuntime().removeShutdownHook(hook)
             } catch (_: IllegalStateException) {

@@ -2,6 +2,9 @@ package korvai.rt
 
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import korvai.Decisions
@@ -13,6 +16,7 @@ import korvai.Unwind
 import korvai.rt.OnFull.BLOCK
 import korvai.rt.OnFull.DROP_NEWEST
 import korvai.rt.OnFull.DROP_OLDEST
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -678,6 +682,29 @@ class RuntimeActorTest : RuntimeTest() {
 }
 
 class RuntimeSchedulerTest : RuntimeTest() {
+    /** The one could look at who runs just before the other one does, and then nobody would end it. */
+    @Test
+    fun `a program that starts just as the process begins to end is cancelled too`() {
+        repeat(300) { round ->
+            val rt = Live(2, TestHost())
+            val begun = AtomicInteger()
+            val over = AtomicInteger()
+            val both = CyclicBarrier(2)
+            val programs = Collections.synchronizedList(ArrayList<Future<Any?>>())
+            val starts = thread {
+                both.await()
+                repeat(5) { programs += rt.start(body { begun.incrementAndGet(); ensuring({ over.incrementAndGet() }) { forever() } }) }
+            }
+            both.await()
+            repeat(round % 100) { Thread.onSpinWait() }
+            assertTrue(rt.end(), "round $round")
+            starts.join()
+            for (p in programs) assertFailsWith<ExecutionException>("round $round") { p.get(5, TimeUnit.SECONDS) }
+            assertEquals(begun.get(), over.get(), "round $round")
+            rt.shutdown()
+        }
+    }
+
     /** More than fit into the queues of the workers. Those in the queue for all used to have one turn in 61. */
     @Test
     fun `fibers that always have something to do let those in the queue for all go first`() {

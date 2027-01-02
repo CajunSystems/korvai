@@ -185,6 +185,7 @@ class CancellationTest : KorvaiTest() {
         "a server that does not answer" to request("/slow"),
         "the rest of an answer" to request("/stuck"),
         "a server that another one sent it on to" to request("/to?/slow"),
+        "the end of the process" to "{ waitForStop(); 1 }",
         "a server that nobody asks" to "{ $serving; 1 }",
         "a search" to "{ forAllSeeds(1_000_000_000) { s -> { Runtime.deterministic(s).run { Clock.sleep(1.second) } } }; 1 }",
     )
@@ -258,7 +259,7 @@ class CancellationTest : KorvaiTest() {
     private fun table(cases: Map<String, String>, param: String) = "[\n" + cases.entries.joinToString(",\n") { (name, code) -> "(\"$name\", { $param$code })" } + ",\n]"
 
     private fun source(live: Boolean, main: String): String {
-        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]${if (live) ", Blocking, HttpServer" else ""}}"
+        val row = "{Fiber, Actors, Supervision, Clock, Log, Quit, Fail[String]${if (live) ", Blocking, HttpServer, Shutdown" else ""}}"
         return """
             effect Log { note(s: String): Unit; drop(s: String): Unit; seen(s: String): Boolean }
             effect Quit { quit(): Int }
@@ -311,7 +312,7 @@ class CancellationTest : KorvaiTest() {
               try {
                 try { note("in"); wait(); note("late"); 1 } finally { note("a"); cleanup(); note("b") }
               } finally { note("c") }
-            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock${if (live) ", Blocking, HttpServer" else ""}} = {
+            fun cell(end: (() -> Int / $row) -> Unit / $row, wait: () -> Int / $row, cleanup: () -> Unit / $row): List[String] / {Fiber, Actors, Supervision, Clock${if (live) ", Blocking, HttpServer, Shutdown" else ""}} = {
               var log = []
               handle {
                 handle (recover({ end({ work(wait, cleanup) }); 0 }) { _ -> 0 }) with Quit { quit() -> 0 }
