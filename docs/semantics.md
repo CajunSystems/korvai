@@ -203,14 +203,14 @@ Call `yield()` now and then in a long computation that should be possible to can
 
 ## When the program is asked to end
 
-Kubernetes, Docker and `kill` do that with the signal `SIGTERM`, and Ctrl-C with `SIGINT`:
+Kubernetes, Docker and `kill` do that with the signal `SIGTERM`, and Ctrl-C with `SIGINT`. A terminal that is closed does it with `SIGHUP`:
 
 | | What happens | For at most |
 | --- | --- | --- |
 | 1 | `serve` answers what it was asked, `waitForStop()` returns, and the program can end by itself. Without either, this is left out | 10 seconds, or 2 more than a longer `stopTime` of the server |
 | 2 | What still runs is cancelled, just as a fiber is: `main` first, then its actors. Their `finally` blocks run | 10 seconds |
 | 3 | A node of a cluster says goodbye. Until then it is a member, so a `finally` block can still send messages | 2 seconds |
-| 4 | The process ends, whatever still runs, with the code for the signal: 143, or 130 for Ctrl-C | |
+| 4 | The process ends, whatever still runs, with the code for the signal: 143, or 130 for Ctrl-C and 129 for a closed terminal | |
 
 - **Kubernetes waits for 30 seconds** before it kills a pod, which is enough. Docker alone waits for 10, and `docker stop --timeout 30` for longer.
 - **Asked once more, it ends at once,** without the rest. That is for a second Ctrl-C, when something hangs.

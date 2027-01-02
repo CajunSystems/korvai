@@ -111,7 +111,7 @@ public final class Live extends Scheduler {
             s.stop();
             limit = Math.max(limit, Math.max(StopSignal.LAST_WORK, s.limits.stopping() + LAST_WORDS));
         }
-        if (hasEnded(limit)) return true;
+        hasEnded(limit);
         List<Started> rest;
         synchronized (programs) {
             isEnding = true;

@@ -400,6 +400,49 @@ class ShutdownTest : KorvaiTest() {
         ),
     )
 
+    private val network = "partition(_, _) -> resume(()); heal(_, _) -> resume(()); crash(_) -> resume(()); restart(_) -> resume(()); freeze(_, _) -> resume(()); shiftClock(_, _) -> resume(())"
+
+    @Test
+    fun `a clause for the end that waits, gives up or fails while others wait for it`() {
+        fun ends(clause: String, fails: String = "", run: (String) -> String) = main(
+            """
+            var open = 0
+            handle println(${run("all()")}) with Count { begins(k) -> { open = open + k; resume(()) } }
+            println(open.toString)
+            """,
+            """
+            effect Count { begins(k: Int): Unit }
+            fun all(): String / {Fiber, Count, Clock$fails} = {
+              var n = 0
+              handle { par([1, 2, 3]) { _ -> { begins(1); try { waitForStop() } finally { Clock.sleep(1.millis); begins(-1) } } }; "all" } with Shutdown { waitForStop() -> { n = n + 1; Clock.sleep(2.millis); $clause } }
+            }
+            """,
+        )
+        for (run in listOf<(String) -> String>({ it }, { "Runtime.deterministic(1).run { $it }" })) {
+            assertEquals("all\n0", ends("resume(())", run = run))
+            assertEquals("gave up\n0", ends("if n > 1 { \"gave up\" } else { resume(()) }", run = run))
+            assertEquals("failed x\n0", ends("if n > 1 { fail(\"x\") } else { resume(()) }", ", Fail[String]") { run("recover({ $it }) { e: String -> \"failed \" + e }") })
+        }
+    }
+
+    @Test
+    fun `whoever is cancelled stops no node, and a clause for it can fail`() {
+        assertEquals(
+            "[Some(\"1\"), Some(\"2\")]",
+            cluster(
+                """["a", "b"]""",
+                "if me == a { Clock.sleep(3.seconds); \"1\" } else { timeout(1.millis) { Clock.sleep(1.hour); stop(a) }; Clock.sleep(1.second); nodes().size.toString }",
+            ),
+        )
+        assertEquals(
+            "failed no\nclosed",
+            main(
+                "recover({ handle { try { stop(a) } finally { println(\"closed\") } } with Network { stop(_) -> fail(\"no\"); $network } }) { e: String -> println(\"failed \" + e) }",
+                lib,
+            ).lines().let { l -> listOf(l.first { "failed" in it }, l.first { it == "closed" }).joinToString("\n") },
+        )
+    }
+
     @Test
     fun `where nobody would ask`() {
         assertContains(assertFailsWith<Panic> { main("Runtime.deterministic(1).run { waitForStop() }") }.message!!, "stop(node)")
