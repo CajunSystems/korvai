@@ -12,6 +12,8 @@ document that an item links to: this page is not kept up to date with it.
 | Mutation | A row that tells the whole truth | A function value that changes a captured `var` says so in its type, and "no row" means pure for function values too |
 | v0.5 | Part of the JVM | A program uses an ordinary Java library, and a Java program calls Korvai |
 | Everyday data | What a first real program had to write itself | That program needs no helpers of its own for lists, durations, records and files, and its tests still touch no disk |
+| 0.5.0 | The first release | Korvai can be installed without building it |
+| 0.6.0 | Clusters in production | The guarantees in [`cluster.md`](cluster.md) hold in a real Kubernetes cluster and in a harsher simulation |
 
 ## v0.2: Trust the core
 
@@ -168,3 +170,26 @@ were as many computations as processors.
 
 **Done.** The first step of [finding what nobody thought of](roadmap.md#finding-what-nobody-thought-of). Each check runs the same seeds, so it sees when an old bug comes back but finds no new one. Every night the
 [random tests](handlers.md#how-it-is-tested) go on with others for four minutes each, in all four variants, and what fails becomes an issue. A seed that fails becomes a test of its own.
+
+## The first release
+
+**Done.**
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | What the [nightly run](#random-programs-every-night) has found | S | Done. A `timeout` forgot one further out if a `finally` block failed |
+| 2 | A release on GitHub for each tag such as `v0.5.0` | M | Done. A workflow runs all tests, builds an archive for every system with a JDK and native executables for Linux and macOS, and tries each on a fresh machine. The notes are from [`versions.md`](versions.md#changes). See [how to make one](releasing.md) |
+| 3 | An easy way to install it | S | Done. One command, which gets the right file. "Get started" begins with it |
+| 4 | [Release 0.5.0](https://github.com/CajunSystems/korvai/releases/tag/v0.5.0) | S | Done |
+
+## Clusters in production
+
+**Done.**
+
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | Done. [Storms](cluster.md#storms). They found no mistake in clusters, but a supervisor went by the clock: if that was set back an hour, a child with a `Backoff` stayed down for as long |
+| 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | Done. `freeze(node, time)`, and in [storms](cluster.md#storms) by itself. Compared with real processes that were stopped and went on |
+| 3 | Test in a real Kubernetes cluster, in CI | M | Done. [`kubernetes/test.py`](../kubernetes/test.py) runs the pods that [the page describes](cluster.md#in-kubernetes), and deletes, kills, cuts off, stops and replaces them. It found no mistake |
+| 4 | `finally` blocks run when the program is asked to end, and `waitForStop()` to finish its work first | M | Done. [In four steps](semantics.md#when-the-program-is-asked-to-end), each with a limit. `stop(node)` does the same in a simulated cluster |
+| 5 | Metrics: mailbox depth, restarts, fibers, failures, and what the program counts itself | M | Done. [One list](metrics.md) with all of it, for Prometheus and in `cluster status`, and events for JDK Flight Recorder. Later: how long something takes, and labels |

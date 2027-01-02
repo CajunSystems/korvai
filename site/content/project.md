@@ -20,7 +20,7 @@ hello, korvai
 ```toml
 [project]
 name = "shop"
-korvai = "0.5"
+korvai = "0.6"
 ```
 
 `korvai` is the version that the project is written for. [Versions](versions.md) says what that does.
