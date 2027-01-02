@@ -7,8 +7,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 | | Goal | Done when |
 | --- | --- | --- |
-| Now | Release 0.6.0 | [What is in it](versions.md#060) can be installed |
-| **Next** | [Names for rows](#names-for-rows) | A program writes a long row once |
+| **Next** | [Shorter rows](#shorter-rows) | A private function need not list its effects, and a program writes a long row once |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -39,23 +38,15 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 A new rule goes into `semantics.md` first, then into the model, and then into the runtime.
 
-## Names for rows
+## Shorter rows
 
-M. A name for effects that belong together, as long rows are written again and again:
+Designed in [`rows.md`](rows.md), not built.
 
-```text
-pub row Workflow = {Journal, Events, Fail[JournalError]}
-pub row Agents = {Model, Events, Fiber, Fail[AgentError]}
-
-// A row made of rows
-pub row AgentWorkflow = {Workflow, Agents, Approval}
-
-// Used with more effects, and with an open tail
-pub fun runAll[A, e](body: () -> A / {AgentWorkflow | e}): A / {AgentWorkflow, Files | e} = ...
-```
-
-A name means just what is in it, so a function may say either. Rows are only ever added: what is there twice counts once, and two `Fail`s become one with the errors of both. There is no way
-to take something away from a row. The details get a design first.
+| | Item | Size | Notes |
+| --- | --- | --- | --- |
+| 1 | **Inferred rows:** `fun draft(order: Order): Text / _` | S | It has effects, and the compiler knows which. No row still means pure, everywhere, and a `pub` function writes its row |
+| 2 | **Names for rows:** `pub row Workflow = {Journal, Events, Fail[JournalError]}` | M | Rows can be made of rows, and are only ever added. With messages that say what a name lacks |
+| 3 | A private effect in the row of something public is an error | S | Nobody outside can handle it. Can break a program, so not in a 0.6.x |
 
 ## Rules that the compiler proves
 
