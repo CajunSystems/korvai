@@ -125,7 +125,7 @@ fun main() = {
 700
 ```
 
-A function value is written in braces with an arrow, like `{ n -> n * 10 }`. One that takes no arguments is written `({ ... })`, like `seven` above, since after `=` or `->` and as a statement, braces alone are a block. As an argument, `{ ... }` is enough. A function value that comes last can follow the parentheses. That is not possible in the head of an `if` or `match`; put parentheses around the call there: `match (xs.find { x -> x > 1 }) { ... }`.
+A function value is written in braces with an arrow, like `{ n -> n * 10 }`. One that takes no arguments is written `({ ... })`, like `seven` above, since after `=` or `->` and as a statement, braces alone are a block. As an argument, `{ ... }` is enough. A function value that comes last can follow the parentheses. That also works in the head of a `match` or `if`, as in `match xs.find { x -> x > 1 } { ... }`, and `korvai fmt` puts parentheses around the call to make it easier to read. Without an arrow they are needed: `if (timeout(1.second) { f() }) == None { ... }`.
 
 There are no loops in the syntax. Use `map`, `fold` and `forEach`, or recursion: tail calls take no stack, and others can be about a million deep.
 
@@ -223,6 +223,31 @@ counted to 1000
 - `resume` can be called once at most.
 - `return a -> ...` transforms the result when the body finishes. It's optional.
 - A handler has to cover every operation of its effect.
+
+### Operations that fail
+
+A `fail` in a clause ends the whole `handle`, so a `recover` around the operation doesn't see it. For an error that the caller can handle, the operation gives back a function that fails, and a function of yours calls it:
+
+```korvai run
+type ModelError = Down | TooLong(limit: Int)
+
+effect Model { answer(prompt: String): (() -> String / {Fail[ModelError]}) }
+
+fun complete(prompt: String): String / {Model, Fail[ModelError]} = (answer(prompt))()
+
+fun greeting(): String / {Model} =
+  recover({ complete("Say hello") }) { e: ModelError -> "hello from us, as the model is not there" }
+
+fun main() = {
+  println(handle greeting() with Model { answer(_) -> resume({ "hello from the model" }) })
+  println(handle greeting() with Model { answer(_) -> resume({ fail(Down) }) })
+}
+```
+
+```output
+hello from the model
+hello from us, as the model is not there
+```
 
 ### Whose is it?
 
@@ -570,6 +595,40 @@ ok    says where it is wrong
 - The type has to be known at the call: written there, or from where the value goes, as in `val order: Order = text.parseJson`.
 - For a name that is a keyword, write `_` after it: the field `type_` is `type` in JSON.
 
+### JSON in generic functions
+
+A function that stores or sends values of any type needs their JSON. `[A: Json]` says so:
+
+```korvai test
+record Order(id: Int, item: String)
+
+effect Store { find(key: String): Option[String]; keep(key: String, text: String): Unit }
+
+// Does `body` only if nothing is stored for `key` yet.
+fun once[A: Json, e](key: String, body: () -> A / e): A / {Store, Fail[Invalid[A]] | e} = match find(key) {
+  Some(text) -> text.parseJson[A]
+  None -> { val x = body(); keep(key, x.toJson.toText); x }
+}
+
+test "what is stored is not done again" {
+  val order = handle once("order-7") { Order(8, "milk") } with Store {
+    find(_) -> resume(Some("{\"id\": 7, \"item\": \"tea\"}"))
+    keep(_, _) -> resume(())
+  }
+  assert(order == Order(7, "tea"))
+}
+```
+
+```output
+ok    what is stored is not done again
+1 passed, 0 failed
+```
+
+- **Nobody passes anything for it.** The compiler knows at each call what `A` is. If that has no JSON, the call is an error: `once needs JSON for its A, but Duration has none`.
+- **A generic function that calls `once` with its own `A`** has to say `[A: Json]` too.
+- **It works for `A`, `List[A]` and records with an `A` in them,** but not for `Option[A]`: an `A` can be an `Option` itself, and JSON has only one `null`.
+- `Json` is the only thing that can be asked for in this way, and only functions can ask for it: no records, types or operations of an effect.
+
 ## Rules
 
 A record can say what makes it a good one. Whoever has one then has a good one, and no function has to check again:
@@ -831,5 +890,7 @@ fun main() = println((origin() == Point(0, 0)).toString)
 ```
 
 In a [project](cli.md#projects), which is a folder with a `korvai.toml`, paths start in its folder `src`, and those of a library start with its name: `import csv.write.{row}`.
+
+A type brings its constructors along, and an effect its operations: `import orders.{Status, Stock}` is enough to use all that `Status` can be and to call what `Stock` has.
 
 Imports come first in a file. The [standard library](library.md) needs none.

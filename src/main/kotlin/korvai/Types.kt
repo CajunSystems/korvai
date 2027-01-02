@@ -8,9 +8,9 @@ class TFun(val params: List<Ty>, val result: Ty, val row: Ty) : Ty()
 
 /**
  * A type or row parameter, seen from inside the declaration that has it. A handler clause has its own for each parameter
- * of its operation, whose [declared] one is then set.
+ * of its operation, whose [declared] one is then set. [has] is what a function says about one that it writes, and null for all others, which cannot say anything.
  */
-class Rigid(val name: String, val isRow: Boolean, val declared: Rigid? = null) : Ty() {
+class Rigid(val name: String, val isRow: Boolean, val declared: Rigid? = null, val has: Set<Constraint>? = null) : Ty() {
     fun asType(): Ty = if (isRow) RExt(this, emptyList(), REmpty) else this
 }
 
@@ -85,6 +85,29 @@ class InvalidId(val of: Any, val text: String) {
         is TypeDecl -> runtimeName(x.id) { x.shape }
         is List<*> -> x.drop(1).joinToString(",", (x[0] as? TypeDecl)?.id.orEmpty() + "(", ")") { name(it) }
         else -> error("$text depends on a type parameter")
+    }
+
+    /** The [name] in pieces, where a number stands for that of one of the [gaps]. */
+    fun pieces(gaps: List<Rigid>): List<Any> {
+        val out = ArrayList<Any>()
+        val text = StringBuilder()
+        fun visit(x: Any?) {
+            when (x) {
+                is Rigid -> {
+                    out += text.toString()
+                    text.clear()
+                    out += gaps.indexOf(x).toLong()
+                }
+                is List<*> -> {
+                    text.append((x[0] as? TypeDecl)?.id.orEmpty()).append('(')
+                    x.drop(1).forEachIndexed { i, a -> if (i > 0) text.append(','); visit(a) }
+                    text.append(')')
+                }
+                else -> text.append(name(x))
+            }
+        }
+        visit(of)
+        return out + text.toString()
     }
 
     /** What [typeId] gives for it. */

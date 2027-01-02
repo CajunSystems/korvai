@@ -71,6 +71,8 @@ Once all is well with the new one, write its number there.
 - **`restart`, `freeze` and `shiftClock`** do that to one node.
 - **[A clean end](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#when-the-program-is-asked-to-end):** a program that is asked to end, by Kubernetes or with Ctrl-C, runs its `finally` blocks. `waitForStop()` lets it finish its work before that, and `stop(node)` tries it in a simulated cluster.
 - **[In Kubernetes](https://cajunsystems.github.io/korvai/cluster/#in-kubernetes):** the page has the whole description of the pods, and it is tested in a real cluster.
+- **[JSON in generic functions](https://cajunsystems.github.io/korvai/tour/#json-in-generic-functions):** `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `parseJson[A]`, so a library for storage or HTTP needs no functions passed in for that.
+- **A function in braces in the head of `match` or `if`,** as in `match xs.find { x -> x > 1 } { ... }`, needs no parentheses around it.
 
 **What is fixed:**
 

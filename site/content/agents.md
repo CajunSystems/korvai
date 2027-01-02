@@ -70,10 +70,11 @@ ok    runs out of coffee
 | `try { } catch { }` | `recover({ ... }) { err -> ... }`, or `handle { ... } with x: StoreError -> ...` | Failure is the effect `Fail` |
 | `handle { handle { ... } with A { ... } } with B { ... }` | `handle { ... } with A { ... } with B { ... }` | One `handle` can have several parts |
 | `null`, `x ?: 0`, `x.getOrElse(0)` | `Option`: `Some(x)`, `None`, and `x.orElse { 0 }`, also with `fail(...)` in it | There is no null. The block only runs for `None` |
-| `if xs.map { x -> x }.isEmpty { }` | `if (xs.map { x -> x }).isEmpty { }` | No trailing function in the head of `if` or `match` |
+| `if timeout(1.second) { f() } == None { }` | `if (timeout(1.second) { f() }) == None { }` | In the head of `if` or `match`, `{ f() }` is taken for the body. `match xs.find { x -> x > 1 } { ... }` works, and `korvai fmt` adds the parentheses |
 | `(x) => x + 1`, `fn`, `lambda`, `{ (x) -> x + 1 }` | `{ x -> x + 1 }` | One syntax for function values |
 | `pairs.map { p -> p._1 }`, `p.0`, `pairs.map { a, b -> a }` | `pairs.map { (a, _) -> a }` | Tuples have no fields. A pattern takes them apart |
 | `val f: () -> Int = { 1 }`, or `{ 1 }` as a result | `({ 1 })` | After `=` or `->` and as a statement, braces are a block. Parentheses make them a function without arguments |
+| `fun f[A](x: A): String = x.toJson.toText` | `fun f[A: Json](x: A): String = x.toJson.toText` | A generic function has to say that its `A` has JSON |
 | `class`, `interface`, `object` | `record`, `value`, `type`, `effect` | There are no classes |
 | `/* ... */` | `// ...` | One kind of comment |
 | `1 + 2.0` | `1.toDouble + 2.0` | No conversion of numbers |
@@ -85,7 +86,7 @@ ok    runs out of coffee
 - A function with a result type and no row is pure: `fun f(): Int = ...` can't print, fail or send.
 - A function value that uses a `var` from outside itself has the effect `Mutation`. Say so in the types that it goes to: `record Button(run: () -> Unit / {Mutation})`, and with parentheses as a result, `fun counter(): (() -> Int / {Mutation})`. A `var` that stays inside a function is in no row.
 - Write the row after the result type: `: Int / {Fail[String], Clock}`. Order doesn't matter.
-- Leave out the result type and the row together to have both inferred. Never do that on a `pub` function.
+- Leave out the result type and the row together to have both inferred. Never do that on a `pub` function. A row can't be given a name, so this is how private functions avoid repeating a long one.
 - A row holds one `Fail`, with all types of errors in it: `Fail[ConfigError | StoreError]`, never `{Fail[A], Fail[B]}`. A function that calls two layers has the errors of both. Don't wrap them in a type of its own.
 - Handle an error where something can be done about it, with a case for its type, on lines of their own: `recover({ ... }) { x: StoreError -> ... }`. The others pass and stay in the row. At the edge, such as `main` or an HTTP handler, write a case for each and no `_`, so that a new error does not compile until it has an answer. `{ e -> ... }` without a type works only if there is one type.
 - Make one type with `mapFail({ ... }) { x: A -> ...; ... }` only at the border of a library that others use. Its function needs a case for each type. See [errors.md]({{site}}/errors.md).
@@ -99,11 +100,17 @@ ok    runs out of coffee
 - Call `resume(value)` once to go on, or not at all to give up. For a `Unit` operation it is `resume(())`.
 - When a clause does more than one thing, use a block: `put(n) -> { s = n; resume(()) }`.
 - A handler does not get what a callback does, unless the callback's type names the effect: `f: () -> A / {Log | e}` to handle its `Log`, and `f: () -> A / e` to leave it to the caller. The same goes for `Fail` and `recover`. "This handler gets nothing" means that the type should name it.
+- An operation that can fail gives back a function that fails, and a function around it calls that: `effect Model { answer(p: String): (() -> String / {Fail[ModelError]}) }` with `fun complete(p: String): String / {Model, Fail[ModelError]} = (answer(p))()`. The clause is `answer(p) -> resume({ fail(Down) })` or `resume({ "text" })`. Don't write `fail(Down)` in the clause itself: that ends the whole `handle`, and a `recover` around the operation never sees it, even if the operation has `Fail` in its row.
 - Two effects with an operation of the same name need the effect's name in front: `State.get()`.
 
 - One `handle` can have several `with` parts, for errors (`with x: StoreError -> 0`) and effects (`with Log { ... }`). Each is around all that is above it, so what a part performs goes to those below: put `with Log` after the parts that log. An answer that is a `handle` itself needs braces.
 - `main` has to handle every error, with a part or a case for each. Only if the program is meant to end with an error, write it in the type: `fun main(): Unit / {Console, Fail[StoreError]}`.
 - To handle one error of a callback and leave the others to the caller, name it: `f: () -> A / {Fail[StoreError] | e}`.
+
+## Imports
+
+- `import shop.orders.{Order, Stock, total}` at the top of a file takes what is `pub` in `shop/orders.krv`. In a project, paths start in `src`. What is in [library.md]({{site}}/library.md) needs no import.
+- A type brings its constructors along and an effect its operations. Import `Stock`, never `take` from it.
 
 ## Concurrency
 
@@ -153,7 +160,8 @@ ok    every message counts
 - `text.parseJson[Order]` gives a record, list or map, with `Fail[Invalid[Order]]` in the row: `e.message` has one line for each problem. `order.toJson.toText` makes the text. Don't write a parser or map fields by hand.
 - `names.zip(cells).fold(emptyMap(), { m, (k, v) -> m.put(k, v) }).toRecord[Order]()` does the same for texts, such as a line of CSV: `"3"` becomes an `Int`, `""` a `None`, and all that is wrong comes at once, with its field.
 - It works for `Int`, `Double`, `String`, `Boolean`, `Date`, `Time`, `Instant`, `List`, `Map[String, A]`, `Option`, records and values of these and `Json`. Not for tuples, `Duration` or a type with several constructors: use a field of type `Json`, and `match` on that.
-- The type has to be known at the call, so a function with a type parameter can't do it for its `A`. `type_` is the field `type` of the JSON.
+- The type has to be known at the call. A generic function says that it needs that: `fun save[A: Json](key: String, x: A)` can use `x.toJson` and `text.parseJson[A]`, and is called as usual. One that calls it with its own `A` has to say `[A: Json]` too. Don't pass functions that read and write the JSON. `[A: Json]` is only for functions, and in them `Option[A]` has no JSON.
+- `type_` is the field `type` of the JSON.
 
 ## Rules
 

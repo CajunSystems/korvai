@@ -44,7 +44,7 @@ They had to be settled before phase 2, because the checker turns each one into a
 - **The schedule is simplified, the seed is not.** `--seed` replays the original run and simplifies it again.
 - **A deadlock is a panic** that names the waiting fibers. So is a run of more than a million steps, unless `maxSteps` allows more.
 - **Handlers from outside the run** keep working, but `readLine` on the real terminal is refused.
-- **No trailing lambda in an `if` or `match` head** is easy to trip over; the error should suggest parentheses.
+- **No trailing lambda in an `if` or `match` head** is easy to trip over. So now the first `{` opens the body, and only if that cannot be parsed it is tried as a lambda.
 
 ## Settled before the type checker
 
@@ -140,7 +140,7 @@ strategies are "ordinary code" only if something like `restartChild` is public.
 | `scope` around `fork { fail(e) }` | Which comes first, the outer handler or cancelling siblings? | Siblings stop, then the scope re-raises |
 | "Lexical scope" for handlers | The rule described is dynamic scope | Dynamic, as described |
 | `{ ... }` | Both a block and a function of no arguments | Block after `=` or `->` and as a statement; function elsewhere |
-| `match f() { ... }` | `{` could be a trailing lambda | No trailing lambda in a `match` or `if` head; use parentheses |
+| `match f() { ... }` | `{` could be a trailing lambda | It opens the body. Only if that cannot be parsed, it is a trailing lambda; `korvai fmt` adds parentheses |
 | Line breaks | Not mentioned | End a statement, except inside `( )` and `[ ]` |
 | `xs.map(f)` vs `fun map(xs, f)` | Method calls are never defined | `x.f(a)` is a field, a built-in method, or `f(x, a)` |
 | "Tail calls between actor functions" | Phase 4 only turns *self* calls into loops | All tail calls are safe, mutual ones and those of function values included |

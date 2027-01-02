@@ -4,7 +4,8 @@ package korvai
  * Lays out source code for `korvai fmt`. Where lines break is up to the author; this decides on the indentation, the
  * spaces in a line, blank lines, and the columns of `->` and of comments at the end of lines.
  *
- * It works on tokens, and since these stay the same, so does the program. [format] makes sure of that.
+ * It works on tokens, and since these stay the same, so does the program. [format] makes sure of that. Only parentheses are
+ * added: around the head of an `if` or `match` with a function in braces, where a reader takes the first `{` for the body.
  */
 object Format {
     private const val STEP = 2
@@ -49,16 +50,32 @@ object Format {
     /** Gives [source] in the standard layout. Throws a [KorvaiError] if it cannot be parsed. */
     fun format(file: String, source: String): String {
         val lexer = Lexer(file, source)
-        val tokens = lexer.lex()
-        Parser(tokens).run {
-            imports()
-            program()
+        val tokens = lexer.lex().let { read ->
+            val parser = Parser(read)
+            parser.imports()
+            parser.program()
+            inParentheses(read, parser.openHeads)
         }
         val out = lay(tokens, lexer.comments)
         val again = Lexer(file, out)
         val same = essence(again.lex()) == essence(tokens) && again.comments.map { it.text } == lexer.comments.map { it.text }
         if (!same) throw Panic("the layout of $file would change the program; this is a bug in korvai fmt, and the file is left as it was", null)
         return out
+    }
+
+    /** Puts each of the [heads] in parentheses, which are from a place in [tokens] to the one after their end. */
+    private fun inParentheses(tokens: List<Token>, heads: Map<Int, Int>): List<Token> {
+        if (heads.isEmpty()) return tokens
+        val ends = heads.values.toSet()
+        return tokens.flatMapIndexed { i, t ->
+            buildList {
+                if (i in ends) tokens[i - 1].pos.let { add(Token(T.SYMBOL, ")", it.copy(col = it.col + tokens[i - 1].text.length), false)) }
+                if (i in heads) {
+                    add(Token(T.SYMBOL, "(", t.pos, t.newlineBefore))
+                    add(Token(t.type, t.text, t.pos, false, t.value))
+                } else add(t)
+            }
+        }
     }
 
     /** What the parser sees. A line break before the first token means nothing. */

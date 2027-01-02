@@ -127,10 +127,23 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
         override fun enter(cx: Ctx, args: Array<Any?>, pos: Pos): Any? = run.invoke(cx, args, at ?: pos)
     }
 
+    /** [of] with what it gets about JSON, after all other arguments. */
+    private class Knowing(val of: Fn, val passed: Array<Any?>) : Fn {
+        override fun enter(cx: Ctx, args: Array<Any?>, pos: Pos): Any? = of.enter(cx, arrayOf(*args, *passed), pos)
+    }
+
+    private fun knowing(f: Any?, passed: List<Described>, env: Env?) =
+        if (passed.isEmpty()) f else Knowing(f as Fn, Array(passed.size) { described(passed[it], env) })
+
+    private fun described(d: Described, env: Env?): Any? {
+        val gaps = d.gaps.map { env.cell(it).value }
+        return if (d.isPassedOn) gaps[0] else Jsons.Description(d.text, d.checks.map(::function), d.name, gaps)
+    }
+
     private fun function(d: FunDecl): Fn = functions.getOrPut(d) {
         if (d.java != null) NativeFn(natives.java(d.java.call, canLoad = !isNative))
         else if (d.body == null) NativeFn(natives.extern(d.fullName))
-        else Closure(d.params.map { it.name }, d.body, null)
+        else Closure(d.params.map { it.name } + d.described, d.body, null)
     }
 
     private fun operation(o: OpDecl): Fn = functions.getOrPut(o) {
@@ -170,12 +183,12 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
 
     private fun leaf(e: Expr, env: Env?): Any? = if (e.instead != null) CALLS else when (e) {
         is Lit -> e.value
-        is Name -> value(e.target!!, e.name, env)
+        is Name -> knowing(value(e.target!!, e.name, env), e.passed, env)
         is Lambda -> Closure(e.params.map { it.name }, e.body, env)
         is Select -> {
             val m = e.member
             val target = e.target
-            if (target == null) value(e.resolved!!, e.name, env)
+            if (target == null) knowing(value(e.resolved!!, e.name, env), e.passed, env)
             else if (m !is FieldMember) CALLS
             else leaf(target, env).let { if (it === CALLS) CALLS else (it as DataV).fields[m.index] }
         }
@@ -254,7 +267,8 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
 
         private fun call(fn: Any?, args: Array<Any?>, pos: Pos) {
             at = pos
-            if (fn is NativeFn) value = fn.enter(cx, args, pos)
+            if (fn is Knowing) call(fn.of, arrayOf(*args, *fn.passed), pos)
+            else if (fn is NativeFn) value = fn.enter(cx, args, pos)
             else if (todo == null) value = Code.tailCall(fn as Fn, args, pos)
             else {
                 cx.depth++
@@ -285,7 +299,10 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
                 is Select -> then(e.target!!, env) { self ->
                     when (val m = e.member!!) {
                         is FieldMember -> value = (self as DataV).fields[m.index]
-                        is FunMember -> arrange(params(m.target), arrayOf(self), null, true) { call(value(m.target, e.name, env), shaped(it, e), e.pos) }
+                        is FunMember -> {
+                            val fn = knowing(value(m.target, e.name, env), e.passed, env)
+                            arrange(params(m.target), arrayOf(self), null, true, known(m.target, fn)) { call(fn, shaped(it, e), e.pos) }
+                        }
                         is CopyMember -> error("unreachable")
                     }
                 }
@@ -332,14 +349,14 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
             fun go(fn: Any?, target: Target?, given: Array<Any?>, hasSelf: Boolean) = all(e.args, { it.value }, env, given) {
                 val name = f as? Name
                 if (name?.typeTag != null && name.entryName == null) value = ActorNameV(given[0] as String, name.typeTag!!)
-                else arrange(target?.let(::params), given, e.slots, hasSelf) { args ->
+                else arrange(target?.let(::params), given, e.slots, hasSelf, target?.let { known(it, fn) }) { args ->
                     call(fn, if (name?.entryName != null) arrayOf(*args, name.entryName, name.typeTag) else if (f is Select) shaped(args, f) else args, e.pos)
                 }
             }
             if (f is Select && f.target != null) then(f.target!!, env) { self ->
                 when (val m = f.member!!) {
                     is FieldMember -> go((self as DataV).fields[m.index], null, arrayOfNulls(e.args.size), false)
-                    is FunMember -> go(value(m.target, f.name, env), m.target, arrayOfNulls<Any?>(e.args.size + 1).also { it[0] = self }, true)
+                    is FunMember -> go(knowing(value(m.target, f.name, env), f.passed, env), m.target, arrayOfNulls<Any?>(e.args.size + 1).also { it[0] = self }, true)
                     is CopyMember -> all(e.args, { it.value }, env, arrayOfNulls(e.args.size)) { new ->
                         val fields = (self as DataV).fields.copyOf()
                         new.forEachIndexed { i, v -> fields[m.fields[i]] = v }
@@ -354,14 +371,21 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
             if (f.checks.isEmpty()) arrayOf(*args, it) else arrayOf(*args, it, f.checks.map(::function))
         } ?: args
 
+        /** What the defaults of the parameters of [fn], which is [t], know besides the parameters before them. */
+        private fun known(t: Target, fn: Any?): Env? {
+            var env: Env? = null
+            if (fn is Knowing) ((t as? DeclTarget)?.decl as? FunDecl)?.described?.forEachIndexed { i, name -> env = Env(name, fn.passed[i], env) }
+            return env
+        }
+
         /** Puts arguments where the parameters are and adds the defaults of those not given. */
-        private fun arrange(params: List<Param>?, given: Array<Any?>, slots: IntArray?, hasSelf: Boolean, k: (Array<Any?>) -> Unit) {
+        private fun arrange(params: List<Param>?, given: Array<Any?>, slots: IntArray?, hasSelf: Boolean, known: Env?, k: (Array<Any?>) -> Unit) {
             if (params == null || slots == null && given.size == params.size) return k(given)
             val args = arrayOfNulls<Any?>(params.size)
             args.fill(MISSING)
             val offset = if (hasSelf) 1 else 0
             for (i in given.indices) args[if (i < offset || slots == null) i else slots[i - offset] + offset] = given[i]
-            defaults(params, args, 0, null, k)
+            defaults(params, args, 0, known, k)
         }
 
         private fun defaults(params: List<Param>, args: Array<Any?>, i: Int, before: Env?, k: (Array<Any?>) -> Unit) {

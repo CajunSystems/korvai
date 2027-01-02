@@ -46,7 +46,7 @@ effect Http { httpSend(request: HttpRequest): HttpResult }
 - **Operations give a result, and functions fail**, for the reason in [`files.md`](files.md#the-effect): a failure in a clause ends the whole `handle`.
 - **`main` has a default handler, tests do not.** A test that forgets one does not compile. `withHttpOnNetwork { ... }` asks for the real one.
 - **A response knows the URL** that was asked for, as `response.json[A]()` needs it for its `HttpError`.
-- **`httpPostJson(url, value)` takes a `Json`.** Only the caller knows the type of the value, so the compiler adds `.toJson` to it there.
+- **`httpPostJson(url, value)` takes whatever has JSON.** It is an ordinary function with [`[A: Json]`](generic-json.md), and a program can write its own like it.
 - **A server that is not there** is `withHttpAnswers({ _ -> fail(NoConnection) }) { ... }` in a test, and the same goes for each other `HttpProblem`. Any other error of the answer is one of the test.
 - **A deterministic run** panics without a handler, as with files.
 - **Headers are a list of pairs,** as one name may come several times. `httpPostJson` sets `Content-Type`, unless the program gives one.
