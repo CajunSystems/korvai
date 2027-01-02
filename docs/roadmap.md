@@ -7,7 +7,7 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 
 | | Goal | Done when |
 | --- | --- | --- |
-| **Next** | [Shorter rows](#shorter-rows) | A private function needs no row, and a program writes a long one once |
+| **Next** | [Shorter rows](#shorter-rows) | A private function need not list its effects, and a program writes a long row once |
 | Beside them | [Finding what nobody thought of](#finding-what-nobody-thought-of) | Random tests reach actors, supervision and the scheduler's own threads |
 | Later | [Rules that the compiler proves](#rules-that-the-compiler-proves) | What a program has checked already need not be checked again |
 
@@ -44,7 +44,7 @@ Designed in [`rows.md`](rows.md), not built.
 
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
-| 1 | **Inferred rows:** what a private function leaves out is inferred | S | With a result type and no row it has to be pure today. A `pub` function still writes its row, and is pure without one. Nobody has to write `/ {}` |
+| 1 | **Inferred rows:** `fun draft(order: Order): Text / _` | S | It has effects, and the compiler knows which. No row still means pure, everywhere, and a `pub` function writes its row |
 | 2 | **Names for rows:** `pub row Workflow = {Journal, Events, Fail[JournalError]}` | M | Rows can be made of rows, and are only ever added. With messages that say what a name lacks |
 | 3 | A private effect in the row of something public is an error | S | Nobody outside can handle it. Can break a program, so not in a 0.6.x |
 

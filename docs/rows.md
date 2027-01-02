@@ -1,50 +1,42 @@
 # Shorter rows
 
-A design, not built. Two changes that belong together: a private function can leave its row out, and a long row gets a name. Private functions then mostly need no row at all, so the names are
-for public ones, where long rows are written again and again.
+A design, not built. Two changes that belong together: a private function can write `/ _` for its row, and a long row gets a name. Private functions then mostly need no list
+of effects, so the names are for public ones, where long rows are written again and again.
 
 ## Rows that are inferred
 
-**What a private function leaves out is inferred, and `pub` tells the whole truth.**
+**No row means pure, everywhere. `/ _` means that there are effects, and the compiler knows which.**
+
+```text
+// Pure, and checked
+fun total(order: Order): Int = ...
+
+// Has effects: here the row is {Journal, Model, Fail[JournalError]}
+fun draft(order: Order): Text / _ = { note("draft"); ask(order.text) }
+
+// Has just these, and that is checked
+pub fun review(order: Order): Decision / {AgentWorkflow} = decide(draft(order))
+```
 
 | | Today | New |
 | --- | --- | --- |
-| `fun f(n: Int) = ...` | Result type and row are inferred | The same |
-| `fun f(n: Int): Int = ...` | Has to be pure | **The row is inferred** |
+| `fun f(n: Int): Int = ...` | Has to be pure | The same |
+| `fun f(n: Int): Int / _ = ...` | An error | **The row is inferred** |
 | `fun f(n: Int): Int / {Console} = ...` | Checked against what is written | The same |
-| `pub fun f(n: Int): Int = ...` | Has to be pure | The same |
-| `pub fun f(n: Int): Int / {Console} = ...` | Checked against what is written | The same |
+| `fun f(n: Int) = ...` | Result type and row are inferred | The same. It says nothing about either, as with `main` |
+| `pub fun` | Writes its result type and its row, and is pure without one | The same |
 
-Today a result type makes a function stricter: this is an error, and compiles without `: Int`.
+`_` already stands for what the compiler finds out in a type inside of a function, as in `val g: (Int) -> _`.
 
-```text
-fun twice(n: Int): Int = { println("twice"); n * 2 }
+- **`pub` with `/ _` is an error,** and its `fix` has the whole row, to paste.
+- **The `fix` for a missing effect offers it,** for private functions: `add Console to the row of 'f', or write / _`.
+- **`/ _` for a function that is pure compiles,** and `korvai check --warn` lists it. As an error it would be in the way whenever somebody takes out a `println` for a moment. So no row is always
+  pure, and `/ _` nearly always means effects.
+- **Only for functions with a body.** The type of a function, an operation of an effect and an `extern` function have nothing to infer it from.
+- **A generic function that calls itself with another type** can do so with `/ _` too, as its types are written.
 
-error: Console.println performs Console, but 'twice' must be pure
-```
-
-With the new rule:
-
-```text
-// Private: the row is inferred as {Journal, Model, Fail[JournalError]}
-fun draft(order: Order): Text = { note("draft"); ask(order.text) }
-
-// Public: the row is written, and checked
-pub fun review(order: Order): Decision / {AgentWorkflow} = decide(draft(order))
-
-// Public and pure: nothing more to write
-pub fun total(order: Order): Int = ...
-```
-
-- **Nobody has to write `/ {}`.** It is still a row like others, as a type such as `ChildSpec[{}]` needs it, but the guide does not teach it. What has to stay pure is `pub`, or is called by a
-  `pub` function without a row.
-- **Function types stay as they are.** `(Int) -> Int` is a pure function, as there is no body to infer from. The same goes for the operations of an effect and for `extern` functions.
-- **With `pub`, a private function may need a row.** The `fix` of that error has the whole row, to paste.
-- **A generic function that calls itself with another type** needs its written type for that, also if its row is inferred. It compiles today, and has to go on doing so.
-
-**What it costs:** a private function with a result type no longer promises to be pure. In our own `.krv` files about 75 are written like that. If one of them begins to print, the error comes at the
-`pub` function or the test that uses it, and `korvai why` shows the way there. "No row means pure" becomes a rule for `pub` functions and function types, in the
-[tour](https://cajunsystems.github.io/korvai/tour/), the [start](https://cajunsystems.github.io/korvai/start/) and the guide for agents.
+**Not chosen:** to infer the row of a private function whenever it is left out. Then the same line would mean something else with `pub` before it, and about 75 functions in our own `.krv` files would
+no longer promise to be pure.
 
 ## Names for rows
 
@@ -109,7 +101,7 @@ effect `pub`, or handle it in the module. This one can break a program.
 
 | | | Size |
 | --- | --- | --- |
-| 1 | Private functions without a row are inferred, and the guides say so | S |
+| 1 | `/ _` for private functions, with the fixes and `--warn`, and in the guides | S |
 | 2 | `row`: the declaration, `pub` and `import`, type parameters, `fmt` | M |
 | 3 | Messages that say what a name lacks, `show`, and the prelude's own row | S |
 | 4 | The error for a private effect in a public row | S |
