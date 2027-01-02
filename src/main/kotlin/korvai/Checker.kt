@@ -1067,6 +1067,12 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
         if (!fits(found, wanted)) wrong("expected $w but found $f", isMutation(blamed))
     }
 
+    /** Whether both have an `Invalid` of one generic type, whose arguments nobody knows while the program runs. */
+    private fun areOneInvalid(a: Ty, b: Ty): Boolean {
+        fun ids(t: Ty) = errorsIn(t)?.first.orEmpty().mapNotNullTo(HashSet()) { idOf(it) as? InvalidId }
+        return ids(a).any(ids(b)::contains)
+    }
+
     /** The one `Fail` that has the errors of both, as it is written, or null if there can be none. */
     private fun together(a: Ty, b: Ty): String? {
         val all = (errorsIn(a)?.first ?: return null) + (errorsIn(b)?.first ?: return null)
@@ -1111,12 +1117,15 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                 val p = TypePrinter()
                 val allowed = "${problem.effect}[${p.show(problem.allowed)}]"
                 val isFail = problem.effect == "Fail"
+                val areOne = isFail && areOneInvalid(problem.allowed, problem.found)
+                val isWritten = isFail && allowed in declared && labels(at.row).second !is Var
                 error(
                     pos,
                     // Not if a handler in there is what allows no more, or if nobody has written the row.
-                    "$what performs ${problem.effect}[${p.show(problem.found)}], but ${if (isFail && allowed in declared && labels(at.row).second !is Var) "${at.owner} allows only $declared" else "the ${problem.effect} here is $allowed"}",
+                    "$what performs ${problem.effect}[${p.show(problem.found)}], but ${if (isWritten) "${at.owner} allows only $declared" else "the ${problem.effect} here is $allowed"}",
                     when {
                         !isFail -> null
+                        areOne -> "${if (isWritten) "write Fail[Invalid[Any]]" else "put it in a function with Fail[Invalid[Any]] in its row"}, as nothing tells the two apart while the program runs"
                         here == null -> "handle it here"
                         else -> "${together(problem.allowed, problem.found)?.let { "write $it" } ?: "make another error of it with mapFail"}, $here"
                     },

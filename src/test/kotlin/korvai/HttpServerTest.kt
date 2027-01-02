@@ -119,7 +119,7 @@ abstract class HttpServing : KorvaiTest() {
     protected fun process(dir: File, source: String, files: Int? = null, body: (Process, Int, File) -> Unit) {
         val file = File(dir, "a.krv").apply { writeText(source) }
         val log = File(dir, "log")
-        val korvai = if (isNative) listOf(NATIVE_KORVAI) else listOf(System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("java.class.path"), "korvai.MainKt")
+        val korvai = if (isNative) listOf(NATIVE_KORVAI) else listOf(System.getProperty("java.home") + "/bin/java", "-cp", System.getProperty("korvai.jar") + File.pathSeparator + System.getProperty("java.class.path"), "korvai.MainKt")
         val command = korvai + listOfNotNull("run", "--interpret".takeIf { System.getProperty("korvai.interpret") != null }, file.path)
         val p = ProcessBuilder(if (files == null) command else listOf("sh", "-c", "ulimit -n $files; exec \"\$@\"", "sh") + command).redirectErrorStream(true).redirectOutput(log).start()
         try {

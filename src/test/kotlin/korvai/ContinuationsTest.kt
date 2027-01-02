@@ -174,6 +174,64 @@ class ContinuationsTest : KorvaiTest() {
     }
 
     @Test
+    fun `a limit that runs out during the cleanup is not what has cut off the body`() {
+        fun late(body: String, case: String) = "orNone(timeout(4.seconds) { recover({ $body }) { _: E -> { $case; say(9) } } })"
+        fun cut(ms: Int, cleanup: String) = "orNone(timeout($ms.millis) { try { Clock.sleep(3.seconds); 1 } finally { $cleanup; () } })"
+        // The case is for an error of the block, so nothing cuts it off either. Whether a limit further in was over before makes no difference.
+        for (ms in listOf(1000, 9000)) for (fails in listOf("f(5)", "scope { join(fork { f(5) }) }")) {
+            val begins = minOf(ms / 1000, 3)
+            check("9 = 9 ${begins + 5}s", late(cut(ms, fails), "Clock.sleep(5.seconds)"))
+            check("9 = 9 ${begins + 5}s", late(cut(ms, "Clock.sleep(5.seconds); $fails"), "()"))
+        }
+        // What the outer one has cut off itself stays that.
+        check("9 = -1 9s", late("try { Clock.sleep(9.seconds); 1 } finally { f(5); () }", "Clock.sleep(5.seconds)"))
+        // A clause resumes the body with a handler around it, for which the first clause of the cleanup gives up the rest.
+        check("= -1 1s", "handle { orNone(timeout(1.second) { handle { try { Clock.sleep(2.seconds); 1 } finally { try { p(1) } finally { q(3); () }; () } } with O { p(n) -> handle { resume(n) } with Q { q(n) -> 7 } } }) } with Q { q(n) -> n }")
+    }
+
+    @Test
+    fun `what a clause fails with in time counts, also if a fiber has asked and cleans up for longer`() {
+        for (body in listOf("try { q(1) } finally { Clock.sleep(2.seconds) }", "scope { join(fork { try { q(1) } finally { Clock.sleep(2.seconds) } }) }"))
+            check("9 = 9 2s", "recover({ scope { join(fork { orNone(timeout(1.second) { handle { $body } with Q { q(n) -> f(n) } }) }) } }) { _: E -> say(9) }")
+    }
+
+    @Test
+    fun `a clause that a limit has cut off stays that, also if the cleanup of its body ends another handler`() = check(
+        "70 = -1 2500ms",
+        "handle { orNone(timeout(2500.millis) { handle { try { try { 1 } finally { p(1); () }; p(2) } finally { q(4); () } } with O { p(n) -> handle { Clock.sleep(2.seconds); resume(n) } with Q { q(n) -> say(70) } } }) } with Q { q(n) -> n }",
+    )
+
+    @Test
+    fun `a limit cuts off a clause, also if one for a finally block has resumed the body before`() {
+        for (first in listOf("p(1)", "try { 1 } finally { p(1); () }"))
+            check("1 2 = -1 2500ms", "orNone(timeout(2500.millis) { handle { $first; p(2) } with O { p(n) -> { Clock.sleep(1.second); val r = resume(say(n)); Clock.sleep(1.second); r } } })")
+    }
+
+    @Test
+    fun `a fiber that ends for a reason further out says so, also if a limit around it is over by then`() {
+        // The body goes on in the fiber, and its second block ends after the limit there. What is after that limit has nothing to go on with.
+        fun resumed(ms: Int) = "orNone(timeout($ms.millis) { scope { join(fork { resume(n) }) } })"
+        for (ms in listOf(2000, 9000)) {
+            check("7 = 9 3s", "recover({ handle { try { q(1) } finally { p(7); Clock.sleep(3.seconds); () } } with O { p(n) -> { say(n); val r = ${resumed(ms)}; say(5); r } } with Q { q(n) -> f(n) } }) { _: E -> 9 }")
+            check("7 = 9 3s", "recover({ handle { handle { try { q(1) } finally { p(7); Clock.sleep(3.seconds); () } } with O { p(n) -> { say(n); val r = ${resumed(ms)}; say(5); r } } } with Q { q(n) -> n + 8 } }) { _: E -> 1 }")
+        }
+        // Two clauses with a limit, and the one further out ends the other one.
+        check("3 = 3 4s", "handle { try { try { p(9) } finally { p(4); () } } finally { Clock.sleep(2.seconds) } } with O { p(n) -> { orNone(timeout(2500.millis) { scope { join(fork { Clock.sleep(1.second); resume(1) }) } }); say(3) }; return n -> say(6) }")
+    }
+
+    @Test
+    fun `the first error counts, also if the same handler gives up again during the cleanup`() {
+        for (first in listOf("q(6)", "f(6)")) for (second in listOf("q(1)", "f(1)")) for (body in listOf(
+            "try { $first } finally { p(7); $second; () }", "try { try { $first } finally { p(7); () } } finally { $second; () }",
+        )) {
+            fun at(resume: String) = "recover({ handle { handle { $body } with Q { q(n) -> f(n) } } with O { p(n) -> { say(n); $resume } } }) { e: E -> say(e.n) }"
+            // In a fiber of its own the second one goes no further than that. Else the case runs for it too, but what it gives is dropped.
+            check("6 7 = 6 0s", at("scope { join(fork { resume(n) }) }"))
+            check("6 7 1 = 6 0s", at("resume(n)"))
+        }
+    }
+
+    @Test
     fun `the first error counts, also if a clause for the cleanup fails`() {
         for (clause in listOf("fail(\"second\")", "{ val r = resume(fail(\"second\")); r }")) assertEquals("the first", run("""
             effect O { p(n: Int): Int }
@@ -335,7 +393,7 @@ private class Model {
         /** Below a `finally` block. Nothing outside cancels that. */
         sealed class Cleaning : Frame()
         class Cleaned(val value: Int) : Cleaning()
-        class Leaving(val why: Exit) : Cleaning()
+        class Leaving(val why: Exit, /** All that this ends. */ val ended: List<Frame>) : Cleaning()
         class Handler(val of: Do.Handle, val given: Given?) : Frame()
         /** Below the `return` clause of a handler, which belongs to the body. */
         class Result(val handler: Handler) : Frame()
@@ -404,7 +462,7 @@ private class Model {
         is Frame.Resuming -> { check(!f.body.isUsed); f.body.isUsed = true; stack += f.body.frames; v }
         is Frame.Cleanup -> { stack += Frame.Cleaned(v); then { eval(f.block, f.given) } }
         is Frame.Cleaned -> f.value
-        is Frame.Leaving -> leave(here(f.why))
+        is Frame.Leaving -> leave(here(f))
         is Frame.Handler -> f.of.result?.let { r -> stack += Frame.Result(f); then { eval(r, Given(v, f.given?.body)) } } ?: v
         is Frame.Recover, is Frame.Result -> v
         // The end of a `timeout` and a `join` notice it too if something around them is over.
@@ -445,17 +503,22 @@ private class Model {
                     f is Frame.Limit -> noticing { why.value }
                     else -> why.value
                 }
-                is Frame.Cleanup -> { stack += Frame.Leaving(why); return then { eval(f.block, f.given) } }
+                is Frame.Cleanup -> { stack += Frame.Leaving(why, stack.toList()); return then { eval(f.block, f.given) } }
                 is Frame.Clause -> if (!f.body.isUsed) { f.body.isUsed = true; stack += f.body.frames }
                 // The block itself is left. What was the reason for that block counts, unless this goes further.
-                is Frame.Leaving -> here(f.why).let { first -> if (isIn(first.to, why.to)) return leave(first) }
+                is Frame.Leaving -> here(f).let { first -> if (isIn(first.to, why.to)) return leave(first) }
                 else -> {}
             }
         }
     }
 
-    /** An error ends the fiber that it is in now. That is another one if a clause for a `finally` block has resumed that in one. */
-    private fun here(why: Exit): Exit = if (why.type < 0) why else Exit(stack.last { it is Frame.Fiber }, why.value, why.type)
+    /** An error ends the fiber that it is in now. That is another one if a clause for the `finally` block has resumed that in one. */
+    private fun here(f: Frame.Leaving): Exit {
+        val why = f.why
+        if (why.type < 0) return why
+        val new = stack.drop(stack.indexOf(why.to) + 1).lastOrNull { it is Frame.Fiber && it !in f.ended }
+        return if (new == null) why else Exit(new, why.value, why.type)
+    }
 
     /** Whether [to] is what [other] is, or in it. */
     private fun isIn(other: Frame, to: Frame): Boolean {
@@ -496,6 +559,8 @@ private class Model {
                         if (!f.body.isUsed && h is Frame.Handler && h.of.isDirect) look(f.body.frames)
                         // The body is where its `handle` is, whoever has resumed it.
                         else if (f.isMasked && h !in passed) done = true
+                        // So is a clause.
+                        passed += h
                     }
                     else -> {}
                 }
@@ -506,7 +571,16 @@ private class Model {
     }
 
     /** Whether something at the top is in a `finally` block of what is above [i]. */
-    private fun isMasked(i: Int): Boolean = stack.subList(i, stack.size).any { it is Frame.Cleaning || it is Frame.Clause && it.isMasked }
+    private fun isMasked(i: Int): Boolean {
+        val passed = HashSet<Frame>()
+        for (f in stack.subList(i, stack.size).asReversed()) {
+            passed += if (f is Frame.Result) f.handler else f
+            // As in [limits], a clause is still there when it has resumed the body, which is where its `handle` is.
+            if (f is Frame.Cleaning || f is Frame.Clause && f.isMasked && f.body.frames[0] !in passed) return true
+            if (f is Frame.Clause) passed += f.body.frames[0]
+        }
+        return false
+    }
 
     /** An operation, unless the time is up already. */
     private fun noticing(f: () -> Any): Any = limits().lastOrNull { it.at <= now }?.let { leave(Exit(it, -1)) } ?: f()

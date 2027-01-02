@@ -63,6 +63,17 @@ Once all is well with the new one, write its number there.
 
 ## Changes
 
+### 0.6.1
+
+**What is fixed:**
+
+- Several rare mistakes when a body is cut off and its cleanup takes time, which our [random programs](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#race-and-timeout) found:
+  - A `timeout` gave `None` if its time was up only while a part further in cleaned up, and a `recover` in between had a result.
+  - A `timeout` gave a result and not `None` if it had cut off a clause, and the cleanup of the body ended another handler.
+  - An error in a `finally` block counted instead of the first one, if the same handler had given up before and the block ran in another fiber.
+  - The code after a `timeout` went on, although its body had ended for a reason further out.
+- Two of one record with a rule and a type parameter, such as a `Page[Int]` and a `Page[String]`, cannot be in the same `Fail`. The error said to use `mapFail`, and now says what helps: a function with `Fail[Invalid[Any]]` in its row.
+
 ### 0.6.0
 
 For programs that run for long and on several machines: they end cleanly, say what they are doing, and a test can put a cluster through a storm. And JSON reaches types with constructors and generic functions.
