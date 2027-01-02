@@ -237,6 +237,19 @@ public final class Nodes {
         return cx.fiber.dropped ? cx.pause(NEVER) : v;
     }
 
+    /** A caller on that node goes on when it does. */
+    static Object freeze(Ctx cx, String name, long nanos, Object v) {
+        Simulated c = cluster(cx);
+        ClusterNode n = node(c, name);
+        c.network.freeze(n, nanos);
+        if (!c.network.isFrozen(n) || ClusterNode.of(cx) != n) return v;
+        c.network.waits(n, cx.fiber);
+        return cx.pause(new Wait() {
+            @Override boolean ready() { return !c.network.isFrozen(n); }
+            @Override Object take(Ctx x) { return v; }
+        });
+    }
+
     static void shiftClock(Ctx cx, String name, long by) {
         Simulated c = cluster(cx);
         c.network.shiftClock(node(c, name), by);

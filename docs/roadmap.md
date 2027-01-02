@@ -40,8 +40,8 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | | Item | Size | Notes |
 | --- | --- | --- | --- |
 | 1 | Simulate clocks that disagree, links that break by themselves, and crashed nodes that come back | L | Done. [Storms](cluster.md#storms). They found no mistake in clusters, but a supervisor went by the clock: if that was set back an hour, a child with a `Backoff` stayed down for as long |
-| 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | As a virtual machine or a long garbage collection does. A classic cause of two leaders |
-| 3 | Test in a real Kubernetes cluster, in CI | M | DNS discovery, restarted pods and rolling deploys |
+| 2 | Simulate a node that stops for a while and goes on without knowing that it was given up | M | Done. `freeze(node, time)`, and in [storms](cluster.md#storms) by itself. Compared with real processes that were stopped and went on |
+| 3 | Test in a real Kubernetes cluster, in CI | M | Done. [`kubernetes/test.py`](../kubernetes/test.py) runs the pods that [the page describes](cluster.md#in-kubernetes), and deletes, kills, cuts off, stops and replaces them. It found no mistake |
 | 4 | Metrics: mailbox depth, restarts, fibers, failures | M | Together with JDK Flight Recorder, before any tool of our own |
 
 ## Finding what nobody thought of
@@ -55,6 +55,24 @@ When two items compete, the one that makes a guarantee clearer or easier to test
 | 2 | Real threads: a tool such as OpenJDK's `jcstress`, and long runs under load | M | A deterministic run does one thing at a time, so it cannot see a race inside the scheduler. For mailboxes, waking, and a body that moves to another fiber |
 
 More faults in clusters are the first item above. A new rule goes into `semantics.md` first, then into the model, and then into the runtime.
+
+## Names for rows
+
+M. A name for effects that belong together, as long rows are written again and again:
+
+```text
+pub row Workflow = {Journal, Events, Fail[JournalError]}
+pub row Agents = {Model, Events, Fiber, Fail[AgentError]}
+
+// A row made of rows
+pub row AgentWorkflow = {Workflow, Agents, Approval}
+
+// Used with more effects, and with an open tail
+pub fun runAll[A, e](body: () -> A / {AgentWorkflow | e}): A / {AgentWorkflow, Files | e} = ...
+```
+
+A name means just what is in it, so a function may say either. Rows are only ever added: what is there twice counts once, and two `Fail`s become one with the errors of both. There is no way
+to take something away from a row. The details get a design first.
 
 ## Rules that the compiler proves
 

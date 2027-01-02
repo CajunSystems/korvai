@@ -399,12 +399,13 @@ pub effect Network {
   heal(a: Node, b: Node): Unit
   crash(n: Node): Unit                      // no `finally` block on it runs, and the others notice after 5 to 6 seconds
   restart(n: Node): Unit                    // runs the body on a new node of that name, which the others take once they have given up the old one
+  freeze(n: Node, d: Duration): Unit        // nothing on it runs for that long, and then it goes on as if nothing had been. After 5 to 6 seconds the others give it up
   shiftClock(n: Node, by: Duration): Unit   // sets its clock ahead, or back if `by` is negative. Only `now` and the age of a claim to a name go by it
 }
 
 // Runs the body on each of the named nodes, connected by a network with random delays. Gives the results in the same
 // order once all are done, with None for a node that crashed. For as long as the `storm` lasts, links break and heal, nodes crash and
-// start again, and clocks are up to a minute ahead or behind, all by themselves. After that every link is whole and every node runs.
+// start again or freeze for a while, and clocks are up to a minute ahead or behind, all by themselves. After that every link is whole and every node runs.
 extern fun DeterministicRuntime.cluster[A, M, e](
   r: DeterministicRuntime,
   nodes: List[String],

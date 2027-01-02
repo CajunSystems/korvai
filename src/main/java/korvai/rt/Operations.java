@@ -442,6 +442,15 @@ public final class Operations {
         });
     }
 
+    public static Object freeze(Ctx cx, Object node, Object d, Pos pos) {
+        Handler h = handler(cx, "Network");
+        if (h != null) return h.perform(cx, "freeze", pos, node, d);
+        return perform(cx, "freeze", pos, c -> {
+            c.check();
+            return Nodes.freeze(c, name(node), nanos(d), Unit.INSTANCE);
+        });
+    }
+
     public static Object shiftClock(Ctx cx, Object node, Object by, Pos pos) {
         Handler h = handler(cx, "Network");
         if (h != null) return h.perform(cx, "shiftClock", pos, node, by);

@@ -486,6 +486,7 @@ class Interpreter(private val main: Module, prelude: Module, host: Host, private
             "Network.heal" to Native { cx, a, pos -> Operations.heal(cx, a[0], a[1], pos) },
             "Network.crash" to Native { cx, a, pos -> Operations.crash(cx, a[0], pos) },
             "Network.restart" to Native { cx, a, pos -> Operations.restart(cx, a[0], pos) },
+            "Network.freeze" to Native { cx, a, pos -> Operations.freeze(cx, a[0], a[1], pos) },
             "Network.shiftClock" to Native { cx, a, pos -> Operations.shiftClock(cx, a[0], a[1], pos) },
             "Supervision.startChild" to Native { cx, a, pos -> Operations.startChild(cx, a[0], a[1], pos) },
             "Supervision.haltChild" to Native { cx, a, pos -> Operations.haltChild(cx, a[0], pos) },

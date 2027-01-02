@@ -31,6 +31,23 @@ jobs:
           cache: gradle
       - run: ./gradlew nativeTest
 
+  # Real pods, as docs/cluster.md describes them, that are killed, cut off and replaced.
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+      - run: ./gradlew installDist
+      # Docker, kind and kubectl are on the machine.
+      - run: python3 -u kubernetes/test.py
+
   # Together these are what `./gradlew check` runs.
   test:
     name: ${{ matrix.engine }}

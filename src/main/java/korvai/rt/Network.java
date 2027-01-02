@@ -1,10 +1,12 @@
 package korvai.rt;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import korvai.Exploration;
 import korvai.NodeId;
 
@@ -22,7 +24,11 @@ final class Network implements Transport {
     private static final long[] NOTICED_AFTER = {5_000, 5_500, 6_000, 0};
     /** By how much a clock is ahead in a storm, in seconds. */
     private static final long[] AHEAD = {0, 2, -2, 60, -60};
+    /** How long a node that goes on runs before it reads what has come, in milliseconds. */
+    private static final long[] READ_AFTER = {0, 1, 20, 100};
     private static final long FURTHEST = 100L * 365 * 24 * 3600 * SECOND;
+    /** For how long a node freezes in a storm, in milliseconds: too short for the others to notice, and not. */
+    private static final long[] FREEZES = {2_000, 8_000, 15_000};
     /** How long a storm pauses between two faults, in milliseconds. */
     private static final long[] PAUSES = {3_000, 500, 8_000};
 
@@ -44,6 +50,19 @@ final class Network implements Transport {
     private final List<ClusterNode> nodes = new ArrayList<>();
     private final HashMap<Set<String>, Link> links = new HashMap<>();
     private final HashSet<ClusterNode> crashed = new HashSet<>();
+
+    /** A node stands still, or has gone on and has not yet read what has come. */
+    private static final class Freeze {
+        long until;
+        boolean isOver;
+        /** Counts how often it has begun, as it can do so again before all is read. */
+        int round;
+        /** What has come to it meanwhile, in that order: messages, and that connections are gone. */
+        final ArrayDeque<Consumer<Worker>> unread = new ArrayDeque<>();
+        /** Who on it has frozen it, and goes on after that. */
+        final ArrayList<Fiber> callers = new ArrayList<>();
+    }
+    private final HashMap<ClusterNode, Freeze> frozen = new HashMap<>();
     private long starts;
     /** What runs on the nodes. */
     private final Nodes.Simulated cluster;
@@ -95,7 +114,10 @@ final class Network implements Transport {
         long at = Math.max(link.busyUntil.getOrDefault(id, 0L), sim.now() + DELAYS[sim.choose(DELAYS.length)] * MILLI);
         link.busyUntil.put(id, at);
         int connection = link.connection;
-        sim.after(at - sim.now(), w -> { if (link.connection == connection) to.receive(from.id, message, () -> true, w); });
+        sim.after(at - sim.now(), w -> {
+            // What has come to the machine is there, even if the connection ends before anybody reads it.
+            if (link.connection == connection) reach(to, x -> to.receive(from.id, message, () -> true, x), w);
+        });
     }
 
     // ---- Faults ----
@@ -123,11 +145,21 @@ final class Network implements Transport {
 
     private void suspect(Link link, ClusterNode x, ClusterNode y) {
         long[] after = isStormy ? NOTICED_AFTER : SUSPECT_AFTER;
-        link.suspicions.add(sim.after(after[sim.choose(after.length)] * MILLI, w -> {
-            x.peerLost(y.id, w);
-            // Another one of that name may have been waiting for this.
-            connect(node(x.name()), node(y.name()), w);
-        }));
+        link.suspicions.add(sim.after(after[sim.choose(after.length)] * MILLI, w -> reach(x, v -> loses(x, y, v), w)));
+    }
+
+    private void loses(ClusterNode x, ClusterNode y, Worker by) {
+        // If it is up, that is a later connection, as there is none before both know that the old one is gone.
+        if (between(x, y).up) return;
+        x.peerLost(y.id, by);
+        // Another one of that name may have been waiting for this.
+        connect(node(x.name()), node(y.name()), by);
+    }
+
+    /** Does what {@code n} has to do itself: now, or once it reads what has come. */
+    private void reach(ClusterNode n, Consumer<Worker> what, Worker by) {
+        Freeze f = frozen.get(n);
+        if (f != null) f.unread.add(what); else what.accept(by);
     }
 
     void heal(ClusterNode a, ClusterNode b, Worker by) {
@@ -136,15 +168,14 @@ final class Network implements Transport {
         happened(pair(a, b) + " heals");
         link.cut = false;
         // They have noticed by now that the old connection is gone.
-        a.peerLost(b.id, by);
-        b.peerLost(a.id, by);
-        connect(a, b, by);
+        reach(a, w -> loses(a, b, w), by);
+        reach(b, w -> loses(b, a, w), by);
     }
 
     /** Connects them if that is possible: a node turns away another one for as long as it believes that an older one of that name runs. */
     private void connect(ClusterNode a, ClusterNode b, Worker by) {
         Link link = between(a, b);
-        if (link.up || link.cut || crashed.contains(a) || crashed.contains(b) || a.knowsName(b.name()) || b.knowsName(a.name())) return;
+        if (link.up || link.cut || crashed.contains(a) || crashed.contains(b) || frozen.containsKey(a) || frozen.containsKey(b) || a.knowsName(b.name()) || b.knowsName(a.name())) return;
         link.up = true;
         link.connection++;
         link.busyUntil.clear();
@@ -163,6 +194,7 @@ final class Network implements Transport {
 
     private void stop(ClusterNode n) {
         crashed.add(n);
+        frozen.remove(n);
         for (ClusterNode o : nodes) if (o != n) breaks(between(n, o), n, o);
         sim.drop(n);
     }
@@ -182,9 +214,64 @@ final class Network implements Transport {
         cluster.launch(n, by);
     }
 
+    /**
+     * Nothing on {@code n} runs for that long, and nobody is told. What others send arrives and waits. If it takes too long they give it up,
+     * which it finds out only when it reads that, after all they have sent before.
+     */
+    void freeze(ClusterNode n, long nanos) {
+        if (nanos <= 0 || crashed.contains(n)) return;
+        happened(n.name() + " freezes for " + seconds(nanos));
+        boolean isFrozen = isFrozen(n);
+        Freeze f = frozen.computeIfAbsent(n, k -> new Freeze());
+        f.until = Math.max(f.until, sim.now() + Math.min(nanos, FURTHEST));
+        sim.after(f.until - sim.now(), w -> { if (frozen.get(n) == f && !f.isOver && sim.now() >= f.until) thaw(n, f, w); });
+        if (isFrozen) return;
+        f.isOver = false;
+        int round = ++f.round;
+        sim.freeze(n);
+        for (ClusterNode o : nodes) if (o != n && between(n, o).up) {
+            Link link = between(n, o);
+            int connection = link.connection;
+            sim.after(SUSPECT_AFTER[sim.choose(SUSPECT_AFTER.length)] * MILLI, w -> reach(o, v -> {
+                if (frozen.get(n) != f || f.isOver || f.round != round || link.connection != connection) return;
+                link.up = false;
+                link.connection++;
+                reach(n, x -> loses(n, o, x), v);
+                loses(o, n, v);
+            }, w));
+        }
+    }
+
+    private void thaw(ClusterNode n, Freeze f, Worker by) {
+        f.isOver = true;
+        sim.thaw(n);
+        for (Fiber c : f.callers) c.wake(by);
+        f.callers.clear();
+        // It may do something before it looks at what has come, and then it still believes what it did before.
+        int round = f.round;
+        long wait = READ_AFTER[sim.choose(READ_AFTER.length)] * MILLI;
+        if (wait == 0) read(n, f, by); else sim.after(wait, w -> { if (frozen.get(n) == f && f.isOver && f.round == round) read(n, f, w); });
+    }
+
+    private void read(ClusterNode n, Freeze f, Worker by) {
+        frozen.remove(n);
+        for (Consumer<Worker> what : f.unread) what.accept(by);
+        for (ClusterNode o : nodes) if (o != n) connect(n, o, by);
+    }
+
+    boolean isFrozen(ClusterNode n) {
+        Freeze f = frozen.get(n);
+        return f != null && !f.isOver;
+    }
+
+    /** {@code f} runs on {@code n}, which is frozen, and is about to wait for the end of that. */
+    void waits(ClusterNode n, Fiber f) { frozen.get(n).callers.add(f); }
+
+    private static String seconds(long nanos) { return (nanos / (double) SECOND + "s").replace(".0s", "s"); }
+
     void shiftClock(ClusterNode n, long by) {
         if (by == 0) return;
-        happened("the clock of " + n.name() + " is set " + (Math.abs(by) / (double) SECOND + "s ").replace(".0s", "s") + (by > 0 ? "ahead" : "back"));
+        happened("the clock of " + n.name() + " is set " + seconds(Math.abs(by)) + " " + (by > 0 ? "ahead" : "back"));
         if (Math.abs(n.ahead / 2 + by / 2) > FURTHEST / 2) throw Exits.panic("no clock is that far off");
         n.ahead += by;
     }
@@ -212,10 +299,12 @@ final class Network implements Transport {
 
     private void strike(Worker w) {
         // Links more often than nodes.
-        int what = sim.choose(4);
+        int what = sim.choose(5);
         if (what == 3) {
             ClusterNode n = any();
             if (crashed.contains(n)) restart(n, w); else crash(n);
+        } else if (what == 4) {
+            freeze(any(), Math.min(FREEZES[sim.choose(FREEZES.length)] * MILLI, until - sim.now()));
         } else if (what != 0) {
             ClusterNode a = any(), b = any();
             Link link = between(a, b);
