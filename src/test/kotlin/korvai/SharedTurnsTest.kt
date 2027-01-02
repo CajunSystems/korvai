@@ -13,7 +13,7 @@ class SharedTurnsTest : KorvaiTest() {
     private val count = "val x = n; Clock.sleep(1.millis); n = x + 1"
 
     /** Runs [body], in which there is a `var n`, with many schedules and then live. It has to be [expected] at the end. */
-    private fun counts(expected: Int, body: String, more: String = "") = assertEquals(
+    private fun counts(expected: Int, body: String, more: String = "", row: String = "Fiber, Clock, Actors") = assertEquals(
         "ok\n$expected",
         main(
             """
@@ -21,7 +21,7 @@ class SharedTurnsTest : KorvaiTest() {
             println("ok")
             println(once().toString)
             """,
-            "$effects\n$more\nfun once(): Int / {Fiber, Clock, Actors} = { var n = 0; $body; n }",
+            "$effects\n$more\nfun once(): Int / {$row} = { var n = 0; $body; n }",
         ),
     )
 
@@ -80,6 +80,63 @@ class SharedTurnsTest : KorvaiTest() {
             "scope { val w = spawn(\"w\") { work() }; recover({ ask(w, { r -> r }, 60.minutes); () }) { _: AskError -> () } }; Runtime.live.run { b() }; $count; resume(()) } } " +
             "with B { b() -> { $count; resume(()) } }",
         "$UP_TO\nfun work(): Unit / {Actor[Ref[Int]], Actors, B} = { val r = receive(); b(); send(r, 1) }",
+    )
+
+    @Test
+    fun `a clause can wait for an actor that starts again, which uses the other handler`() = counts(
+        12,
+        """
+        handle { par([1, 2, 3]) { _ -> a(); b() }; () }
+          with A { a() -> {
+            scope {
+              val s = spawn("s") { recover({ supervise(OneForOne(5, 10.seconds), [child(k, { work() })]) }) { _: SupervisorGaveUp -> () } }
+              recover({ val c = findChild(s, k, 1.second); send(c, Boom); Clock.sleep(20.millis); ask(c, { r -> Go(r) }, 5.minutes); () }) { _ -> n = n + 1000 }
+            }
+            $count; resume(()) } }
+          with B { b() -> { $count; resume(()) } }
+        """,
+        """
+        type M = Go(r: Ref[Int]) | Boom
+        val k: ChildKey[M] = childKey("w")
+        fun work(): Unit / {Actor[M], Actors, B, Fail[String]} = match receive() { Go(r) -> { b(); send(r, 1); work() }; Boom -> { b(); fail("boom") } }
+        """,
+        row = "Fiber, Clock, Actors, Supervision",
+    )
+
+    @Test
+    fun `a clause can wait for a cluster, which uses the other handler`() = assertEquals(
+        "12",
+        main(
+            """
+            var n = 0
+            handle { par([1, 2, 3]) { _ -> a(); b() }; () }
+              with A { a() -> { Runtime.deterministic(1).cluster(["x", "y"]) { _ -> b() }; $count; resume(()) } }
+              with B { b() -> { $count; resume(()) } }
+            println(n.toString)
+            """,
+            effects,
+        ),
+    )
+
+    /** An entry only has effects of Korvai, but those can be handled too. */
+    @Test
+    fun `a clause can wait for an actor on another node, which uses the other handler`() = assertEquals(
+        "9",
+        main(
+            """
+            var n = 0
+            handle { par([1, 2, 3]) { _ -> a(); println("x") }; () }
+              with A { a() -> {
+                Runtime.deterministic(1).cluster(["x", "y"]) { me -> if me == Node("x") {
+                  Clock.sleep(100.millis)
+                  recover({ val w = spawnOn(Node("y"), worker, 1); ask(w, { r -> r }, 50.minutes); () }) { _ -> n = n + 1000 }
+                } else { Clock.sleep(1.minute) } }
+                $count; resume(()) } }
+              with Console { println(_) -> { $count; resume(()) }; readLine() -> resume(None) }
+            println(n.toString)
+            """,
+            "$effects\nval worker: Entry[Int, Ref[Int]] = entry { _ -> { val r = receive(); println(\"in\"); send(r, 1) } }",
+        ),
     )
 
     @Test
