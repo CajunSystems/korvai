@@ -239,6 +239,8 @@ public final class Sim extends Scheduler {
             outside.remove(f);
             names.remove(f);
             if (chosen == f) chosen = null;
+            // Or what is around the run would know it for as long as that lasts.
+            if (f instanceof Root r) r.region().close();
         }
         armed.entrySet().removeIf(e -> e.getKey().fiber != null && e.getKey().fiber.dropped && timers.remove(e.getValue()) != null);
     }
@@ -248,12 +250,17 @@ public final class Sim extends Scheduler {
     /** One of so many options. */
     int choose(int options) { return decisions.choose(options, schedule); }
 
-    /** Does {@code what} after that time. */
-    void after(long nanos, Consumer<Worker> what) {
-        worker.arm(new Timer.Alarm(null) {
+    /** Does {@code what} after that time, unless that is {@link #forget forgotten}. */
+    Timer after(long nanos, Consumer<Worker> what) {
+        Timer t = new Timer.Alarm(null) {
             @Override void fired(Worker from) { what.accept(from); }
-        }, nanos);
+        };
+        worker.arm(t, nanos);
+        return t;
     }
+
+    /** It is not wanted any more. */
+    void forget(Timer t) { worker.disarm(t); }
 
     @Override long random(long bound) { return random.nextLong(bound); }
 

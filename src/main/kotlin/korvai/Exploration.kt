@@ -79,7 +79,7 @@ class SavedSchedule(val seed: Long, val choices: List<Choice>) {
 
 /** Set while `forAllSeeds` runs its body, for the simulations in it to use, and for its inputs. */
 class Exploration private constructor(
-    val decisions: Decisions, val trace: Boolean, val events: ArrayList<Event>, val random: RandomGenerator,
+    val decisions: Decisions, val trace: Boolean, val events: ArrayList<Event>, val faults: ArrayList<Fault>, val random: RandomGenerator,
     private val drawn: MutableList<Input>, private val nested: Boolean,
 ) {
     class Input(val value: Any?, val pos: Pos)
@@ -87,13 +87,16 @@ class Exploration private constructor(
     /** The fiber or actor [strand] did [what]. */
     class Event(val strand: String, val what: String, val pos: Pos)
 
+    /** What went wrong in a simulated cluster, that many nanoseconds after its start. */
+    class Fault(val at: Long, val what: String)
+
     constructor(seed: Long, decisions: Decisions, trace: Boolean) :
-        this(decisions, trace, ArrayList(), generator(seed xor 0x47656E), CopyOnWriteArrayList(), false)
+        this(decisions, trace, ArrayList(), ArrayList(), generator(seed xor 0x47656E), CopyOnWriteArrayList(), false)
 
     val inputs: List<Input> get() = drawn
 
     /** For what is only part of an input, and so is not one of the [inputs]. */
-    fun parts() = Exploration(decisions, trace, events, random, drawn, true)
+    fun parts() = Exploration(decisions, trace, events, faults, random, drawn, true)
 
     fun <A> input(value: A, pos: Pos): A {
         if (trace && !nested) drawn += Input(value, pos)
@@ -102,7 +105,10 @@ class Exploration private constructor(
 
     /** What a run in the body has done. There may be several at once. */
     @Synchronized
-    fun happened(all: List<Event>) { events += all }
+    fun happened(all: List<Event>, wrong: List<Fault>) {
+        events += all
+        faults += wrong
+    }
 
     // ---- Generated inputs ----
 
@@ -190,7 +196,7 @@ fun forAllSeeds(seeds: Iterable<Long>, seconds: Int = 5): Iterator<Attempt> = it
         val x = Exploration(seed, Decisions(simplest), true)
         val exit = attempt(seed, x) ?: problem
         val parts = listOf(
-            "seed $seed failed: ${Natives.describe(exit)}", inputs(x, "simplest inputs found:"),
+            "seed $seed failed: ${Natives.describe(exit)}", inputs(x, "simplest inputs found:"), faults(x),
             schedule(x.events, "simplest schedule found, with ${x.decisions.scheduled} forced choice(s):"),
             if (search.stopped) "the search was stopped after $seconds seconds, so there may be a simpler one" else null,
             "to keep it as a test: replay(\"${x.decisions.saved(seed)}\") { seed -> ... }",
@@ -208,7 +214,7 @@ fun replay(text: String, pos: Pos, report: (String) -> Unit): Iterator<Attempt> 
     if (exit != null) {
         val changed = "the program has changed since it was saved, so this is another"
         val parts = listOf(
-            "the saved schedule failed: ${Natives.describe(exit)}", inputs(x, if (fits) "the inputs:" else "$changed set of inputs:"),
+            "the saved schedule failed: ${Natives.describe(exit)}", inputs(x, if (fits) "the inputs:" else "$changed set of inputs:"), faults(x),
             schedule(x.events, if (fits) "the schedule:" else "$changed schedule:"),
         )
         throw Panic(parts.filterNotNull().joinToString("\n"), null, isReport = true)
@@ -318,6 +324,14 @@ private fun inputs(x: Exploration, title: String): String? {
     val width = shown.maxOf { it.first.length }
     val more = if (x.inputs.size > shown.size) listOf("  ... ${x.inputs.size - shown.size} more") else emptyList()
     return (listOf(title) + shown.map { (at, value) -> "  ${at.padEnd(width)}  $value" } + more).joinToString("\n")
+}
+
+private fun faults(x: Exploration): String? {
+    if (x.faults.isEmpty()) return null
+    val shown = x.faults.take(40).map { "%.1fs".format(java.util.Locale.ROOT, it.at / 1e9).replace(".0s", "s") to it.what }
+    val width = shown.maxOf { it.first.length }
+    val more = if (x.faults.size > shown.size) listOf("  ... ${x.faults.size - shown.size} more") else emptyList()
+    return (listOf("what went wrong in the cluster:") + shown.map { (at, what) -> "  ${at.padStart(width)}  $what" } + more).joinToString("\n")
 }
 
 private fun schedule(events: List<Exploration.Event>, title: String): String? {

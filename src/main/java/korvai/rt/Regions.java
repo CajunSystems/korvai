@@ -41,9 +41,10 @@ public final class Regions {
     public static Object deterministic(Ctx cx, long seed, long maxSteps, Body body, Pos pos) { return run(cx, seed, maxSteps, sim -> body, pos); }
 
     /** The same for {@code body} on each of the nodes of a cluster, which are called {@code names}. */
-    public static Object cluster(Ctx cx, long seed, long maxSteps, List<String> names, Object body, Pos pos) {
+    public static Object cluster(Ctx cx, long seed, long maxSteps, List<String> names, long storm, Object body, Pos pos) {
         if (names.isEmpty() || new HashSet<>(names).size() != names.size()) throw new Panic("a cluster needs one or more nodes with different names", pos, List.of());
-        return run(cx, seed, maxSteps, sim -> c -> new Nodes.Simulated(sim, names, body, pos).start(c), pos);
+        if (storm < 0) throw new Panic("a storm cannot last for less than no time", pos, List.of());
+        return run(cx, seed, maxSteps, sim -> c -> new Nodes.Simulated(sim, names, storm, body, pos).start(c), pos);
     }
 
     private static Object run(Ctx cx, long seed, long maxSteps, Function<Sim, Body> body, Pos pos) {
@@ -496,7 +497,7 @@ public final class Regions {
                 }
             }
             cx.env = outer;
-            if (sim.events() != null) by.happened(sim.events());
+            if (sim.events() != null) by.happened(sim.events(), sim.cluster == null ? List.of() : sim.cluster.faults());
             if (x != null) throw x;
             return leave(cx, sim.root().value(), sim.root().exit());
         }

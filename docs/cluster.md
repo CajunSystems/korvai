@@ -173,7 +173,7 @@ send(w, Pause)
   `OtherType(node)`, and can wait or go without, where on the BEAM some actor would fail to match a message.
   `register` gives `false` for such a name, as for any that is taken.
 - **Simulated clusters in tests.** `Runtime.deterministic(seed).cluster(["a", "b"])` runs every node in one process on
-  the seeded scheduler, with random delays, and can partition links and crash nodes. A split brain becomes a seed to replay. This is the
+  the seeded scheduler, with random delays, and can partition links, crash nodes and start them again. A split brain becomes a seed to replay. This is the
   strongest reason to build clustering here at all.
 - **Safer by default.** A BEAM cookie gives full remote code execution. Here nodes only exchange messages, names and
   watches, and requests to start what the program declares as an entry. All links use TLS 1.3.
@@ -199,7 +199,7 @@ send(w, Pause)
 - **Supervision stays on one node.** A supervisor watches remote actors but does not restart them.
 
 - **The older claim to a name wins**, then the node whose name sorts first. Real nodes have clocks that disagree, so
-  there "older" will be approximate, but every node still picks the same winner.
+  there "older" will be approximate, but every node still picks the same winner. A node whose clock is behind can take a name from one that has held it for longer.
 - **Every node remembers losing claims too.** Otherwise a node that saw both sides of a partial partition would think
   the name free once the winner stopped, while the loser still held it.
 
@@ -219,10 +219,48 @@ send(w, Pause)
 - **Refs outlive nodes safely.** A `Ref` holds the id that its node got when it started, so it never reaches an actor of
   a later node with the same name.
 
+## Storms
+
+From 0.6 on. With `partition`, `heal` and `crash` a test has the faults that somebody thought of. In a storm the run makes them up from its seed:
+
+```korvai part
+property "one leader once the storm is over" {
+  forAllSeeds(300) { seed -> {
+    val views = Runtime.deterministic(seed).cluster(["a", "b", "c"], storm = 60.seconds) { me -> {
+      spawn("candidate") { candidate() }
+      Clock.sleep(100.seconds)
+      whoLeads()
+    } }
+    val agreed = views.filter { v -> Some(v) == views.first && v != Some(None) }
+    assert(agreed.size == 3, "no agreement: ${views}")
+  } }
+}
+```
+
+For that long, links break and heal, nodes crash and start again, and the clocks of the nodes are up to a minute ahead or behind. Then every link is whole and every node runs.
+So such a test says what has to be true once things have settled, and gives them some time for it: the others take a new node only after up to 6 seconds.
+
+A failure is made as simple as it gets, so its report has only the faults that it takes. Here somebody looks up the leader once and keeps its address:
+
+```text
+seed 1 failed: no answer: [Some(None), Some(Some(Node("b"))), Some(Some(Node("b")))]
+what went wrong in the cluster:
+   9s  a-b breaks
+  27s  a crashes
+  54s  a starts again
+```
+
+Two more operations of `Network` are for a case of your own: `restart(Node("a"))`, and `shiftClock(Node("b"), 2.minutes)`. The rules are the same in a storm:
+
+- **A node that starts again is a new one with the old name.** Its body runs from the top, and nothing that it had in memory is left. Its clock stays as wrong as it was. What `cluster` gives for it is the result of its last run.
+- **An old `Ref` never reaches it.** Whoever watched the old one gets `NodeLost`.
+- **Its name is free once the others have given up the old one**, and a link that is cut stays so until it is healed.
+- **A clock that is wrong changes what `now` gives and how old a claim to a name is.** `sleep`, time limits and supervisors do not go by it.
+- **No node is done before the storm is**, as it may have to start again.
+
 ## What the simulation leaves out
 
 - Nodes run the same code for names, watching and encoding as real ones, but not the connections and the handshake.
-- Failures are only those the program asks for: links do not break at random.
-- A crashed node does not restart.
-- All nodes share one clock.
+- A link is there or not. It does not get slow, and no node stops for a while and then goes on without knowing it.
+- After a crash the others need 5 to 6 seconds to notice, as if the whole machine had failed. In a [storm](#storms) some notice at once, as they do if only the program has ended.
 - Handlers installed outside the cluster, and the variables the body captures, are shared by all nodes.

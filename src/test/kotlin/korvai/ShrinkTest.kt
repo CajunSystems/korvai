@@ -87,7 +87,8 @@ class ShrinkTest {
         // as a whole: files in memory have added 40 kB. Asking the rules of records has added 10 kB, HTTP 17 kB, patterns 18 kB, dates 27 kB,
         // and errors with types and what goes past a handler a few more. Arguments and the environment have added 4 kB, and what
         // `Option`, `exit` and `par` can do 7 kB, as each function that can pause has a class of its own for that. Since a recursion and all
-        // that calls a function value can pause, 14 kB more. The HTTP server has added 50 kB.
-        assertTrue(jar.length() < 1_820_000, "${jar.length()} bytes")
+        // that calls a function value can pause, 14 kB more. The HTTP server has added 50 kB,
+        // and storms in simulated clusters 6 kB.
+        assertTrue(jar.length() < 1_830_000, "${jar.length()} bytes")
     }
 }

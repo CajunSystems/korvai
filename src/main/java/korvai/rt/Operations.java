@@ -433,6 +433,25 @@ public final class Operations {
         });
     }
 
+    public static Object restart(Ctx cx, Object node, Pos pos) {
+        Handler h = handler(cx, "Network");
+        if (h != null) return h.perform(cx, "restart", pos, node);
+        return perform(cx, "restart", pos, c -> {
+            c.check();
+            return Nodes.restart(c, name(node), Unit.INSTANCE);
+        });
+    }
+
+    public static Object shiftClock(Ctx cx, Object node, Object by, Pos pos) {
+        Handler h = handler(cx, "Network");
+        if (h != null) return h.perform(cx, "shiftClock", pos, node, by);
+        return perform(cx, "shiftClock", pos, c -> {
+            c.check();
+            Nodes.shiftClock(c, name(node), nanos(by));
+            return Unit.INSTANCE;
+        });
+    }
+
     // ---- Supervision ----
 
     /** How to start a child. */
@@ -464,6 +483,15 @@ public final class Operations {
         Handler h = handler(cx, "Supervision");
         if (h != null) return h.perform(cx, "releaseChild", pos, child, reason);
         return perform(cx, "releaseChild", pos, c -> Actors.releaseNow(c, (Actor) child, reason));
+    }
+
+    public static Object uptime(Ctx cx, Pos pos) {
+        Handler h = handler(cx, "Supervision");
+        if (h != null) return h.perform(cx, "uptime", pos);
+        return perform(cx, "uptime", pos, c -> {
+            c.check();
+            return new DurationV(c.worker.now());
+        });
     }
 
     public static Object incarnation(Ctx cx, Object child, Pos pos) {

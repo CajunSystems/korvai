@@ -38,7 +38,7 @@ class CompileErrors(val errors: List<KorvaiError>) : Exception(errors.joinToStri
 
 object Korvai {
     /** Of the language and its library. The manifest of a project says which one it is written for. */
-    const val VERSION = "0.5"
+    const val VERSION = "0.6"
     /** Such as 0.5.0. None if it was built from source, which can be anything after a release. */
     val RELEASE: String? = Korvai::class.java.getResource("/korvai/release")!!.readText().trim().ifEmpty { null }
     const val CHANGES = "https://cajunsystems.github.io/korvai/versions/"
