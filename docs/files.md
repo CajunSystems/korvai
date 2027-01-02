@@ -36,7 +36,7 @@ All have `{Files, Fail[FileError]}` in their row, but for `syncFile`, which has 
 | `createFolder(path)` | Also those above it, which stay if a later one fails. Fine if it is there already |
 | `deleteFile(path)` | A file or an empty folder. A failure if nothing is there |
 | `moveFile(from, to)` | Replaces a file at `to`, but not a folder. The folder of `to` has to be there |
-| `syncFile(path)` | Waits until a file is on the disk, and its name in its folder. For a folder, that is the names in it, and its own. Also has `Sync` in its row |
+| `syncFile(path)` | Waits until a file is on the disk, and its name in its folder. For a folder, that is the names in it, and its own. Has `Sync` in its row, and not `Files` |
 | `replaceText(path, text)` | Replaces what is in a file in one step that a [power cut](#power-cuts) cannot break. Also has `Sync` |
 
 ```korvai
