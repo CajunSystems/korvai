@@ -252,16 +252,18 @@ class LiveClusterTest : KorvaiTest() {
         val home = folder()
         assertEquals(false to "no nodes are running on this machine", status(home))
         val held = service("spawn(\"server\") { register(name, { w -> Lost(w) }); joinGroup(everyone); serve(0) }\nawait(2)\nawait(1)")
-        val other = service("spawn(\"one\") { joinGroup(everyone); serve(0) }\nspawn(\"two\") { joinGroup(everyone); serve(0) }\nawait(2)\nClock.sleep(3.seconds)")
+        val other = service("spawn(\"one\") { joinGroup(everyone); serve(0) }\nval full = spawn(\"full\") { joinGroup(everyone); Clock.sleep(1.minute); serve(0) }\n[1, 2, 3, 4, 5, 6, 7].forEach { n -> send(full, Add(n)) }\nspawn(\"bad\") { fail(\"x\") }\nawait(2)\nClock.sleep(3.seconds)")
         val a = start(held, config("a", home))
         val b = start(other, config("b", home))
         val folder = home.resolve("clusters/test")
         val want = Regex(
             """
             cluster test: 2 nodes
-              NODE  ADDRESS +UP  ACTORS  CONNECTED TO
-              a     127\\.0\\.0\\.1:\\d+ +\\ds  1       b
-              b     127\\.0\\.0\\.1:\\d+ +\\ds  2       a
+              NODE  ADDRESS +UP  ACTORS  WAITING  FAILURES  RESTARTS  CONNECTED TO
+              a     127\\.0\\.0\\.1:\\d+ +\\ds  1       0        0         0         b
+              b     127\\.0\\.0\\.1:\\d+ +\\ds  2       7        1         0         a
+            fullest mailboxes
+              b: full 7
             names
               service: server on a
             groups
@@ -278,8 +280,8 @@ class LiveClusterTest : KorvaiTest() {
 
         val json = Regex(
             """\{"ok": true, "unreachable": \[], "clusters": \[\{"name": "test", "nodes": \[""" +
-                """\{"name": "a", "address": "127\.0\.0\.1:\d+", "upMillis": \d+, "actors": 1, "connectedTo": \["b"]}, """ +
-                """\{"name": "b", "address": "127\.0\.0\.1:\d+", "upMillis": \d+, "actors": 2, "connectedTo": \["a"]}], """ +
+                """\{"name": "a", "address": "127\.0\.0\.1:\d+", "upMillis": \d+, "actors": 1, "waiting": 0, "failures": 0, "restarts": 0, "fullest": \[], "connectedTo": \["b"]}, """ +
+                """\{"name": "b", "address": "127\.0\.0\.1:\d+", "upMillis": \d+, "actors": 2, "waiting": 7, "failures": 1, "restarts": 0, "fullest": \[\{"actor": "full", "waiting": 7}], "connectedTo": \["a"]}], """ +
                 """"names": \[\{"name": "service", "actor": "server", "node": "a"}], """ +
                 """"groups": \[\{"name": "everyone", "node": "a", "actors": 1}, \{"name": "everyone", "node": "b", "actors": 2}], """ +
                 """"problems": \[], "notes": \[]}]}""",
@@ -304,6 +306,26 @@ class LiveClusterTest : KorvaiTest() {
     }
 
     @Test
+    fun `nodes and tools of different versions understand each other`() {
+        fun status(m: NodeMetrics?) = NodeStatus(NodeId("a", 1), "c", Address("h", 7), 5, 2, emptyMap(), mapOf("n" to "x"), mapOf("g" to 1), m)
+        val old = NodeStatus.read(status(null).toByteArray())
+        assertEquals(null to 2, old.metrics to old.actors)
+        val m = NodeStatus.read(status(NodeMetrics(7, 1, 3, listOf("x" to 5L, "" to 2L))).toByteArray()).metrics!!
+        assertEquals(listOf<Any>(7L, 1L, 3L, listOf("x" to 5L, "" to 2L)), listOf(m.waiting, m.failures, m.restarts, m.fullest))
+
+        // An older tool has no port in its request, and expects nothing else after the groups.
+        val home = folder()
+        val a = start(service("Clock.sleep(3.seconds)"), config("a", home))
+        eventually("it is there") { status(home).first }
+        val port = Files.list(home.resolve("clusters/test")).use { it.toList() }.single().let(Files::readString).split(' ')[0].toInt()
+        for (asks in listOf(0, NodeStatus.WITH_METRICS)) Socket("127.0.0.1", port).use { s ->
+            val c = Channel(Tls(ClusterHome(home, null).secret), s, true, Hello(Purpose.STATUS, "", NodeId("", 0), false, "", asks), home)
+            assertEquals(asks == 1, NodeStatus.read(c.read(1 shl 20)).metrics != null)
+        }
+        a.output()
+    }
+
+    @Test
     fun `status as JSON has null for what is not known`() {
         val report = StatusReport(
             emptyList(),
@@ -311,7 +333,7 @@ class LiveClusterTest : KorvaiTest() {
         )
         assertEquals(
             """{"ok": false, "unreachable": [], "clusters": [{"name": "c \"1\"", "nodes": [{"name": "a", "address": null, "upMillis": null, """ +
-                """"actors": null, "connectedTo": null}], "names": [], "groups": [], "problems": ["p"], "notes": ["n"]}]}""",
+                """"actors": null, "waiting": null, "failures": null, "restarts": null, "fullest": null, "connectedTo": null}], "names": [], "groups": [], "problems": ["p"], "notes": ["n"]}]}""",
             report.json(),
         )
     }

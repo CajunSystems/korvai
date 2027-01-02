@@ -119,9 +119,11 @@ public final class Sim extends Scheduler {
 
     /** {@code handlers} are those around the run. */
     void start(Node handlers, Body body) {
-        root = new Root(this, null) {
+        Meter meter = new Meter(host, now);
+        root = new Root(this, null, meter) {
             @Override void over(Worker w) { over = true; }
         };
+        meter.begins(root);
         root.start(worker, null, handlers, body);
     }
 

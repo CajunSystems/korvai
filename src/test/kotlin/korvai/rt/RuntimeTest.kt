@@ -1651,7 +1651,7 @@ class RuntimeSimTest : RuntimeTest() {
                     ready.renumber(live)
                     count = live.size
                 }
-                live += Actor(sim, "a", null, null, null, null).also { it.order = count++ }
+                live += Actor(sim, "a", null, null, null, null, null).also { it.order = count++ }
             }
             if (live.isEmpty()) return@repeat
             val f = live[random.nextInt(live.size)]

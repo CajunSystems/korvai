@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import korvai.ActorNameV;
@@ -52,8 +51,7 @@ public final class ClusterNode implements Directory {
     private final Transport transport;
     private final Host host;
     private final TreeSet<NodeId> peers = new TreeSet<>();
-    /** How many actors run on this node. */
-    final LongAdder running = new LongAdder();
+    final Meter meter;
 
     /** Starts an actor on this node, or gives null if the node is stopping. */
     interface Starter { Actor start(EntryV entry, Object arg, Worker by); }
@@ -61,7 +59,9 @@ public final class ClusterNode implements Directory {
     /** Set once the node takes requests. */
     volatile Starter starter;
 
-    ClusterNode(NodeId id, Transport transport, Host host) {
+    /** {@code now} is the time of the {@link Worker}s there. */
+    ClusterNode(NodeId id, Transport transport, Host host, long now) {
+        meter = new Meter(host, now);
         this.id = id;
         this.transport = transport;
         this.host = host;

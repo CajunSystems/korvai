@@ -139,6 +139,41 @@ public final class Operations {
         });
     }
 
+    // ---- Metrics ----
+
+    public static Object count(Ctx cx, Object name, Object by, Pos pos) {
+        Handler h = handler(cx, "Metrics");
+        if (h != null) return h.perform(cx, "count", pos, name, by);
+        return perform(cx, "count", pos, c -> {
+            c.check();
+            c.env.actor().meter.count((String) name, (Long) by);
+            return Unit.INSTANCE;
+        });
+    }
+
+    public static Object gauge(Ctx cx, Object name, Object value, Pos pos) {
+        Handler h = handler(cx, "Metrics");
+        if (h != null) return h.perform(cx, "gauge", pos, name, value);
+        return perform(cx, "gauge", pos, c -> {
+            c.check();
+            c.env.actor().meter.gauge((String) name, (Long) value);
+            return Unit.INSTANCE;
+        });
+    }
+
+    public static Object metrics(Ctx cx, Pos pos) {
+        Handler h = handler(cx, "Metrics");
+        if (h != null) return h.perform(cx, "metrics", pos);
+        return perform(cx, "metrics", pos, c -> {
+            c.check();
+            Host to = host(c);
+            Object gauge = to.data("Gauge"), counter = to.data("Counter");
+            java.util.ArrayList<Object> all = new java.util.ArrayList<>();
+            c.env.actor().meter.each(c.worker.now(), (name, isGauge, value) -> all.add(to.data("Metric", name, isGauge ? gauge : counter, value)));
+            return ExtensionsKt.toPersistentList(all);
+        });
+    }
+
     // ---- Env ----
 
     public static Object env(Ctx cx, Object name, Pos pos) {

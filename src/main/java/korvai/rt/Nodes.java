@@ -43,7 +43,7 @@ public final class Nodes {
                 Node handlers = cx.env.handlers();
                 node.starter = (e, arg, by) -> {
                     String name = e.getName();
-                    Actor a = new Actor(rt, name.substring(name.lastIndexOf('.') + 1), group, null, Operations.mailbox(e.getMailbox()), node);
+                    Actor a = new Actor(rt, name.substring(name.lastIndexOf('.') + 1), group, null, Operations.mailbox(e.getMailbox()), node, node.meter);
                     return ClusterNode.launch(a, by, handlers, c -> Code.force(((Fn) e.getBody()).enter1(c, arg, e.getPos()), c));
                 };
                 if (start != null) Blocking.callNow(cx, start);
@@ -137,7 +137,7 @@ public final class Nodes {
 
         /** Runs the body on {@code n}. */
         void launch(ClusterNode n, Worker by) {
-            Root r = new Root(sim, n) {
+            Root r = new Root(sim, n, n.meter) {
                 @Override void over(Worker w) {
                     fail(exit());
                     closed.add(n);
@@ -146,6 +146,7 @@ public final class Nodes {
                 }
             };
             roots.put(n, r);
+            n.meter.begins(r);
             r.start(by, outer.region(), outer.handlers(), new Main(n, null, c -> new OnNode(n).start(c))::start);
         }
 

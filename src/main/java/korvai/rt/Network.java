@@ -85,7 +85,7 @@ final class Network implements Transport {
         this.cluster = cluster;
         until = sim.now() + storm;
         isStormy = storm > 0;
-        for (String n : names) nodes.add(new ClusterNode(new NodeId(n, 0), this, sim.host));
+        for (String n : names) nodes.add(new ClusterNode(new NodeId(n, 0), this, sim.host, sim.now()));
     }
 
     void start(Worker by) {
@@ -282,7 +282,7 @@ final class Network implements Transport {
         }
         happened(old.name() + " starts again");
         if (!crashed.contains(old)) drop(old);
-        ClusterNode n = new ClusterNode(new NodeId(old.name(), ++starts), this, sim.host);
+        ClusterNode n = new ClusterNode(new NodeId(old.name(), ++starts), this, sim.host, sim.now());
         n.ahead = old.ahead;
         nodes.set(nodes.indexOf(old), n);
         crashed.remove(old);

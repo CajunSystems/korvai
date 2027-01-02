@@ -30,6 +30,8 @@ public final class Region extends Member {
     /** For the body of a handler: a clause has given it up before anything else ended it. That stays the reason, whatever is cancelled later. */
     boolean isGivenUp;
     private volatile Members children;
+    /** What is started in here, if this has a group of its own. Only {@link Meter} needs to come there from here. */
+    Group group;
 
     /** Belongs to {@code fiber}. Without a {@code parent} nothing outside can cancel it. */
     Region(Region parent, Fiber fiber) {
@@ -135,6 +137,14 @@ public final class Region extends Member {
 
     /** The same, but not for what is in a {@code finally} block in there, and goes on if {@code other} is cancelled. */
     boolean isPartOf(Region other) { return any(Far.RUNS, r -> r == other); }
+
+    Fiber fiber() { return fiber; }
+
+    /** The latest that is cancelled with this, or null. */
+    Member firstChild() {
+        Members c = children;
+        return c == null ? null : c.first();
+    }
 
     boolean isOf(Fiber f) { return fiber == f; }
 

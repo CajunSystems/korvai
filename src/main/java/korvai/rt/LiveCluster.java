@@ -27,6 +27,7 @@ import korvai.Discovery;
 import korvai.Encoder;
 import korvai.Hello;
 import korvai.NodeId;
+import korvai.NodeMetrics;
 import korvai.NodeStatus;
 import korvai.Panic;
 import korvai.Purpose;
@@ -91,7 +92,7 @@ public final class LiveCluster implements Transport {
         this.config = config;
         this.rt = rt;
         id = new NodeId(config.getNode(), new SecureRandom().nextLong());
-        node = new ClusterNode(id, this, rt.host);
+        node = new ClusterNode(id, this, rt.host, System.nanoTime());
         tls = new Tls(config.getHome().getSecret());
         searching = config.getDiscover() != null;
     }
@@ -419,11 +420,14 @@ public final class LiveCluster implements Transport {
         synchronized (node) { return new Hello(Purpose.MEMBER, config.getCluster(), id, settled, address.getHost(), address.getPort()); }
     }
 
-    byte[] status() {
+    /** {@code all} if whoever asks knows of metrics. */
+    byte[] status(boolean all) {
+        Meter.Look l = node.meter.look();
+        NodeMetrics m = !all ? null : new NodeMetrics(l.waiting(), node.meter.failures.sum(), node.meter.restarts.sum(), l.fullest().stream().map(w -> new kotlin.Pair<>(w.actor(), w.messages())).toList());
         synchronized (node) {
             TreeMap<NodeId, Address> peers = new TreeMap<>();
             for (Connection c : links.values()) peers.put(c.peer, c.address);
-            return new NodeStatus(id, config.getCluster(), address, (System.nanoTime() - started) / MILLI, node.running.intValue(), peers, node.ownNames(), node.ownGroups())
+            return new NodeStatus(id, config.getCluster(), address, (System.nanoTime() - started) / MILLI, (int) l.actors(), peers, node.ownNames(), node.ownGroups(), m)
                 .toByteArray();
         }
     }

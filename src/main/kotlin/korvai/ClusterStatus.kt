@@ -9,6 +9,9 @@ import java.net.Socket
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 
+/** What a node says about what runs there, with its [fullest] mailboxes. */
+class NodeMetrics(val waiting: Long, val failures: Long, val restarts: Long, val fullest: List<Pair<String, Long>>)
+
 /** What a node says about itself. The others it is connected to come with the address at which it reaches them. */
 class NodeStatus(
     val id: NodeId, val cluster: String, val address: Address, val upMillis: Long, val actors: Int, val peers: Map<NodeId, Address?>,
@@ -16,6 +19,8 @@ class NodeStatus(
     val names: Map<String, String>,
     /** The groups that its actors are in, with how many are. */
     val groups: Map<String, Int>,
+    /** Null if the node or whoever asks it is older than these. */
+    val metrics: NodeMetrics?,
 ) {
     fun toByteArray() = Output().run {
         fun at(a: Address) {
@@ -39,10 +44,20 @@ class NodeStatus(
         for ((n, a) in names) { string(n); string(a) }
         count(groups.size)
         for ((g, n) in groups) { string(g); count(n) }
+        if (metrics != null) {
+            long(metrics.waiting)
+            long(metrics.failures)
+            long(metrics.restarts)
+            count(metrics.fullest.size)
+            for ((a, n) in metrics.fullest) { string(a); long(n) }
+        }
         toByteArray()
     }
 
     companion object {
+        /** What a [Hello] that asks for this has for its port, since 0.6. Without that it gets no [metrics], as it would not expect them. */
+        const val WITH_METRICS = 1
+
         fun read(bytes: ByteArray) = Input(bytes).run {
             fun at() = Address(string(), long().toInt())
             fun <A, B> map(key: () -> A, value: () -> B): Map<A, B> {
@@ -52,6 +67,7 @@ class NodeStatus(
             NodeStatus(
                 NodeId(string(), fixed()), string(), at(), long(), long().toInt(), map({ NodeId(string(), fixed()) }) { if (bool()) at() else null },
                 map(::string, ::string), map(::string) { long().toInt() },
+                if (atEnd()) null else NodeMetrics(long(), long(), long(), List(count()) { string() to long() }),
             ).also { if (!atEnd()) throw Undecodable("there is more than expected") }
         }
     }
@@ -82,14 +98,18 @@ class StatusReport(val silent: List<Silent>, val clusters: List<Cluster>) {
 
     private fun print(c: Cluster, out: PrintStream) {
         out.println("cluster ${c.name}: ${c.nodes.size} node${if (c.nodes.size == 1) "" else "s"}")
-        val rows = listOf(listOf("NODE", "ADDRESS", "UP", "ACTORS", "CONNECTED TO")) + c.nodes.map { n ->
+        val rows = listOf(listOf("NODE", "ADDRESS", "UP", "ACTORS", "WAITING", "FAILURES", "RESTARTS", "CONNECTED TO")) + c.nodes.map { n ->
             listOf(
                 n.name, "${n.address ?: "?"}", n.status?.let { time(it.upMillis) } ?: "?", "${n.status?.actors ?: "?"}",
+                "${n.status?.metrics?.waiting ?: "?"}", "${n.status?.metrics?.failures ?: "?"}", "${n.status?.metrics?.restarts ?: "?"}",
                 n.connectedTo?.let { it.joinToString().ifEmpty { "-" } } ?: "?",
             )
         }
         val widths = rows[0].indices.map { i -> rows.maxOf { it[i].length } }
         for (r in rows) out.println("  " + r.withIndex().joinToString("  ") { (i, cell) -> cell.padEnd(widths[i]) }.trimEnd())
+        val full = c.nodes.filter { !it.status?.metrics?.fullest.isNullOrEmpty() }
+        if (full.isNotEmpty()) out.println("fullest mailboxes")
+        for (n in full) out.println("  ${n.name}: ${n.status!!.metrics!!.fullest.joinToString { (a, w) -> "$a $w" }}")
         if (c.names.isNotEmpty()) out.println("names")
         for ((n, held) in c.names.groupBy { it.name }) out.println("  $n: ${held.joinToString { "${it.actor} on ${it.node}" }}")
         if (c.groups.isNotEmpty()) out.println("groups")
@@ -122,6 +142,8 @@ class StatusReport(val silent: List<Silent>, val clusters: List<Cluster>) {
                     "nodes" to list(c.nodes.map { n ->
                         obj(
                             "name" to text(n.name), "address" to text(n.address), "upMillis" to n.status?.upMillis, "actors" to n.status?.actors,
+                            "waiting" to n.status?.metrics?.waiting, "failures" to n.status?.metrics?.failures, "restarts" to n.status?.metrics?.restarts,
+                            "fullest" to n.status?.metrics?.fullest?.let { l -> list(l.map { (a, w) -> obj("actor" to text(a), "waiting" to w) }) },
                             "connectedTo" to n.connectedTo?.let { l -> list(l.map(::json)) },
                         )
                     }),
@@ -145,7 +167,7 @@ class ClusterStatus(private val home: ClusterHome) {
         Socket().use { s ->
             s.connect(InetSocketAddress(at.host, at.port), TIMEOUT_MILLIS)
             s.soTimeout = TIMEOUT_MILLIS
-            val c = Channel(tls, s, client = true, Hello(Purpose.STATUS, "", NodeId("", 0), false, "", 0), home.secretFile)
+            val c = Channel(tls, s, client = true, Hello(Purpose.STATUS, "", NodeId("", 0), false, "", NodeStatus.WITH_METRICS), home.secretFile)
             Asked(at, NodeStatus.read(c.read(MAX_STATUS)), null)
         }
     } catch (e: IOException) {

@@ -19,6 +19,7 @@ import korvai.CodecKt;
 import korvai.HandshakeKt;
 import korvai.Hello;
 import korvai.NodeId;
+import korvai.NodeStatus;
 import korvai.Purpose;
 import korvai.Refused;
 import korvai.Undecodable;
@@ -407,7 +408,7 @@ final class Connection extends Job {
                 cluster.known(this);
                 theirs = Hello.Companion.read(theirHello);
                 if (theirs.getPurpose() == Purpose.STATUS) {
-                    say(cluster.status());
+                    say(cluster.status(theirs.getPort() >= NodeStatus.WITH_METRICS));
                     phase = Phase.CLOSING;
                     return;
                 }

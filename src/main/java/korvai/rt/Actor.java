@@ -34,6 +34,7 @@ public class Actor extends Fiber implements Ref {
     private final Actor supervisor;
     /** The node of a cluster that it is on, or null. */
     final ClusterNode node;
+    final Meter meter;
 
     private final Mailbox<Object> open;
     /** Instead of {@link #open} if it has a limit. */
@@ -59,13 +60,15 @@ public class Actor extends Fiber implements Ref {
     /** Written before {@link #closed}. */
     private Object reason;
 
-    Actor(Scheduler rt, String name, Group owner, Actor supervisor, Bounded bounded, ClusterNode node) {
+    Actor(Scheduler rt, String name, Group owner, Actor supervisor, Bounded bounded, ClusterNode node, Meter meter) {
         super(rt);
         this.name = name;
         this.owner = owner;
         this.supervisor = supervisor;
         this.bounded = bounded;
         this.node = node;
+        this.meter = meter;
+        if (bounded != null) bounded.owner = this;
         open = bounded == null ? new Mailbox<>() : null;
     }
 
@@ -81,7 +84,6 @@ public class Actor extends Fiber implements Ref {
         prepare(parent, handlers, body);
         if (owner != null && !owner.actors.add(owned)) throw new Unwind();
         rt.started(this);
-        if (node != null && owner != null) node.running.increment();
         wake(from);
     }
 
@@ -98,6 +100,7 @@ public class Actor extends Fiber implements Ref {
         halting = false;
         phase = Phase.RUNNING;
         prepare(null, handlers, body);
+        meter.restarted(this);
         wake(from);
     }
 
@@ -181,6 +184,7 @@ public class Actor extends Fiber implements Ref {
     @Override void ended(Object value, Exit exit) {
         region.close();
         Host h = rt.host;
+        if (exit != null && !(exit instanceof Unwind)) failed(exit);
         Object stop = closing;
         if (stop != null || halting) {
             // Nobody asks why it ended, but a crash is a bug all the same.
@@ -221,11 +225,11 @@ public class Actor extends Fiber implements Ref {
         if (owner != null) {
             owner.actors.remove(owned);
             owned.clear();
-            if (node != null) node.running.decrement();
         }
         become(Phase.CLOSED);   // last, as whoever has stopped it goes on then
     }
 
+    void failed(Exit exit) { meter.failed(this, exit); }
     void unheard(Exit exit) { rt.host.report(name, exit); }
 
     // ---- Those who listen ----
@@ -329,6 +333,9 @@ public class Actor extends Fiber implements Ref {
         if (s == null) wake(from.worker);
         return s;
     }
+
+    /** How many messages are in the mailbox, for anybody. */
+    final long waiting() { return open != null ? open.length() : bounded.length(); }
 
     private boolean isEmpty() { return open != null ? open.isEmpty() : bounded.isEmpty(); }
 

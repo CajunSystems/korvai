@@ -79,6 +79,7 @@ final class HttpConnection extends Job {
         }
 
         @Override public void crashed(Panic p, Worker w) {
+            server.meter.failures.increment();
             rt.host.report("a request crashed: " + request.method() + " " + request.path() + ": " + rt.host.describe(p));
             answer(plain(500, "something went wrong here"), w);
         }
@@ -212,7 +213,7 @@ final class HttpConnection extends Job {
                 }
                 boolean keeps = asked.request.keeps() && !server.isStopping();
                 write(a, asked.request.method(), keeps);
-                asked = null;
+                answered();
                 isUrgent = false;
                 begin(keeps ? Phase.READING : Phase.LEAVING);
                 if (keeps) server.rests(w);
@@ -228,8 +229,15 @@ final class HttpConnection extends Job {
         }
     }
 
+    private void answered() {
+        asked = null;
+        server.meter.open.decrement();
+    }
+
     private void ask(HttpReader.Request r, Worker w) {
         asked = new Asked(r);
+        server.meter.requests.increment();
+        server.meter.open.increment();
         begin(Phase.ANSWERING);
         server.ask(asked, w);
     }
@@ -269,7 +277,10 @@ final class HttpConnection extends Job {
         over(w);
         closeNow();
         driver.changed();
-        if (asked != null) asked.gone(w);
+        if (asked != null) {
+            asked.gone(w);
+            answered();
+        }
         server.ended(this, w);
         return Poll.READY;
     }
