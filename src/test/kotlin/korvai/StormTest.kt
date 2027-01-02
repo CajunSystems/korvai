@@ -622,7 +622,7 @@ second a
     fun `a program can handle all of it`() = assertEquals(
         "restart a\nfreeze a 2s\nclock a 1s\n",
         main(
-            """handle { restart(a); freeze(a, 2.seconds); shiftClock(a, 1.second) } with Network { partition(_, _) -> (); heal(_, _) -> (); crash(_) -> (); restart(n) -> resume(println("restart " + n.name)); freeze(n, d) -> resume(println("freeze " + n.name + " " + d.toString)); shiftClock(n, d) -> resume(println("clock " + n.name + " " + d.toString)) }""",
+            """handle { restart(a); freeze(a, 2.seconds); shiftClock(a, 1.second) } with Network { partition(_, _) -> (); heal(_, _) -> (); stop(_) -> (); crash(_) -> (); restart(n) -> resume(println("restart " + n.name)); freeze(n, d) -> resume(println("freeze " + n.name + " " + d.toString)); shiftClock(n, d) -> resume(println("clock " + n.name + " " + d.toString)) }""",
             lib,
         ) + "\n",
     )

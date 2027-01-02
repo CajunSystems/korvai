@@ -96,7 +96,8 @@ class ExitTest : KorvaiTest() {
         for (command in commands(endless)) {
             val p = ProcessBuilder(command).redirectError(err).start()
             p.inputStream.bufferedReader().use { assertEquals("x", it.readLine()) }
-            assertTrue(p.waitFor(20, TimeUnit.SECONDS).also { if (!it) p.destroyForcibly() }, "it goes on")
+            // Less than it would have if somebody had asked it to end.
+            assertTrue(p.waitFor(8, TimeUnit.SECONDS).also { if (!it) p.destroyForcibly() }, "it goes on")
             assertEquals(141, p.exitValue())
             assertEquals("", said())
             assertFalse(File(dir, "late").exists())

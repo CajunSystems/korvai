@@ -126,6 +126,19 @@ public final class Operations {
         });
     }
 
+    // ---- Shutdown ----
+
+    public static Object waitForStop(Ctx cx, Pos pos) {
+        Handler h = handler(cx, "Shutdown");
+        if (h != null) return h.perform(cx, "waitForStop", pos);
+        return perform(cx, "waitForStop", pos, c -> {
+            if (c.fiber.rt instanceof Live l) return l.stop.await(c);
+            ClusterNode n = c.env.actor().node;
+            if (n == null) throw Exits.panic("nobody asks a deterministic run to end; handle Shutdown, or use a simulated cluster and stop(node)");
+            return n.stop.await(c);
+        });
+    }
+
     // ---- Env ----
 
     public static Object env(Ctx cx, Object name, Pos pos) {
@@ -430,6 +443,16 @@ public final class Operations {
         return perform(cx, "crash", pos, c -> {
             c.check();
             return Nodes.crash(c, name(node), Unit.INSTANCE);
+        });
+    }
+
+    public static Object stop(Ctx cx, Object node, Pos pos) {
+        Handler h = handler(cx, "Network");
+        if (h != null) return h.perform(cx, "stop", pos, node);
+        return perform(cx, "stop", pos, c -> {
+            c.check();
+            Nodes.stop(c, name(node));
+            return Unit.INSTANCE;
         });
     }
 

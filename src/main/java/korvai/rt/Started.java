@@ -30,7 +30,9 @@ final class Started extends CompletableFuture<Object> {
     /** Tells the program to end. As for whoever cancels a fiber, it has to do that by itself, {@code finally} blocks included. */
     @Override public boolean cancel(boolean mayInterrupt) {
         if (isDone()) return false;
-        root.region().cancel(null);
+        Region r = root.region();
+        if (r == null) return false;   // it has not begun
+        r.cancel(null);
         return true;
     }
 

@@ -393,23 +393,24 @@ pub effect Cluster {
   spawnOn[A, M](node: Node, entry: Entry[A, M], arg: A): Ref[M] / {Fail[SpawnError]}
 }
 
-// Breaks a simulated cluster.
+// Breaks a simulated cluster, or asks a part of it to end.
 pub effect Network {
   partition(a: Node, b: Node): Unit   // noticed after 5 to 6 seconds
   heal(a: Node, b: Node): Unit
   crash(n: Node): Unit                      // no `finally` block on it runs, and the others notice after 5 to 6 seconds
-  restart(n: Node): Unit                    // runs the body on a new node of that name, which the others take once they have given up the old one
+  stop(n: Node): Unit                       // asks it to end, as a process is when it is replaced: see waitForStop. The others hear of it once it has
+  restart(n: Node): Unit                    // runs the body on a new node of that name, which the others take once they have given up the old one. After `stop` it waits for the end of that
   freeze(n: Node, d: Duration): Unit        // nothing on it runs for that long, and then it goes on as if nothing had been. After 5 to 6 seconds the others give it up
   shiftClock(n: Node, by: Duration): Unit   // sets its clock ahead, or back if `by` is negative. Only `now` and the age of a claim to a name go by it
 }
 
 // Runs the body on each of the named nodes, connected by a network with random delays. Gives the results in the same
-// order once all are done, with None for a node that crashed. For as long as the `storm` lasts, links break and heal, nodes crash and
+// order once all are done, with None for a node that crashed or was stopped first. For as long as the `storm` lasts, links break and heal, nodes crash and
 // start again or freeze for a while, and clocks are up to a minute ahead or behind, all by themselves. After that every link is whole and every node runs.
 extern fun DeterministicRuntime.cluster[A, M, e](
   r: DeterministicRuntime,
   nodes: List[String],
-  body: (Node) -> A / {Cluster, Network, Fiber, Actor[M], Actors, Supervision, Clock, Random | e},
+  body: (Node) -> A / {Cluster, Network, Shutdown, Fiber, Actor[M], Actors, Supervision, Clock, Random | e},
   storm: Duration = 0.seconds
 ): List[Option[A]] / e
 
@@ -430,6 +431,14 @@ pub fun recover[E, A, e](body: () -> A / {Fail[E] | e}, onErr: (E) -> A / e): A 
 
 pub fun mapFail[E, F, A, e](body: () -> A / {Fail[E] | e}, f: (E) -> F): A / {Fail[F] | e} =
   handle body() with Fail[E] { fail(err) -> fail(f(err)) }
+
+// ---- How the program ends ----
+
+pub effect Shutdown {
+  // Returns when the process is asked to end, as Ctrl-C and Kubernetes do. After that it has 10 seconds to finish. Whatever still runs then is
+  // cancelled, and a program in which nobody waits for this is cancelled at once. Its `finally` blocks have 10 seconds more.
+  waitForStop(): Unit
+}
 
 // ---- What the program was started with ----
 

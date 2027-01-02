@@ -168,6 +168,7 @@ ok    every message counts
 ## Arguments, environment and files
 
 - `args(): List[String]` and `env(name): Option[String]` have the effect `Env`. Take arguments apart with `match args() { [path] -> ...; _ -> exit("usage: ...", 2) }`. `exit(message)` prints to the error stream and ends the program with code 1. It is `fail(Exit(message, code))`, so whoever calls it has `Fail[Exit]` in the row, and only `main` need not handle it. Don't declare `System.getenv`.
+- When Ctrl-C, Docker or Kubernetes ask the program to end, it is cancelled and its `finally` blocks run. To finish work first, `main` calls `waitForStop()` (effect `Shutdown`), which returns then, and not an endless loop with `Clock.sleep`. `serve` returns by itself.
 - `readText(path)`, `writeText`, `appendText` and `listFolder` have `Files` and `Fail[FileError]`. `e.message` is for people, `e.problem` for a `match`. They don't make the folder: `createFolder(path)` does, with those above it.
 - In tests: `withEnv(emptyMap().put("PORT", "80"), args = ["a.csv"]) { ... }` and `withFilesInMemory(emptyMap().put("a.csv", "x".toBytes)) { ... }`.
 

@@ -480,6 +480,20 @@ Hey, Ada!
 
 `exit(message, code)` ends the program: the message goes to the error stream, and the code to the shell or whatever else has started it. The code is 1 if you give none, so scripts notice that something went wrong. It is an error like any other, `Fail[Exit]`, so `finally` blocks run and a test can `recover` it. The only special thing is that `main` need not handle it.
 
+When somebody else ends it, with Ctrl-C or as Kubernetes does, the program is cancelled, and its `finally` blocks run. `waitForStop()` returns at that moment, so a program can finish what it has before that:
+
+```korvai check
+fun main() = {
+  spawn("clock") { tick(0) }
+  waitForStop()
+  println("goodbye")
+}
+
+fun tick(n: Int): Unit / {Clock, Console} = { println("${n}"); Clock.sleep(1.second); tick(n + 1) }
+```
+
+It has 10 seconds for that, and 10 more for `finally` blocks. [What is guaranteed](https://github.com/CajunSystems/korvai/blob/main/docs/semantics.md#when-the-program-is-asked-to-end) has each step.
+
 If nobody reads the output any more, as after `korvai run list.krv | head`, the program ends at once, as others do: with code 141, and without its `finally` blocks. If the output cannot be written for another reason, such as a full disk, the error stream says so, and the program goes on but does not end with code 0.
 
 ## Files

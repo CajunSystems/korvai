@@ -40,6 +40,9 @@ public final class Live extends Scheduler {
     /** Those that are not over. */
     final Set<Job> jobs = ConcurrentHashMap.newKeySet();
     final Set<HttpServer> servers = ConcurrentHashMap.newKeySet();
+    final StopSignal stop = new StopSignal();
+    /** What runs is cancelled, and so is what starts now. */
+    private volatile boolean isEnding;
     /** Those that have not ended. Also the lock for {@link #shutdown}, so that none of them is missed. */
     private final HashSet<Started> programs = new HashSet<>();
 
@@ -94,28 +97,44 @@ public final class Live extends Scheduler {
             programs.add(program);
         }
         program.start(body);
+        if (isEnding) program.cancel(true);
         return program;
     }
 
     /**
-     * For a process that is asked to end, from a thread that it waits for: has the servers answer what they were asked, and the program end
-     * as it does when they have. There is a limit, as it may have other things to do that never end.
+     * For a process that is asked to end, from a thread that it waits for. Whoever waits to hear of that goes on, servers answer what they
+     * were asked, and the program can end by itself. If it does not, or nobody waits, it is cancelled. Gives whether it has ended.
      */
-    public void stopServers() {
-        long limit = 0;
+    public boolean end() {
+        long limit = stop.ask(null) ? StopSignal.LAST_WORK : 0;
         for (HttpServer s : servers) {
             s.stop();
-            limit = Math.max(limit, s.limits.stopping());
+            limit = Math.max(limit, Math.max(StopSignal.LAST_WORK, s.limits.stopping() + LAST_WORDS));
         }
-        if (limit == 0) return;
-        long deadline = System.nanoTime() + limit + LAST_WORDS, left;
+        if (hasEnded(limit)) return true;
+        List<Started> rest;
         synchronized (programs) {
-            while (!shutdown && !programs.isEmpty() && (left = deadline - System.nanoTime()) > 0) try {
-                programs.wait(Math.max(1, left / 1_000_000));
-            } catch (InterruptedException e) {
-                return;
+            isEnding = true;
+            rest = List.copyOf(programs);
+        }
+        for (Started p : rest) p.cancel(true);
+        return hasEnded(StopSignal.CLEANUP);
+    }
+
+    /** Waits for that, but not for longer than {@code limit}. */
+    private boolean hasEnded(long limit) {
+        long deadline = System.nanoTime() + limit, left;
+        synchronized (programs) {
+            while (!shutdown && !programs.isEmpty()) {
+                if ((left = deadline - System.nanoTime()) <= 0) return false;
+                try {
+                    programs.wait(Math.max(1, left / 1_000_000));
+                } catch (InterruptedException e) {
+                    return false;
+                }
             }
         }
+        return true;
     }
 
     private static final long LAST_WORDS = 2_000_000_000L;

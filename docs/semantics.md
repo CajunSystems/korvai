@@ -201,6 +201,43 @@ the scope took 6s
 
 Call `yield()` now and then in a long computation that should be possible to cancel, and put a limit on what a `finally` block waits for.
 
+## When the program is asked to end
+
+Kubernetes, Docker and `kill` do that with the signal `SIGTERM`, and Ctrl-C with `SIGINT`:
+
+| | What happens | For at most |
+| --- | --- | --- |
+| 1 | `serve` answers what it was asked, `waitForStop()` returns, and the program can end by itself. Without either, this is left out | 10 seconds, or 2 more than a longer `stopTime` of the server |
+| 2 | What still runs is cancelled, just as a fiber is: `main` first, then its actors. Their `finally` blocks run | 10 seconds |
+| 3 | A node of a cluster says goodbye. Until then it is a member, so a `finally` block can still send messages | 2 seconds |
+| 4 | The process ends, whatever still runs, with the code for the signal: 143, or 130 for Ctrl-C | |
+
+- **Kubernetes waits for 30 seconds** before it kills a pod, which is enough. Docker alone waits for 10, and `docker stop --timeout 30` for longer.
+- **Asked once more, it ends at once,** without the rest. That is for a second Ctrl-C, when something hangs.
+- **A computation that never pauses** does not see that it is cancelled, as [above](#the-limits-of-cancelling), so that takes all of the 10 seconds.
+- **A process that is killed,** with `kill -9` or because it has no memory left, runs none of this. What has to survive that must be written down before.
+
+`waitForStop()` has the effect `Shutdown`. An actor ends with what is in its mailbox when `main` does, so `main` asks it for its last answer first:
+
+```korvai check
+type Msg = Save(text: String) | Finish(reply: Ref[Unit])
+
+fun store(): Unit / {Actor[Msg], Actors, Files, Fail[FileError]} = match receive() {
+  Save(text) -> { appendText("notes.txt", text); store() }
+  Finish(reply) -> send(reply, ())
+}
+
+fun main() = {
+  val notes = spawn("notes") { store() }
+  send(notes, Save("hello"))
+  waitForStop()
+  // It has done all that came before this once it answers.
+  recover({ ask(notes, { r -> Finish(r) }, 5.seconds) }) { e: AskError -> println("not all is saved: ${e}") }
+}
+```
+
+A test says when the end comes, with a handler: `handle { main() } with Shutdown { waitForStop() -> { Clock.sleep(1.minute); resume(()) } }`. Or it stops a [node of a simulated cluster](cluster.md#storms).
+
 ## Actors
 
 - **One message at a time**, and those from one sender in the order in which it sent them.

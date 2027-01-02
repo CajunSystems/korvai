@@ -1086,6 +1086,7 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
                         at.owner == "a test" && problem.key === prelude.effects["Http"] -> "put it in withHttpAnswers({ request -> HttpResponse(200) }) { ... }, or in withHttpOnNetwork { ... } if it is about a real server"
                         at.owner == "a test" && problem.key === prelude.effects["Files"] -> "put it in withFilesInMemory(emptyMap()) { ... }, or in withFilesOnDisk { ... } if it is about real files"
                         at.owner == "a test" && problem.key === prelude.effects["Env"] -> "put it in withEnv(emptyMap(), args = []) { ... }, with what the program is started with"
+                        at.owner == "a test" && problem.key === prelude.effects["Shutdown"] -> "say when it is asked to end, with handle { ... } with Shutdown { waitForStop() -> resume(()) }, or use a simulated cluster and stop(node)"
                         at.owner.startsWith("a rule of ") -> "a rule can only look at the fields; what needs more belongs in a function that makes the value"
                         here == null -> "handle it here, as ${at.owner} has no row"
                         else -> "add ${problem.effect} to the row of ${at.owner}, $here"
@@ -2325,4 +2326,4 @@ class Checker(base: Checker? = null, val trace: Trace? = null) {
 internal val NO_DEFAULT = setOf("Cluster", "Network", "Gen")
 
 /** The effects with a default handler that a test does not have, so that it cannot delete a file or call a server by accident, and passes on every computer. */
-private val HAS_TO_ASK = setOf("Files", "Http", "Env", "HttpServer")
+private val HAS_TO_ASK = setOf("Files", "Http", "Env", "HttpServer", "Shutdown")
